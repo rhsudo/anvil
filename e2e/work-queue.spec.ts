@@ -316,8 +316,8 @@ test('Start, Stop and Stop after the current goal on a repository\'s queue; Move
 	await press('Start');
 	await expect(state).toHaveText('Started');
 	await expect(item('Adopted goal').getByText('running')).toBeVisible();
-	// Below the open-PR limit: no note that it holds the queue.
-	await expect(section.getByTestId('pr-limit-note')).toHaveCount(0);
+	// The runner's status names what runs.
+	await expect(section.getByTestId('work-status')).toContainText('Running: Adopted goal');
 
 	// Stop starts nothing new; the running goal carries on.
 	await press('Stop');
@@ -384,6 +384,55 @@ test('an issue names its agent: picked from the pool, shown on the Work queue, k
 		await expect(shown).toHaveCount(0);
 		await api(page, 'WorkService/RemoveWork', { issueId: id });
 	} finally {
+		await agents([]);
+	}
+});
+
+test("the Work queue page's status: nothing queued, main's CI holding the head, then running once it is green", async ({ page }) => {
+	test.setTimeout(60_000);
+	await setCommands(page, fake);
+	const agents = async (list: object[]) => expect((await api(page, 'SettingsService/UpdateSettings', { settings: { agents: { agents: list } } })).ok()).toBe(true);
+	const dir = repo();
+	await api(page, 'LocalService/AddRepo', { path: dir });
+	const created = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Held by main', body: 'x' })).json()).issue;
+	const id = created.id as string;
+	await page.goto('/work');
+	const section = page.getByRole('region', { name: basename(dir), exact: true });
+	const status = section.getByTestId('work-status');
+	await expect(status).toHaveText('Nothing queued');
+
+	// shortcut: main's CI is the Forgejo watcher's record; with no forge here, this spec's own database (never the
+	// reader's) gets it directly.
+	const url = 'http://forge.test/o/r/commit/m1';
+	const mainCi = (state: string) => {
+		const db = new DatabaseSync(join(process.env.ANVIL_E2E_DATA!, 'anvil.db'), { timeout: 5000 });
+		try {
+			db.prepare("INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) VALUES (?, 'system', 'forgejo', 'ci', 'o/r:main', 'base_ci', 'null', ?)").run(
+				Date.now(),
+				JSON.stringify({ cwd: created.cwd, sha: 'm1', state, url })
+			);
+		} finally {
+			db.close();
+		}
+	};
+	await agents([{ kind: 'AGENT_KIND_CLAUDE', model: '' }]);
+	try {
+		mainCi('pending');
+		await ready(page, id);
+		await api(page, 'WorkService/AddWork', { issueId: id });
+		await section.getByRole('button', { name: 'Start', exact: true }).click();
+		await expect(status).toContainText("Waiting for main's CI (pending)");
+		await expect(status.getByRole('link', { name: "main's run" })).toHaveAttribute('href', url);
+
+		// Green, then any recorded change runs the queue: the head starts, and the status names it.
+		mainCi('passed');
+		await api(page, 'IssueService/AddIssueComment', { id, body: 'main is green' });
+		await expect(status).toContainText('Running: Held by main (setting up)');
+	} finally {
+		// Its goal stops, so the next test's agents are free.
+		const goals = (await (await api(page, 'GoalService/ListGoals', {})).json()).goals as { issueId: string; sessionId: string }[];
+		const goal = goals.find((g) => g.issueId === id);
+		if (goal) await api(page, 'TerminalService/CancelSession', { id: goal.sessionId });
 		await agents([]);
 	}
 });
@@ -459,7 +508,7 @@ test('an ahead setup: its session is in the dock, its facts accepted show on the
 	}
 });
 
-test('the open-PR limit holding a started queue says so on the Work queue page', async ({ page }) => {
+test("the open-PR limit holding a started queue shows the server's status on the Work queue page", async ({ page }) => {
 	// The server's numbers at the limit, as one WatchWork message: a Connect stream body is envelopes (a flag byte, a
 	// 4-byte big-endian length, the JSON), ended by an end-stream envelope (flag 2).
 	const envelope = (flag: number, body: object) => {
@@ -471,7 +520,17 @@ test('the open-PR limit holding a started queue says so on the Work queue page',
 	};
 	const cwd = '/tmp/anvil-e2e-at-the-limit';
 	const message = {
-		repositories: [{ cwd, name: 'at-the-limit', control: 'WORK_CONTROL_STARTED', openPrs: 3, prLimit: 3, items: [{ issueId: 'x', title: 'Waits its turn', state: 'WORK_STATE_QUEUED' }] }]
+		repositories: [
+			{
+				cwd,
+				name: 'at-the-limit',
+				control: 'WORK_CONTROL_STARTED',
+				openPrs: 3,
+				prLimit: 3,
+				items: [{ issueId: 'x', title: 'Waits its turn', state: 'WORK_STATE_QUEUED' }],
+				status: { kind: 'WORK_STATUS_KIND_PR_LIMIT', text: '3 of 3 PRs open: waiting for one to merge or close', prUrls: ['http://forge/o/r/pulls/7'] }
+			}
+		]
 	};
 	await page.route('**/anvil.v1.WorkService/WatchWork', (route) =>
 		route.fulfill({ status: 200, contentType: 'application/connect+json', body: Buffer.concat([envelope(0, message), envelope(2, {})]) })
@@ -479,6 +538,8 @@ test('the open-PR limit holding a started queue says so on the Work queue page',
 	await page.goto('/work');
 	const section = page.getByRole('region', { name: 'at-the-limit', exact: true });
 	await expect(section.getByTestId('open-prs')).toHaveText('3 of 3 PRs open');
-	await expect(section.getByTestId('pr-limit-note')).toHaveText('Waiting: 3 of 3 PRs open. Merge one to start the next.');
+	const status = section.getByTestId('work-status');
+	await expect(status).toContainText('3 of 3 PRs open: waiting for one to merge or close');
+	await expect(status.getByRole('link', { name: '#7' })).toHaveAttribute('href', 'http://forge/o/r/pulls/7');
 	await page.unroute('**/anvil.v1.WorkService/WatchWork');
 });

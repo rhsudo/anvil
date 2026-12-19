@@ -2,7 +2,7 @@
 //! it: the runner that starts its goals lives here too. Every change renumbers the repository's items and publishes the
 //! whole list.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -146,6 +146,146 @@ impl Control {
     }
 }
 
+/// Why a started queue's head didn't start this pass: the runner's first reason for it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Hold {
+    /// main's last CI run is pending or failed; its fix issue when one is queued.
+    MainCi {
+        failed: bool,
+        url: String,
+        fix: Option<String>,
+    },
+    /// The open-PR limit is reached: the open PRs' urls.
+    PrLimit { open: i64, prs: Vec<String> },
+    /// Another goal runs in the repository.
+    AnotherGoal { goal: String, title: String },
+    /// No agent could take the head: what holds each.
+    NoAgent(Vec<String>),
+    /// The head's goal is being set up ahead, in `session`.
+    SetupAhead { goal: String, session: String },
+}
+
+/// What a repository's queue is doing, or why its head isn't starting.
+#[derive(Clone, Debug, PartialEq)]
+enum Status {
+    Running {
+        title: String,
+        /// "setting up" or "group N of M"; empty when neither.
+        phase: String,
+        goal: String,
+        session: String,
+        /// What its goal waits on the reader (or the point of contact) for, and who answers.
+        waits: Option<(String, bool)>,
+    },
+    /// Stopped with this many items queued.
+    Stopped(usize),
+    Idle,
+    /// Started and nothing holds the head: it starts on the next pass.
+    Between,
+    /// Quiet mode pauses the runner.
+    Quiet,
+    Held(Hold),
+}
+
+impl Status {
+    fn wire(&self) -> pb::WorkStatus {
+        use pb::WorkStatusKind as K;
+        let mut out = pb::WorkStatus::default();
+        let (kind, text) = match self {
+            Self::Running {
+                title,
+                phase,
+                goal,
+                session,
+                waits,
+            } => {
+                out.goal_id = goal.clone();
+                out.session_id = session.clone();
+                let mut text = format!("Running: {title}");
+                if !phase.is_empty() {
+                    text += &format!(" ({phase})");
+                }
+                if let Some((what, contact)) = waits {
+                    let who = if *contact {
+                        "the point of contact"
+                    } else {
+                        "you"
+                    };
+                    text += &format!(", waits on {who}: {what}");
+                }
+                (K::WORK_STATUS_KIND_RUNNING, text)
+            }
+            Self::Stopped(n) => (
+                K::WORK_STATUS_KIND_STOPPED,
+                format!("Queue stopped: {n} waiting. Start to run them"),
+            ),
+            Self::Idle => (K::WORK_STATUS_KIND_IDLE, "Nothing queued".into()),
+            Self::Between => (K::WORK_STATUS_KIND_BETWEEN, "Starting the next item".into()),
+            Self::Quiet => (
+                K::WORK_STATUS_KIND_NO_AGENT,
+                "Queue paused (Quiet mode)".into(),
+            ),
+            Self::Held(Hold::MainCi { failed, url, fix }) => {
+                out.url = url.clone();
+                out.issue_id = fix.clone().unwrap_or_default();
+                let state = if *failed { "failed" } else { "pending" };
+                let mut text = format!("Waiting for main's CI ({state})");
+                if fix.is_some() {
+                    text += ": its fix is queued";
+                }
+                let kind = match failed {
+                    true => K::WORK_STATUS_KIND_MAIN_CI_FAILED,
+                    false => K::WORK_STATUS_KIND_MAIN_CI_PENDING,
+                };
+                (kind, text)
+            }
+            Self::Held(Hold::PrLimit { open, prs }) => {
+                out.pr_urls = prs.clone();
+                (
+                    K::WORK_STATUS_KIND_PR_LIMIT,
+                    format!(
+                        "{open} of {OPEN_PR_LIMIT} PRs open: waiting for one to merge or close"
+                    ),
+                )
+            }
+            Self::Held(Hold::AnotherGoal { goal, title }) => {
+                out.goal_id = goal.clone();
+                (
+                    K::WORK_STATUS_KIND_ANOTHER_GOAL,
+                    format!("Another goal runs in this repository: {title}"),
+                )
+            }
+            Self::Held(Hold::NoAgent(notes)) => {
+                let mut text = "No free agent".to_owned();
+                if !notes.is_empty() {
+                    text += &format!(": {}", notes.join("; "));
+                }
+                (K::WORK_STATUS_KIND_NO_AGENT, text)
+            }
+            Self::Held(Hold::SetupAhead { goal, session }) => {
+                out.goal_id = goal.clone();
+                out.session_id = session.clone();
+                (
+                    K::WORK_STATUS_KIND_SETUP_AHEAD,
+                    "Its goal is being set up ahead".into(),
+                )
+            }
+        };
+        out.kind = kind.into();
+        out.text = text;
+        out
+    }
+}
+
+/// How the reader reads a pool agent: "agent N (kind, model)".
+fn agent_label(i: i64, agent: &Agent) -> String {
+    let model = match agent.model.trim() {
+        "" => "its default model",
+        m => m,
+    };
+    format!("agent {} ({}, {model})", i + 1, kind_of(agent).as_str())
+}
+
 impl GoalsServer {
     /// A repository's queue control: `Stopped` when the reader never set one.
     async fn control(&self, cwd: &str) -> Result<Control, sqlx::Error> {
@@ -262,15 +402,25 @@ impl GoalsServer {
             }
         }
         out.repositories.sort_by(|a, b| a.cwd.cmp(&b.cwd));
-        for r in &mut out.repositories {
-            r.control = self.control(&r.cwd).await?.wire().into();
-            r.open_prs = u32::try_from(self.open_prs(&r.cwd).await?).unwrap_or_default();
-            r.pr_limit = OPEN_PR_LIMIT as u32;
-        }
         let on: Vec<(String, String)> =
             sqlx::query_as("SELECT cwd, session_id FROM orchestration ORDER BY cwd")
                 .fetch_all(&self.pool)
                 .await?;
+        // What waits on the reader, as the issues' and the inbox's servers publish it.
+        let proposals = self.issues.watch().borrow().proposals.clone();
+        let steps = self.inbox.watch().borrow().steps.clone();
+        for r in &mut out.repositories {
+            let control = self.control(&r.cwd).await?;
+            r.control = control.wire().into();
+            r.open_prs = u32::try_from(self.open_prs(&r.cwd).await?).unwrap_or_default();
+            r.pr_limit = OPEN_PR_LIMIT as u32;
+            let contact = on
+                .iter()
+                .any(|(cwd, _)| crate::local::terminals::same_folder(cwd, &r.cwd));
+            let status = self.status(r, control, contact, &proposals, &steps).await?;
+            r.status = Some(status.wire()).into();
+        }
+        out.idle = Some(Status::Idle.wire()).into();
         out.orchestrations = on
             .into_iter()
             .map(|(cwd, session_id)| Orchestration {
@@ -280,6 +430,89 @@ impl GoalsServer {
             })
             .collect();
         Ok(out)
+    }
+
+    /// A listed repository's status, in order: an item runs; nothing is queued; the queue is stopped; Quiet mode; the
+    /// last pass's hold; else its head starts on the next pass.
+    async fn status(
+        &self,
+        r: &WorkRepository,
+        control: Control,
+        contact: bool,
+        proposals: &[pb::Proposal],
+        steps: &[pb::InboxStep],
+    ) -> Result<Status, sqlx::Error> {
+        let running = WorkState::WORK_STATE_RUNNING;
+        if let Some(i) = r.items.iter().find(|i| i.state.as_known() == Some(running)) {
+            let goal = i.goal_id.clone();
+            let row: Option<(String, String)> =
+                sqlx::query_as("SELECT progress, COALESCE(session_id, '') FROM goals WHERE id = ?")
+                    .bind(&goal)
+                    .fetch_optional(&self.pool)
+                    .await?;
+            let (mut phase, mut session) = (String::new(), String::new());
+            match row {
+                Some((p, s)) if Progress::parse(&p) == Some(Progress::Setup) => {
+                    (phase, session) = ("setting up".into(), s);
+                }
+                Some(_) => {
+                    let group: Option<(i64, String, i64)> = sqlx::query_as(
+                        "SELECT n, COALESCE(session_id, plan_session_id, ''), \
+                         (SELECT COUNT(*) FROM goal_groups x WHERE x.goal_id = g.goal_id) \
+                         FROM goal_groups g WHERE goal_id = ? AND state = 'running' ORDER BY n LIMIT 1",
+                    )
+                    .bind(&goal)
+                    .fetch_optional(&self.pool)
+                    .await?;
+                    if let Some((n, s, m)) = group {
+                        (phase, session) = (format!("group {n} of {m}"), s);
+                    }
+                }
+                None => {}
+            }
+            use crate::local::proposals::ProposalKind;
+            let mut what: Vec<String> = proposals
+                .iter()
+                .filter(|p| !goal.is_empty() && p.goal_id == goal)
+                .filter_map(|p| match ProposalKind::of(p)? {
+                    ProposalKind::Interview => Some("its interview".to_owned()),
+                    ProposalKind::Facts => Some("its facts".to_owned()),
+                    ProposalKind::Plan | ProposalKind::Draft => Some("its plan".to_owned()),
+                    ProposalKind::Verify => Some("a corrected verify".to_owned()),
+                    ProposalKind::Issue | ProposalKind::Itsaplan => None,
+                })
+                .collect();
+            what.extend(
+                steps
+                    .iter()
+                    .filter(|st| !goal.is_empty() && st.goal_id == goal)
+                    .map(|st| format!("step {}", st.step_id)),
+            );
+            what.dedup();
+            return Ok(Status::Running {
+                title: i.title.clone(),
+                phase,
+                goal,
+                session,
+                waits: (!what.is_empty()).then(|| (what.join(", "), contact)),
+            });
+        }
+        let queued = r
+            .items
+            .iter()
+            .filter(|i| i.state.as_known() == Some(WorkState::WORK_STATE_QUEUED))
+            .count();
+        Ok(if queued == 0 {
+            Status::Idle
+        } else if control != Control::Started {
+            Status::Stopped(queued)
+        } else if self.terminals.is_quiet() {
+            Status::Quiet
+        } else if let Some(h) = self.holds.get(&r.cwd) {
+            Status::Held(h.clone())
+        } else {
+            Status::Between
+        })
     }
 
     /// Orchestration on (its point of contact's repository session, reused or started, keeps the queue filled) or off.
@@ -1502,6 +1735,7 @@ impl GoalsServer {
     }
 
     async fn run_queue_once(&mut self, me: &Ctx<Self>) -> Result<(), AppError> {
+        self.holds.clear();
         self.drop_closed().await?;
         self.queue_follow_ups().await?;
         // Quiet mode: nothing starts and nothing is finished as "couldn't start"; Assistant mode's next run goes on.
@@ -1516,10 +1750,12 @@ impl GoalsServer {
         .fetch_all(&self.pool)
         .await?;
         let mut busy_agents = HashSet::new();
+        // What each busy pool agent runs, as the reader reads it.
+        let mut holding: HashMap<i64, String> = HashMap::new();
         // The CLI and model of each running item and ahead setup: a named agent waits while its own runs, or while
         // its CLI runs 2 items.
         let mut using: Vec<Pick> = vec![];
-        let mut named_runs: Vec<Pick> = vec![];
+        let mut named_runs: Vec<(Pick, String)> = vec![];
         // The agent a settled item skipped gets the next turn.
         let mut skipped: Option<i64> = None;
         for (issue_id, lane_id, cwd, goal_id, agent, kind, model) in rows {
@@ -1533,9 +1769,10 @@ impl GoalsServer {
             match self.settle(&r, &agents, me).await? {
                 Settled::Runs => {
                     busy_agents.insert(r.agent);
+                    holding.insert(r.agent, named_item(&r.item));
                     match usize::try_from(r.agent).ok().and_then(|i| agents.get(i)) {
                         Some(a) => using.push(pool_pick(a)),
-                        None => named_runs.extend(r.pick),
+                        None => named_runs.extend(r.pick.map(|p| (p, named_item(&r.item)))),
                     }
                 }
                 Settled::Done => {}
@@ -1559,6 +1796,7 @@ impl GoalsServer {
         }
         for i in self.settle_ahead(&agents, me).await? {
             busy_agents.insert(i);
+            holding.insert(i, "a setup ahead".into());
             using.extend(
                 usize::try_from(i)
                     .ok()
@@ -1567,18 +1805,24 @@ impl GoalsServer {
             );
         }
         // The pool leaves alone an agent a named run already uses.
-        let shares = |busy: &mut HashSet<i64>, pick: &Pick| {
+        let shares = |busy: &mut HashSet<i64>,
+                      holding: &mut HashMap<i64, String>,
+                      pick: &Pick,
+                      what: &str| {
             for (i, a) in agents.iter().enumerate() {
                 if pool_pick(a) == *pick {
                     busy.insert(i as i64);
+                    holding.entry(i as i64).or_insert_with(|| what.to_owned());
                 }
             }
         };
-        for p in &named_runs {
-            shares(&mut busy_agents, p);
+        for (p, what) in &named_runs {
+            shares(&mut busy_agents, &mut holding, p, what);
         }
-        using.extend(named_runs);
+        using.extend(named_runs.into_iter().map(|(p, _)| p));
         let mut head_waits = false;
+        // Every pool agent was busy at an earlier head: what holds them, for every later head.
+        let mut full: Option<Vec<String>> = None;
         let heads: Vec<(String, Option<String>, Option<i64>, bool)> = sqlx::query_as(
             "SELECT cwd, issue_id, lane_id, one_shot FROM work_queue w WHERE state = ?1 AND position = \
              (SELECT MIN(position) FROM work_queue x WHERE x.cwd = w.cwd AND x.state = ?1) ORDER BY cwd",
@@ -1597,7 +1841,17 @@ impl GoalsServer {
                 .base_held(&cwd, item.issue().unwrap_or_default())
                 .await?;
             if held {
-                match self.queued_fix(&cwd).await? {
+                let fix = self.queued_fix(&cwd).await?;
+                let (failed, url) = self.base_ci(&cwd).await?;
+                self.hold(
+                    &cwd,
+                    Hold::MainCi {
+                        failed,
+                        url,
+                        fix: fix.clone(),
+                    },
+                );
+                match fix {
                     Some(fix) => (item, one_shot) = (Owner::Issue(fix), true),
                     None => continue,
                 }
@@ -1607,7 +1861,10 @@ impl GoalsServer {
             let fix = held
                 || (self.base_red(&cwd).await?
                     && self.queued_fix(&cwd).await?.as_deref() == item.issue());
-            if !fix && self.open_prs(&cwd).await? >= OPEN_PR_LIMIT {
+            let open = self.open_prs(&cwd).await?;
+            if !fix && open >= OPEN_PR_LIMIT {
+                let prs = self.open_pr_urls(&cwd).await?;
+                self.hold(&cwd, Hold::PrLimit { open, prs });
                 continue;
             }
             // A lane runs its goal, set up on the lane page and approved: adopted, as a goal the reader set up. With
@@ -1632,8 +1889,11 @@ impl GoalsServer {
             let owner = Owner::Issue(issue_id.clone());
             // Set up ahead: its session still runs, or its accepted facts wait for this turn's session.
             let ahead = match self.ahead_goal(&issue_id).await? {
-                Some((_, Progress::Setup)) => continue,
-                Some((goal, _)) => Some(goal),
+                Some((goal, Progress::Setup, session)) => {
+                    self.hold(&cwd, Hold::SetupAhead { goal, session });
+                    continue;
+                }
+                Some((goal, _, _)) => Some(goal),
                 None => None,
             };
             // The reader set up its goal already: the queue runs that one, with no agent of its own.
@@ -1643,18 +1903,36 @@ impl GoalsServer {
                 self.adopt(&owner, &goal).await?;
                 continue;
             }
-            if self.repository_busy(&cwd).await? {
+            if let Some((goal, title)) = self.busy_goal(&cwd).await? {
+                self.hold(&cwd, Hold::AnotherGoal { goal, title });
                 continue;
             }
+            if let Some(notes) = &full {
+                self.hold(&cwd, Hold::NoAgent(notes.clone()));
+                continue;
+            }
+            let mut notes = vec![];
             // Its named agent runs it, unless that is busy (it waits) or can't run (the pool's turn takes it).
             if let Some(pick) = self.pick_of(&issue_id).await? {
                 let busy = using.contains(&pick)
                     || using.iter().filter(|(k, _)| *k == pick.0).count() >= 2;
                 let agent = wire_agent(pick.clone());
+                let picked = format!(
+                    "the picked agent ({}, {})",
+                    pick.0.as_str(),
+                    match pick.1.as_str() {
+                        "" => "its default model",
+                        m => m,
+                    }
+                );
+                let mut wait = format!("{picked} is busy");
                 let why = match busy {
                     true => None,
                     false => match self.readiness(&agent, me).await? {
-                        Ready::Pending => None,
+                        Ready::Pending => {
+                            wait = format!("{picked} is being checked");
+                            None
+                        }
                         Ready::No(why) => Some(why),
                         Ready::Yes => match self
                             .start_head(&issue_id, &ahead, one_shot, &agent, &cwd)
@@ -1664,7 +1942,8 @@ impl GoalsServer {
                             HeadStart::Started(goal) => {
                                 self.mark_running(&issue_id, &goal, None, None).await?;
                                 self.passed.remove(&issue_id);
-                                shares(&mut busy_agents, &pick);
+                                let what = named_item(&Owner::Issue(issue_id.clone()));
+                                shares(&mut busy_agents, &mut holding, &pick, &what);
                                 using.push(pick);
                                 continue;
                             }
@@ -1678,9 +1957,11 @@ impl GoalsServer {
                     },
                 };
                 let Some(why) = why else {
+                    self.hold(&cwd, Hold::NoAgent(vec![wait]));
                     head_waits = true;
                     continue;
                 };
+                notes.push(format!("{picked} was passed over: {why}"));
                 if self.passed.insert(issue_id.clone()) {
                     let model = match pick.1.as_str() {
                         "" => "its default model",
@@ -1696,6 +1977,8 @@ impl GoalsServer {
                 }
             }
             if agents.is_empty() {
+                notes.push("the pool has no agents".into());
+                self.hold(&cwd, Hold::NoAgent(notes));
                 continue;
             }
             let turn: i64 = sqlx::query_scalar("SELECT next FROM work_turn WHERE id = 1")
@@ -1704,16 +1987,28 @@ impl GoalsServer {
                 .unwrap_or(0);
             let n = agents.len() as i64;
             let mut started = false;
+            let mut pool = vec![];
             for k in 0..n {
                 let i = (turn + k).rem_euclid(n);
-                if busy_agents.contains(&i) || skipped == Some(i) {
+                let agent = &agents[i as usize];
+                let label = agent_label(i, agent);
+                if busy_agents.contains(&i) {
+                    let what = holding.get(&i).map_or("an item", String::as_str);
+                    pool.push(format!("{label} runs {what}"));
                     continue;
                 }
-                let agent = &agents[i as usize];
+                if skipped == Some(i) {
+                    pool.push(format!("{label} sits out this turn"));
+                    continue;
+                }
                 match self.readiness(agent, me).await? {
                     // Its probe is on its way: wait for it, so the turn stays in order.
-                    Ready::Pending => break,
+                    Ready::Pending => {
+                        pool.push(format!("{label} is being checked"));
+                        break;
+                    }
                     Ready::No(why) => {
+                        pool.push(format!("{label} can't run: {why}"));
                         self.notice(&cwd, i, agent, &why).await;
                         skipped.get_or_insert(i);
                         continue;
@@ -1735,6 +2030,7 @@ impl GoalsServer {
                         self.noticed.remove(&i);
                         self.passed.remove(&issue_id);
                         busy_agents.insert(i);
+                        holding.insert(i, named_item(&Owner::Issue(issue_id.clone())));
                         using.push(pool_pick(agent));
                         skipped = None;
                         started = true;
@@ -1743,14 +2039,19 @@ impl GoalsServer {
                     // Its session didn't start: the agent waits out a recheck, and the next one tries.
                     HeadStart::Failed(e) => {
                         let why = format!("its session didn't start: {}", reason(&e));
+                        pool.push(format!("{label} can't run: {why}"));
                         self.unable(i, agent, &why, &cwd, me).await?;
                         skipped.get_or_insert(i);
                     }
                 }
             }
             head_waits |= !started;
-            if !started && busy_agents.len() as i64 >= n {
-                break;
+            if !started {
+                if busy_agents.len() as i64 >= n {
+                    full = Some(pool.clone());
+                }
+                notes.extend(pool);
+                self.hold(&cwd, Hold::NoAgent(notes));
             }
         }
         // Heads first: no setup ahead while a repository's head waits for an agent.
@@ -1861,10 +2162,14 @@ impl GoalsServer {
         Ok(busy)
     }
 
-    /// A queued issue's ahead goal and its progress, while it is set up or waits with accepted facts.
-    async fn ahead_goal(&self, issue_id: &str) -> Result<Option<(String, Progress)>, sqlx::Error> {
-        let row: Option<(String, String)> = sqlx::query_as(
-            "SELECT g.id, g.progress FROM work_queue w JOIN goals g ON g.id = w.goal_id \
+    /// A queued issue's ahead goal, its progress and its setup session, while it is set up or waits with accepted
+    /// facts.
+    async fn ahead_goal(
+        &self,
+        issue_id: &str,
+    ) -> Result<Option<(String, Progress, String)>, sqlx::Error> {
+        let row: Option<(String, String, String)> = sqlx::query_as(
+            "SELECT g.id, g.progress, COALESCE(g.session_id, '') FROM work_queue w JOIN goals g ON g.id = w.goal_id \
              WHERE w.issue_id = ? AND w.state = ? AND g.progress IN (?, ?)",
         )
         .bind(issue_id)
@@ -1873,7 +2178,7 @@ impl GoalsServer {
         .bind(Progress::FactsAccepted.as_str())
         .fetch_optional(&self.pool)
         .await?;
-        Ok(row.and_then(|(id, p)| Progress::parse(&p).map(|p| (id, p))))
+        Ok(row.and_then(|(id, p, session)| Progress::parse(&p).map(|p| (id, p, session))))
     }
 
     /// While a repository runs an item, the first of its next 3 queued issues with no goal yet gets its setup started
@@ -1963,25 +2268,57 @@ impl GoalsServer {
         Ok(())
     }
 
-    /// Whether a repository runs a goal: a queued one, or any goal in setup or ready not [`FINISHED`] for the queue. A
-    /// goal set up for an issue or lane still queued (ahead by the queue, or by the reader) runs nothing yet.
-    async fn repository_busy(&self, cwd: &str) -> Result<bool, sqlx::Error> {
+    /// The first goal a repository runs outside its queue: any goal in setup or ready not [`FINISHED`] for the queue,
+    /// its id and title. A goal set up for an issue or lane still queued (ahead by the queue, or by the reader) runs
+    /// nothing yet. A running queued item is `runs_item`'s.
+    async fn busy_goal(&self, cwd: &str) -> Result<Option<(String, String)>, sqlx::Error> {
         let sql = format!(
-            "SELECT EXISTS (SELECT 1 FROM work_queue WHERE cwd = ?1 AND state = ?2) OR EXISTS (\
-             SELECT 1 FROM goals g WHERE g.cwd = ?3 AND g.progress IN (?5, ?6) AND NOT {FINISHED} \
-             AND NOT EXISTS (SELECT 1 FROM work_queue x WHERE x.goal_id = g.id AND x.state = ?4) \
-             AND NOT EXISTS (SELECT 1 FROM work_queue x WHERE x.issue_id = g.issue_id AND x.state = ?4) \
-             AND NOT EXISTS (SELECT 1 FROM work_queue x WHERE x.lane_id = g.lane_id AND x.state = ?4))"
+            "SELECT g.id, g.title FROM goals g WHERE g.cwd = ?1 AND g.progress IN (?3, ?4) AND NOT {FINISHED} \
+             AND NOT EXISTS (SELECT 1 FROM work_queue x WHERE x.goal_id = g.id AND x.state = ?2) \
+             AND NOT EXISTS (SELECT 1 FROM work_queue x WHERE x.issue_id = g.issue_id AND x.state = ?2) \
+             AND NOT EXISTS (SELECT 1 FROM work_queue x WHERE x.lane_id = g.lane_id AND x.state = ?2) \
+             ORDER BY g.created_ms LIMIT 1"
         );
-        sqlx::query_scalar(&sql)
-            .bind(cwd)
-            .bind(Stage::Running.as_str())
+        sqlx::query_as(&sql)
             .bind(cwd)
             .bind(Stage::Queued.as_str())
             .bind(Progress::Setup.as_str())
             .bind(Progress::Ready.as_str())
-            .fetch_one(&self.pool)
+            .fetch_optional(&self.pool)
             .await
+    }
+
+    /// A head's first hold this pass; a later one doesn't replace it.
+    fn hold(&mut self, cwd: &str, hold: Hold) {
+        self.holds.entry(cwd.to_owned()).or_insert(hold);
+    }
+
+    /// main's last CI run as the watcher recorded it: whether it failed, and its commit page (empty in an event older
+    /// than the url).
+    async fn base_ci(&self, cwd: &str) -> Result<(bool, String), sqlx::Error> {
+        let row: Option<(bool, String)> = sqlx::query_as(
+            "SELECT COALESCE(json_extract(to_json, '$.state') = 'failed', 0), COALESCE(json_extract(to_json, '$.url'), '') \
+             FROM events WHERE subject = 'ci' AND action = 'base_ci' AND json_extract(to_json, '$.cwd') = ? \
+             ORDER BY id DESC LIMIT 1",
+        )
+        .bind(cwd)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.unwrap_or_default())
+    }
+
+    /// The urls of the repository's open PRs from queued work, `open_prs`' done items, in queue order.
+    async fn open_pr_urls(&self, cwd: &str) -> Result<Vec<String>, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT gg.pr_url FROM work_queue w JOIN goal_groups gg ON gg.goal_id = w.goal_id \
+             WHERE w.cwd = ? AND gg.pr_number IS NOT NULL AND COALESCE(gg.pr_url, '') != '' \
+             AND NOT EXISTS (SELECT 1 FROM events e WHERE e.subject = 'goal' AND e.subject_id = w.goal_id \
+               AND e.action = 'pr_event' AND json_extract(e.to_json, '$.kind') IN ('merged', 'closed')) \
+             GROUP BY gg.pr_url ORDER BY MIN(w.position), gg.pr_url",
+        )
+        .bind(cwd)
+        .fetch_all(&self.pool)
+        .await
     }
 
     /// Whether main's CI holds a repository's queue: its last `base_ci` (the watcher's, at the default branch's head)

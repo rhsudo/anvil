@@ -2758,6 +2758,21 @@ fn work_queue(
             _ => "stopped",
         };
         out += &format!("## {} ({}): {control}\n", r.name, r.cwd);
+        if let Some(st) = r.status.as_option() {
+            out += &format!("status: {}\n", st.text);
+            let links = [
+                ("main's CI", &st.url),
+                ("fix issue", &st.issue_id),
+                ("goal", &st.goal_id),
+                ("session", &st.session_id),
+            ];
+            for (what, v) in links.into_iter().filter(|(_, v)| !v.is_empty()) {
+                out += &format!("  - {what}: {v}\n");
+            }
+            for pr in &st.pr_urls {
+                out += &format!("  - PR: {pr}\n");
+            }
+        }
         for i in &r.items {
             let state = match i.state.as_known().unwrap_or_default() {
                 WorkState::WORK_STATE_RUNNING => "running",
@@ -4169,6 +4184,55 @@ mod work_queue_tests {
                 format!("## r (/w/r): {word}\n")
             );
         }
+    }
+
+    #[test]
+    fn each_repository_shows_its_status_and_links_under_its_header() {
+        use crate::proto::anvil::v1::{WorkStatus, WorkStatusKind};
+        let mut held = repo(
+            WorkControl::WORK_CONTROL_STARTED,
+            vec![item("a", WorkState::WORK_STATE_QUEUED)],
+        );
+        held.status = Some(WorkStatus {
+            kind: WorkStatusKind::WORK_STATUS_KIND_MAIN_CI_FAILED.into(),
+            text: "Waiting for main's CI (failed): its fix is queued".into(),
+            url: "http://forge/o/r/commit/m1".into(),
+            issue_id: "fix".into(),
+            ..Default::default()
+        })
+        .into();
+        let mut running = repo(
+            WorkControl::WORK_CONTROL_STARTED,
+            vec![item("b", WorkState::WORK_STATE_RUNNING)],
+        );
+        (running.cwd, running.name) = ("/w/s".into(), "s".into());
+        running.status = Some(WorkStatus {
+            kind: WorkStatusKind::WORK_STATUS_KIND_RUNNING.into(),
+            text: "Running: T b (group 1 of 2)".into(),
+            goal_id: "g".into(),
+            session_id: "t".into(),
+            pr_urls: vec!["http://forge/o/r/pulls/1".into()],
+            ..Default::default()
+        })
+        .into();
+        let list = WatchWorkResponse {
+            repositories: vec![held, running],
+            ..Default::default()
+        };
+        assert_eq!(
+            work_queue(&list, &Default::default()),
+            "## r (/w/r): started\n\
+             status: Waiting for main's CI (failed): its fix is queued\n  \
+             - main's CI: http://forge/o/r/commit/m1\n  \
+             - fix issue: fix\n\
+             - queued · goal · a \"T a\" · agent: the pool's turn\n\
+             ## s (/w/s): started\n\
+             status: Running: T b (group 1 of 2)\n  \
+             - goal: g\n  \
+             - session: t\n  \
+             - PR: http://forge/o/r/pulls/1\n\
+             - running · goal · b \"T b\" · agent: the pool's turn\n"
+        );
     }
 
     #[test]
