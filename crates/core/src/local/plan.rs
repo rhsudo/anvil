@@ -13,6 +13,7 @@
 //! <what this group does and why>
 //!
 //! Facts: 1, 2
+//! Issues: ANVI-12, ANVI-14   (a lane goal's group only: the lane issues it finishes)
 //!
 //! - [ ] <what to do> — verify: `<command>`
 //! - [ ] <what the session checks and reports> — verify: evidence
@@ -29,6 +30,7 @@ use serde::{Deserialize, Serialize};
 
 pub const GROUP_LINE: &str = "## Group 1: <title>";
 pub const FACTS_LINE: &str = "Facts: 1, 2";
+pub const ISSUES_LINE: &str = "Issues: ANVI-12, ANVI-14";
 /// No step waits on the reader: one without a command is checked by the session, which says what it saw.
 const MANUAL: &str = "`verify: manual` is gone: no step waits on the reader. Give a command, or write `verify: evidence` \
      for a step the session checks itself and reports what it saw.";
@@ -51,6 +53,9 @@ pub struct Group {
     /// The prose under the heading.
     pub summary: String,
     pub facts: Vec<String>,
+    /// A lane goal's group: the lane issues it finishes (`Issues:`), by id or Anvil key as written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<String>,
     pub steps: Vec<Step>,
 }
 
@@ -76,6 +81,8 @@ static GROUP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^## Group (\d+):\s*(\S.*?)\s*$").expect("valid"));
 static FACTS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^Facts:\s*(.*?)\s*$").expect("valid"));
+static ISSUES: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^Issues:\s*(.*?)\s*$").expect("valid"));
 static STEP: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^- \[ \] (\S.*?)\s+(?:—|–|--?)\s+verify:\s*(?:`([^`]+)`|(evidence|manual))\s*$")
         .expect("valid")
@@ -201,6 +208,45 @@ pub fn parse(md: &str, fact_ids: &[String]) -> Result<Plan, Vec<Issue>> {
             }
             continue;
         }
+        if let Some(c) = ISSUES.captures(raw) {
+            let Some((_, g)) = groups.last_mut().filter(|_| in_group) else {
+                issues.push(issue(
+                    line,
+                    path,
+                    format!("An Issues line belongs under a group heading (`{GROUP_LINE}`), not outside one."),
+                ));
+                continue;
+            };
+            let items: Vec<&str> = c[1].split(',').map(str::trim).collect();
+            if items
+                .iter()
+                .any(|s| s.is_empty() || s.contains(char::is_whitespace))
+            {
+                issues.push(issue(
+                    line,
+                    path,
+                    format!(
+                        "This Issues line is unclear: {raw:?}. Name each issue by its id or key, comma-separated: \
+                         `{ISSUES_LINE}`."
+                    ),
+                ));
+                continue;
+            }
+            for id in items {
+                if g.issues.iter().any(|i| i.eq_ignore_ascii_case(id)) {
+                    issues.push(issue(
+                        line,
+                        path.clone(),
+                        format!(
+                            "Issue {id} is named twice in this group's Issues line. Name it once."
+                        ),
+                    ));
+                } else {
+                    g.issues.push(id.to_owned());
+                }
+            }
+            continue;
+        }
         if raw.trim_start().starts_with("- [") {
             let Some((_, g)) = groups.last_mut().filter(|_| in_group) else {
                 issues.push(issue(
@@ -286,6 +332,56 @@ pub fn parse(md: &str, fact_ids: &[String]) -> Result<Plan, Vec<Issue>> {
             .collect(),
         references: references.trim().to_owned(),
     })
+}
+
+/// A lane goal's plan against its lane: each group's named issues, as ids. `lane` is the lane's issues as (id, Anvil
+/// key), a name matching either in any case; `separate` the ids of lane issues with a live goal of their own. A name
+/// outside the lane, running separately, or named by two groups is an issue each, and the plan is refused whole.
+pub fn lane_issues(
+    plan: &Plan,
+    lane: &[(String, String)],
+    separate: &[String],
+) -> Result<Vec<(u32, String)>, Vec<Issue>> {
+    let (mut out, mut issues): (Vec<(u32, String)>, _) = (vec![], vec![]);
+    for g in &plan.groups {
+        let path = format!("Group {}", g.n);
+        let issue = |message: String| Issue {
+            line: 0,
+            path: path.clone(),
+            message,
+        };
+        for name in &g.issues {
+            let Some((id, _)) = lane.iter().find(|(id, key)| {
+                id.eq_ignore_ascii_case(name) || (!key.is_empty() && key.eq_ignore_ascii_case(name))
+            }) else {
+                issues.push(issue(format!(
+                    "Issue {name} is not in the lane. Name only the lane's issues, by id or key."
+                )));
+                continue;
+            };
+            if separate.contains(id) {
+                issues.push(issue(format!(
+                    "Issue {name} is running separately with a goal of its own: leave it out of every Issues line."
+                )));
+            } else if let Some((n, _)) = out.iter().find(|(_, i)| i == id) {
+                issues.push(issue(if *n == g.n {
+                    format!("Issue {name} is named twice in group {n}, by id and by key: name it once.")
+                } else {
+                    format!(
+                        "Issue {name} is named by group {n} and group {}: name each issue in one group only.",
+                        g.n
+                    )
+                }));
+            } else {
+                out.push((g.n, id.clone()));
+            }
+        }
+    }
+    if issues.is_empty() {
+        Ok(out)
+    } else {
+        Err(issues)
+    }
 }
 
 /// A one-shot's plan-mode plan, read for group `n`'s steps: every step line outside code fences, numbered `n.1`,

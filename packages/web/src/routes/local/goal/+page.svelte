@@ -17,10 +17,10 @@
 	import { goal, issue, work } from '#lib/api.ts';
 	import GroupSteps from '#lib/GroupSteps.svelte';
 	import Stats from '#lib/Stats.svelte';
+	import { STAGE_TONES, STAGE_WORDS } from '#lib/goalStages.ts';
 	import { btn, Copyable, fieldLabel, IconButton, PanelSection, pill, PRTabs, SegmentedControl, SplitButton, tag, toneText, toolbar, toolbarSpacer, type Tone } from '@anvil/design-system';
 	import Editor from '#lib/Editor.svelte';
 	import type { GetGoalResponse, GoalGroupCounts } from '../../../client/anvil/v1/goal_pb.ts';
-	import { stateWord } from '#lib/duration.ts';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
 	let got = $state<GetGoalResponse>();
@@ -84,17 +84,6 @@
 	/** End goal here… opens its form. */
 	let ending = $state(false);
 	const caption = 'text-[length:var(--type-control)] text-muted-foreground';
-	/** The stage bars' tones and words: the setup's interview · facts · plan, a group's plan · build · review · CI. */
-	const STAGE_TONES: Record<string, Tone> = { interview: 'info', facts: 'warn', plan: 'ok', group_plan: 'info', build: 'ok', review: 'warn', ci: 'merged' };
-	const STAGE_WORDS: Record<string, string> = {
-		interview: stateWord('interview'),
-		facts: stateWord('facts'),
-		plan: stateWord('plan'),
-		group_plan: 'Plan',
-		build: 'Build',
-		review: 'Review',
-		ci: 'CI'
-	};
 	const KIND_WORDS: Record<string, string> = { interview: 'interview', facts: 'facts', plan: 'plan', draft: 'plan', verify: 'verify correction' };
 	/** Who decided each of a group's proposals (0: the setup's), by kind: "facts: denied by you, approved by you". */
 	function deciders(n: number, kinds: string[]): string[] {

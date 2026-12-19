@@ -742,3 +742,43 @@ async fn pr_key_names_no_itsaplan_key() {
     assert!(body.contains(&format!("Anvil issue {key}")), "{body}");
     assert!(!body.contains("ANV-99"), "{body}");
 }
+
+/// A lane goal's group merged on Local closes the lane issues it names, with its Local PR as evidence; the next
+/// group's issue stays open.
+#[tokio::test]
+async fn lane_goal_group_merge_closes_its_issues_on_local() {
+    let a = setup().await;
+    bare_repository(&a);
+    let (goal, _, url) = local_group_one(&a).await;
+    // That goal made a lane's: group 1 finishes the first lane issue, group 2 the second.
+    let ids = crate::goals::three_issues(&a).await;
+    let lane = crate::goals::lane_with(&a, "Now", &[&ids[0], &ids[1]]).await;
+    let pool = a.pool().await;
+    sqlx::query("UPDATE goals SET issue_id = NULL, lane_id = ? WHERE id = ?")
+        .bind(lane.parse::<i64>().unwrap())
+        .bind(&goal)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (n, id) in [(1, &ids[0]), (2, &ids[1])] {
+        sqlx::query("INSERT INTO goal_group_issues (goal_id, group_n, issue_id) VALUES (?, ?, ?)")
+            .bind(&goal)
+            .bind(n)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    reader_merges(&a, &url).await;
+    a.notify.check().await.unwrap();
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(group(&got, 1)["state"], "done", "{got}");
+    assert_eq!(
+        crate::goals::closed_by(&a, &ids[0]).await,
+        ("closed".into(), vec![url], 1)
+    );
+    assert_eq!(
+        crate::goals::closed_by(&a, &ids[1]).await,
+        ("open".into(), vec![], 0)
+    );
+}

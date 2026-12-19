@@ -418,3 +418,103 @@ A stale cache: step 3.2 reads it fresh.
         assert_eq!(group_plan(&md, 3, &["2".to_owned()]).unwrap().len(), 2);
     }
 }
+
+mod issues_line {
+    use anvil_core::local::plan::{lane_issues, parse};
+
+    use super::{VALID, facts, one};
+
+    const LANE: &str = "## Group 1: A\nFacts: 1\nIssues: ANVI-1, b2\n- [ ] a — verify: `true`\n\n## Group 2: B\nIssues: ANVI-3\n- [ ] b — verify: `true`\n";
+
+    fn lane() -> Vec<(String, String)> {
+        [
+            ("a1", "ANVI-1"),
+            ("b2", "ANVI-2"),
+            ("c3", "ANVI-3"),
+            ("d4", ""),
+        ]
+        .iter()
+        .map(|(i, k)| ((*i).to_owned(), (*k).to_owned()))
+        .collect()
+    }
+
+    #[test]
+    fn present_and_absent() {
+        let plan = parse(LANE, &facts(&["1"])).unwrap();
+        assert_eq!(plan.groups[0].issues, ["ANVI-1", "b2"]);
+        assert_eq!(plan.groups[1].issues, ["ANVI-3"]);
+        let plan = parse(VALID, &facts(&["1", "2", "3"])).unwrap();
+        assert!(plan.groups.iter().all(|g| g.issues.is_empty()));
+    }
+
+    #[test]
+    fn malformed() {
+        let i = one(&LANE.replace("ANVI-1, b2", "ANVI-1,, b2"), &["1"]);
+        assert_eq!((i.line, i.path.as_str()), (3, "Group 1"));
+        assert!(i.message.contains("unclear"), "{}", i.message);
+        let i = one(&LANE.replace("ANVI-1, b2", ""), &["1"]);
+        assert!(i.message.contains("unclear"), "{}", i.message);
+        let i = one(&LANE.replace("ANVI-1, b2", "ANVI 1"), &["1"]);
+        assert!(i.message.contains("unclear"), "{}", i.message);
+        let i = one(&LANE.replace("ANVI-1, b2", "ANVI-1, anvi-1"), &["1"]);
+        assert!(i.message.contains("named twice"), "{}", i.message);
+        let i = one(&format!("Issues: a1\n\n{LANE}"), &["1"]);
+        assert_eq!((i.line, i.path.as_str()), (1, "plan"));
+        assert!(i.message.contains("belongs under a group"), "{}", i.message);
+    }
+
+    #[test]
+    fn maps_by_id_and_by_key() {
+        let plan = parse(&LANE.replace("ANVI-3", "anvi-3, D4"), &facts(&["1"])).unwrap();
+        let got = lane_issues(&plan, &lane(), &[]).unwrap();
+        assert_eq!(
+            got,
+            [
+                (1, "a1".to_owned()),
+                (1, "b2".to_owned()),
+                (2, "c3".to_owned()),
+                (2, "d4".to_owned())
+            ]
+        );
+    }
+
+    fn refusal(md: &str, separate: &[&str]) -> String {
+        let plan = parse(md, &facts(&["1"])).unwrap();
+        let issues = lane_issues(&plan, &lane(), &facts(separate)).unwrap_err();
+        assert_eq!(issues.len(), 1, "{issues:#?}");
+        issues[0].message.clone()
+    }
+
+    #[test]
+    fn outside_the_lane() {
+        let m = refusal(&LANE.replace("ANVI-3", "ANVI-9"), &[]);
+        assert!(m.contains("ANVI-9 is not in the lane"), "{m}");
+    }
+
+    #[test]
+    fn running_separately() {
+        let m = refusal(LANE, &["c3"]);
+        assert!(m.contains("ANVI-3 is running separately"), "{m}");
+    }
+
+    #[test]
+    fn named_by_two_groups() {
+        let m = refusal(&LANE.replace("Issues: ANVI-3", "Issues: a1"), &[]);
+        assert!(m.contains("named by group 1 and group 2"), "{m}");
+    }
+}
+
+#[test]
+fn one_issue_by_id_and_key_in_one_group_is_named_twice_in_it() {
+    use anvil_core::local::plan::lane_issues;
+    let md = "## Group 1: A\nFacts: 1\nIssues: a1, ANVI-1\n- [ ] a — verify: `true`\n";
+    let plan = parse(md, &facts(&["1"])).unwrap();
+    let lane = [("a1".to_owned(), "ANVI-1".to_owned())];
+    let issues = lane_issues(&plan, &lane, &[]).unwrap_err();
+    assert_eq!(issues.len(), 1, "{issues:#?}");
+    assert!(
+        issues[0].message.contains("named twice in group 1"),
+        "{}",
+        issues[0].message
+    );
+}

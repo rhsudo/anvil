@@ -1961,8 +1961,9 @@ async fn goal_done(
     Ok(())
 }
 
-/// The goal is done: its issue and every issue it covers (`goal_covers`), still open or in progress, close with the
-/// goal's last PR as evidence (or, with no PR, a note that every group is done).
+/// The goal is done: its issue, every issue it covers (`goal_covers`) and a lane goal's group issues left open (a
+/// group the reader marked done), still open or in progress, close with the goal's last PR as evidence (or, with no
+/// PR, a note that every group is done).
 async fn close_issue(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     actor: &Actor,
@@ -1970,14 +1971,47 @@ async fn close_issue(
 ) -> Result<(), AppError> {
     let issues: Vec<(String, Option<String>)> = sqlx::query_as(
         "SELECT i.id, i.state FROM goals g JOIN issues i ON i.id = g.issue_id WHERE g.id = ?1 UNION ALL \
-         SELECT i.id, i.state FROM goal_covers c JOIN issues i ON i.id = c.issue_id WHERE c.goal_id = ?1",
+         SELECT i.id, i.state FROM goal_covers c JOIN issues i ON i.id = c.issue_id WHERE c.goal_id = ?1 UNION ALL \
+         SELECT i.id, i.state FROM goal_group_issues x JOIN issues i ON i.id = x.issue_id WHERE x.goal_id = ?1",
     )
     .bind(goal)
     .fetch_all(&mut **tx)
     .await?;
+    let pr: Option<String> = sqlx::query_scalar(
+        "SELECT pr_url FROM goal_groups WHERE goal_id = ? AND pr_url != '' ORDER BY n DESC LIMIT 1",
+    )
+    .bind(goal)
+    .fetch_optional(&mut **tx)
+    .await?;
     for (issue, state) in issues {
         if let Some(from) = state.filter(|s| s == "open" || s == "in_progress") {
-            close_one(tx, actor, goal, &issue, &from).await?;
+            close_one(tx, actor, goal, &issue, &from, pr.as_deref()).await?;
+        }
+    }
+    Ok(())
+}
+
+/// A lane goal's group `n` merged: the lane issues it names (`goal_group_issues`), still open or in progress, close
+/// with its PR as evidence.
+async fn close_group_issues(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    actor: &Actor,
+    goal: &str,
+    n: i64,
+    pr_url: &str,
+) -> Result<(), AppError> {
+    let issues: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT i.id, i.state FROM goal_group_issues x JOIN issues i ON i.id = x.issue_id \
+         WHERE x.goal_id = ? AND x.group_n = ?",
+    )
+    .bind(goal)
+    .bind(n)
+    .fetch_all(&mut **tx)
+    .await?;
+    let pr = Some(pr_url).filter(|u| !u.is_empty());
+    for (issue, state) in issues {
+        if let Some(from) = state.filter(|s| s == "open" || s == "in_progress") {
+            close_one(tx, actor, goal, &issue, &from, pr).await?;
         }
     }
     Ok(())
@@ -1989,15 +2023,10 @@ async fn close_one(
     goal: &str,
     issue: &str,
     from: &str,
+    pr: Option<&str>,
 ) -> Result<(), AppError> {
-    let pr: Option<String> = sqlx::query_scalar(
-        "SELECT pr_url FROM goal_groups WHERE goal_id = ? AND pr_url != '' ORDER BY n DESC LIMIT 1",
-    )
-    .bind(goal)
-    .fetch_optional(&mut **tx)
-    .await?;
-    let (kind, reference, text) = match &pr {
-        Some(url) => ("pr", url.as_str(), ""),
+    let (kind, reference, text) = match pr {
+        Some(url) => ("pr", url, ""),
         None => ("note", "", "Its goal is done: every group is done."),
     };
     let now = now_ms();
@@ -2165,6 +2194,7 @@ async fn check_merged(
             ledger::record(&mut tx, &forgejo, change).await?;
             crate::itsaplan::mirror::enqueue(&mut tx, &goal, "subtask_done", json!({ "n": n }))
                 .await?;
+            close_group_issues(&mut tx, &forgejo, &goal, n, &pr_url).await?;
             goal_done(&mut tx, &forgejo, &goal).await?;
         }
         ledger.commit(tx).await?;
@@ -2219,28 +2249,31 @@ async fn store_pr(
     );
     ledger::record(&mut tx, actor, change).await?;
     // The goal's issue keeps the link (never the PR's text): its merge closes the issue with the goal.
-    let issue: String = sqlx::query_scalar("SELECT issue_id FROM goals WHERE id = ?")
+    let issue: Option<String> = sqlx::query_scalar("SELECT issue_id FROM goals WHERE id = ?")
         .bind(goal)
         .fetch_one(&mut *tx)
         .await?;
-    sqlx::query(
-        "INSERT OR IGNORE INTO issue_links (issue_id, repo, number, url, added_ms) VALUES (?, ?, ?, ?, ?)",
-    )
-    .bind(&issue)
-    .bind(repo)
-    .bind(number)
-    .bind(url)
-    .bind(now_ms())
-    .execute(&mut *tx)
-    .await?;
-    let linked = Change {
-        subject: Subject::Issue,
-        id: &issue,
-        action: "linked",
-        from: Value::Null,
-        to: json!({ "repo": repo, "pr": number, "url": url, "goal": goal, "group": n }),
-    };
-    ledger::record(&mut tx, actor, linked).await?;
+    // A lane's goal has no issue of its own: its groups' issues close with their PRs.
+    if let Some(issue) = issue {
+        sqlx::query(
+            "INSERT OR IGNORE INTO issue_links (issue_id, repo, number, url, added_ms) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(&issue)
+        .bind(repo)
+        .bind(number)
+        .bind(url)
+        .bind(now_ms())
+        .execute(&mut *tx)
+        .await?;
+        let linked = Change {
+            subject: Subject::Issue,
+            id: &issue,
+            action: "linked",
+            from: Value::Null,
+            to: json!({ "repo": repo, "pr": number, "url": url, "goal": goal, "group": n }),
+        };
+        ledger::record(&mut tx, actor, linked).await?;
+    }
     ledger.commit(tx).await
 }
 
@@ -2787,6 +2820,7 @@ async fn adopt_group(
     ledger::record(&mut tx, &actor, change).await?;
     crate::itsaplan::mirror::enqueue(&mut tx, &m.goal_id, "subtask_done", json!({ "n": m.n }))
         .await?;
+    close_group_issues(&mut tx, &actor, &m.goal_id, m.n, &m.pr_url).await?;
     ledger.commit(tx).await?;
     // Linked as Close links its PR; then the goal may be done, closing its issue with the PR as evidence.
     store_pr(
@@ -3017,7 +3051,15 @@ impl HandleCall<goal::OneShot> for GoalsServer {
             Ok(p) => p,
             Err(e) => {
                 let why = format!("{e:?}");
-                if let Err(u) = setup_failed(&pool, &ledger, &id, &m.issue_id, started, &why).await
+                if let Err(u) = setup_failed(
+                    &pool,
+                    &ledger,
+                    &id,
+                    &Owner::Issue(m.issue_id.clone()),
+                    started,
+                    &why,
+                )
+                .await
                 {
                     eprintln!("anvil: marking a one-shot that never started failed: {u:?}");
                 }
@@ -3065,7 +3107,15 @@ impl HandleCall<goal::OneShot> for GoalsServer {
                     undo_start(&cwd, &worktree, &branch, open_pr).await;
                 }
                 let why = format!("{e:?}");
-                if let Err(u) = setup_failed(&pool, &ledger, &id, &m.issue_id, started, &why).await
+                if let Err(u) = setup_failed(
+                    &pool,
+                    &ledger,
+                    &id,
+                    &Owner::Issue(m.issue_id.clone()),
+                    started,
+                    &why,
+                )
+                .await
                 {
                     eprintln!("anvil: marking a one-shot that never started failed: {u:?}");
                 }

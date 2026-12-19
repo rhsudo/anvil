@@ -25,6 +25,33 @@ impl GoalService for GoalSvc {
         })
     }
 
+    async fn start_lane_setup(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, StartLaneSetupRequest>,
+    ) -> ServiceResult<StartLaneSetupResponse> {
+        let r = request.to_owned_message();
+        let (goal, session_id) = self
+            .goals
+            .start_lane_setup(r.lane_id, &r.kind, &r.model)
+            .await
+            .map_err(app_error)?;
+        Response::ok(StartLaneSetupResponse {
+            goal: Some(goal).into(),
+            session_id,
+            ..Default::default()
+        })
+    }
+
+    async fn get_lane_goal(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetLaneGoalRequest>,
+    ) -> ServiceResult<GetLaneGoalResponse> {
+        let r = request.to_owned_message();
+        Response::ok(self.goals.lane_goal(r.lane_id).await.map_err(app_error)?)
+    }
+
     async fn decide_goal_proposal(
         &self,
         _: RequestContext,

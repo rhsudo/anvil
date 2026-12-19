@@ -27,8 +27,8 @@ use axum::{
 };
 use rust_embed::RustEmbed;
 use sqlx::{
-    SqlitePool,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode},
+    Connection, SqlitePool,
+    sqlite::{SqliteConnectOptions, SqliteConnection, SqliteJournalMode},
 };
 
 use actors::{AuthActor, EventBus, SettingsActor};
@@ -57,17 +57,30 @@ pub async fn open_db(path: &Path) -> Result<SqlitePool, sqlx::Error> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let pool = SqlitePool::connect_with(
-        SqliteConnectOptions::new()
-            .filename(path)
-            .create_if_missing(true)
-            // WAL: a reader never blocks a writer. In the default rollback journal a read held open by one actor made
-            // another's write fail "database is locked" (filed_on_itsaplan on CI, 2026-12-10).
-            .journal_mode(SqliteJournalMode::Wal),
-    )
-    .await?;
-    sqlx::migrate!("./migrations").run(&pool).await?;
-    Ok(pool)
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(true)
+        // WAL: a reader never blocks a writer. In the default rollback journal a read held open by one actor made
+        // another's write fail "database is locked" (filed_on_itsaplan on CI, 2026-12-10).
+        .journal_mode(SqliteJournalMode::Wal);
+    // Migrations run with foreign keys off: a migration that rebuilds a parent table (0065 rebuilds `goals`) drops
+    // it, and with them on `DROP TABLE` deletes every row first, cascading to its children
+    // (https://www.sqlite.org/lang_droptable.html). sqlx-sqlite runs each migration in a transaction, where
+    // `PRAGMA foreign_keys` does nothing, so the connection itself is opened with them off.
+    let mut conn = SqliteConnection::connect_with(&options.clone().foreign_keys(false)).await?;
+    sqlx::migrate!("./migrations").run(&mut conn).await?;
+    // With them off nothing checked the references the migrations left: a broken one fails startup, with its rows.
+    let broken: Vec<(String, Option<i64>, String, i64)> =
+        sqlx::query_as("PRAGMA foreign_key_check")
+            .fetch_all(&mut conn)
+            .await?;
+    conn.close().await?;
+    if !broken.is_empty() {
+        return Err(sqlx::Error::Protocol(format!(
+            "the migrations left broken references (table, rowid, parent, key): {broken:?}"
+        )));
+    }
+    SqlitePool::connect_with(options).await
 }
 
 pub struct Actors {

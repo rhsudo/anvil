@@ -70,6 +70,15 @@ When this goal continues another, the first message lists the old facts with the
 - Keep the id of a fact you keep or change.
 - Give new facts new ids.
 
+## Lane goals
+
+When the first message is a lane's ("Set up a goal for the lane"), the goal is the whole lane's, not one issue's:
+- The interview covers the lane's outcome: what the lane delivers as a whole, from its goal statement and its issues.
+- The facts say what is true when the whole lane is done.
+- Each group of the plan carries an `Issues: <key or id>, …` line under its `Facts:` line, naming the lane issues that group finishes; they close when its pull request merges. Take them from the lane's issues in the first message.
+- An issue goes in at most one group. An issue marked running separately has a goal of its own: it goes in no group, and its goal is never yours to end.
+- `goal_covers` is not for lane goals: the `Issues:` lines say what each group finishes.
+
 ## 4. Plan
 
 When the goal's work also settles other saved issues (a duplicate, a smaller part of this one), call `goal_covers` with their ids (from `issue_find` or `issue_list`). They close with the goal's own issue when its pull request merges. Name only issues this goal really finishes.
@@ -86,6 +95,7 @@ Explore the code. Find the path to each fact: the files and systems involved, th
 <what this group changes and why; one group is one pull request, merged before the next starts>
 
 Facts: 1, 2
+Issues: ANVI-12, ANVI-14   (a lane's goal only: the lane issues this group finishes)
 
 - [ ] <what to do> — verify: `<command that proves it>`
 - [ ] <what the session checks and reports> — verify: evidence
@@ -113,6 +123,7 @@ The rules Anvil checks:
   - A fact marked `automated` needs a real command; use `evidence` only where no command can check it: the session checks it itself and says what it saw. No step waits on the reader (`verify: manual` is refused).
 - A path a step cites (`src/x.rs`, or a bare path with a `/` and an extension) exists in the repository, unless the step says it makes it ("new", "create").
 - `Facts:` names accepted fact ids only, and every accepted fact is in some group.
+- `Issues:` is for a lane's goal only (refused in an issue's): each name is a lane issue's key or id, not one running separately, and in one group only.
 - Code blocks are ignored, so examples are safe inside them.
 - `## References` is optional: name each outside checkout (path and commit) and doc the groups need. Every group's brief repeats it, so a group session reads it instead of searching.
 

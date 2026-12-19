@@ -129,9 +129,10 @@
 				{/if}
 				{#if report.items.length}
 					<ul class="m-0 mt-2 flex list-none flex-col gap-1 p-0" aria-label="What ran">
-						{#each report.items as item (item.issueId)}
+						<!-- A lane's item has no issue: it is its goal. -->
+						{#each report.items as item (item.issueId || item.goalId)}
 							<li data-testid="since-item" class="flex items-center gap-2">
-								<a class="min-w-0 truncate" href="{resolve('/local/issue')}?id={item.issueId}">{item.title}</a>
+								{#if item.issueId}<a class="min-w-0 truncate" href="{resolve('/local/issue')}?id={item.issueId}">{item.title}</a>{:else}<a class="min-w-0 truncate" href="{resolve('/local/goal')}?id={item.goalId}">{item.title}</a>{/if}
 								<span class={tag}>{item.state === WorkState.RUNNING ? 'running' : endedLabel(item.ended)}</span>
 								<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the PR on Forgejo -->
 								{#if item.prUrl}<a class="shrink-0" href={prHref(item.prUrl, resolve('/local/pr'))}>{prLabel(item.prUrl)} {prWord[item.prState] ?? ''}</a>{:else}<span class="shrink-0 text-muted-foreground">no PR</span>{/if}
@@ -199,11 +200,17 @@
 				{/if}
 			</div>
 			<ol class="m-0 list-none p-0">
-				{#each r.items as item (item.issueId)}
+				{#each r.items as item (item.issueId || `lane-${item.laneId}`)}
 					{@const at = queued.indexOf(item)}
+					{@const which = item.laneId ? { laneId: item.laneId } : { issueId: item.issueId }}
 					<li data-testid="work-item" class="flex h-10 items-center gap-3 border-b border-border/50 px-4 last:border-b-0">
 						<span class="w-6 text-right font-mono text-[11px] text-muted-foreground">{item.state === WorkState.RUNNING ? '▶' : at + 1}</span>
-						<a class="min-w-0 flex-1 truncate" href="{resolve('/local/issue')}?id={item.issueId}">{item.title}</a>
+						{#if item.laneId}
+							<a class="min-w-0 flex-1 truncate" href="{resolve('/lane')}?id={item.laneId}">{item.title}</a>
+							<span class={tag} title="A lane's goal: its plan's groups finish the lane's issues">lane</span>
+						{:else}
+							<a class="min-w-0 flex-1 truncate" href="{resolve('/local/issue')}?id={item.issueId}">{item.title}</a>
+						{/if}
 						{#if item.key}<span class="font-mono text-[11px] text-muted-foreground">{item.key}</span>{/if}
 						{#if item.agent}<span class={tag} data-testid="work-agent" title="Its named agent">{agentLabel(item.agent)}</span>{/if}
 						{#if item.state === WorkState.RUNNING}
@@ -215,9 +222,9 @@
 								<span class={tag}>{AHEAD[item.goalProgress]}</span>
 								<a class="text-[length:var(--type-control)]" href="{resolve('/local/goal')}?id={item.goalId}">Goal</a>
 							{/if}
-							<IconButton icon="arrow-up" label="Move {item.title} up" disabled={at === 0} onclick={() => act(() => work.moveWork({ issueId: item.issueId, to: at - 1 }))} />
-							<IconButton icon="arrow-down" label="Move {item.title} down" disabled={at === queued.length - 1} onclick={() => act(() => work.moveWork({ issueId: item.issueId, to: at + 1 }))} />
-							<IconButton icon="trash" label="Remove {item.title} from the queue" onclick={() => act(() => work.removeWork({ issueId: item.issueId }))} />
+							<IconButton icon="arrow-up" label="Move {item.title} up" disabled={at === 0} onclick={() => act(() => work.moveWork({ ...which, to: at - 1 }))} />
+							<IconButton icon="arrow-down" label="Move {item.title} down" disabled={at === queued.length - 1} onclick={() => act(() => work.moveWork({ ...which, to: at + 1 }))} />
+							<IconButton icon="trash" label="Remove {item.title} from the queue" onclick={() => act(() => work.removeWork(which))} />
 						{/if}
 					</li>
 				{/each}
