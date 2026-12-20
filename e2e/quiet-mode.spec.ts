@@ -86,6 +86,12 @@ test.afterEach(async ({ page }) => {
 const toggle = (page: Page) => page.getByTestId('mode-toggle');
 const ask = (page: Page) => page.getByRole('dialog', { name: 'Go quiet?' });
 
+/** Picks a mode from the status bar's picker menu. */
+async function pickMode(page: Page, name: 'Assistant' | 'Pair' | 'Quiet') {
+	await toggle(page).click();
+	await page.getByRole('menuitem', { name: new RegExp(`^✓?\\s*${name}\\b`) }).click();
+}
+
 async function signIn(page: Page) {
 	await page.goto('/?section=forgejo');
 	await page.getByLabel('Forgejo base URL').fill(base);
@@ -105,7 +111,7 @@ test('the toggle reads the mode in its colour, switches at once with nothing run
 	await other.goto('/overview');
 	await expect(toggle(other)).toHaveText('ASSISTANT MODE');
 
-	await toggle(page).click();
+	await pickMode(page, 'Quiet');
 	await expect(toggle(page)).toHaveText('QUIET MODE');
 	await expect(toggle(page)).toHaveClass(/text-muted-foreground/);
 	await expect(ask(page)).toBeHidden();
@@ -114,7 +120,7 @@ test('the toggle reads the mode in its colour, switches at once with nothing run
 	await page.reload();
 	await expect(toggle(page)).toHaveText('QUIET MODE');
 
-	await toggle(page).click();
+	await pickMode(page, 'Assistant');
 	await expect(toggle(page)).toHaveText('ASSISTANT MODE');
 	await expect(toggle(other)).toHaveText('ASSISTANT MODE');
 	await other.close();
@@ -137,19 +143,21 @@ test('going quiet with a session running asks first; Cancel keeps it, Go quiet p
 	await expect(count).toHaveText('terminals 1');
 
 	await toggle(page).click();
+	await page.getByRole('menuitem', { name: /^✓?\s*Quiet\b/ }).click();
 	await expect(ask(page)).toBeVisible();
-	await expect(ask(page).getByTestId('quiet-preview').locator('li')).toHaveCount(1);
+	await expect(ask(page).getByTestId('mode-preview').locator('li')).toHaveCount(1);
 	await ask(page).getByRole('button', { name: 'Cancel' }).click();
 	await expect(ask(page)).toBeHidden();
 	await expect(toggle(page)).toHaveText('ASSISTANT MODE');
 	await expect(count).toHaveText('terminals 1');
 
 	await toggle(page).click();
+	await page.getByRole('menuitem', { name: /^✓?\s*Quiet\b/ }).click();
 	await ask(page).getByRole('button', { name: 'Go quiet' }).click();
 	await expect(toggle(page)).toHaveText('QUIET MODE');
 	await expect(count).toBeHidden();
 
-	await toggle(page).click();
+	await pickMode(page, 'Assistant');
 	await expect(toggle(page)).toHaveText('ASSISTANT MODE');
 	await expect(count).toHaveText('terminals 1', { timeout: 15_000 });
 	await page.goto(`/local/terminal?id=${running}`);

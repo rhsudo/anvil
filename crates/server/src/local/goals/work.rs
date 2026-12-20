@@ -182,8 +182,8 @@ enum Status {
     Idle,
     /// Started and nothing holds the head: it starts on the next pass.
     Between,
-    /// Quiet mode pauses the runner.
-    Quiet,
+    /// Pair or Quiet mode pauses the runner.
+    Paused(crate::actors::Mode),
     Held(Hold),
 }
 
@@ -221,9 +221,16 @@ impl Status {
             ),
             Self::Idle => (K::WORK_STATUS_KIND_IDLE, "Nothing queued".into()),
             Self::Between => (K::WORK_STATUS_KIND_BETWEEN, "Starting the next item".into()),
-            Self::Quiet => (
+            Self::Paused(mode) => (
                 K::WORK_STATUS_KIND_NO_AGENT,
-                "Queue paused (Quiet mode)".into(),
+                format!(
+                    "Queue paused ({} mode)",
+                    match mode {
+                        crate::actors::Mode::Pair => "Pair",
+                        crate::actors::Mode::Quiet => "Quiet",
+                        crate::actors::Mode::Assistant => "Assistant",
+                    }
+                ),
             ),
             Self::Held(Hold::MainCi { failed, url, fix }) => {
                 out.url = url.clone();
@@ -506,8 +513,8 @@ impl GoalsServer {
             Status::Idle
         } else if control != Control::Started {
             Status::Stopped(queued)
-        } else if self.terminals.is_quiet() {
-            Status::Quiet
+        } else if self.terminals.pauses_ai() {
+            Status::Paused(self.terminals.current_mode())
         } else if let Some(h) = self.holds.get(&r.cwd) {
             Status::Held(h.clone())
         } else {
@@ -519,7 +526,7 @@ impl GoalsServer {
     /// Off also sets a Started queue to "Stop after the current goal"; on starts it (issue 2759b5fe).
     async fn set_orchestration(&self, cwd: &str, on: bool) -> Result<String, AppError> {
         if on {
-            self.terminals.refuse_quiet()?;
+            self.terminals.refuse_ai_start()?;
         }
         if !on {
             self.orchestration_off(cwd).await?;
@@ -1517,7 +1524,9 @@ impl HandleCall<goal::SetWorkControl> for GoalsServer {
         me: &Ctx<Self>,
     ) -> Reply<Self, goal::SetWorkControl> {
         let r = match Control::from_wire(m.control) {
-            Some(Control::Started) if self.terminals.is_quiet() => self.terminals.refuse_quiet(),
+            Some(Control::Started) if self.terminals.pauses_ai() => {
+                self.terminals.refuse_ai_start()
+            }
             Some(to) => match self.set_control(&m.cwd, to, &Actor::Reader).await {
                 // The reader stopping the queue stops its orchestration too (issue 2759b5fe).
                 Ok(()) if to != Control::Started => self.orchestration_off(&m.cwd).await,
@@ -1738,8 +1747,8 @@ impl GoalsServer {
         self.holds.clear();
         self.drop_closed().await?;
         self.queue_follow_ups().await?;
-        // Quiet mode: nothing starts and nothing is finished as "couldn't start"; Assistant mode's next run goes on.
-        if self.terminals.is_quiet() {
+        // Pair and Quiet: nothing starts and nothing is finished as "couldn't start"; Assistant's next run goes on.
+        if self.terminals.pauses_ai() {
             return Ok(());
         }
         let agents = crate::actors::agents(&self.pool).await?;

@@ -4,9 +4,9 @@
 	import { page } from '$app/state';
 	import { afterNavigate, goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { AppShell, Banner, Brand, Button, Sheet, Sidebar, StatusBar, TabStrip, btn, statusItem, type NavGroupData, type NavItemData, type StatusItemData } from '@anvil/design-system';
+	import { AppShell, Banner, Brand, Button, Menu, Sheet, Sidebar, StatusBar, TabStrip, btn, statusItem, type MenuItemData, type NavGroupData, type NavItemData, type StatusItemData } from '@anvil/design-system';
 	import favicon from '#lib/assets/favicon.svg';
-	import { dock, dockRepository, sessionName, sessions, setDockOpen, showAllSessions, showInDock, watchTerminals } from '#lib/terminals.svelte.ts';
+	import { dock, dockRepository, openPair, sessionName, sessions, setDockOpen, showAllSessions, showInDock, watchTerminals } from '#lib/terminals.svelte.ts';
 	import { proposals } from '#lib/issues.svelte.ts';
 	import { inboxList } from '#lib/inbox.svelte.ts';
 	import { modelQueue, watchModelQueue } from '#lib/modelQueue.svelte.ts';
@@ -23,8 +23,8 @@
 	import { SCREEN_KEY, checkFor, isItsaplanPage, parseSaved, reopenTo, shouldSave } from '#lib/screen.ts';
 	import { aiSessions, type Stop } from '#lib/aiSessions.ts';
 	import { itsaplan, loadItsaplan } from '#lib/itsaplan.svelte.ts';
-	import { assistant, mode, setMode } from '#lib/mode.svelte.ts';
-	import type { QuietItem } from '../client/anvil/v1/settings_pb.ts';
+	import { assistant, mode, pairAvailable, setMode } from '#lib/mode.svelte.ts';
+	import { Mode, type ModeItem } from '../client/anvil/v1/settings_pb.ts';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
@@ -354,9 +354,19 @@
 	}
 
 	// The status bar: what runs, and a way to each of it.
-	// A model call links to where its work shows (a PR's Guide or Review tab, a local review, a chat, a briefing).
+	// A model call links to where its work shows (a PR's Guide or Review tab, a local review, a chat, a briefing, or
+	// Pair's pane for the page's repository).
 	function callItem(call: QueueCall) {
 		const t = queueTarget(call);
+		if (t.to === 'pair') {
+			const available = !!repoPath && pairAvailable();
+			return {
+				label: call.label,
+				hint: !repoPath ? 'Open a repository page first' : pairAvailable() ? undefined : 'Pair is hidden in Quiet mode',
+				disabled: !available,
+				onselect: available ? () => openPair(repoPath) : undefined
+			};
+		}
 		const href =
 			t.to === 'pr'
 				? `${resolve('/pr/[owner]/[repo]/[index]', { owner: t.owner, repo: t.repo, index: t.index })}?tab=${t.tab}`
@@ -389,10 +399,12 @@
 		pause: (s) => terminal.pauseSession({ id: s.id }),
 		stop: (s) => terminal.stopTerminal({ id: s.id })
 	};
-	// The mode toggle: going quiet with AI running asks first, listing what pauses and what stops (the server's
-	// preview); with nothing running, and going back to Assistant, it switches at once.
-	let quietAsk = $state<{ pause: QuietItem[]; stop: QuietItem[] } | null>(null);
-	let quietOpen = $state(false);
+	// The mode picker: choosing Pair or Quiet with AI running asks first, listing what pauses and what stops (the
+	// server's preview); with nothing running, and choosing Assistant, it switches at once.
+	let modeMenuOpen = $state(false);
+	let modeAnchor = $state<HTMLButtonElement>();
+	let modeAsk = $state<{ target: Mode; pause: ModeItem[]; stop: ModeItem[] } | null>(null);
+	let modeOpen = $state(false);
 	let modeError = $state('');
 	async function switching(run: () => Promise<void>) {
 		modeError = '';
@@ -402,19 +414,41 @@
 			modeError = (e as Error).message;
 		}
 	}
-	const toggleMode = () =>
+	const chooseMode = (target: Mode) =>
 		switching(async () => {
-			if (mode.quiet) return setMode(false);
-			const r = await settings.previewQuiet({});
-			if (!r.pause.length && !r.stop.length) return setMode(true);
-			quietAsk = { pause: r.pause, stop: r.stop };
-			quietOpen = true;
+			if (target === mode.current) return;
+			if (target === Mode.ASSISTANT) return setMode(Mode.ASSISTANT);
+			const r = await settings.previewMode({ mode: target });
+			if (!r.pause.length && !r.stop.length) return setMode(target);
+			modeAsk = { target, pause: r.pause, stop: r.stop };
+			modeOpen = true;
 		});
-	const goQuiet = () =>
+	const confirmMode = () =>
 		switching(async () => {
-			quietOpen = false;
-			await setMode(true);
+			const target = modeAsk?.target;
+			modeOpen = false;
+			if (target !== undefined) await setMode(target);
 		});
+	const modeText = $derived(
+		mode.current === Mode.PAIR ? 'PAIR MODE' : mode.current === Mode.QUIET ? 'QUIET MODE' : 'ASSISTANT MODE'
+	);
+	const modeItems = $derived<MenuItemData[]>([
+		{
+			label: `${mode.current === Mode.ASSISTANT ? '✓ ' : ''}Assistant`,
+			hint: 'Every AI surface',
+			onselect: () => void chooseMode(Mode.ASSISTANT)
+		},
+		{
+			label: `${mode.current === Mode.PAIR ? '✓ ' : ''}Pair`,
+			hint: 'Only Pair; other AI hidden',
+			onselect: () => void chooseMode(Mode.PAIR)
+		},
+		{
+			label: `${mode.current === Mode.QUIET ? '✓ ' : ''}Quiet`,
+			hint: 'No AI starts or shows',
+			onselect: () => void chooseMode(Mode.QUIET)
+		}
+	]);
 	const ai = $derived(aiSessions(sessions.list, now));
 	const statusItems = $derived.by(() => {
 		const running = sessions.list.filter((s) => s.running);
@@ -428,10 +462,11 @@
 			: [{ id: 'health', label: server.failed ? 'server down' : away ? 'server unreachable' : 'server ok', beacon: server.failed || away ? 'down' : 'ok' }];
 		if (modelQueue.running.length) {
 			const { running: now, waiting } = modelQueue;
+			const shows = assistant() || (pairAvailable() && [...now, ...waiting].some((c) => c.kind === 'pair'));
 			items.push({
 				id: 'model',
 				testid: 'model-queue',
-				hidden: !assistant(),
+				hidden: !shows,
 				label: `model: ${now.map((c) => c.label).join(', ')}${waiting.length ? ` · ${waiting.length} waiting` : ''}`,
 				menu: [{ caption: 'Running' }, ...now.map(callItem), ...(waiting.length ? [{ caption: 'Waiting' }, ...waiting.map(callItem)] : [])]
 			});
@@ -512,14 +547,22 @@
 					{#snippet right()}
 						{#if mode.known}
 							<button
+								bind:this={modeAnchor}
 								type="button"
-								class="{statusItem} font-semibold tracking-wide {mode.quiet ? 'text-muted-foreground' : 'text-primary'}"
+								class="{statusItem} font-semibold tracking-wide {mode.current === Mode.QUIET ? 'text-muted-foreground' : 'text-primary'}"
 								data-testid="mode-toggle"
-								title={mode.quiet ? 'Quiet mode: no AI starts or shows. Click for Assistant mode.' : 'Assistant mode. Click for Quiet mode.'}
-								onclick={() => void toggleMode()}
+								aria-haspopup="menu"
+								aria-expanded={modeMenuOpen}
+								title={mode.current === Mode.PAIR
+									? 'Pair mode: only Pair shows. Click to switch mode.'
+									: mode.current === Mode.QUIET
+										? 'Quiet mode: no AI starts or shows. Click to switch mode.'
+										: 'Assistant mode. Click to switch mode.'}
+								onclick={() => (modeMenuOpen = !modeMenuOpen)}
 							>
-								{mode.quiet ? 'QUIET MODE' : 'ASSISTANT MODE'}
+								{modeText}
 							</button>
+							<Menu bind:open={modeMenuOpen} anchor={modeAnchor} align="end" items={modeItems} />
 						{/if}
 					{/snippet}
 				</StatusBar>
@@ -552,26 +595,26 @@
 			</div>
 		</AppShell>
 	</div>
-	<Sheet bind:open={quietOpen} title="Go quiet?">
-		{#if quietAsk}
-			<div class="flex flex-col gap-3 font-sans text-[13px]" data-testid="quiet-preview">
-				{#if quietAsk.pause.length}
+	<Sheet bind:open={modeOpen} title={modeAsk?.target === Mode.PAIR ? 'Switch to Pair mode?' : 'Go quiet?'}>
+		{#if modeAsk}
+			<div class="flex flex-col gap-3 font-sans text-[13px]" data-testid="mode-preview">
+				{#if modeAsk.pause.length}
 					<div>
 						<p class="m-0 mb-1 text-muted-foreground">These sessions pause, and start again when you switch back:</p>
-						<ul class="m-0 list-disc pl-5">{#each quietAsk.pause as item, i (i)}<li>{item.label}</li>{/each}</ul>
+						<ul class="m-0 list-disc pl-5">{#each modeAsk.pause as item, i (i)}<li>{item.label}</li>{/each}</ul>
 					</div>
 				{/if}
-				{#if quietAsk.stop.length}
+				{#if modeAsk.stop.length}
 					<div>
 						<p class="m-0 mb-1 text-muted-foreground">These stop, and what they wrote so far is dropped:</p>
-						<ul class="m-0 list-disc pl-5">{#each quietAsk.stop as item, i (i)}<li>{item.label}</li>{/each}</ul>
+						<ul class="m-0 list-disc pl-5">{#each modeAsk.stop as item, i (i)}<li>{item.label}</li>{/each}</ul>
 					</div>
 				{/if}
 			</div>
 		{/if}
 		{#snippet footer()}
-			<Button onclick={() => (quietOpen = false)}>Cancel</Button>
-			<button type="button" class={btn('primary')} onclick={() => void goQuiet()}>Go quiet</button>
+			<Button onclick={() => (modeOpen = false)}>Cancel</Button>
+			<button type="button" class={btn('primary')} onclick={() => void confirmMode()}>{modeAsk?.target === Mode.PAIR ? 'Switch to Pair' : 'Go quiet'}</button>
 		{/snippet}
 	</Sheet>
 {/if}

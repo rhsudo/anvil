@@ -368,6 +368,7 @@ pub(super) fn queue_call(c: &crate::ai::agent::QueueCall) -> QueueCall {
         }
         Place::Briefing => ("briefing", None, String::new()),
         Place::Overview => ("overview", None, String::new()),
+        Place::Pair => ("pair", None, String::new()),
     };
     QueueCall {
         label: c.label.clone(),
@@ -459,5 +460,9 @@ mod tests {
 
         assert_eq!(call(Place::Briefing).kind, "briefing");
         assert_eq!(call(Place::Overview).kind, "overview");
+        let pair = call(Place::Pair);
+        assert_eq!(pair.kind, "pair");
+        assert!(pair.chat_id.is_empty());
+        assert!(pair.pr.as_option().is_none());
     }
 }

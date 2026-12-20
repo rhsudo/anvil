@@ -15,6 +15,7 @@ export type QueueTarget =
 	| { to: 'chat'; id: string }
 	| { to: 'queue' }
 	| { to: 'overview' }
+	| { to: 'pair' }
 	| { to: 'none' };
 
 export function queueTarget(call: QueuedCall): QueueTarget {
@@ -39,6 +40,8 @@ export function queueTarget(call: QueuedCall): QueueTarget {
 			return { to: 'queue' };
 		case 'overview':
 			return { to: 'overview' };
+		case 'pair':
+			return { to: 'pair' };
 		default:
 			return { to: 'none' };
 	}

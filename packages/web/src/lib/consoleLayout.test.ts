@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SEARCH_PANE_KEY, detach, insert, keepsTab, newTab, paneIdsOf, parseTabs, searchPane, sessionPane, sessionsOf, settle, type Node } from './consoleLayout.ts';
+import { SEARCH_PANE_KEY, detach, insert, isPairPane, keepsTab, newTab, pairPane, paneIdsOf, parseTabs, searchPane, sessionPane, sessionsOf, settle, type Node } from './consoleLayout.ts';
 
 const p = (session: string): Node => sessionPane(session);
 
@@ -106,5 +106,28 @@ void test('pane identities drive insert and detach geometry for search panes', (
 	assert.deepEqual(
 		detach([newTab(searchPane())], SEARCH_PANE_KEY),
 		[]
+	);
+});
+
+void test('pair panes are keyed by repository, survive settle, round-trip and detach by repository path', () => {
+	const repo = '/work/app';
+	const pair = pairPane(repo);
+	assert.equal(isPairPane(pair), true);
+	assert.deepEqual(pair, { kind: 'pair', key: repo });
+	const mixed = newTab(insert(p('a'), 'a', pair, 'right'));
+	assert.deepEqual(sessionsOf(mixed.root), ['a']);
+	assert.deepEqual(paneIdsOf(mixed.root), ['a', repo]);
+	assert.deepEqual(
+		settle([mixed], ['a'], ['a'], []).map((t) => paneIdsOf(t.root)),
+		[['a', repo]]
+	);
+	assert.deepEqual(parseTabs(JSON.parse(JSON.stringify([mixed]))), [mixed]);
+	assert.deepEqual(
+		detach([mixed], repo).map((t) => paneIdsOf(t.root)),
+		[['a']]
+	);
+	assert.deepEqual(
+		settle([newTab(pair)], [], [], []).map((t) => paneIdsOf(t.root)),
+		[[repo]]
 	);
 });

@@ -10,6 +10,7 @@
 	import { goal as goals, issue as issues } from '#lib/api.ts';
 	import { short } from '#lib/duration.ts';
 	import { assistant, mode } from '#lib/mode.svelte.ts';
+	import { Mode } from '../../client/anvil/v1/settings_pb.ts';
 	import type { Goal } from '../../client/anvil/v1/goal_pb.ts';
 
 	let list = $state<Goal[]>([]);
@@ -89,5 +90,8 @@
 	</div>
 </div>
 {:else if mode.known}
-	<EmptyState title="Goals are hidden in Quiet mode." text="They are kept, and show again in Assistant mode." />
+	<EmptyState
+		title={mode.current === Mode.PAIR ? 'Goals are hidden in Pair mode.' : 'Goals are hidden in Quiet mode.'}
+		text="They are kept, and show again in Assistant mode."
+	/>
 {/if}

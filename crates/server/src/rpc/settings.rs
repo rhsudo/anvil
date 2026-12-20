@@ -11,6 +11,8 @@ pub struct SettingsSvc {
     pub ai_reviews: crate::ai::review::AiReviews,
     pub guides: crate::ai::guide::Guides,
     pub briefings: crate::ai::briefings::Briefings,
+    /// Quiet mode also stops Pair's running answers; Pair mode keeps them running.
+    pub pair: crate::ai::pair::Pair,
     /// Held across a mode write and its effects, so two switches' effects never interleave out of order.
     pub switching: tokio::sync::Mutex<()>,
 }
@@ -22,11 +24,14 @@ impl SettingsSvc {
     async fn switched(&self, to: crate::actors::Mode) {
         use crate::actors::Mode;
         let failures: Vec<(&str, Result<(), AppError>)> = match to {
-            Mode::Quiet => vec![
+            Mode::Pair => vec![
                 ("pausing the sessions", self.terminals.quiet_pause().await),
                 (
-                    "stopping the chats",
-                    self.agent.stop_all().await.map_err(AppError::Precondition),
+                    "stopping the other chats",
+                    self.agent
+                        .stop_all(true)
+                        .await
+                        .map_err(AppError::Precondition),
                 ),
                 (
                     "stopping the AI reviews",
@@ -34,6 +39,31 @@ impl SettingsSvc {
                 ),
                 ("stopping the guides", self.guides.cancel_all().await),
                 ("stopping the briefings", self.briefings.cancel().await),
+                (
+                    "stopping the Overview briefing",
+                    self.briefings.cancel_overview().await,
+                ),
+            ],
+            Mode::Quiet => vec![
+                ("pausing the sessions", self.terminals.quiet_pause().await),
+                ("stopping Pair's answers", self.pair.stop_all().await),
+                (
+                    "stopping the chats",
+                    self.agent
+                        .stop_all(false)
+                        .await
+                        .map_err(AppError::Precondition),
+                ),
+                (
+                    "stopping the AI reviews",
+                    self.ai_reviews.cancel_all().await,
+                ),
+                ("stopping the guides", self.guides.cancel_all().await),
+                ("stopping the briefings", self.briefings.cancel().await),
+                (
+                    "stopping the Overview briefing",
+                    self.briefings.cancel_overview().await,
+                ),
             ],
             Mode::Assistant => vec![(
                 "relaunching the sessions",
@@ -83,10 +113,11 @@ impl SettingsService for SettingsSvc {
         use crate::proto::anvil::v1::Mode as Wire;
         let to = match request.to_owned_message().mode.as_known() {
             Some(Wire::MODE_ASSISTANT) => crate::actors::Mode::Assistant,
+            Some(Wire::MODE_PAIR) => crate::actors::Mode::Pair,
             Some(Wire::MODE_QUIET) => crate::actors::Mode::Quiet,
             _ => {
                 return Err(app_error(AppError::Invalid(
-                    "Choose Assistant or Quiet mode.".into(),
+                    "Choose Assistant, Pair or Quiet mode.".into(),
                 )));
             }
         };
@@ -106,17 +137,32 @@ impl SettingsService for SettingsSvc {
         })
     }
 
-    async fn preview_quiet(
+    async fn preview_mode(
         &self,
         _: RequestContext,
-        _: ServiceRequest<'_, PreviewQuietRequest>,
-    ) -> ServiceResult<PreviewQuietResponse> {
+        request: ServiceRequest<'_, PreviewModeRequest>,
+    ) -> ServiceResult<PreviewModeResponse> {
+        use crate::actors::Mode;
+        use crate::proto::anvil::v1::Mode as Wire;
         use anvil_core::ai::model_queue::Place;
+        let target = match request.to_owned_message().mode.as_known() {
+            Some(Wire::MODE_ASSISTANT) => Mode::Assistant,
+            Some(Wire::MODE_PAIR) => Mode::Pair,
+            Some(Wire::MODE_QUIET) => Mode::Quiet,
+            _ => {
+                return Err(app_error(AppError::Invalid(
+                    "Choose a mode to preview.".into(),
+                )));
+            }
+        };
+        if !target.pauses_ai() {
+            return Response::ok(PreviewModeResponse::default());
+        }
         let sessions = self.terminals.watch().borrow().sessions.clone();
         let pause = sessions
             .into_iter()
             .filter(|t| t.running && t.kind != "shell")
-            .map(|t| QuietItem {
+            .map(|t| ModeItem {
                 label: match t.title.as_str() {
                     "" => format!("{} in {}", t.kind, t.cwd),
                     title => title.to_owned(),
@@ -130,7 +176,8 @@ impl SettingsService for SettingsSvc {
             .running
             .into_iter()
             .chain(queue.waiting)
-            .map(|c| QuietItem {
+            .filter(|c| target != Mode::Pair || !matches!(c.place, Place::Pair))
+            .map(|c| ModeItem {
                 id: match c.place {
                     Place::Chat(id) => id,
                     _ => String::new(),
@@ -139,7 +186,7 @@ impl SettingsService for SettingsSvc {
                 ..Default::default()
             })
             .collect();
-        Response::ok(PreviewQuietResponse {
+        Response::ok(PreviewModeResponse {
             pause,
             stop,
             ..Default::default()

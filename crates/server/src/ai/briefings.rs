@@ -338,7 +338,7 @@ impl Briefings {
     pub async fn brief_overview(&self, window: Window) -> Result<(), AppError> {
         self.work
             .agent
-            .refuse_quiet()
+            .refuse_ai_start()
             .map_err(AppError::Precondition)?;
         let msg = run::Overview {
             window,
@@ -375,7 +375,7 @@ impl Briefings {
     pub async fn brief_all(&self) -> Result<(), AppError> {
         self.work
             .agent
-            .refuse_quiet()
+            .refuse_ai_start()
             .map_err(AppError::Precondition)?;
         let members = self
             .work
@@ -389,7 +389,7 @@ impl Briefings {
     pub async fn brief(&self, url: &str) -> Result<(), AppError> {
         self.work
             .agent
-            .refuse_quiet()
+            .refuse_ai_start()
             .map_err(AppError::Precondition)?;
         let m = self
             .work
@@ -742,8 +742,10 @@ impl Work {
             })
             .await;
             let stored = self.brief_one(&m).await;
-            if stored.error == crate::actors::QUIET_REFUSAL {
-                // Going Quiet ends the run as a cancel does: this PR's briefing stays as it was.
+            if stored.error == crate::actors::QUIET_REFUSAL
+                || stored.error == crate::actors::PAIR_REFUSAL
+            {
+                // Going to Pair or Quiet ends the run as a cancel does: this PR's briefing stays as it was.
                 self.show(|s| s.run = None).await;
                 return;
             }

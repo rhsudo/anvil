@@ -34,6 +34,8 @@ mod local_prs;
 mod notify;
 mod otp;
 mod overview;
+mod pair;
+mod pair_mode;
 mod pr;
 mod pr_actions;
 mod queue;

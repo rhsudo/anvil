@@ -32,6 +32,8 @@ pub enum Place {
     Briefing,
     /// The Overview's briefing.
     Overview,
+    /// Pair's answer in a repository's conversation.
+    Pair,
 }
 
 /// What runs and what waits; `T` is how a call is named (`QueueCall` in the server).

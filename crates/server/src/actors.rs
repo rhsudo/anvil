@@ -15,8 +15,8 @@ use anvil_core::queue::pr_inactivity;
 use crate::forge::Secret;
 use crate::otp::{Ctx, Flow, GenServer, HandleCall, HandleCast, INFINITY, Reply};
 use crate::proto::anvil::v1::{
-    Agent, AgentKind, Agents, Ai, AuthStatus, CodeIntelligence, JobLogs, ModelCalls, QueueSnapshot,
-    ReviewLimit, Settings, Terminals,
+    Agent, AgentKind, Agents, Ai, AuthStatus, CodeIntelligence, JobLogs, ModelCalls, PairSettings,
+    QueueSnapshot, ReviewLimit, Settings, Terminals,
 };
 use crate::{casts, requests};
 
@@ -35,32 +35,59 @@ const TERMINALS: &str = "terminals";
 const AGENTS: &str = "agents";
 const CONTACT: &str = "contact";
 const MODE: &str = "mode";
+const PAIR: &str = "pair";
 
-/// Assistant mode runs AI when the reader asks; Quiet mode starts no model or agent, whoever asks.
+/// Assistant keeps every AI surface; Pair shows only Pair and hides the rest; Quiet starts no AI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Mode {
     #[default]
     Assistant,
+    Pair,
     Quiet,
 }
 
 impl Mode {
+    pub const ALL: [Mode; 3] = [Mode::Assistant, Mode::Pair, Mode::Quiet];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Mode::Assistant => "assistant",
+            Mode::Pair => "pair",
             Mode::Quiet => "quiet",
         }
     }
 
     pub fn parse(s: &str) -> Option<Mode> {
-        [Mode::Assistant, Mode::Quiet]
-            .into_iter()
-            .find(|m| m.as_str() == s)
+        Mode::ALL.into_iter().find(|m| m.as_str() == s)
+    }
+
+    /// The refusal of a non-Pair AI start (chat, review, guide, briefing, agent session, goal, queue): Assistant allows
+    /// it, Pair and Quiet refuse it.
+    pub fn ai_start_refusal(self) -> Option<&'static str> {
+        match self {
+            Mode::Assistant => None,
+            Mode::Pair => Some(PAIR_REFUSAL),
+            Mode::Quiet => Some(QUIET_REFUSAL),
+        }
+    }
+
+    /// The refusal of Pair's own start: allowed in Assistant and Pair, refused in Quiet.
+    pub fn pair_start_refusal(self) -> Option<&'static str> {
+        match self {
+            Mode::Quiet => Some(QUIET_REFUSAL),
+            _ => None,
+        }
+    }
+
+    /// Whether the mode pauses AI (Pair and Quiet pause terminals and stop non-Pair runs).
+    pub fn pauses_ai(self) -> bool {
+        matches!(self, Mode::Pair | Mode::Quiet)
     }
 
     pub(crate) fn wire(self) -> crate::proto::anvil::v1::Mode {
         match self {
             Mode::Assistant => crate::proto::anvil::v1::Mode::MODE_ASSISTANT,
+            Mode::Pair => crate::proto::anvil::v1::Mode::MODE_PAIR,
             Mode::Quiet => crate::proto::anvil::v1::Mode::MODE_QUIET,
         }
     }
@@ -68,6 +95,8 @@ impl Mode {
 
 /// Every refusal of a model or agent start in Quiet mode.
 pub const QUIET_REFUSAL: &str = "Anvil is in Quiet mode: switch to Assistant mode to start AI.";
+/// Every refusal of a non-Pair AI start in Pair mode.
+pub const PAIR_REFUSAL: &str = "Anvil is in Pair mode: switch to Assistant mode to start other AI.";
 
 /// The stored mode; Assistant when unset.
 pub(crate) async fn mode(pool: &SqlitePool) -> Result<Mode, sqlx::Error> {
@@ -248,6 +277,7 @@ pub(crate) async fn load(pool: &SqlitePool) -> Result<Settings, sqlx::Error> {
             .into()
         },
         mode: mode(pool).await?.wire().into(),
+        pair: pair_settings(pool).await?.into(),
         ..Default::default()
     })
 }
@@ -402,6 +432,43 @@ async fn saved_ai(pool: &SqlitePool, key: &str) -> Result<Ai, sqlx::Error> {
     Ok(Ai {
         model: s("model"),
         thinking: s("thinking"),
+        ..Default::default()
+    })
+}
+
+/// Settings › Pair's default per-answer budget for searches and fetches.
+pub const DEFAULT_PAIR_BUDGET: u32 = 3;
+/// The largest per-answer search or fetch budget Settings › Pair accepts.
+pub const MAX_PAIR_BUDGET: u32 = 20;
+
+/// Settings › Pair (`{"model", "thinking", "maxSearches", "maxFetches"}`). Unset or invalid budgets load as the
+/// default 3; 0 is valid and means no tool calls.
+async fn pair_settings(pool: &SqlitePool) -> Result<PairSettings, sqlx::Error> {
+    let saved: serde_json::Value = get(pool, PAIR)
+        .await?
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let budget = |k: &str| {
+        saved
+            .get(k)
+            .and_then(serde_json::Value::as_u64)
+            .filter(|n| *n <= u64::from(MAX_PAIR_BUDGET))
+            .map(|n| n as u32)
+            .unwrap_or(DEFAULT_PAIR_BUDGET)
+    };
+    Ok(PairSettings {
+        model: saved
+            .get("model")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        thinking: saved
+            .get("thinking")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        max_searches: budget("maxSearches"),
+        max_fetches: budget("maxFetches"),
         ..Default::default()
     })
 }
@@ -569,6 +636,25 @@ async fn update(pool: &SqlitePool, s: Settings) -> Result<Settings, AppError> {
             "merges": kind.is_some() && a.contact_decides && a.contact_merges,
         });
         rows.push((CONTACT, value.to_string()));
+    }
+    if let Some(p) = s.pair.as_option() {
+        if p.max_searches > MAX_PAIR_BUDGET {
+            return Err(AppError::Invalid(format!(
+                "Pair searches per answer must be at most {MAX_PAIR_BUDGET}."
+            )));
+        }
+        if p.max_fetches > MAX_PAIR_BUDGET {
+            return Err(AppError::Invalid(format!(
+                "Pair fetches per answer must be at most {MAX_PAIR_BUDGET}."
+            )));
+        }
+        let value = serde_json::json!({
+            "model": p.model.trim(),
+            "thinking": p.thinking.trim(),
+            "maxSearches": p.max_searches,
+            "maxFetches": p.max_fetches,
+        });
+        rows.push((PAIR, value.to_string()));
     }
     for (key, a) in [(AI, s.ai.as_option()), (BRIEFINGS, s.briefings.as_option())] {
         if let Some(a) = a {

@@ -60,6 +60,8 @@ pub struct Mcp {
     local_prs: Handle<crate::local::prs::LocalPrs>,
     /// The terminal session this connection named in its hello.
     session: String,
+    /// Pair programmer: verifies its per-chat token and answers its two web tools.
+    pair: crate::ai::pair::Pair,
 }
 
 /// The hello's limits: it comes before the token is checked.
@@ -115,6 +117,7 @@ pub fn serve(path: &Path, actors: &crate::Actors) -> std::io::Result<()> {
         local_checks: actors.local_checks.clone(),
         local_prs: actors.local_prs.clone(),
         session: String::new(),
+        pair: actors.pair.clone(),
     };
     tokio::spawn(async move {
         loop {
@@ -147,14 +150,7 @@ async fn connection(stream: UnixStream, mut mcp: Mcp, token: Secret) {
     }
     let reply = |v: serde_json::Value| format!("{v}\n");
     let hello = match serde_json::from_str::<Hello>(&line) {
-        Ok(h) if same(h.token.as_bytes(), token.0.as_bytes()) => h,
-        Ok(_) => {
-            let refused = json!({ "error": "Anvil refused the call: wrong or missing MCP token" });
-            return write
-                .write_all(reply(refused).as_bytes())
-                .await
-                .unwrap_or_default();
-        }
+        Ok(h) => h,
         Err(_) => {
             let refused = json!({ "error": "Anvil refused the call: not a hello" });
             return write
@@ -163,6 +159,27 @@ async fn connection(stream: UnixStream, mut mcp: Mcp, token: Secret) {
                 .unwrap_or_default();
         }
     };
+    // Pair's tool calls carry Pair's own per-chat token, never the global MCP token: they are checked by PairActor,
+    // before the MCP token is required for every other kind.
+    if hello.kind == "pair" {
+        let answer = match mcp
+            .pair
+            .tool(&hello.token, &hello.session, &hello.input)
+            .await
+        {
+            Ok(text) => json!({ "text": text }),
+            Err(e) => json!({ "error": crate::ai::pair::message(e) }),
+        };
+        let _ = write.write_all(reply(answer).as_bytes()).await;
+        return;
+    }
+    if !same(hello.token.as_bytes(), token.0.as_bytes()) {
+        let refused = json!({ "error": "Anvil refused the call: wrong or missing MCP token" });
+        return write
+            .write_all(reply(refused).as_bytes())
+            .await
+            .unwrap_or_default();
+    }
     match hello.kind.as_str() {
         "stop" => {
             let answer = stop(&mcp, &hello.session, &hello.input).await;
@@ -1288,9 +1305,14 @@ impl Mcp {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        // Quiet mode: every tool is refused. Only terminal agents hold the token, and Quiet mode pauses them all.
-        if self.terminals.is_quiet() {
-            let refusal = ContentBlock::text(crate::actors::QUIET_REFUSAL.to_owned());
+        // Pair and Quiet modes refuse every agent tool: only terminal agents hold the token, and both modes pause them.
+        if self.terminals.pauses_ai() {
+            let mode = self.terminals.current_mode();
+            let refusal = mode
+                .ai_start_refusal()
+                .unwrap_or(crate::actors::QUIET_REFUSAL)
+                .to_owned();
+            let refusal = ContentBlock::text(refusal);
             return Ok(CallToolResult::error(vec![refusal]).into());
         }
         let session = self.session.clone();

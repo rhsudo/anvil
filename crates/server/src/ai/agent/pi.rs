@@ -13,6 +13,8 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
+use crate::forge::Secret;
+
 /// How long pi may take to answer a command, start-up included.
 pub const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// The tail of stderr kept for an error message.
@@ -29,7 +31,7 @@ const ISOLATED: [&str; 7] = [
     "--no-tools",
 ];
 /// How much of the machine a pi run may use. The one place isolation is decided (G14b; the G6 isolation-profile idea).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub enum Profile {
     /// Anvil's own pi config, no tools, none of the user's pi resources.
     #[default]
@@ -37,6 +39,29 @@ pub enum Profile {
     /// An AI code review, as Plannotator runs pi: in a checkout, with the user's own pi setup and every tool but
     /// edit and write (Bash included). The user chose this (G14b); its risk is in `docs/adding-a-group.md`.
     Review { cwd: PathBuf },
+    /// Pair programmer: no built-in tools, extensions, skills or MCP, plus Pair's one extension exposing only its
+    /// `web_search` and `web_fetch`, with its own per-chat token (never the MCP token).
+    Pair { socket: PathBuf, token: Secret },
+}
+
+impl PartialEq for Profile {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Profile::Isolated, Profile::Isolated) => true,
+            (Profile::Review { cwd: a }, Profile::Review { cwd: b }) => a == b,
+            (
+                Profile::Pair {
+                    socket: a,
+                    token: ta,
+                },
+                Profile::Pair {
+                    socket: b,
+                    token: tb,
+                },
+            ) => a == b && ta.0 == tb.0,
+            _ => false,
+        }
+    }
 }
 
 /// The only variables the child inherits: pi's launcher needs PATH (node) and HOME; nothing of Anvil's leaks.
@@ -102,9 +127,20 @@ impl Pi {
         profile: &Profile,
         args: &[String],
     ) -> Result<Pi, String> {
+        Self::spawn_for(config, profile, args, None).await
+    }
+
+    /// As `spawn`, with the chat id the child's `ANVIL_SESSION` names (Pair's extension uses it).
+    pub async fn spawn_for(
+        config: &PiConfig,
+        profile: &Profile,
+        args: &[String],
+        session: Option<&str>,
+    ) -> Result<Pi, String> {
         let mut command = Command::new(&config.bin);
         command.args(["--mode", "rpc", "--offline"]);
         let mut guard = None;
+        let mut pair_env: Vec<(&str, String)> = Vec::new();
         match profile {
             Profile::Isolated => {
                 command
@@ -136,6 +172,39 @@ impl Pi {
                         .to_string(),
                 );
             }
+            Profile::Pair { socket, token } => {
+                let path = config.agent_dir.join("anvil-pair.ts");
+                let socket_json = serde_json::to_string(&socket.display().to_string())
+                    .map_err(|e| format!("Pair's socket path could not be encoded: {e}"))?;
+                let source = include_str!("../../../kit/pi/anvil-pair.ts")
+                    .replace("\"__ANVIL_SOCKET__\"", &socket_json);
+                std::fs::write(&path, source).map_err(|e| {
+                    format!(
+                        "Pair's extension could not be written ({}): {e}",
+                        path.display()
+                    )
+                })?;
+                command
+                    .arg("--agent-dir")
+                    .arg(&config.agent_dir)
+                    .args([
+                        "--no-extensions",
+                        "--no-skills",
+                        "--no-context-files",
+                        "--no-prompt-templates",
+                        "--no-themes",
+                        "--no-mcp",
+                        "--no-builtin-tools",
+                        "-e",
+                    ])
+                    .arg(&path)
+                    .current_dir(&config.agent_dir);
+                pair_env.push(("ANVIL_PAIR_TOKEN", token.0.clone()));
+                pair_env.push(("ANVIL_PAIR_SOCKET", socket.display().to_string()));
+                if let Some(session) = session {
+                    pair_env.push(("ANVIL_SESSION", session.to_owned()));
+                }
+            }
         }
         command
             .args(args)
@@ -147,6 +216,12 @@ impl Pi {
             )
             .envs(config.env.iter().cloned())
             .envs(guard.map(|g| ("ANVIL_DENY_BASH", g)))
+            .envs(pair_env);
+        // Pair never gets Anvil's MCP token; its extension has only the two Pair tools.
+        if matches!(profile, Profile::Pair { .. }) {
+            command.env_remove("ANVIL_MCP_TOKEN");
+        }
+        command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             // Read continuously below: an undrained stderr pipe blocks the child once it fills.

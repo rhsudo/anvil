@@ -17,6 +17,7 @@ void test('a chat links to itself; a PR\'s briefing to the queue, the Overview\'
 	assert.deepEqual(queueTarget(call('chat', { chatId: 'c1' })), { to: 'chat', id: 'c1' });
 	assert.deepEqual(queueTarget(call('briefing')), { to: 'queue' });
 	assert.deepEqual(queueTarget(call('overview')), { to: 'overview' });
+	assert.deepEqual(queueTarget(call('pair')), { to: 'pair' });
 });
 
 void test('a call with nowhere to go links nowhere, rather than to a broken page', () => {

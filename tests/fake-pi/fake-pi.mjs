@@ -18,6 +18,7 @@
 //   FAKE_PI_PROMPTS     append {pid, prompt} here for each prompt
 // A message containing "exit 1" makes it print to stderr and exit 1 mid-reply; one containing "slowly" replays slowly.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { connect } from 'node:net';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -27,7 +28,7 @@ const arg = (name) => {
 	const i = argv.indexOf(name);
 	return i < 0 ? undefined : argv[i + 1];
 };
-if (process.env.FAKE_PI_LOG) appendFileSync(process.env.FAKE_PI_LOG, JSON.stringify({ pid: process.pid, argv, cwd: process.cwd(), deny: process.env.ANVIL_DENY_BASH ?? '' }) + '\n');
+if (process.env.FAKE_PI_LOG) appendFileSync(process.env.FAKE_PI_LOG, JSON.stringify({ pid: process.pid, argv, cwd: process.cwd(), deny: process.env.ANVIL_DENY_BASH ?? '', pair: Boolean(process.env.ANVIL_PAIR_TOKEN), mcp: Boolean(process.env.ANVIL_MCP_TOKEN), session: process.env.ANVIL_SESSION ?? '' }) + '\n');
 if (argv.includes('--version')) {
 	console.log('1.7.0');
 	process.exit(0);
@@ -98,6 +99,56 @@ function textReply(text) {
 	];
 }
 
+/** A Pair child's scripted answer and tool calls, indexed like `scripted` by FAKE_PI_REPLIES_N. */
+function pairScript() {
+	const counter = process.env.FAKE_PI_REPLIES_N;
+	const n = counter && existsSync(counter) ? Number(readFileSync(counter, 'utf8')) : 0;
+	if (counter) writeFileSync(counter, String(n + 1));
+	const replies = process.env.FAKE_PI_REPLIES
+		? readFileSync(process.env.FAKE_PI_REPLIES, 'utf8').split('\n=====\n')
+		: ['Pair answer.'];
+	const answer = replies[Math.min(n, replies.length - 1)].replaceAll('{CWD}', process.cwd());
+	let calls = [];
+	if (process.env.FAKE_PI_PAIR_CALLS) {
+		const chunks = readFileSync(process.env.FAKE_PI_PAIR_CALLS, 'utf8').split('\n=====\n');
+		const raw = chunks[Math.min(n, chunks.length - 1)].trim();
+		if (raw) {
+			const parsed = JSON.parse(raw);
+			calls = Array.isArray(parsed) ? parsed : [parsed];
+		}
+	}
+	return { answer, calls };
+}
+
+/** One Pair tool call over Anvil's socket, as anvil-pair.ts sends it; the token stays in the hello only. */
+function pairAsk(tool, args) {
+	return new Promise((resolve) => {
+		const token = process.env.ANVIL_PAIR_TOKEN;
+		const session = process.env.ANVIL_SESSION;
+		const socket = process.env.ANVIL_PAIR_SOCKET;
+		if (!token || !session || !socket) {
+			resolve({ error: 'Pair environment is incomplete' });
+			return;
+		}
+		const s = connect(socket, () => s.write(JSON.stringify({ kind: 'pair', token, session, input: { tool, args } }) + '\n'));
+		let text = '';
+		s.setEncoding('utf8');
+		s.on('data', (chunk) => {
+			text += chunk;
+			const end = text.indexOf('\n');
+			if (end < 0) return;
+			s.end();
+			try {
+				resolve(JSON.parse(text.slice(0, end)));
+			} catch (e) {
+				resolve({ error: String(e) });
+			}
+		});
+		s.on('error', (e) => resolve({ error: String(e) }));
+		s.on('close', () => resolve({ error: 'Anvil closed the connection' }));
+	});
+}
+
 async function takeIn(text, delay) {
 	const message = { role: 'user', content: [{ type: 'text', text }] };
 	send({ type: 'message_start', message });
@@ -109,6 +160,23 @@ async function takeIn(text, delay) {
 		await sleep(50);
 		process.stderr.write('model endpoint refused the request\n');
 		process.exit(1);
+	}
+	if (process.env.ANVIL_PAIR_TOKEN) {
+		const { answer, calls } = pairScript();
+		for (const call of calls) {
+			const reply = await pairAsk(call.tool, call.args ?? {});
+			const result = typeof reply.text === 'string' ? reply.text : String(reply.error ?? '');
+			if (process.env.FAKE_PI_PAIR_LOG)
+				appendFileSync(process.env.FAKE_PI_PAIR_LOG, JSON.stringify({ pid: process.pid, tool: call.tool, args: call.args ?? {}, result }) + '\n');
+			if (delay) await sleep(delay);
+		}
+		const records = textReply(answer);
+		for (const r of records) {
+			if (delay) await sleep(delay);
+			send(r);
+		}
+		keep(records[records.length - 1].message);
+		return;
 	}
 	if (MARKER.test(text)) {
 		const records = textReply(scripted(text));

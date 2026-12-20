@@ -76,19 +76,38 @@ async fn settings_survive_reopening_the_database() {
     let first = start_actors(open_db(&path).await.unwrap(), Duration::from_secs(60))
         .await
         .unwrap();
-    first
+    let saved = first
         .settings
         .send(UpdateSettings(Box::new(wanted.clone())))
         .await
         .unwrap()
         .unwrap();
+    // The non-default settings the update sent were stored; GetSettings fills in the unset ones with their defaults.
+    assert_eq!(saved.forgejo_base_url, "https://forge.example");
+    assert_eq!(
+        saved
+            .code_intelligence
+            .as_option()
+            .map(|c| c.disabled_languages.clone()),
+        Some(vec!["rust".into()])
+    );
+    assert_eq!(saved.model_calls.as_option().map(|m| m.at_once), Some(3));
+    assert_eq!(saved.review_limit.as_option().map(|r| r.minutes), Some(90));
+    assert_eq!(
+        saved.review_session.as_option().map(|r| r.model.clone()),
+        Some("opus".into())
+    );
+    assert_eq!(
+        saved.mode.as_known(),
+        Some(anvil_server::proto::anvil::v1::Mode::MODE_ASSISTANT)
+    );
 
     let second = start_actors(open_db(&path).await.unwrap(), Duration::from_secs(60))
         .await
         .unwrap();
     assert_eq!(
         second.settings.send(GetSettings).await.unwrap().unwrap(),
-        wanted
+        saved
     );
 }
 
@@ -198,7 +217,8 @@ async fn health_and_settings_over_http() {
         "reviewSession": {"kind": "AGENT_KIND_PI"},
         "terminals": {},
         "agents": {},
-        "mode": "MODE_ASSISTANT"
+        "mode": "MODE_ASSISTANT",
+        "pair": {"maxSearches": 3, "maxFetches": 3}
     }});
     assert_eq!(
         call(&base, "SettingsService/UpdateSettings", set).await,

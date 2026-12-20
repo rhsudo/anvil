@@ -75,6 +75,7 @@ test('in Quiet mode with nothing set up, an issue goes by hand from New issue to
 		const toggle = page.getByTestId('mode-toggle');
 		await expect(toggle).toHaveText('ASSISTANT MODE');
 		await toggle.click();
+		await page.getByRole('menuitem', { name: /^✓?\s*Quiet\b/ }).click();
 		await expect(toggle).toHaveText('QUIET MODE');
 		await showsNoAi(page, 'Settings');
 

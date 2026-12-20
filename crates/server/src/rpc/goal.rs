@@ -14,7 +14,7 @@ impl GoalService for GoalSvc {
         _: RequestContext,
         request: ServiceRequest<'_, StartSetupRequest>,
     ) -> ServiceResult<StartSetupResponse> {
-        self.terminals.refuse_quiet().map_err(app_error)?;
+        self.terminals.refuse_ai_start().map_err(app_error)?;
         let r = request.to_owned_message();
         let (goal, session_id) = self
             .goals
@@ -33,7 +33,7 @@ impl GoalService for GoalSvc {
         _: RequestContext,
         request: ServiceRequest<'_, StartLaneSetupRequest>,
     ) -> ServiceResult<StartLaneSetupResponse> {
-        self.terminals.refuse_quiet().map_err(app_error)?;
+        self.terminals.refuse_ai_start().map_err(app_error)?;
         let r = request.to_owned_message();
         let (goal, session_id) = self
             .goals
@@ -128,7 +128,7 @@ impl GoalService for GoalSvc {
         _: RequestContext,
         request: ServiceRequest<'_, StartGroupRequest>,
     ) -> ServiceResult<StartGroupResponse> {
-        self.terminals.refuse_quiet().map_err(app_error)?;
+        self.terminals.refuse_ai_start().map_err(app_error)?;
         let r = request.to_owned_message();
         let session_id = self
             .goals
@@ -215,7 +215,7 @@ impl GoalService for GoalSvc {
         _: RequestContext,
         request: ServiceRequest<'_, ContinueGoalRequest>,
     ) -> ServiceResult<ContinueGoalResponse> {
-        self.terminals.refuse_quiet().map_err(app_error)?;
+        self.terminals.refuse_ai_start().map_err(app_error)?;
         let r = request.to_owned_message();
         let (goal, session_id) = self
             .goals
@@ -247,7 +247,7 @@ impl GoalService for GoalSvc {
         _: RequestContext,
         request: ServiceRequest<'_, OneShotRequest>,
     ) -> ServiceResult<OneShotResponse> {
-        self.terminals.refuse_quiet().map_err(app_error)?;
+        self.terminals.refuse_ai_start().map_err(app_error)?;
         let r = request.to_owned_message();
         let (goal, session_id) = self
             .goals
