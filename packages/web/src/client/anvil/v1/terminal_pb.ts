@@ -239,7 +239,7 @@ export type WatchTerminalsResponse = Message<"anvil.v1.WatchTerminalsResponse"> 
   inbox?: WatchInboxResponse | undefined;
 
   /**
-   * Quiet or Assistant mode (the same as Settings.mode), carried here so every window follows a switch live.
+   * Assistant, Pair or Quiet mode (the same as Settings.mode), carried here so every window follows a switch live.
    *
    * @generated from field: anvil.v1.Mode mode = 5;
    */

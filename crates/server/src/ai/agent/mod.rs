@@ -176,11 +176,19 @@ impl Agent {
         }
     }
 
-    /// Refused in Quiet mode, saying so: no model call starts.
-    pub fn refuse_quiet(&self) -> Result<(), String> {
-        match *self.mode.borrow() {
-            crate::actors::Mode::Quiet => Err(crate::actors::QUIET_REFUSAL.to_owned()),
-            crate::actors::Mode::Assistant => Ok(()),
+    /// Refused in Pair or Quiet mode for a non-Pair AI start (chat, review, guide, briefing, `quick`).
+    pub fn refuse_ai_start(&self) -> Result<(), String> {
+        match self.mode.borrow().ai_start_refusal() {
+            Some(refusal) => Err(refusal.to_owned()),
+            None => Ok(()),
+        }
+    }
+
+    /// Refused in Quiet mode for Pair's own start; allowed in Assistant and Pair.
+    pub fn refuse_pair_start(&self) -> Result<(), String> {
+        match self.mode.borrow().pair_start_refusal() {
+            Some(refusal) => Err(refusal.to_owned()),
+            None => Ok(()),
         }
     }
 
@@ -226,12 +234,16 @@ impl Agent {
         self.gate.watch()
     }
 
-    async fn chat(&self, id: &str) -> Result<Handle<ChatServer>, String> {
+    async fn lookup(&self, id: &str) -> Result<(Handle<ChatServer>, bool), String> {
         self.server
             .send(registry::Lookup(id.to_owned()))
             .await
             .map_err(down)?
             .ok_or_else(|| format!("no chat {id}"))
+    }
+
+    async fn chat(&self, id: &str) -> Result<Handle<ChatServer>, String> {
+        Ok(self.lookup(id).await?.0)
     }
 
     /// How the model queue names a chat's turns ("Guide · team/app#12") and where they show.
@@ -312,7 +324,13 @@ impl Agent {
         system: Option<String>,
         profile: Profile,
     ) -> Result<String, String> {
-        self.refuse_quiet()?;
+        let refusal = match &profile {
+            Profile::Pair { .. } => self.mode.borrow().pair_start_refusal(),
+            _ => self.mode.borrow().ai_start_refusal(),
+        };
+        if let Some(refusal) = refusal {
+            return Err(refusal.to_owned());
+        }
         if !id.is_empty() && !valid_id(id) {
             return Err(format!("not a chat id: {id:?}"));
         }
@@ -363,8 +381,15 @@ impl Agent {
     /// The slot is waited for in the caller's future: a caller that goes away (a cancelled run, a closed page) drops it
     /// with its place in the line, and nothing is sent.
     pub async fn send(&self, id: &str, text: &str, follow_up: bool) -> Result<(), String> {
-        self.refuse_quiet()?;
-        let chat = self.chat(id).await?;
+        let (chat, pair) = self.lookup(id).await?;
+        let mode = *self.mode.borrow();
+        let refusal = match pair {
+            true => mode.pair_start_refusal(),
+            false => mode.ai_start_refusal(),
+        };
+        if let Some(refusal) = refusal {
+            return Err(refusal.to_owned());
+        }
         let begin = chat::Begin {
             text: text.to_owned(),
             follow_up,
@@ -394,9 +419,13 @@ impl Agent {
         self.chat(id).await?.send(chat::Stop).await.map_err(down)
     }
 
-    /// Stops every chat's turn in progress (Quiet mode): its reply so far is dropped; what pi saved stays.
-    pub async fn stop_all(&self) -> Result<(), String> {
-        self.server.send(registry::StopAll).await.map_err(down)
+    /// Stops every chat's turn in progress: Pair chats are skipped when `keep_pair` (Pair mode keeps Pair's answer;
+    /// Quiet mode stops it too). Its reply so far is dropped; what pi saved stays.
+    pub async fn stop_all(&self, keep_pair: bool) -> Result<(), String> {
+        self.server
+            .send(registry::StopAll { keep_pair })
+            .await
+            .map_err(down)
     }
 
     /// Ends the chat's process. The saved session stays on disk; the chat can be reopened by its id.
@@ -449,7 +478,9 @@ impl Agent {
             call,
             priority,
         } = q;
-        self.refuse_quiet()?;
+        if let Some(refusal) = self.mode.borrow().ai_start_refusal() {
+            return Err(refusal.to_owned());
+        }
         let (model, thinking) = self.checked(model, thinking).await?;
         let _slot = self.gate.acquire(priority, &model, call, |_| {}).await;
         let args: Vec<String> = vec![
@@ -485,14 +516,15 @@ impl Agent {
             }
             Err("pi exited".into())
         };
-        // Going quiet ends the run at once, its partial text dropped.
+        // Going into Pair or Quiet mode ends the run at once, its partial text dropped.
         let mut mode = self.mode.clone();
         let result = tokio::select! {
             r = tokio::time::timeout(limit, run) => {
                 r.unwrap_or_else(|_| Err(format!("pi did not finish within {} s", limit.as_secs())))
             }
-            Ok(_) = mode.wait_for(|m| *m == crate::actors::Mode::Quiet) => {
-                Err(crate::actors::QUIET_REFUSAL.to_owned())
+            Ok(m) = mode.wait_for(|m| m.pauses_ai()) => {
+                let refusal = (*m).ai_start_refusal().unwrap_or(crate::actors::PAIR_REFUSAL);
+                Err(refusal.to_owned())
             }
         };
         pi.kill().await;
@@ -515,8 +547,8 @@ pub struct ChatArgs {
 /// The `agent` server: which chats are open, each a `chat:<id>` child of `chats`.
 pub struct AgentServer {
     chats: Handle<Supervisor>,
-    /// Each open chat and its child's id under `chats`.
-    open: HashMap<String, (Handle<ChatServer>, String)>,
+    /// Each open chat, its child's id under `chats`, and whether it is Pair's chat.
+    open: HashMap<String, (Handle<ChatServer>, String, bool)>,
     /// Numbers the children, so a chat reopened while its old run still shuts down gets another child id.
     started: u64,
 }
@@ -527,11 +559,13 @@ pub mod registry {
     pub struct Open(pub ChatArgs);
     pub struct Lookup(pub String);
     pub struct Close(pub String);
-    pub struct StopAll;
+    pub struct StopAll {
+        pub keep_pair: bool,
+    }
 
     requests!(AgentServer, Call {
         Open => Result<(), String>;
-        Lookup => Option<Handle<ChatServer>>;
+        Lookup => Option<(Handle<ChatServer>, bool)>;
         // Waits for the chat to end its pi.
         Close => Result<(), String>, timeout = INFINITY;
         // Waits for every chat to stop its turn.
@@ -565,12 +599,13 @@ impl HandleCall<registry::Open> for AgentServer {
             return Reply::now(Ok(()));
         }
         self.started += 1;
+        let pair = matches!(&args.profile, Profile::Pair { .. });
         let (id, chat) = (args.id.clone(), Handle::<ChatServer>::new());
         let child = format!("chat:{id}:{}", self.started);
         let spec = ChildSpec::worker(child.clone(), &chat, args).restart(Restart::Transient);
         let started = self.chats.start_child(spec).await;
         if started.is_ok() {
-            self.open.insert(id, (chat, child));
+            self.open.insert(id, (chat, child, pair));
         }
         Reply::now(started)
     }
@@ -582,7 +617,11 @@ impl HandleCall<registry::Lookup> for AgentServer {
         registry::Lookup(id): registry::Lookup,
         _: &Ctx<Self>,
     ) -> Reply<Self, registry::Lookup> {
-        Reply::now(self.open.get(&id).map(|(chat, _)| chat.clone()))
+        Reply::now(
+            self.open
+                .get(&id)
+                .map(|(chat, _, pair)| (chat.clone(), *pair)),
+        )
     }
 }
 
@@ -592,7 +631,7 @@ impl HandleCall<registry::Close> for AgentServer {
         registry::Close(id): registry::Close,
         _: &Ctx<Self>,
     ) -> Reply<Self, registry::Close> {
-        let Some((_, child)) = self.open.remove(&id) else {
+        let Some((_, child, _)) = self.open.remove(&id) else {
             return Reply::now(Err(format!("no chat {id}")));
         };
         // Off the loop: a chat busy in a pi request finishes it first (up to its shutdown timeout), and other chats'
@@ -605,11 +644,16 @@ impl HandleCall<registry::Close> for AgentServer {
 impl HandleCall<registry::StopAll> for AgentServer {
     async fn handle_call(
         &mut self,
-        _: registry::StopAll,
+        registry::StopAll { keep_pair }: registry::StopAll,
         _: &Ctx<Self>,
     ) -> Reply<Self, registry::StopAll> {
         // Off the loop, as `Close`: a chat busy in a pi request answers when it's done.
-        let chats: Vec<Handle<ChatServer>> = self.open.values().map(|(h, _)| h.clone()).collect();
+        let chats: Vec<Handle<ChatServer>> = self
+            .open
+            .values()
+            .filter(|(_, _, pair)| !keep_pair || !*pair)
+            .map(|(h, _, _)| h.clone())
+            .collect();
         Reply::off(async move {
             for chat in chats {
                 // A chat that stopped meanwhile has nothing to stop.
@@ -752,7 +796,7 @@ impl ChatServer {
             if let Some(system) = &a.system {
                 argv.extend(["--system-prompt".into(), system.clone()]);
             }
-            let pi = Pi::spawn(&a.config, &a.profile, &argv).await?;
+            let pi = Pi::spawn_for(&a.config, &a.profile, &argv, Some(&a.id)).await?;
             let mut events = pi.subscribe().await;
             self.start += 1;
             self.stopping = false;

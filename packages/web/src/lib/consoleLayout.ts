@@ -1,10 +1,11 @@
 // The console's layout: tabs, each one pane or a group of panes split side by side (row) or one above the other
-// (col), nested. A pane is a terminal session or the built-in Search pane. Plain data, so it is kept in the browser
-// and survives a restart; the server knows nothing of it.
+// (col), nested. A pane is a terminal session, the built-in Search pane or a repository's Pair pane. Plain data, so it is
+// kept in the browser and survives a restart; the server knows nothing of it.
 
 export type SessionPane = { kind: 'session'; session: string };
 export type SearchPane = { kind: 'search'; key: string };
-export type Pane = SessionPane | SearchPane;
+export type PairPane = { kind: 'pair'; key: string };
+export type Pane = SessionPane | SearchPane | PairPane;
 export type Split = { dir: 'row' | 'col'; ratio: number; a: Node; b: Node };
 export type Node = Pane | Split;
 export type Tab = { key: string; root: Node; focus: string };
@@ -15,9 +16,11 @@ export type Side = 'left' | 'right' | 'top' | 'bottom';
 export const SEARCH_PANE_KEY = 'search';
 export const sessionPane = (session: string): SessionPane => ({ kind: 'session', session });
 export const searchPane = (key = SEARCH_PANE_KEY): SearchPane => ({ kind: 'search', key });
+export const pairPane = (repo: string): PairPane => ({ kind: 'pair', key: repo });
 
 export const isPane = (n: Node): n is Pane => 'kind' in n;
 export const isSearchPane = (p: Pane): p is SearchPane => p.kind === 'search';
+export const isPairPane = (p: Pane): p is PairPane => p.kind === 'pair';
 
 /** Stable pane identity: a session's id or a search pane's key. */
 export const paneId = (p: Pane): string => (p.kind === 'session' ? p.session : p.key);
@@ -70,15 +73,15 @@ export function detach(tabs: Tab[], id: string): Tab[] {
 }
 
 /**
- * The tabs as the running sessions allow: an ended session leaves its pane (and a tab with none left goes), a search
- * pane stays, and a running session in no tab gets a tab of its own, at the end. `placed`: sessions put in a tab that
+ * The tabs as the running sessions allow: an ended session leaves its pane (and a tab with none left goes), Search and
+ * Pair panes stay, and a running session in no tab gets a tab of its own, at the end. `placed`: sessions put in a tab that
  * the list doesn't have yet (just started).
  */
 export function settle(tabs: Tab[], runningIds: string[], knownIds: string[], placedIds: string[]): Tab[] {
 	const running = new Set(runningIds);
 	const known = new Set(knownIds);
 	const placed = new Set(placedIds);
-	const keep = (pane: Pane) => pane.kind === 'search' || running.has(pane.session) || (!known.has(pane.session) && placed.has(pane.session));
+	const keep = (pane: Pane) => pane.kind !== 'session' || running.has(pane.session) || (!known.has(pane.session) && placed.has(pane.session));
 	const kept = tabs.flatMap((t) => {
 		const root = prune(t.root, keep);
 		if (!root) return [];
@@ -96,6 +99,7 @@ export function parseTabs(raw: unknown): Tab[] {
 		const o = n as Record<string, unknown>;
 		if (o.kind === 'session' && typeof o.session === 'string') return sessionPane(o.session);
 		if (o.kind === 'search' && typeof o.key === 'string') return searchPane(o.key);
+		if (o.kind === 'pair' && typeof o.key === 'string') return pairPane(o.key);
 		if (o.kind === undefined && typeof o.session === 'string') return sessionPane(o.session);
 		const a = node(o.a);
 		const b = node(o.b);

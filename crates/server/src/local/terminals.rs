@@ -189,19 +189,25 @@ pub struct Shared {
     /// Anvil's CLI directories and MCP token, for purpose sessions.
     cli: CliDirs,
     list: watch::Sender<WatchTerminalsResponse>,
-    /// Quiet mode refuses every agent start and relaunch (Settings' pushed copy; never written here).
+    /// Pair and Quiet modes pause agent sessions and refuse agent starts (Settings' pushed copy; never written here).
     mode: watch::Receiver<crate::actors::Mode>,
 }
 
 impl Shared {
-    fn quiet(&self) -> bool {
-        *self.mode.borrow() == crate::actors::Mode::Quiet
+    fn mode(&self) -> crate::actors::Mode {
+        *self.mode.borrow()
     }
-}
 
-/// The refusal of an agent start or relaunch in Quiet mode.
-fn quiet_refusal() -> AppError {
-    AppError::Precondition(crate::actors::QUIET_REFUSAL.into())
+    fn pauses_ai(&self) -> bool {
+        self.mode().pauses_ai()
+    }
+
+    fn refuse_ai_start(&self) -> Result<(), AppError> {
+        match self.mode().ai_start_refusal() {
+            Some(refusal) => Err(AppError::Precondition(refusal.into())),
+            None => Ok(()),
+        }
+    }
 }
 
 /// The terminal sessions: a cheap handle to the `terminals` server and what never changes.
@@ -262,17 +268,19 @@ impl Terminals {
         self.shared.mode.clone()
     }
 
-    /// Whether Anvil is in Quiet mode now.
-    pub fn is_quiet(&self) -> bool {
-        self.shared.quiet()
+    /// Whether Pair or Quiet mode pauses AI now.
+    pub fn pauses_ai(&self) -> bool {
+        self.shared.pauses_ai()
     }
 
-    /// Refused in Quiet mode, saying so: no agent starts.
-    pub fn refuse_quiet(&self) -> Result<(), AppError> {
-        match self.is_quiet() {
-            true => Err(quiet_refusal()),
-            false => Ok(()),
-        }
+    /// Refused in Pair or Quiet mode, saying so: no agent starts.
+    pub fn refuse_ai_start(&self) -> Result<(), AppError> {
+        self.shared.refuse_ai_start()
+    }
+
+    /// The current mode, for callers that word a paused state.
+    pub fn current_mode(&self) -> crate::actors::Mode {
+        self.shared.mode()
     }
 
     /// `terminals_sup`: the sessions supervisor first, since the server starts its children.
@@ -530,12 +538,13 @@ impl Terminals {
         self.server.send(RestartHelper).await.map_err(down)
     }
 
-    /// Going quiet: pauses every running agent session, marked so `quiet_resume` relaunches it. Shells keep running.
+    /// Going to Pair or Quiet: pauses every running agent session, marked so `quiet_resume` relaunches it in Assistant.
+    /// Shells keep running.
     pub async fn quiet_pause(&self) -> Result<(), AppError> {
         self.server.send(QuietPause).await.map_err(down)?
     }
 
-    /// Back in Assistant mode: relaunches only what `quiet_pause` paused.
+    /// Back in Assistant mode: relaunches only what `quiet_pause` paused for Pair or Quiet.
     pub async fn quiet_resume(&self) -> Result<(), AppError> {
         self.server.send(QuietResume).await.map_err(down)?
     }
@@ -869,8 +878,8 @@ impl TerminalsServer {
     /// Supervises every running purpose session that is not yet (after an Anvil restart, or one that gave up
     /// meanwhile). Its worker then asks for its CLI (`Ensure`).
     async fn supervise(&mut self, me: &Ctx<Self>) -> Result<(), sqlx::Error> {
-        // Quiet mode: nothing relaunches; Assistant mode's next tick picks them up.
-        if self.shared.quiet() {
+        // Pair and Quiet: nothing relaunches; Assistant mode's next tick picks them up.
+        if self.shared.pauses_ai() {
             return Ok(());
         }
         let running: Vec<String> = sqlx::query_scalar(
@@ -936,8 +945,8 @@ impl TerminalsServer {
             // Ended meanwhile, or waiting for the reader to restart the helper.
             return Ok(());
         }
-        // Quiet mode: left down, never counted as a crash.
-        if self.shared.quiet() && !self.live.contains_key(id) {
+        // Pair and Quiet: left down, never counted as a crash.
+        if self.shared.pauses_ai() && !self.live.contains_key(id) {
             return Ok(());
         }
         let result = if self.live.contains_key(id) {
@@ -996,8 +1005,8 @@ impl TerminalsServer {
         Ok(())
     }
 
-    /// Going quiet: every running purpose session is paused, every running ordinary agent session hung up on, each
-    /// marked as Quiet mode's so Assistant mode relaunches it. Shells keep running.
+    /// Going to Pair or Quiet: every running purpose session is paused, every running ordinary agent session hung up
+    /// on, each marked so Assistant mode relaunches it. Shells keep running.
     async fn quiet_pause(&mut self) -> Result<(), AppError> {
         let purpose: Vec<String> = sqlx::query_scalar(
             "SELECT id FROM terminals WHERE purpose != '' AND state = 'running'",
@@ -1037,16 +1046,16 @@ impl TerminalsServer {
         Ok(())
     }
 
-    /// Back in Assistant mode: what Quiet mode paused or stopped is relaunched; a session paused, cancelled or closed
-    /// by the reader meanwhile stays as it is.
+    /// Back in Assistant mode: what Pair or Quiet paused or stopped is relaunched; a session paused, cancelled or
+    /// closed by the reader meanwhile stays as it is.
     async fn quiet_resume(&mut self, me: &Ctx<Self>) -> Result<(), AppError> {
         self.relaunch_quiet_paused(me).await
     }
 
-    /// Relaunches each row Quiet mode marked, clearing its mark once handled. An ordinary session still dying (its
-    /// exit not yet recorded by a sync round) keeps the mark: the next round's pass relaunches it.
+    /// Relaunches each row a pause marked, clearing its mark once handled, only in Assistant mode. An ordinary session
+    /// still dying (its exit not yet recorded by a sync round) keeps the mark: the next round's pass relaunches it.
     async fn relaunch_quiet_paused(&mut self, me: &Ctx<Self>) -> Result<(), AppError> {
-        if self.shared.quiet() {
+        if self.shared.mode() != crate::actors::Mode::Assistant {
             return Ok(());
         }
         let rows: Vec<(String, String, Option<String>, Option<i64>)> = sqlx::query_as(
@@ -1079,9 +1088,7 @@ impl TerminalsServer {
     /// worker's own `Ensure` then finds it running).
     async fn resume_purpose(&mut self, id: &str, me: &Ctx<Self>) -> Result<(), AppError> {
         // Before `running` is set: a refused resume leaves the row as it was. Purpose sessions are all agents.
-        if self.shared.quiet() {
-            return Err(quiet_refusal());
-        }
+        self.shared.refuse_ai_start()?;
         self.set_state(id, "running").await?;
         if !self.supervised.contains_key(id) {
             self.supervise_one(id.to_owned(), me).await;
@@ -1384,8 +1391,8 @@ impl TerminalsServer {
         );
         let kind = Kind::parse(kind)
             .ok_or_else(|| AppError::Invalid(format!("Unknown terminal kind: {kind}")))?;
-        if kind != Kind::Shell && self.shared.quiet() {
-            return Err(quiet_refusal());
+        if kind != Kind::Shell {
+            self.shared.refuse_ai_start()?;
         }
         if purpose != Purpose::Ordinary && kind == Kind::Shell {
             return Err(AppError::Invalid(
@@ -1569,8 +1576,8 @@ impl TerminalsServer {
             return Err(AppError::Precondition(format!("Its folder is gone: {cwd}")));
         }
         let kind = Kind::parse(&kind).unwrap_or(Kind::Shell);
-        if kind != Kind::Shell && self.shared.quiet() {
-            return Err(quiet_refusal());
+        if kind != Kind::Shell {
+            self.shared.refuse_ai_start()?;
         }
         let purpose = Purpose::parse(&purpose)
             .ok_or_else(|| AppError::Invalid(format!("Unknown purpose: {purpose}")))?;

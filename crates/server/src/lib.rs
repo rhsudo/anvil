@@ -40,8 +40,8 @@ use otp::{ChildSpec, Flags, Handle, Root, Strategy, Supervisor};
 use proto::anvil::v1::{
     AgentServiceExt, AiReviewServiceExt, AuthServiceExt, GoalServiceExt, GuideServiceExt,
     HealthServiceExt, InboxServiceExt, IssueServiceExt, ItsaplanServiceExt, LocalServiceExt,
-    OverviewServiceExt, PrServiceExt, QueueServiceExt, SearchServiceExt, SettingsServiceExt,
-    TerminalServiceExt, WorkServiceExt, WorkbenchServiceExt,
+    OverviewServiceExt, PairServiceExt, PrServiceExt, QueueServiceExt, SearchServiceExt,
+    SettingsServiceExt, TerminalServiceExt, WorkServiceExt, WorkbenchServiceExt,
 };
 use review::pr::PrActor;
 use review::queue::QueueActor;
@@ -100,6 +100,8 @@ pub struct Actors {
     pub pr: Handle<PrActor>,
     /// Built-in web search: the one owner of its cache and engine health.
     pub search: Handle<search::actor::SearchActor>,
+    /// Pair programmer: the one owner of its turns, archive and per-repository conversations.
+    pub pair: ai::pair::Pair,
     pub agent: ai::agent::Agent,
     pub guides: ai::guide::Guides,
     pub briefings: ai::briefings::Briefings,
@@ -245,6 +247,7 @@ pub async fn start_actors_with_search(
         forges.clone(),
     );
     let guides = ai::guide::Guides::new(pool.clone(), agent.clone(), pr.clone());
+    let pair = ai::pair::Pair::new();
     let runs_sup = Handle::<Supervisor>::new();
     let root = Root::start(
         ROOT_FLAGS,
@@ -292,6 +295,13 @@ pub async fn start_actors_with_search(
                 ),
             ),
             ChildSpec::worker("pr", &pr, (pool.clone(), queue.clone(), forges.clone())),
+            // Pair reads Settings and calls Search and Agent, all started above; its writes go only through itself.
+            pair.child_spec(ai::pair::Args {
+                pool: pool.clone(),
+                settings: settings.clone(),
+                search: search_actor.clone(),
+                agent: agent.clone(),
+            }),
             // Each run a monitored task of its server; one server's crash leaves the others' runs alone.
             ChildSpec::supervisor(
                 "runs_sup",
@@ -382,6 +392,7 @@ pub async fn start_actors_with_search(
         briefings,
         pr,
         search: search_actor,
+        pair,
         agent,
         queue,
         bus,
@@ -397,6 +408,7 @@ impl Actors {
         self.guides = self.guides.with_agent(agent.clone());
         self.briefings = self.briefings.with_agent(agent.clone());
         self.ai_reviews = self.ai_reviews.with_agent(agent.clone());
+        self.pair.set_agent(agent.clone());
         self.agent = agent;
     }
 }
@@ -417,6 +429,7 @@ pub fn app(actors: &Actors) -> Router {
         ai_reviews: actors.ai_reviews.clone(),
         guides: actors.guides.clone(),
         briefings: actors.briefings.clone(),
+        pair: actors.pair.clone(),
         switching: Default::default(),
     })
     .register(connect);
@@ -433,6 +446,10 @@ pub fn app(actors: &Actors) -> Router {
     .register(connect);
     let connect = Arc::new(rpc::SearchSvc {
         actor: actors.search.clone(),
+    })
+    .register(connect);
+    let connect = Arc::new(rpc::PairSvc {
+        pair: actors.pair.clone(),
     })
     .register(connect);
     let connect = Arc::new(rpc::AgentSvc {

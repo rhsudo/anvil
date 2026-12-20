@@ -99,7 +99,7 @@ message WatchTerminalsResponse {
   repeated Proposal proposals = 3;
   // The inbox (the same as InboxService.WatchInbox), carried here for the same reason.
   WatchInboxResponse inbox = 4;
-  // Quiet or Assistant mode (the same as Settings.mode), carried here so every window follows a switch live.
+  // Assistant, Pair or Quiet mode (the same as Settings.mode), carried here so every window follows a switch live.
   Mode mode = 5;
 }
 

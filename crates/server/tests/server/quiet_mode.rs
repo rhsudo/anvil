@@ -38,6 +38,13 @@ async fn quiet_mode_setting_survives_a_restart_and_defaults_to_assistant() {
     );
     let (status, r) = set_mode(&base, "MODE_UNSPECIFIED").await;
     assert_eq!(status, 400, "{r}");
+    assert!(
+        r["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Assistant, Pair or Quiet"),
+        "{r}"
+    );
     assert_eq!(mode(&base).await, "MODE_QUIET");
 
     // A new Anvil on the same database: still quiet.
@@ -203,7 +210,12 @@ async fn quiet_mode_switch_preview_lists_both() {
 
     let mut last = Value::Null;
     for _ in 0..50 {
-        let (status, r) = call(&t.a.base, "SettingsService/PreviewQuiet", json!({})).await;
+        let (status, r) = call(
+            &t.a.base,
+            "SettingsService/PreviewMode",
+            json!({"mode": "MODE_QUIET"}),
+        )
+        .await;
         assert_eq!(status, 200, "{r}");
         let ids = |k: &str| -> Vec<String> {
             r[k].as_array()

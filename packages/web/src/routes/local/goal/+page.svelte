@@ -21,6 +21,7 @@
 	import { btn, Copyable, EmptyState, fieldLabel, IconButton, PanelSection, pill, PRTabs, SegmentedControl, SplitButton, tag, toneText, toolbar, toolbarSpacer, type Tone } from '@anvil/design-system';
 	import Editor from '#lib/Editor.svelte';
 	import { assistant, mode } from '#lib/mode.svelte.ts';
+	import { Mode } from '../../../client/anvil/v1/settings_pb.ts';
 	import type { GetGoalResponse, GoalGroupCounts } from '../../../client/anvil/v1/goal_pb.ts';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
@@ -578,5 +579,8 @@
 	</div>
 </div>
 {:else if mode.known}
-	<EmptyState title="Goals are hidden in Quiet mode." text="They are kept, and show again in Assistant mode." />
+	<EmptyState
+		title={mode.current === Mode.PAIR ? 'Goals are hidden in Pair mode.' : 'Goals are hidden in Quiet mode.'}
+		text="They are kept, and show again in Assistant mode."
+	/>
 {/if}

@@ -16,6 +16,7 @@
 	import { sessionName, sessionPlace, sessions, showInDock } from '#lib/terminals.svelte.ts';
 	import { btn, Checkbox, EmptyState, Toolbar } from '@anvil/design-system';
 	import { assistant, mode } from '#lib/mode.svelte.ts';
+	import { Mode } from '../../../client/anvil/v1/settings_pb.ts';
 	import { ConnectError } from '@connectrpc/connect';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
@@ -48,7 +49,7 @@
 <svelte:head><title>{s ? sessionName(s) : 'Terminal'} · Anvil</title></svelte:head>
 
 {#if hidden}
-	{#if mode.known}<EmptyState title="This session is hidden in Quiet mode." text="It is kept, and shows again in Assistant mode." />{/if}
+	{#if mode.known}<EmptyState title={mode.current === Mode.PAIR ? 'This session is hidden in Pair mode.' : 'This session is hidden in Quiet mode.'} text="It is kept, and shows again in Assistant mode." />{/if}
 {:else}
 
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">

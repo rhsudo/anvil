@@ -1156,3 +1156,92 @@ Anvil has its own in-process web search and fetch, needing no external server, n
   enricher order, and replaces its snippet with the site-specific plain text; failed fetches or unparsable pages leave
   snippets unchanged. It is a library helper, not yet wired into `SearchActor::Search` (no network wait on a search
   reply).
+
+## Pair programmer
+
+Pair is Anvil's read-only programmer pair: short, accurate answers that show how without doing the work, with sourced
+web citations. Its server lives in `crates/server/src/ai/pair.rs` (`PairActor`), its pure domain in
+`crates/core/src/ai/pair.rs`, its wire in `proto/anvil/v1/pair.proto`, and its pi extension in
+`crates/server/kit/pi/anvil-pair.ts`.
+- *Read-only, sourced answers with no repository source.* Pair never reads repository source: the model gets only the
+  reader's typed attachments (path, line range, text), the stack's versions read by code from the repository's fixed
+  manifest files at the root, and the conversation. It has no file, shell or edit tools. Its system prompt carries the
+  code-example rule: short general technique examples on made-up names are allowed, code written against the reader's
+  repository and paste-ready fixes are forbidden, and a review points at the problem without giving the fixed line.
+- *Manifest-only stack context.* `crates/core/src/ai/pair.rs` parses `Cargo.toml`, `package.json`, `pyproject.toml`,
+  `go.mod` and `rust-toolchain.toml` as pure text; the server reads only those five fixed paths at the repository root,
+  each capped at 256 KiB, with no source walk. Unknown paths yield no versions, so repository source cannot become
+  stack context.
+- *Tools, budget and cap.* Pair's only tools are `web_search(query)` and `web_fetch(url)`, working through ANVIL-338's
+  `SearchActor` (`Search`/`Fetch`) and its guarded fetch; Pair reimplements neither search nor fetch and adds no HTTP
+  client or guard of its own. Settings › Pair bounds each answer's searches and fetches (settings key `pair`, defaults
+  3 each, 0 allowed, values above 20 refused). `PairActor` checks and reserves the budget in code before calling
+  `SearchActor`; a spent budget gets a plain refusal line returned to the model, and a guarded fetch's `FetchError`
+  display line is returned plainly while still counting against the fetch budget. Fetched Markdown sent to the model
+  is capped at 40,000 characters per page at a char boundary with a `[truncated: page exceeded 40000 characters]` note.
+  Answers have no overall failing time limit; `PiConfig::timeout` stays only for pi command responses and tool fetches.
+- *Citations.* Link extraction ignores fenced code blocks and inline code, deduplicates by normalized URL, and matches
+  citations against the pages fetched for that answer (normalized URL, case/trailing-slash/fragment tolerant). Core and
+  the server return typed data only (`PairLink { url, fetched, source_index }`, ordered deduplicated `sources`,
+  `unsourced` boolean); no HTML or strike-through markup is stored or generated on the server: the UI renders the
+  strike-through and the sources list. An answer with no fetched cited page is `unsourced`.
+- *Per-chat tool token and socket routing.* Each repository chat gets its own random token (`ANVIL_PAIR_TOKEN`), never
+  the MCP token. `PairActor` validates it and the session on every tool hello and accepts only `web_search` and
+  `web_fetch`; `local/mcp.rs` handles `kind:"pair"` before the global MCP-token check, and all other socket kinds stay on
+  that check. `Profile::Pair` writes `anvil-pair.ts` with `__ANVIL_SOCKET__` filled in and spawns pi with
+  `--no-extensions --no-skills --no-context-files --no-prompt-templates --no-themes --no-mcp --no-builtin-tools -e
+  <extension>` plus only `ANVIL_PAIR_TOKEN`, `ANVIL_PAIR_SOCKET` and `ANVIL_SESSION` (the chat id) in the child env;
+  `ANVIL_MCP_TOKEN` is removed. On a PairActor restart a chat is closed and reopened with a new token (pi's saved
+  session keeps the conversation), so an old pi process's token is refused.
+- *One conversation per repository and the archive.* Turns live in `pair_turns` (migration `0071_pair.sql`), owned only
+  by `PairActor`; `Role` and `TurnState` are Rust enums with `as_str`/`parse`, stored as text and parsed once on load,
+  with proto enums on the wire. The conversation key is the repository's main checkout path, so worktrees share it.
+  Each repository has one stable pi chat id (letters, digits and dashes) whose saved session continues across restarts.
+  The archive is an FTS5 table (`pair_turns_fts`, `tokenize='porter unicode61'`) with insert/delete/update triggers,
+  joined to `pair_turns` by rowid for repository and turn id; `PairService.SearchArchive` searches every repository's
+  turns and names each hit's repository path and turn id. `PairActor` reads Settings › Pair through `SettingsActor`
+  (`GetSettings`), never directly from the table, and persists every turn/state change inside its handlers.
+- *Turns and watch.* `PairService.WatchPair` streams the repository's snapshot oldest first with `running` and `error`;
+  `Ask` refuses while that repository's answer runs (`StopPair` stops it, and idle is a no-op); a running answer shows
+  as a `Running` turn moment by moment, then `Done`, `Stopped` or `Error` (pi errors show as an inline error turn). An
+  interrupted `Running` turn loaded after a restart becomes `Stopped`.
+
+## The three modes: Assistant, Pair and Quiet
+
+Anvil has three modes, owned by `SettingsActor` under settings key `mode` and pushed to `Agent` and `Terminals` on their
+watch channels (the mode column on `Settings` and the wire enum `MODE_PAIR` in `settings.proto`; `SettingsService.SetMode`
+writes and pushes it before the switch's effects run).
+- *What each shows.* **Assistant** keeps every AI surface. **Pair** shows only Pair and hides every other AI surface:
+  Guide and Review tabs, briefings, Goals, agent sessions, the queue/work/goal/issue/lane/inbox/overview AI controls,
+  Settings › AI/Briefings/Terminals/Session tools and the Models adapter, and New session offers a shell only. **Quiet**
+  starts no AI and shows none of those either. Model-free Search stays available in every mode (its console entries
+  and `SearchPane` are unguarded), and Pair is unavailable in Quiet mode (`PairSettings` and its UI section hide in
+  Quiet; Pair's own Ask is refused there).
+- *Refusals.* `Mode::ai_start_refusal()` refuses every non-Pair AI start (chat, quick run, AI review, guide, briefing,
+  terminal agent start, goal start, work-queue orchestration and every MCP tool) in both Pair mode
+  (`PAIR_REFUSAL`, "Anvil is in Pair mode: switch to Assistant mode to start other AI.") and Quiet mode
+  (`QUIET_REFUSAL`). `Mode::pair_start_refusal()` refuses only Pair's own start, and only in Quiet; Pair's Ask and its
+  per-chat tools stay allowed in Pair mode. `Mode::pauses_ai()` is true in Pair and Quiet.
+- *Switching to Pair.* After the mode is written, `SettingsSvc.switched` pauses agent terminals through Quiet's existing
+  `quiet_pause`/`quiet_resume` mechanism (ordinary agent sessions are hung up and marked, purpose sessions paused,
+  shells stay), stops non-Pair chats with `agent.stop_all(true)` (the registry tags each open chat with
+  `Profile::Pair` and skips Pair chats), cancels AI reviews and guides (`cancel_all`), stops PR briefings (`cancel`) and
+  the Overview briefing (`cancel_overview`), and refuses non-Pair AI starts racing the switch. A running Pair answer
+  keeps running and stays stoppable (`StopPair` marks its turn `Stopped`).
+- *Switching to Quiet, and back to Assistant.* Quiet also stops running Pair answers first: `PairActor`'s `StopAll`
+  aborts each answer's task, bumps its generation, marks its turn `TurnState::Stopped` (not `Error`), persists and
+  publishes it, then stops its chat, before `agent.stop_all(false)` stops every chat. Going to Assistant calls
+  `terminals.quiet_resume`, which relaunches only what a Pair or Quiet switch paused; a Pair or Quiet switch never
+  relaunches (only Assistant mode does, in `relaunch_quiet_paused`, `supervise` and `ensure`). The work queue displays
+  "Queue paused (Pair mode)" or "Queue paused (Quiet mode)" and runs nothing while `pauses_ai()` holds.
+- *Preview.* `SettingsService.PreviewMode` previews a target mode: unspecified is refused; Assistant returns empty
+  `pause`/`stop` lists; Pair and Quiet list running non-shell terminal sessions under `pause`; `stop` lists every
+  running or waiting model-queue call, excluding `Place::Pair` for Pair and including it for Quiet. The UI asks for
+  this preview before switching to Pair or Quiet when anything is running, with a confirmation Sheet; Assistant
+  switches immediately.
+- *UI helpers.* `packages/web/src/lib/mode.svelte.ts` tracks `{ known, current }`. `assistant()` is Assistant only, so
+  every existing non-Pair AI surface hides in both Pair and Quiet through the one helper; `pairAvailable()` is Assistant
+  or Pair (hidden in Quiet and until the server answers), used by Settings › Pair and later Pair surfaces.
+  `packages/web/src/lib/source-guards.test.ts` keeps the non-Pair surface list importing `assistant` and checks the
+  mode store exports both helpers while `SearchPane` imports neither. The status bar's `mode-toggle` opens a picker
+  menu of Assistant, Pair and Quiet, keeping the uppercase mode text (`ASSISTANT MODE` / `PAIR MODE` / `QUIET MODE`).

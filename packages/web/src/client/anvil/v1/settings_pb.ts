@@ -10,49 +10,53 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/settings.proto.
  */
 export const file_anvil_v1_settings: GenFile = /*@__PURE__*/
-  fileDesc("ChdhbnZpbC92MS9zZXR0aW5ncy5wcm90bxIIYW52aWwudjEiFQoTUHJldmlld1F1aWV0UmVxdWVzdCJdChRQcmV2aWV3UXVpZXRSZXNwb25zZRIiCgVwYXVzZRgBIAMoCzITLmFudmlsLnYxLlF1aWV0SXRlbRIhCgRzdG9wGAIgAygLMhMuYW52aWwudjEuUXVpZXRJdGVtIiYKCVF1aWV0SXRlbRIKCgJpZBgBIAEoCRINCgVsYWJlbBgCIAEoCSIuCg5TZXRNb2RlUmVxdWVzdBIcCgRtb2RlGAEgASgOMg4uYW52aWwudjEuTW9kZSI3Cg9TZXRNb2RlUmVzcG9uc2USJAoIc2V0dGluZ3MYASABKAsyEi5hbnZpbC52MS5TZXR0aW5ncyLXAwoIU2V0dGluZ3MSGAoQZm9yZ2Vqb19iYXNlX3VybBgBIAEoCRIVCg13YXRjaGVkX3JlcG9zGAIgAygJEhoKEnByX2luYWN0aXZpdHlfZGF5cxgDIAEoDRI1ChFjb2RlX2ludGVsbGlnZW5jZRgEIAEoCzIaLmFudmlsLnYxLkNvZGVJbnRlbGxpZ2VuY2USIwoIam9iX2xvZ3MYBSABKAsyES5hbnZpbC52MS5Kb2JMb2dzEhgKAmFpGAYgASgLMgwuYW52aWwudjEuQWkSHwoJYnJpZWZpbmdzGAcgASgLMgwuYW52aWwudjEuQWkSKQoLbW9kZWxfY2FsbHMYCCABKAsyFC5hbnZpbC52MS5Nb2RlbENhbGxzEiYKCXRlcm1pbmFscxgJIAEoCzITLmFudmlsLnYxLlRlcm1pbmFscxIgCgZhZ2VudHMYCiABKAsyEC5hbnZpbC52MS5BZ2VudHMSKwoMcmV2aWV3X2xpbWl0GAsgASgLMhUuYW52aWwudjEuUmV2aWV3TGltaXQSJwoOcmV2aWV3X3Nlc3Npb24YDCABKAsyDy5hbnZpbC52MS5BZ2VudBIcCgRtb2RlGA0gASgOMg4uYW52aWwudjEuTW9kZSIeCgtSZXZpZXdMaW1pdBIPCgdtaW51dGVzGAEgASgNIoABCgZBZ2VudHMSHwoGYWdlbnRzGAEgAygLMg8uYW52aWwudjEuQWdlbnQSJAoHY29udGFjdBgCIAEoDjITLmFudmlsLnYxLkFnZW50S2luZBIXCg9jb250YWN0X2RlY2lkZXMYAyABKAgSFgoOY29udGFjdF9tZXJnZXMYBCABKAgiOQoFQWdlbnQSIQoEa2luZBgBIAEoDjITLmFudmlsLnYxLkFnZW50S2luZBINCgVtb2RlbBgCIAEoCSI3CglUZXJtaW5hbHMSFgoOY2xhdWRlX2NvbW1hbmQYASABKAkSEgoKcGlfY29tbWFuZBgCIAEoCSIdCgpNb2RlbENhbGxzEg8KB2F0X29uY2UYASABKA0iJQoCQWkSDQoFbW9kZWwYASABKAkSEAoIdGhpbmtpbmcYAiABKAkiNQoHSm9iTG9ncxIUCgxtYXhfYWdlX2RheXMYASABKA0SFAoMbWF4X3RvdGFsX21iGAIgASgNIlMKEENvZGVJbnRlbGxpZ2VuY2USDwoHZW5hYmxlZBgBIAEoCBISCgpzaG93X3Njb3BlGAIgASgIEhoKEmRpc2FibGVkX2xhbmd1YWdlcxgDIAMoCSIUChJHZXRTZXR0aW5nc1JlcXVlc3QiOwoTR2V0U2V0dGluZ3NSZXNwb25zZRIkCghzZXR0aW5ncxgBIAEoCzISLmFudmlsLnYxLlNldHRpbmdzIj0KFVVwZGF0ZVNldHRpbmdzUmVxdWVzdBIkCghzZXR0aW5ncxgBIAEoCzISLmFudmlsLnYxLlNldHRpbmdzIj4KFlVwZGF0ZVNldHRpbmdzUmVzcG9uc2USJAoIc2V0dGluZ3MYASABKAsyEi5hbnZpbC52MS5TZXR0aW5ncyIaChhXYXRjaFNlc3Npb25Ub29sc1JlcXVlc3QiRwoLU2Vzc2lvblRvb2wSDAoEdG9vbBgBIAEoCRILCgNjbGkYAiABKAkSDQoFc3RhdGUYAyABKAkSDgoGb3V0cHV0GAQgASgJIlIKGVdhdGNoU2Vzc2lvblRvb2xzUmVzcG9uc2USJAoFdG9vbHMYASADKAsyFS5hbnZpbC52MS5TZXNzaW9uVG9vbBIPCgdydW5uaW5nGAIgASgIIigKFlJ1blNlc3Npb25Ub29sc1JlcXVlc3QSDgoGdXBkYXRlGAEgASgIIhkKF1J1blNlc3Npb25Ub29sc1Jlc3BvbnNlKkAKBE1vZGUSFAoQTU9ERV9VTlNQRUNJRklFRBAAEhIKDk1PREVfQVNTSVNUQU5UEAESDgoKTU9ERV9RVUlFVBACKlEKCUFnZW50S2luZBIaChZBR0VOVF9LSU5EX1VOU1BFQ0lGSUVEEAASFQoRQUdFTlRfS0lORF9DTEFVREUQARIRCg1BR0VOVF9LSU5EX1BJEAIy+QMKD1NldHRpbmdzU2VydmljZRJKCgtHZXRTZXR0aW5ncxIcLmFudmlsLnYxLkdldFNldHRpbmdzUmVxdWVzdBodLmFudmlsLnYxLkdldFNldHRpbmdzUmVzcG9uc2USUwoOVXBkYXRlU2V0dGluZ3MSHy5hbnZpbC52MS5VcGRhdGVTZXR0aW5nc1JlcXVlc3QaIC5hbnZpbC52MS5VcGRhdGVTZXR0aW5nc1Jlc3BvbnNlEl4KEVdhdGNoU2Vzc2lvblRvb2xzEiIuYW52aWwudjEuV2F0Y2hTZXNzaW9uVG9vbHNSZXF1ZXN0GiMuYW52aWwudjEuV2F0Y2hTZXNzaW9uVG9vbHNSZXNwb25zZTABElYKD1J1blNlc3Npb25Ub29scxIgLmFudmlsLnYxLlJ1blNlc3Npb25Ub29sc1JlcXVlc3QaIS5hbnZpbC52MS5SdW5TZXNzaW9uVG9vbHNSZXNwb25zZRI+CgdTZXRNb2RlEhguYW52aWwudjEuU2V0TW9kZVJlcXVlc3QaGS5hbnZpbC52MS5TZXRNb2RlUmVzcG9uc2USTQoMUHJldmlld1F1aWV0Eh0uYW52aWwudjEuUHJldmlld1F1aWV0UmVxdWVzdBoeLmFudmlsLnYxLlByZXZpZXdRdWlldFJlc3BvbnNlYgZwcm90bzM");
+  fileDesc("ChdhbnZpbC92MS9zZXR0aW5ncy5wcm90bxIIYW52aWwudjEiMgoSUHJldmlld01vZGVSZXF1ZXN0EhwKBG1vZGUYASABKA4yDi5hbnZpbC52MS5Nb2RlIloKE1ByZXZpZXdNb2RlUmVzcG9uc2USIQoFcGF1c2UYASADKAsyEi5hbnZpbC52MS5Nb2RlSXRlbRIgCgRzdG9wGAIgAygLMhIuYW52aWwudjEuTW9kZUl0ZW0iJQoITW9kZUl0ZW0SCgoCaWQYASABKAkSDQoFbGFiZWwYAiABKAkiLgoOU2V0TW9kZVJlcXVlc3QSHAoEbW9kZRgBIAEoDjIOLmFudmlsLnYxLk1vZGUiNwoPU2V0TW9kZVJlc3BvbnNlEiQKCHNldHRpbmdzGAEgASgLMhIuYW52aWwudjEuU2V0dGluZ3Mi/QMKCFNldHRpbmdzEhgKEGZvcmdlam9fYmFzZV91cmwYASABKAkSFQoNd2F0Y2hlZF9yZXBvcxgCIAMoCRIaChJwcl9pbmFjdGl2aXR5X2RheXMYAyABKA0SNQoRY29kZV9pbnRlbGxpZ2VuY2UYBCABKAsyGi5hbnZpbC52MS5Db2RlSW50ZWxsaWdlbmNlEiMKCGpvYl9sb2dzGAUgASgLMhEuYW52aWwudjEuSm9iTG9ncxIYCgJhaRgGIAEoCzIMLmFudmlsLnYxLkFpEh8KCWJyaWVmaW5ncxgHIAEoCzIMLmFudmlsLnYxLkFpEikKC21vZGVsX2NhbGxzGAggASgLMhQuYW52aWwudjEuTW9kZWxDYWxscxImCgl0ZXJtaW5hbHMYCSABKAsyEy5hbnZpbC52MS5UZXJtaW5hbHMSIAoGYWdlbnRzGAogASgLMhAuYW52aWwudjEuQWdlbnRzEisKDHJldmlld19saW1pdBgLIAEoCzIVLmFudmlsLnYxLlJldmlld0xpbWl0EicKDnJldmlld19zZXNzaW9uGAwgASgLMg8uYW52aWwudjEuQWdlbnQSHAoEbW9kZRgNIAEoDjIOLmFudmlsLnYxLk1vZGUSJAoEcGFpchgOIAEoCzIWLmFudmlsLnYxLlBhaXJTZXR0aW5ncyJaCgxQYWlyU2V0dGluZ3MSDQoFbW9kZWwYASABKAkSEAoIdGhpbmtpbmcYAiABKAkSFAoMbWF4X3NlYXJjaGVzGAMgASgNEhMKC21heF9mZXRjaGVzGAQgASgNIh4KC1Jldmlld0xpbWl0Eg8KB21pbnV0ZXMYASABKA0igAEKBkFnZW50cxIfCgZhZ2VudHMYASADKAsyDy5hbnZpbC52MS5BZ2VudBIkCgdjb250YWN0GAIgASgOMhMuYW52aWwudjEuQWdlbnRLaW5kEhcKD2NvbnRhY3RfZGVjaWRlcxgDIAEoCBIWCg5jb250YWN0X21lcmdlcxgEIAEoCCI5CgVBZ2VudBIhCgRraW5kGAEgASgOMhMuYW52aWwudjEuQWdlbnRLaW5kEg0KBW1vZGVsGAIgASgJIjcKCVRlcm1pbmFscxIWCg5jbGF1ZGVfY29tbWFuZBgBIAEoCRISCgpwaV9jb21tYW5kGAIgASgJIh0KCk1vZGVsQ2FsbHMSDwoHYXRfb25jZRgBIAEoDSIlCgJBaRINCgVtb2RlbBgBIAEoCRIQCgh0aGlua2luZxgCIAEoCSI1CgdKb2JMb2dzEhQKDG1heF9hZ2VfZGF5cxgBIAEoDRIUCgxtYXhfdG90YWxfbWIYAiABKA0iUwoQQ29kZUludGVsbGlnZW5jZRIPCgdlbmFibGVkGAEgASgIEhIKCnNob3dfc2NvcGUYAiABKAgSGgoSZGlzYWJsZWRfbGFuZ3VhZ2VzGAMgAygJIhQKEkdldFNldHRpbmdzUmVxdWVzdCI7ChNHZXRTZXR0aW5nc1Jlc3BvbnNlEiQKCHNldHRpbmdzGAEgASgLMhIuYW52aWwudjEuU2V0dGluZ3MiPQoVVXBkYXRlU2V0dGluZ3NSZXF1ZXN0EiQKCHNldHRpbmdzGAEgASgLMhIuYW52aWwudjEuU2V0dGluZ3MiPgoWVXBkYXRlU2V0dGluZ3NSZXNwb25zZRIkCghzZXR0aW5ncxgBIAEoCzISLmFudmlsLnYxLlNldHRpbmdzIhoKGFdhdGNoU2Vzc2lvblRvb2xzUmVxdWVzdCJHCgtTZXNzaW9uVG9vbBIMCgR0b29sGAEgASgJEgsKA2NsaRgCIAEoCRINCgVzdGF0ZRgDIAEoCRIOCgZvdXRwdXQYBCABKAkiUgoZV2F0Y2hTZXNzaW9uVG9vbHNSZXNwb25zZRIkCgV0b29scxgBIAMoCzIVLmFudmlsLnYxLlNlc3Npb25Ub29sEg8KB3J1bm5pbmcYAiABKAgiKAoWUnVuU2Vzc2lvblRvb2xzUmVxdWVzdBIOCgZ1cGRhdGUYASABKAgiGQoXUnVuU2Vzc2lvblRvb2xzUmVzcG9uc2UqTwoETW9kZRIUChBNT0RFX1VOU1BFQ0lGSUVEEAASEgoOTU9ERV9BU1NJU1RBTlQQARIOCgpNT0RFX1FVSUVUEAISDQoJTU9ERV9QQUlSEAMqUQoJQWdlbnRLaW5kEhoKFkFHRU5UX0tJTkRfVU5TUEVDSUZJRUQQABIVChFBR0VOVF9LSU5EX0NMQVVERRABEhEKDUFHRU5UX0tJTkRfUEkQAjL2AwoPU2V0dGluZ3NTZXJ2aWNlEkoKC0dldFNldHRpbmdzEhwuYW52aWwudjEuR2V0U2V0dGluZ3NSZXF1ZXN0Gh0uYW52aWwudjEuR2V0U2V0dGluZ3NSZXNwb25zZRJTCg5VcGRhdGVTZXR0aW5ncxIfLmFudmlsLnYxLlVwZGF0ZVNldHRpbmdzUmVxdWVzdBogLmFudmlsLnYxLlVwZGF0ZVNldHRpbmdzUmVzcG9uc2USXgoRV2F0Y2hTZXNzaW9uVG9vbHMSIi5hbnZpbC52MS5XYXRjaFNlc3Npb25Ub29sc1JlcXVlc3QaIy5hbnZpbC52MS5XYXRjaFNlc3Npb25Ub29sc1Jlc3BvbnNlMAESVgoPUnVuU2Vzc2lvblRvb2xzEiAuYW52aWwudjEuUnVuU2Vzc2lvblRvb2xzUmVxdWVzdBohLmFudmlsLnYxLlJ1blNlc3Npb25Ub29sc1Jlc3BvbnNlEj4KB1NldE1vZGUSGC5hbnZpbC52MS5TZXRNb2RlUmVxdWVzdBoZLmFudmlsLnYxLlNldE1vZGVSZXNwb25zZRJKCgtQcmV2aWV3TW9kZRIcLmFudmlsLnYxLlByZXZpZXdNb2RlUmVxdWVzdBodLmFudmlsLnYxLlByZXZpZXdNb2RlUmVzcG9uc2ViBnByb3RvMw");
 
 /**
- * @generated from message anvil.v1.PreviewQuietRequest
+ * @generated from message anvil.v1.PreviewModeRequest
  */
-export type PreviewQuietRequest = Message<"anvil.v1.PreviewQuietRequest"> & {
+export type PreviewModeRequest = Message<"anvil.v1.PreviewModeRequest"> & {
+  /**
+   * @generated from field: anvil.v1.Mode mode = 1;
+   */
+  mode: Mode;
 };
 
 /**
- * Describes the message anvil.v1.PreviewQuietRequest.
- * Use `create(PreviewQuietRequestSchema)` to create a new message.
+ * Describes the message anvil.v1.PreviewModeRequest.
+ * Use `create(PreviewModeRequestSchema)` to create a new message.
  */
-export const PreviewQuietRequestSchema: GenMessage<PreviewQuietRequest> = /*@__PURE__*/
+export const PreviewModeRequestSchema: GenMessage<PreviewModeRequest> = /*@__PURE__*/
   messageDesc(file_anvil_v1_settings, 0);
 
 /**
- * @generated from message anvil.v1.PreviewQuietResponse
+ * @generated from message anvil.v1.PreviewModeResponse
  */
-export type PreviewQuietResponse = Message<"anvil.v1.PreviewQuietResponse"> & {
+export type PreviewModeResponse = Message<"anvil.v1.PreviewModeResponse"> & {
   /**
-   * @generated from field: repeated anvil.v1.QuietItem pause = 1;
+   * @generated from field: repeated anvil.v1.ModeItem pause = 1;
    */
-  pause: QuietItem[];
+  pause: ModeItem[];
 
   /**
-   * @generated from field: repeated anvil.v1.QuietItem stop = 2;
+   * @generated from field: repeated anvil.v1.ModeItem stop = 2;
    */
-  stop: QuietItem[];
+  stop: ModeItem[];
 };
 
 /**
- * Describes the message anvil.v1.PreviewQuietResponse.
- * Use `create(PreviewQuietResponseSchema)` to create a new message.
+ * Describes the message anvil.v1.PreviewModeResponse.
+ * Use `create(PreviewModeResponseSchema)` to create a new message.
  */
-export const PreviewQuietResponseSchema: GenMessage<PreviewQuietResponse> = /*@__PURE__*/
+export const PreviewModeResponseSchema: GenMessage<PreviewModeResponse> = /*@__PURE__*/
   messageDesc(file_anvil_v1_settings, 1);
 
 /**
- * One thing going quiet pauses or stops.
+ * One thing a switch pauses or stops.
  *
- * @generated from message anvil.v1.QuietItem
+ * @generated from message anvil.v1.ModeItem
  */
-export type QuietItem = Message<"anvil.v1.QuietItem"> & {
+export type ModeItem = Message<"anvil.v1.ModeItem"> & {
   /**
    * A session's id, or a chat's; empty for another model call.
    *
@@ -67,10 +71,10 @@ export type QuietItem = Message<"anvil.v1.QuietItem"> & {
 };
 
 /**
- * Describes the message anvil.v1.QuietItem.
- * Use `create(QuietItemSchema)` to create a new message.
+ * Describes the message anvil.v1.ModeItem.
+ * Use `create(ModeItemSchema)` to create a new message.
  */
-export const QuietItemSchema: GenMessage<QuietItem> = /*@__PURE__*/
+export const ModeItemSchema: GenMessage<ModeItem> = /*@__PURE__*/
   messageDesc(file_anvil_v1_settings, 2);
 
 /**
@@ -195,11 +199,18 @@ export type Settings = Message<"anvil.v1.Settings"> & {
   reviewSession?: Agent | undefined;
 
   /**
-   * Assistant (the default) or Quiet mode. Read only here: SetMode changes it, UpdateSettings ignores it.
+   * Assistant (the default), Pair or Quiet mode. Read only here: SetMode changes it, UpdateSettings ignores it.
    *
    * @generated from field: anvil.v1.Mode mode = 13;
    */
   mode: Mode;
+
+  /**
+   * The Pair programmer's model, thinking, and per-answer search and fetch budgets. Unset in an update: left as it is.
+   *
+   * @generated from field: anvil.v1.PairSettings pair = 14;
+   */
+  pair?: PairSettings | undefined;
 };
 
 /**
@@ -208,6 +219,41 @@ export type Settings = Message<"anvil.v1.Settings"> & {
  */
 export const SettingsSchema: GenMessage<Settings> = /*@__PURE__*/
   messageDesc(file_anvil_v1_settings, 5);
+
+/**
+ * Pair's own settings. An empty model uses `ai`'s model; an empty thinking uses `ai`'s thinking, else the model's
+ * lowest level. The budgets default to 3 each; 0 means no tool calls, and values above 20 are refused.
+ *
+ * @generated from message anvil.v1.PairSettings
+ */
+export type PairSettings = Message<"anvil.v1.PairSettings"> & {
+  /**
+   * @generated from field: string model = 1;
+   */
+  model: string;
+
+  /**
+   * @generated from field: string thinking = 2;
+   */
+  thinking: string;
+
+  /**
+   * @generated from field: uint32 max_searches = 3;
+   */
+  maxSearches: number;
+
+  /**
+   * @generated from field: uint32 max_fetches = 4;
+   */
+  maxFetches: number;
+};
+
+/**
+ * Describes the message anvil.v1.PairSettings.
+ * Use `create(PairSettingsSchema)` to create a new message.
+ */
+export const PairSettingsSchema: GenMessage<PairSettings> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_settings, 6);
 
 /**
  * How long one AI review (a PR's, a folder's or a group's at finish) may run before Anvil ends it, in minutes; 0 means
@@ -227,7 +273,7 @@ export type ReviewLimit = Message<"anvil.v1.ReviewLimit"> & {
  * Use `create(ReviewLimitSchema)` to create a new message.
  */
 export const ReviewLimitSchema: GenMessage<ReviewLimit> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_settings, 6);
+  messageDesc(file_anvil_v1_settings, 7);
 
 /**
  * The ordered agent list: each queued goal is run by the next agent in turn.
@@ -270,7 +316,7 @@ export type Agents = Message<"anvil.v1.Agents"> & {
  * Use `create(AgentsSchema)` to create a new message.
  */
 export const AgentsSchema: GenMessage<Agents> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_settings, 7);
+  messageDesc(file_anvil_v1_settings, 8);
 
 /**
  * An agent: a CLI, run with a model (`--model`); an empty model runs the CLI's own default.
@@ -294,7 +340,7 @@ export type Agent = Message<"anvil.v1.Agent"> & {
  * Use `create(AgentSchema)` to create a new message.
  */
 export const AgentSchema: GenMessage<Agent> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_settings, 8);
+  messageDesc(file_anvil_v1_settings, 9);
 
 /**
  * What a Claude Code or pi terminal session runs: a command line (shell-style quoting); empty runs `claude` or `pi`
@@ -319,7 +365,7 @@ export type Terminals = Message<"anvil.v1.Terminals"> & {
  * Use `create(TerminalsSchema)` to create a new message.
  */
 export const TerminalsSchema: GenMessage<Terminals> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_settings, 9);
+  messageDesc(file_anvil_v1_settings, 10);
 
 /**
  * At most `at_once` calls to each model run together (different models run side by side); the rest wait their turn,
@@ -339,7 +385,7 @@ export type ModelCalls = Message<"anvil.v1.ModelCalls"> & {
  * Use `create(ModelCallsSchema)` to create a new message.
  */
 export const ModelCallsSchema: GenMessage<ModelCalls> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_settings, 10);
+  messageDesc(file_anvil_v1_settings, 11);
 
 /**
  * Defaults for a new chat: a model pi lists (provider/id) and a thinking level; empty uses pi's first model and its
@@ -364,7 +410,7 @@ export type Ai = Message<"anvil.v1.Ai"> & {
  * Use `create(AiSchema)` to create a new message.
  */
 export const AiSchema: GenMessage<Ai> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_settings, 11);
+  messageDesc(file_anvil_v1_settings, 12);
 
 /**
  * Stored job logs are kept until these limits, oldest first; 0 keeps everything.
@@ -388,7 +434,7 @@ export type JobLogs = Message<"anvil.v1.JobLogs"> & {
  * Use `create(JobLogsSchema)` to create a new message.
  */
 export const JobLogsSchema: GenMessage<JobLogs> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_settings, 12);
+  messageDesc(file_anvil_v1_settings, 13);
 
 /**
  * Whether diffs show code structure (breadcrumbs, Show whole function), whether a short definition around a change
@@ -420,7 +466,7 @@ export type CodeIntelligence = Message<"anvil.v1.CodeIntelligence"> & {
  * Use `create(CodeIntelligenceSchema)` to create a new message.
  */
 export const CodeIntelligenceSchema: GenMessage<CodeIntelligence> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_settings, 13);
+  messageDesc(file_anvil_v1_settings, 14);
 
 /**
  * @generated from message anvil.v1.GetSettingsRequest
@@ -433,7 +479,7 @@ export type GetSettingsRequest = Message<"anvil.v1.GetSettingsRequest"> & {
  * Use `create(GetSettingsRequestSchema)` to create a new message.
  */
 export const GetSettingsRequestSchema: GenMessage<GetSettingsRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_settings, 14);
+  messageDesc(file_anvil_v1_settings, 15);
 
 /**
  * @generated from message anvil.v1.GetSettingsResponse
@@ -450,7 +496,7 @@ export type GetSettingsResponse = Message<"anvil.v1.GetSettingsResponse"> & {
  * Use `create(GetSettingsResponseSchema)` to create a new message.
  */
 export const GetSettingsResponseSchema: GenMessage<GetSettingsResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_settings, 15);
+  messageDesc(file_anvil_v1_settings, 16);
 
 /**
  * @generated from message anvil.v1.UpdateSettingsRequest
@@ -467,7 +513,7 @@ export type UpdateSettingsRequest = Message<"anvil.v1.UpdateSettingsRequest"> & 
  * Use `create(UpdateSettingsRequestSchema)` to create a new message.
  */
 export const UpdateSettingsRequestSchema: GenMessage<UpdateSettingsRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_settings, 16);
+  messageDesc(file_anvil_v1_settings, 17);
 
 /**
  * @generated from message anvil.v1.UpdateSettingsResponse
@@ -484,7 +530,7 @@ export type UpdateSettingsResponse = Message<"anvil.v1.UpdateSettingsResponse"> 
  * Use `create(UpdateSettingsResponseSchema)` to create a new message.
  */
 export const UpdateSettingsResponseSchema: GenMessage<UpdateSettingsResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_settings, 17);
+  messageDesc(file_anvil_v1_settings, 18);
 
 /**
  * @generated from message anvil.v1.WatchSessionToolsRequest
@@ -497,7 +543,7 @@ export type WatchSessionToolsRequest = Message<"anvil.v1.WatchSessionToolsReques
  * Use `create(WatchSessionToolsRequestSchema)` to create a new message.
  */
 export const WatchSessionToolsRequestSchema: GenMessage<WatchSessionToolsRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_settings, 18);
+  messageDesc(file_anvil_v1_settings, 19);
 
 /**
  * One tool in one CLI's directory.
@@ -539,7 +585,7 @@ export type SessionTool = Message<"anvil.v1.SessionTool"> & {
  * Use `create(SessionToolSchema)` to create a new message.
  */
 export const SessionToolSchema: GenMessage<SessionTool> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_settings, 19);
+  messageDesc(file_anvil_v1_settings, 20);
 
 /**
  * @generated from message anvil.v1.WatchSessionToolsResponse
@@ -563,7 +609,7 @@ export type WatchSessionToolsResponse = Message<"anvil.v1.WatchSessionToolsRespo
  * Use `create(WatchSessionToolsResponseSchema)` to create a new message.
  */
 export const WatchSessionToolsResponseSchema: GenMessage<WatchSessionToolsResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_settings, 20);
+  messageDesc(file_anvil_v1_settings, 21);
 
 /**
  * @generated from message anvil.v1.RunSessionToolsRequest
@@ -580,7 +626,7 @@ export type RunSessionToolsRequest = Message<"anvil.v1.RunSessionToolsRequest"> 
  * Use `create(RunSessionToolsRequestSchema)` to create a new message.
  */
 export const RunSessionToolsRequestSchema: GenMessage<RunSessionToolsRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_settings, 21);
+  messageDesc(file_anvil_v1_settings, 22);
 
 /**
  * @generated from message anvil.v1.RunSessionToolsResponse
@@ -593,10 +639,11 @@ export type RunSessionToolsResponse = Message<"anvil.v1.RunSessionToolsResponse"
  * Use `create(RunSessionToolsResponseSchema)` to create a new message.
  */
 export const RunSessionToolsResponseSchema: GenMessage<RunSessionToolsResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_settings, 22);
+  messageDesc(file_anvil_v1_settings, 23);
 
 /**
- * Assistant mode runs AI on request; Quiet mode starts no model or agent, whoever asks.
+ * Assistant keeps every AI surface; Pair shows only Pair and hides every other AI surface; Quiet starts no AI.
+ * Model-free Search stays available in every mode, and Pair is unavailable in Quiet mode.
  *
  * @generated from enum anvil.v1.Mode
  */
@@ -615,6 +662,11 @@ export enum Mode {
    * @generated from enum value: MODE_QUIET = 2;
    */
   QUIET = 2,
+
+  /**
+   * @generated from enum value: MODE_PAIR = 3;
+   */
+  PAIR = 3,
 }
 
 /**
@@ -692,7 +744,7 @@ export const SettingsService: GenService<{
     output: typeof RunSessionToolsResponseSchema;
   },
   /**
-   * Assistant or Quiet mode (AI off), kept by the server. Unspecified is refused.
+   * Assistant, Pair or Quiet mode, kept by the server. Unspecified is refused.
    *
    * @generated from rpc anvil.v1.SettingsService.SetMode
    */
@@ -702,15 +754,15 @@ export const SettingsService: GenService<{
     output: typeof SetModeResponseSchema;
   },
   /**
-   * What going quiet would pause (running Claude Code and pi sessions) and stop (running and waiting model calls), for
-   * the toggle's confirmation.
+   * What switching to a mode would pause (running Claude Code and pi sessions) and stop (running and waiting model
+   * calls), for the switch's confirmation.
    *
-   * @generated from rpc anvil.v1.SettingsService.PreviewQuiet
+   * @generated from rpc anvil.v1.SettingsService.PreviewMode
    */
-  previewQuiet: {
+  previewMode: {
     methodKind: "unary";
-    input: typeof PreviewQuietRequestSchema;
-    output: typeof PreviewQuietResponseSchema;
+    input: typeof PreviewModeRequestSchema;
+    output: typeof PreviewModeResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_anvil_v1_settings, 0);

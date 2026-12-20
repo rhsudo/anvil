@@ -5,8 +5,8 @@ import { terminal } from './api.ts';
 import type { TerminalSession } from '../client/anvil/v1/terminal_pb.ts';
 import { proposals } from './issues.svelte.ts';
 import { inboxList } from './inbox.svelte.ts';
-import { applyMode } from './mode.svelte.ts';
-import { detach, insert, keepsTab, newTab, paneId, paneIdsOf, panesOf, parseTabs, searchPane, sessionPane, sessionsOf, settle, SEARCH_PANE_KEY, type Pane, type Side, type Tab } from './consoleLayout.ts';
+import { applyMode, pairAvailable } from './mode.svelte.ts';
+import { detach, insert, keepsTab, newTab, pairPane, paneId, paneIdsOf, panesOf, parseTabs, searchPane, sessionPane, sessionsOf, settle, SEARCH_PANE_KEY, type Pane, type Side, type Tab } from './consoleLayout.ts';
 
 export const sessions = $state({
 	list: [] as TerminalSession[],
@@ -149,7 +149,7 @@ export function showInDock(id: string) {
 	settleConsole();
 }
 
-const clonePane = (pane: Pane): Pane => (pane.kind === 'search' ? searchPane(pane.key) : sessionPane(pane.session));
+const clonePane = (pane: Pane): Pane => (pane.kind === 'search' ? searchPane(pane.key) : pane.kind === 'pair' ? pairPane(pane.key) : sessionPane(pane.session));
 
 /** The tab and pane identity holding the single Search pane, if it is already in a tab. */
 function searchHolder() {
@@ -175,6 +175,56 @@ export function openSearch() {
 	const tab = newTab(searchPane());
 	dock.tabs = [...dock.tabs, tab];
 	dock.active = tab.key;
+	save();
+}
+
+/** The tab and pane identity holding a repository's Pair pane, if it is already in a tab. */
+function pairHolder(repo: string) {
+	for (const tab of dock.tabs) {
+		const pane = panesOf(tab.root).find((p) => p.kind === 'pair' && p.key === repo);
+		if (pane) return { tab, id: paneId(pane) };
+	}
+	return undefined;
+}
+
+/** Opens the console on `repo`'s single Pair pane, focusing it if it already has a tab. */
+export function openPair(repo: string) {
+	if (!pairAvailable() || !repo) return;
+	dock.all = false;
+	dock.adding = false;
+	setDockOpen(true);
+	const holder = pairHolder(repo);
+	if (holder) {
+		dock.active = holder.tab.key;
+		holder.tab.focus = holder.id;
+		save();
+		return;
+	}
+	const tab = newTab(pairPane(repo));
+	dock.tabs = [...dock.tabs, tab];
+	dock.active = tab.key;
+	save();
+}
+
+/** `repo`'s Pair pane joins the shown tab beside its focused pane (on `side`), out of whichever tab had it. */
+export function joinPair(repo: string, side: Side) {
+	if (!pairAvailable() || !repo) return;
+	const tab = dock.tabs.find((t) => t.key === dock.active);
+	if (!tab) return openPair(repo);
+	const existing = pairHolder(repo);
+	if (existing && existing.tab.key === tab.key && tab.focus === existing.id) return openPair(repo);
+	const tabKey = tab.key;
+	const target = tab.focus;
+	const pairId = existing?.id ?? repo;
+	dock.tabs = detach(dock.tabs, pairId);
+	const into = dock.tabs.find((t) => t.key === tabKey);
+	if (!into) return openPair(repo);
+	into.root = insert(into.root, target, pairPane(pairId), side);
+	into.focus = pairId;
+	dock.active = into.key;
+	dock.all = false;
+	dock.adding = false;
+	setDockOpen(true);
 	save();
 }
 

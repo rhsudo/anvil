@@ -885,6 +885,40 @@ pub async fn anvil_search_fetch(
     Anvil { base, actors }
 }
 
+/// As `anvil_search_fetch`, with the agents' socket served and (when given) `config` the fake pi for Pair's per-chat
+/// tools; Pair tests never reach the network or real pi.
+pub async fn anvil_pair(
+    db: &std::path::Path,
+    now: anvil_server::review::queue::Clock,
+    engines: Arc<dyn anvil_server::search::engines::EngineSet>,
+    fetcher: Arc<dyn anvil_server::search::fetch::Fetcher>,
+    config: Option<anvil_server::ai::agent::PiConfig>,
+) -> Anvil {
+    anvil_server::startup::raise_open_files();
+    let pool = anvil_server::open_db(db).await.unwrap();
+    let mut actors = anvil_server::start_actors_with_search(
+        pool,
+        Duration::from_secs(60),
+        now,
+        Duration::from_secs(3600),
+        engines,
+        fetcher,
+    )
+    .await
+    .unwrap();
+    if let Some(config) = config {
+        actors.set_agent(actors.agent.with_config(config));
+    }
+    let socket = anvil_server::local::mcp::socket_path(db);
+    anvil_server::local::mcp::serve(&socket, &actors).unwrap();
+    actors.terminals.cli().write(&socket).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = anvil_server::app(&actors);
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    Anvil { base, actors }
+}
+
 /// As `anvil`, running pi with `config` (the fake) when given.
 #[allow(dead_code)]
 pub async fn anvil_with(

@@ -780,7 +780,7 @@ impl AiReviews {
     pub async fn start(&self, repo: &str, number: u64, options: Options) -> Result<(), AppError> {
         self.work
             .agent
-            .refuse_quiet()
+            .refuse_ai_start()
             .map_err(AppError::Precondition)?;
         let models = self
             .work

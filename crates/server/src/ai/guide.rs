@@ -468,7 +468,7 @@ impl Guides {
     ) -> Result<(), AppError> {
         self.work
             .agent
-            .refuse_quiet()
+            .refuse_ai_start()
             .map_err(AppError::Precondition)?;
         let models = self
             .work
@@ -505,7 +505,7 @@ impl Guides {
     pub async fn draw_again(&self, repo: &str, number: u64) -> Result<(), AppError> {
         self.work
             .agent
-            .refuse_quiet()
+            .refuse_ai_start()
             .map_err(AppError::Precondition)?;
         self.watch(repo, number).await?;
         let key = format!("{repo}#{number}");

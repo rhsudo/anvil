@@ -16,12 +16,13 @@
 	import SessionPanels from './SessionPanels.svelte';
 	import NewTerminal from './NewTerminal.svelte';
 	import SearchPane from './SearchPane.svelte';
+	import PairPane from './PairPane.svelte';
 	import SidePanel from './SidePanel.svelte';
-	import { dismissable, dismissEnded, dock, folderName, joinSearch, joinShown, joinTab, kindLabel, openSearch, saveConsole, separate, sessionName, sessions, setExpanded, showAllSessions, showInDock, unsplit } from './terminals.svelte.ts';
-	import { isPane, isSearchPane, paneId, paneIdsOf, panesOf, sessionsOf, type Node, type Pane, type Side, type Split, type Tab } from './consoleLayout.ts';
+	import { dismissable, dismissEnded, dock, folderName, joinPair, joinSearch, joinShown, joinTab, kindLabel, openPair, openSearch, saveConsole, separate, sessionName, sessions, setExpanded, showAllSessions, showInDock, unsplit } from './terminals.svelte.ts';
+	import { isPane, isPairPane, isSearchPane, paneId, paneIdsOf, panesOf, sessionsOf, type Node, type Pane, type Side, type Split, type Tab } from './consoleLayout.ts';
 	import TerminalList from './TerminalList.svelte';
 	import { short } from './duration.ts';
-	import { assistant } from './mode.svelte.ts';
+	import { assistant, pairAvailable } from './mode.svelte.ts';
 	import type { TerminalSession } from '../client/anvil/v1/terminal_pb.ts';
 
 	let {
@@ -64,21 +65,51 @@
 	let zoomed = $state<Record<string, string>>({});
 	const zoomOf = (t: Tab) => (zoomed[t.key] && paneIdsOf(t.root).includes(zoomed[t.key]) ? zoomed[t.key] : '');
 	const zoom = (t: Tab, id: string) => (zoomed[t.key] = zoomOf(t) === id ? '' : id);
-	const shownTabs = $derived(dock.tabs.filter((t) => sessionsOf(t.root).every((id) => byId.has(id) || !sessions.list.some((s) => s.id === id))));
+	/** The node with hidden Pair panes pruned for Quiet mode; unchanged (same object) when no Pair pane is hidden. */
+	function withoutHiddenPair(n: Node): Node | undefined {
+		if (isPane(n)) return isPairPane(n) && !pairAvailable() ? undefined : n;
+		const a = withoutHiddenPair(n.a);
+		const b = withoutHiddenPair(n.b);
+		if (a === n.a && b === n.b) return n;
+		return a && b ? { ...n, a, b } : (a ?? b);
+	}
+	const paneShown = (pane: Pane) =>
+		pane.kind !== 'pair' &&
+		(pane.kind === 'search' || byId.has(pane.session) || !sessions.list.some((s) => s.id === pane.session));
+	const tabShown = (t: Tab) => {
+		const panes = panesOf(t.root);
+		const others = panes.filter((pane) => pane.kind !== 'pair');
+		if (!others.every(paneShown)) return false;
+		const pairVisible = panes.some((pane) => pane.kind === 'pair') && pairAvailable();
+		return pairVisible || others.length > 0;
+	};
+	const shownTabs = $derived(
+		dock.tabs
+			.filter(tabShown)
+			.map((t) => {
+				const root = withoutHiddenPair(t.root) ?? t.root;
+				if (root === t.root) return t;
+				const ids = paneIdsOf(root);
+				return { ...t, root, focus: ids.includes(t.focus) ? t.focus : (ids[0] ?? '') };
+			})
+	);
 	// A hidden active tab (a Claude Code session in Quiet mode) shows the first shown one instead.
 	const active = $derived(shownTabs.find((t) => t.key === dock.active) ?? shownTabs[0]);
 	const focusedPane = $derived(active ? panesOf(active.root).find((pane) => paneId(pane) === active.focus) : undefined);
 	const focused = $derived(focusedPane?.kind === 'session' ? byId.get(focusedPane.session) : undefined);
 	const focusedSearch = $derived(focusedPane?.kind === 'search');
+	const focusedPair = $derived(focusedPane?.kind === 'pair');
 	const grouped = $derived(!!active && !isPane(active.root));
 	const paneName = (pane: Pane) => {
 		if (isSearchPane(pane)) return 'Search';
+		if (isPairPane(pane)) return 'Pair';
 		const s = byId.get(pane.session);
 		return s ? sessionName(s) : '…';
 	};
-	/** A pane's tooltip: a session's name and what it is for, or the Search pane's purpose. */
+	/** A pane's tooltip: a session's name and what it is for, or the Search or Pair pane's purpose. */
 	const paneTitle = (pane: Pane) => {
 		if (isSearchPane(pane)) return 'Search · the web';
+		if (isPairPane(pane)) return 'Pair · this repository';
 		const s = byId.get(pane.session);
 		return s ? `${sessionName(s)} · ${purposeOf(s)}` : '…';
 	};
@@ -102,10 +133,11 @@
 		...(running.some((s) => !here(s)) ? [{ separator: true }, { caption: 'Elsewhere' }, ...running.filter((s) => !here(s)).map(row)] : []),
 		{ separator: true },
 		{ label: 'Search', hint: 'Search the web', onselect: openSearch },
+		...(pairAvailable() && path ? [{ label: 'Pair', hint: 'Ask about this repository', onselect: () => openPair(path) }] : []),
 		{ separator: true },
 		{ label: `${dock.all ? '✓ ' : ''}All sessions, ended ones too`, onselect: showAllSessions }
 	]);
-	const title = $derived(dock.adding ? 'New session' : dock.all ? 'All sessions' : focusedSearch ? 'Search' : focused ? sessionName(focused) : 'Console');
+	const title = $derived(dock.adding ? 'New session' : dock.all ? 'All sessions' : focusedSearch ? 'Search' : focusedPair ? 'Pair' : focused ? sessionName(focused) : 'Console');
 	// Another session waits for the reader: a dot on the closed switcher.
 	const waiting = $derived(visible.some((s) => s.attention && s.id !== focused?.id));
 	let switcher = $state<HTMLButtonElement>();
@@ -119,6 +151,7 @@
 		const others = running.filter((s) => !shown.has(s.id));
 		return [
 			{ label: 'Search', hint: 'Search the web', onselect: () => joinSearch(side) },
+			...(pairAvailable() && path ? [{ label: 'Pair', hint: 'Ask about this repository', onselect: () => joinPair(path, side) }] : []),
 			{ separator: true },
 			...(others.length ? [{ caption: 'A running session' }, ...others.map((s) => ({ label: sessionName(s), hint: purposeOf(s), onselect: () => joinShown(s.id, side) }))] : []),
 			...(others.length ? [{ separator: true }] : []),
@@ -195,8 +228,9 @@
 		addEventListener('pointerup', up);
 	}
 	function focusPane(t: Tab, id: string) {
-		if (t.focus === id) return;
-		t.focus = id;
+		const real = dock.tabs.find((tab) => tab.key === t.key);
+		if (!real || real.focus === id) return;
+		real.focus = id;
 		saveConsole();
 	}
 </script>
@@ -237,7 +271,7 @@
 		{@const s = n.kind === 'session' ? byId.get(n.session) : undefined}
 		<section
 			class="relative flex min-h-0 min-w-0 flex-1 flex-col {!isPane(t.root) && t.focus === id ? 'shadow-[inset_0_2px_0_var(--primary)]' : ''}"
-			aria-label={isSearchPane(n) ? 'Search pane' : s ? sessionName(s) : 'Starting'}
+			aria-label={isSearchPane(n) ? 'Search pane' : isPairPane(n) ? 'Pair pane' : s ? sessionName(s) : 'Starting'}
 			data-testid="console-pane"
 			onfocusin={() => focusPane(t, id)}
 			onpointerdown={() => focusPane(t, id)}
@@ -254,6 +288,14 @@
 						{/if}
 					</div>
 					<SearchPane paneKey={n.key} />
+				{:else if isPairPane(n)}
+					<div class="flex h-[29px] min-w-0 flex-none items-center gap-2 overflow-x-auto border-b border-[var(--ds-line)] px-2 text-[length:var(--type-control)] [scrollbar-width:none] [&>*]:shrink-0">
+						<span class="min-w-0 truncate font-semibold">Pair</span>
+						{#if !isPane(t.root)}
+							<div class="ml-auto flex items-center gap-1">{@render paneButtons(t, id, 'Pair')}</div>
+						{/if}
+					</div>
+					<PairPane repo={n.key} />
 				{:else if s}
 					<!-- A narrow pane scrolls its header sideways: its buttons never spill under the next pane's. -->
 					<div class="flex h-[29px] min-w-0 flex-none items-center gap-2 overflow-x-auto border-b border-[var(--ds-line)] px-2 text-[length:var(--type-control)] [scrollbar-width:none] [&>*]:shrink-0">
@@ -366,7 +408,7 @@
 			aria-label="Switch session"
 			onclick={() => (listing = !listing)}
 		>
-			<span class="size-[7px] flex-none rounded-full {(focused || focusedSearch) && showingTabs ? 'bg-[var(--ds-success)]' : 'bg-[var(--ds-meta)]'}"></span>
+			<span class="size-[7px] flex-none rounded-full {(focused || focusedSearch || focusedPair) && showingTabs ? 'bg-[var(--ds-success)]' : 'bg-[var(--ds-meta)]'}"></span>
 			<span class="min-w-0 truncate font-semibold">{title}</span>
 			{#if focused && showingTabs}<span class="flex-none font-mono text-[11px] text-muted-foreground">{purposeOf(focused)}</span>{/if}
 			{#if waiting}<span class="size-[7px] flex-none rounded-full bg-[var(--ds-warning)]" title="Another session wants you"></span>{/if}

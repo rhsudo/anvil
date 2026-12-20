@@ -23,7 +23,7 @@ void test('the scan sees the UI', () => {
 	assert.ok(sources.some((s) => s.path.endsWith('GuideTab.svelte')));
 });
 
-void test('every AI surface reads the mode store, so Quiet mode hides it', () => {
+void test('every non-Pair AI surface reads the mode store, so Pair and Quiet modes hide it', () => {
 	const surfaces = [
 		'lib/PrPage.svelte',
 		'routes/local/review/+page.svelte',
@@ -52,4 +52,25 @@ void test('every AI surface reads the mode store, so Quiet mode hides it', () =>
 		return !/import \{[^}]*\bassistant\b[^}]*\} from '(#lib|\.)\/mode\.svelte\.ts'/.test(source.text);
 	});
 	assert.deepEqual(missing, []);
+});
+
+
+void test('the mode store distinguishes Assistant, Pair and Quiet, and model-free Search reads neither helper', () => {
+	const store = sources.find((s) => s.path.split('\\').join('/') === 'lib/mode.svelte.ts');
+	assert.ok(store, 'mode.svelte.ts exists');
+	assert.match(store.text, /export const assistant\b/);
+	assert.match(store.text, /export const pairAvailable\b/);
+	assert.match(store.text, /Mode\.ASSISTANT/);
+	assert.match(store.text, /Mode\.PAIR/);
+	assert.match(store.text, /Mode\.QUIET/);
+	const search = sources.find((s) => s.path.split('\\').join('/') === 'lib/SearchPane.svelte');
+	assert.ok(search, 'SearchPane.svelte exists');
+	assert.doesNotMatch(search.text, /mode\.svelte\.ts|\bassistant\b|\bpairAvailable\b/);
+});
+
+void test('PairPane is a Pair surface: it reads pairAvailable, never assistant', () => {
+	const pane = sources.find((s) => s.path.split('\\').join('/') === 'lib/PairPane.svelte');
+	assert.ok(pane, 'PairPane.svelte exists');
+	assert.match(pane.text, /import \{[^}]*\bpairAvailable\b[^}]*\} from '(#lib|\.)\/mode\.svelte\.ts'/);
+	assert.doesNotMatch(pane.text, /\bassistant\b/);
 });

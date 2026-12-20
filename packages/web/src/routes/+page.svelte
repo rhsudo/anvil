@@ -15,7 +15,7 @@
 	import { beforeNavigate } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import type { SettingsSection } from '@anvil/design-system';
-	import { assistant } from '#lib/mode.svelte.ts';
+	import { assistant, pairAvailable } from '#lib/mode.svelte.ts';
 
 	let status = $state('connecting…');
 	let version = $state('');
@@ -35,6 +35,12 @@
 	let briefModel = $state('');
 	let briefThinking = $state('');
 	const briefLevels = $derived(models.find((m) => m.id === briefModel)?.thinking ?? []);
+	/** Settings › Pair: its own model and thinking (empty uses Settings › AI's) and per-answer budgets. */
+	let pairModel = $state('');
+	let pairThinking = $state('');
+	let pairSearches = $state('3');
+	let pairFetches = $state('3');
+	const pairLevels = $derived(models.find((m) => m.id === (pairModel || aiModel))?.thinking ?? []);
 	/** How many model calls run at once (G8). */
 	let modelCalls = $state('1');
 	let reviewMinutes = $state('120');
@@ -95,7 +101,7 @@
 			...models.map((m) => ({ value: m.id, label: `${m.name} · ${m.id}` }))
 		];
 	}
-	const levelOptions = (levels: string[]) => [{ value: '', label: 'Lowest' }, ...levels.map((l) => ({ value: l, label: l }))];
+	const levelOptions = (levels: string[], empty = 'Lowest') => [{ value: '', label: empty }, ...levels.map((l) => ({ value: l, label: l }))];
 
 	// The session tools' states, live while this page is open (the stream is opened here only).
 	let tools = $state<WatchSessionToolsResponse>();
@@ -164,6 +170,11 @@
 				"Anvil keeps each completed job's log so it is not read from Forgejo again. Leave both empty to keep every log; set either to remove the oldest first."
 		},
 		{ title: 'AI', description: 'Optional. AI reviews, guides, chats and briefings run through pi, with your models.' },
+		{
+			title: 'Pair',
+			description:
+				"Pair's own model and thinking level (empty uses Settings › AI's) and the max searches and fetches per answer. Anvil's built-in search needs no search-server setup."
+		},
 		{ title: 'Briefings', description: 'Briefings are written only when you ask: Brief all on the queue, or Brief on a row.' },
 		{
 			title: 'Terminals',
@@ -179,9 +190,16 @@
 		{ title: 'Diagnostics' }
 	];
 
-	// Quiet mode leaves out the AI's sections (their settings are kept, and show again in Assistant mode).
+	// Quiet mode leaves out the AI's sections and Pair (their settings are kept, and show again in Assistant mode);
+	// Pair stays in Assistant and Pair mode, hidden only in Quiet mode.
 	const AI_SECTIONS = ['AI', 'Briefings', 'Terminals', 'Session tools'];
-	const sections = $derived(assistant() ? allSections : allSections.filter((x) => !AI_SECTIONS.includes(x.title)));
+	const sections = $derived(
+		allSections.filter((x) => {
+			if (x.title === 'Pair') return pairAvailable();
+			if (AI_SECTIONS.includes(x.title)) return assistant();
+			return true;
+		})
+	);
 
 	// One section at a time, picked in the inner sidebar and named in the URL (`?section=ai`); the fields stay in this one
 	// page, so an edit survives a switch and Save still saves every section.
@@ -193,6 +211,7 @@
 		Forgejo: [baseUrl, watched, inactivityDays],
 		'Job logs': [logDays, logMb],
 		AI: [aiModel, aiThinking, modelCalls, reviewMinutes, reviewCli, reviewModel],
+		Pair: [pairModel, pairThinking, pairSearches, pairFetches],
 		Briefings: [briefModel, briefThinking],
 		Terminals: [claudeCommand, piCommand, JSON.stringify(agents), String(contact), String(contactDecides), String(contactMerges)]
 	});
@@ -290,6 +309,10 @@
 		logMb = s?.jobLogs?.maxTotalMb ? String(s.jobLogs.maxTotalMb) : '';
 		aiModel = s?.ai?.model ?? '';
 		aiThinking = s?.ai?.thinking ?? '';
+		pairModel = s?.pair?.model ?? '';
+		pairThinking = s?.pair?.thinking ?? '';
+		pairSearches = String(s?.pair?.maxSearches ?? 3);
+		pairFetches = String(s?.pair?.maxFetches ?? 3);
 		briefModel = s?.briefings?.model ?? '';
 		briefThinking = s?.briefings?.thinking ?? '';
 		modelCalls = String(s?.modelCalls?.atOnce || 1);
@@ -338,6 +361,12 @@
 					jobLogs: { maxAgeDays: Number(logDays), maxTotalMb: Number(logMb) },
 					// With no levels known (pi unavailable, or the model gone), the stored level is kept.
 					ai: { model: aiModel, thinking: !aiLevels.length || aiLevels.includes(aiThinking) ? aiThinking : '' },
+					pair: {
+						model: pairModel,
+						thinking: !pairLevels.length || pairLevels.includes(pairThinking) ? pairThinking : '',
+						maxSearches: Number(pairSearches),
+						maxFetches: Number(pairFetches)
+					},
 					briefings: { model: briefModel, thinking: !briefLevels.length || briefLevels.includes(briefThinking) ? briefThinking : '' },
 					modelCalls: { atOnce: Number(modelCalls) || 1 },
 					reviewLimit: { minutes: Number(reviewMinutes) || 120 },
@@ -533,6 +562,37 @@
 					help="Empty: pi runs the AI model above, Claude Code its own default."
 					bind:value={reviewModel}
 					placeholder="default"
+					disabled={!loaded}
+				/>
+			{:else if section.title === 'Pair'}
+				<p class="m-0 border-b border-[var(--ds-line)] py-3.5 font-sans text-[12px] leading-[1.45] text-muted-foreground" data-testid="pair-copy">
+					Pair runs read-only through pi with its own model and thinking level; empty uses Settings › AI's model and thinking.
+					Anvil's built-in search needs no search-server setup.
+				</p>
+				<SelectField layout="row" id="pair-model" label="Pair model" bind:value={pairModel} options={modelOptions("Settings › AI's model", pairModel)} disabled={!loaded || !models.length} />
+				<SelectField layout="row" id="pair-thinking" label="Pair thinking" bind:value={pairThinking} options={levelOptions(pairLevels, "Settings › AI's thinking")} disabled={!loaded || !pairLevels.length} />
+				<TextField
+					layout="row"
+					form="settings-form"
+					id="pair-searches"
+					type="number"
+					min={0}
+					max={20}
+					label="Max searches per answer"
+					help="0 means no web searches. At most 20."
+					bind:value={pairSearches}
+					disabled={!loaded}
+				/>
+				<TextField
+					layout="row"
+					form="settings-form"
+					id="pair-fetches"
+					type="number"
+					min={0}
+					max={20}
+					label="Max fetches per answer"
+					help="0 means no page fetches. At most 20."
+					bind:value={pairFetches}
 					disabled={!loaded}
 				/>
 			{:else if section.title === 'Briefings'}

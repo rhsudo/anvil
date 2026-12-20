@@ -8,6 +8,7 @@ pub mod illustration;
 pub mod json_repair;
 pub mod model_queue;
 pub mod overview;
+pub mod pair;
 pub mod pi_events;
 pub mod provider_limits;
 pub mod review;
