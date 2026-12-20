@@ -11,7 +11,7 @@
 	const card = 'flex min-w-0 flex-col overflow-hidden rounded-lg border border-[var(--ds-line)] bg-card';
 	const date = (ms: number) => new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 	// The server sends both: 12 weeks, and the last 28 days.
-	let per = $state('week');
+	let per = $state('day');
 	const throughput = $derived(
 		per === 'week'
 			? throughputChart((stats?.throughput ?? []).map((w) => ({ ...w, startMs: w.weekStartMs })), date)
@@ -52,7 +52,7 @@
 		</section>
 		<section class={card} aria-label="Breakdown">
 			<PaneTitle title="Breakdown" />
-			<div class="flex flex-col gap-1 p-3">
+			<div class="flex min-h-0 flex-1 flex-col gap-1 p-3">
 				<div class="flex justify-end">
 					<SegmentedControl
 						label="Breakdown by"

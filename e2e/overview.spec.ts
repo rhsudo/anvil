@@ -139,7 +139,7 @@ test('the Overview puts each PR in its lane, opens a lane in the queue, and snoo
 	// Snooze #1 from its Overview row: it leaves Review; unsnooze it from the queue to leave the account clean.
 	await page.getByRole('link', { name: 'Overview', exact: true }).click();
 	// The menu closes on a scroll: let the dashboard's numbers arrive (and the page settle) before opening it.
-	await expect(page.getByRole('table', { name: /per week/ }).getByRole('row').nth(1)).toBeVisible();
+	await expect(page.getByRole('table', { name: /Issues created and closed/ }).getByRole('row').nth(1)).toBeVisible();
 	await laneRow(page, 'review', 1).evaluate((row) => row.scrollIntoView({ block: 'center' }));
 	await laneRow(page, 'review', 1).getByText('Snooze…').click();
 	await laneRow(page, 'review', 1).getByRole('button', { name: /^Tomorrow morning/ }).click();
@@ -277,7 +277,7 @@ test('Priorities shows five, and Show all the rest', async ({ page }) => {
 	await expect(rows).toHaveCount(5);
 });
 
-test('Throughput shows 12 weeks, or the last 28 days with today last', async ({ page }) => {
+test('Throughput shows the last 28 days by default, or 12 weeks, with an x axis and a hover box per column; Pulse and Breakdown fit their cards', async ({ page }) => {
 	// Its own repository, so the earlier tests' issues don't move its numbers.
 	const dir = repo();
 	expect((await api(page, 'LocalService/AddRepo', { path: dir })).ok()).toBe(true);
@@ -287,17 +287,37 @@ test('Throughput shows 12 weeks, or the last 28 days with today last', async ({ 
 	await page.goto('/overview');
 	await choose(page, 'Repository', basename(dir));
 	const rows = section(page, 'Throughput').locator('tbody tr');
-	await expect(rows).toHaveCount(12);
-	await section(page, 'Throughput').getByRole('button', { name: 'Daily', exact: true }).click();
-	// Pulse: hovering a day names its count and date (the app's WebKit shows no native tooltip).
-	const today = section(page, 'Pulse').getByTestId('heat-cell').last();
-	await today.hover();
-	await expect(section(page, 'Pulse').getByTestId('heat-tip')).toHaveText(/^\d+ events? on \w{3} \d{1,2}$/);
-	await page.mouse.move(0, 0);
-	await expect(section(page, 'Pulse').getByTestId('heat-tip')).toHaveCount(0);
+	// Daily is the default view, its x axis naming about 7 days; today last: two created, none closed or merged.
 	await expect(rows).toHaveCount(28);
-	// Today: two created, none closed or merged.
 	await expect(rows.last().locator('td')).toHaveText(['2', '0', '0']);
+	await expect(section(page, 'Throughput').getByTestId('x-axis').locator('span')).toHaveCount(7);
+	// Hovering today's column names its date and every count, the merged line's included, inside the card.
+	await section(page, 'Throughput').getByTestId('bar-band').last().hover();
+	const tip = section(page, 'Throughput').getByTestId('chart-tip');
+	await expect(tip).toHaveText(/^\w{3} \d{1,2} · Created 2 · Closed 0 · Merged 0$/);
+	const card = (await section(page, 'Throughput').boundingBox())!;
+	const box = (await tip.boundingBox())!;
+	expect(box.x + box.width).toBeLessThanOrEqual(card.x + card.width);
+	await page.mouse.move(0, 0);
+	await section(page, 'Throughput').getByRole('button', { name: 'Weekly', exact: true }).click();
+	await expect(rows).toHaveCount(12);
+
+	// Pulse: hovering a day names its count and date (the app's WebKit shows no native tooltip). Today is the
+	// rightmost column: its box stays inside the card.
+	await section(page, 'Pulse').getByTestId('heat-cell').last().hover();
+	const heatTip = section(page, 'Pulse').getByTestId('chart-tip');
+	await expect(heatTip).toHaveText(/^(\d+|No) events? on \w{3} \d{1,2}$/);
+	const pulse = (await section(page, 'Pulse').boundingBox())!;
+	const heatBox = (await heatTip.boundingBox())!;
+	expect(heatBox.x + heatBox.width).toBeLessThanOrEqual(pulse.x + pulse.width);
+	await page.mouse.move(0, 0);
+	await expect(heatTip).toHaveCount(0);
+
+	// Breakdown's donut fills its card: wider than half of it.
+	const breakdown = (await section(page, 'Breakdown').boundingBox())!;
+	const ring = (await section(page, 'Breakdown').locator('svg').boundingBox())!;
+	expect(ring.width).toBeGreaterThan(160);
+	expect(ring.x - breakdown.x).toBeGreaterThan(breakdown.width / 6);
 	await choose(page, 'Repository', 'All repositories');
 });
 

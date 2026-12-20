@@ -96,6 +96,16 @@ export function barChart(
 	return { rects, line: points.map((p) => `${p.x},${p.y}`).join(' '), points, max, top };
 }
 
+/** The categories an x axis names: every k-th, counted back from the last so the newest is always named, at most
+ * about `most` of them. */
+export function axisTicks(n: number, most = 7): number[] {
+	if (n <= 0) return [];
+	const every = Math.max(1, Math.ceil(n / most));
+	const out: number[] = [];
+	for (let c = n - 1; c >= 0; c -= every) out.unshift(c);
+	return out;
+}
+
 /** The bar chart as a table: a row per category, a column per series. */
 export function chartTable(categories: string[], series: ChartSeries[]): { head: string[]; rows: string[][] } {
 	return {
