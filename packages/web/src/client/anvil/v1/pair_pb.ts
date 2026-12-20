@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/pair.proto.
  */
 export const file_anvil_v1_pair: GenFile = /*@__PURE__*/
-  fileDesc("ChNhbnZpbC92MS9wYWlyLnByb3RvEghhbnZpbC52MSJSCg5QYWlyQXR0YWNobWVudBIMCgRwYXRoGAEgASgJEhIKCnN0YXJ0X2xpbmUYAiABKA0SEAoIZW5kX2xpbmUYAyABKA0SDAoEdGV4dBgEIAEoCSIoCgpQYWlyU291cmNlEgsKA3VybBgBIAEoCRINCgV0aXRsZRgCIAEoCSI+CghQYWlyTGluaxILCgN1cmwYASABKAkSDwoHZmV0Y2hlZBgCIAEoCBIUCgxzb3VyY2VfaW5kZXgYAyABKAUiogIKCFBhaXJUdXJuEgoKAmlkGAEgASgJEiAKBHJvbGUYAiABKA4yEi5hbnZpbC52MS5QYWlyUm9sZRIMCgR0ZXh0GAMgASgJEi0KC2F0dGFjaG1lbnRzGAQgAygLMhguYW52aWwudjEuUGFpckF0dGFjaG1lbnQSJQoHc291cmNlcxgFIAMoCzIULmFudmlsLnYxLlBhaXJTb3VyY2USIQoFbGlua3MYBiADKAsyEi5hbnZpbC52MS5QYWlyTGluaxIRCgl1bnNvdXJjZWQYByABKAgSJgoFc3RhdGUYCCABKA4yFy5hbnZpbC52MS5QYWlyVHVyblN0YXRlEhIKCmNyZWF0ZWRfbXMYCSABKAMSEgoKdXBkYXRlZF9tcxgKIAEoAyJUCg5QYWlyQXJjaGl2ZUhpdBIMCgRwYXRoGAEgASgJEg8KB3R1cm5faWQYAiABKAkSDwoHc25pcHBldBgDIAEoCRISCgpjcmVhdGVkX21zGAQgASgDIiAKEFdhdGNoUGFpclJlcXVlc3QSDAoEcGF0aBgBIAEoCSJWChFXYXRjaFBhaXJSZXNwb25zZRIhCgV0dXJucxgBIAMoCzISLmFudmlsLnYxLlBhaXJUdXJuEg8KB3J1bm5pbmcYAiABKAgSDQoFZXJyb3IYAyABKAkiVwoKQXNrUmVxdWVzdBIMCgRwYXRoGAEgASgJEgwKBHRleHQYAiABKAkSLQoLYXR0YWNobWVudHMYAyADKAsyGC5hbnZpbC52MS5QYWlyQXR0YWNobWVudCIeCgtBc2tSZXNwb25zZRIPCgd0dXJuX2lkGAEgASgJIh8KD1N0b3BQYWlyUmVxdWVzdBIMCgRwYXRoGAEgASgJIhIKEFN0b3BQYWlyUmVzcG9uc2UiJQoUU2VhcmNoQXJjaGl2ZVJlcXVlc3QSDQoFcXVlcnkYASABKAkiPwoVU2VhcmNoQXJjaGl2ZVJlc3BvbnNlEiYKBGhpdHMYASADKAsyGC5hbnZpbC52MS5QYWlyQXJjaGl2ZUhpdCpPCghQYWlyUm9sZRIZChVQQUlSX1JPTEVfVU5TUEVDSUZJRUQQABIUChBQQUlSX1JPTEVfUkVBREVSEAESEgoOUEFJUl9ST0xFX1BBSVIQAiqfAQoNUGFpclR1cm5TdGF0ZRIfChtQQUlSX1RVUk5fU1RBVEVfVU5TUEVDSUZJRUQQABIYChRQQUlSX1RVUk5fU1RBVEVfRE9ORRABEhsKF1BBSVJfVFVSTl9TVEFURV9SVU5OSU5HEAISGwoXUEFJUl9UVVJOX1NUQVRFX1NUT1BQRUQQAxIZChVQQUlSX1RVUk5fU1RBVEVfRVJST1IQBDKeAgoLUGFpclNlcnZpY2USRgoJV2F0Y2hQYWlyEhouYW52aWwudjEuV2F0Y2hQYWlyUmVxdWVzdBobLmFudmlsLnYxLldhdGNoUGFpclJlc3BvbnNlMAESMgoDQXNrEhQuYW52aWwudjEuQXNrUmVxdWVzdBoVLmFudmlsLnYxLkFza1Jlc3BvbnNlEkEKCFN0b3BQYWlyEhkuYW52aWwudjEuU3RvcFBhaXJSZXF1ZXN0GhouYW52aWwudjEuU3RvcFBhaXJSZXNwb25zZRJQCg1TZWFyY2hBcmNoaXZlEh4uYW52aWwudjEuU2VhcmNoQXJjaGl2ZVJlcXVlc3QaHy5hbnZpbC52MS5TZWFyY2hBcmNoaXZlUmVzcG9uc2ViBnByb3RvMw");
+  fileDesc("ChNhbnZpbC92MS9wYWlyLnByb3RvEghhbnZpbC52MSJSCg5QYWlyQXR0YWNobWVudBIMCgRwYXRoGAEgASgJEhIKCnN0YXJ0X2xpbmUYAiABKA0SEAoIZW5kX2xpbmUYAyABKA0SDAoEdGV4dBgEIAEoCSIoCgpQYWlyU291cmNlEgsKA3VybBgBIAEoCRINCgV0aXRsZRgCIAEoCSI+CghQYWlyTGluaxILCgN1cmwYASABKAkSDwoHZmV0Y2hlZBgCIAEoCBIUCgxzb3VyY2VfaW5kZXgYAyABKAUiogIKCFBhaXJUdXJuEgoKAmlkGAEgASgJEiAKBHJvbGUYAiABKA4yEi5hbnZpbC52MS5QYWlyUm9sZRIMCgR0ZXh0GAMgASgJEi0KC2F0dGFjaG1lbnRzGAQgAygLMhguYW52aWwudjEuUGFpckF0dGFjaG1lbnQSJQoHc291cmNlcxgFIAMoCzIULmFudmlsLnYxLlBhaXJTb3VyY2USIQoFbGlua3MYBiADKAsyEi5hbnZpbC52MS5QYWlyTGluaxIRCgl1bnNvdXJjZWQYByABKAgSJgoFc3RhdGUYCCABKA4yFy5hbnZpbC52MS5QYWlyVHVyblN0YXRlEhIKCmNyZWF0ZWRfbXMYCSABKAMSEgoKdXBkYXRlZF9tcxgKIAEoAyJUCg5QYWlyQXJjaGl2ZUhpdBIMCgRwYXRoGAEgASgJEg8KB3R1cm5faWQYAiABKAkSDwoHc25pcHBldBgDIAEoCRISCgpjcmVhdGVkX21zGAQgASgDIiAKEFdhdGNoUGFpclJlcXVlc3QSDAoEcGF0aBgBIAEoCSJWChFXYXRjaFBhaXJSZXNwb25zZRIhCgV0dXJucxgBIAMoCzISLmFudmlsLnYxLlBhaXJUdXJuEg8KB3J1bm5pbmcYAiABKAgSDQoFZXJyb3IYAyABKAkiZgoKQXNrUmVxdWVzdBIMCgRwYXRoGAEgASgJEgwKBHRleHQYAiABKAkSLQoLYXR0YWNobWVudHMYAyADKAsyGC5hbnZpbC52MS5QYWlyQXR0YWNobWVudBINCgVtb2RlbBgEIAEoCSIeCgtBc2tSZXNwb25zZRIPCgd0dXJuX2lkGAEgASgJIh8KD1N0b3BQYWlyUmVxdWVzdBIMCgRwYXRoGAEgASgJIhIKEFN0b3BQYWlyUmVzcG9uc2UiJQoUU2VhcmNoQXJjaGl2ZVJlcXVlc3QSDQoFcXVlcnkYASABKAkiPwoVU2VhcmNoQXJjaGl2ZVJlc3BvbnNlEiYKBGhpdHMYASADKAsyGC5hbnZpbC52MS5QYWlyQXJjaGl2ZUhpdCIuCg9PcGVuUGFpclJlcXVlc3QSDAoEcGF0aBgBIAEoCRINCgVtb2RlbBgCIAEoCSIyChBPcGVuUGFpclJlc3BvbnNlEg8KB2NoYXRfaWQYASABKAkSDQoFbW9kZWwYAiABKAkiIAoQQ2xlYXJQYWlyUmVxdWVzdBIMCgRwYXRoGAEgASgJIhMKEUNsZWFyUGFpclJlc3BvbnNlKk8KCFBhaXJSb2xlEhkKFVBBSVJfUk9MRV9VTlNQRUNJRklFRBAAEhQKEFBBSVJfUk9MRV9SRUFERVIQARISCg5QQUlSX1JPTEVfUEFJUhACKp8BCg1QYWlyVHVyblN0YXRlEh8KG1BBSVJfVFVSTl9TVEFURV9VTlNQRUNJRklFRBAAEhgKFFBBSVJfVFVSTl9TVEFURV9ET05FEAESGwoXUEFJUl9UVVJOX1NUQVRFX1JVTk5JTkcQAhIbChdQQUlSX1RVUk5fU1RBVEVfU1RPUFBFRBADEhkKFVBBSVJfVFVSTl9TVEFURV9FUlJPUhAEMqcDCgtQYWlyU2VydmljZRJGCglXYXRjaFBhaXISGi5hbnZpbC52MS5XYXRjaFBhaXJSZXF1ZXN0GhsuYW52aWwudjEuV2F0Y2hQYWlyUmVzcG9uc2UwARIyCgNBc2sSFC5hbnZpbC52MS5Bc2tSZXF1ZXN0GhUuYW52aWwudjEuQXNrUmVzcG9uc2USQQoIU3RvcFBhaXISGS5hbnZpbC52MS5TdG9wUGFpclJlcXVlc3QaGi5hbnZpbC52MS5TdG9wUGFpclJlc3BvbnNlElAKDVNlYXJjaEFyY2hpdmUSHi5hbnZpbC52MS5TZWFyY2hBcmNoaXZlUmVxdWVzdBofLmFudmlsLnYxLlNlYXJjaEFyY2hpdmVSZXNwb25zZRJBCghPcGVuUGFpchIZLmFudmlsLnYxLk9wZW5QYWlyUmVxdWVzdBoaLmFudmlsLnYxLk9wZW5QYWlyUmVzcG9uc2USRAoJQ2xlYXJQYWlyEhouYW52aWwudjEuQ2xlYXJQYWlyUmVxdWVzdBobLmFudmlsLnYxLkNsZWFyUGFpclJlc3BvbnNlYgZwcm90bzM");
 
 /**
  * A typed attachment the reader sent with a turn: a file path, an optional line range and its text.
@@ -281,6 +281,13 @@ export type AskRequest = Message<"anvil.v1.AskRequest"> & {
    * @generated from field: repeated anvil.v1.PairAttachment attachments = 3;
    */
   attachments: PairAttachment[];
+
+  /**
+   * The model for this answer; empty: Settings › Pair model, else the AI model.
+   *
+   * @generated from field: string model = 4;
+   */
+  model: string;
 };
 
 /**
@@ -370,6 +377,86 @@ export type SearchArchiveResponse = Message<"anvil.v1.SearchArchiveResponse"> & 
  */
 export const SearchArchiveResponseSchema: GenMessage<SearchArchiveResponse> = /*@__PURE__*/
   messageDesc(file_anvil_v1_pair, 12);
+
+/**
+ * @generated from message anvil.v1.OpenPairRequest
+ */
+export type OpenPairRequest = Message<"anvil.v1.OpenPairRequest"> & {
+  /**
+   * @generated from field: string path = 1;
+   */
+  path: string;
+
+  /**
+   * Empty: Settings › Pair model, else the AI model.
+   *
+   * @generated from field: string model = 2;
+   */
+  model: string;
+};
+
+/**
+ * Describes the message anvil.v1.OpenPairRequest.
+ * Use `create(OpenPairRequestSchema)` to create a new message.
+ */
+export const OpenPairRequestSchema: GenMessage<OpenPairRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pair, 13);
+
+/**
+ * @generated from message anvil.v1.OpenPairResponse
+ */
+export type OpenPairResponse = Message<"anvil.v1.OpenPairResponse"> & {
+  /**
+   * The repository's pi chat, for AgentService.WatchChat.
+   *
+   * @generated from field: string chat_id = 1;
+   */
+  chatId: string;
+
+  /**
+   * The model the chat runs.
+   *
+   * @generated from field: string model = 2;
+   */
+  model: string;
+};
+
+/**
+ * Describes the message anvil.v1.OpenPairResponse.
+ * Use `create(OpenPairResponseSchema)` to create a new message.
+ */
+export const OpenPairResponseSchema: GenMessage<OpenPairResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pair, 14);
+
+/**
+ * @generated from message anvil.v1.ClearPairRequest
+ */
+export type ClearPairRequest = Message<"anvil.v1.ClearPairRequest"> & {
+  /**
+   * @generated from field: string path = 1;
+   */
+  path: string;
+};
+
+/**
+ * Describes the message anvil.v1.ClearPairRequest.
+ * Use `create(ClearPairRequestSchema)` to create a new message.
+ */
+export const ClearPairRequestSchema: GenMessage<ClearPairRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pair, 15);
+
+/**
+ * @generated from message anvil.v1.ClearPairResponse
+ */
+export type ClearPairResponse = Message<"anvil.v1.ClearPairResponse"> & {
+};
+
+/**
+ * Describes the message anvil.v1.ClearPairResponse.
+ * Use `create(ClearPairResponseSchema)` to create a new message.
+ */
+export const ClearPairResponseSchema: GenMessage<ClearPairResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pair, 16);
 
 /**
  * Who wrote one turn.
@@ -483,6 +570,28 @@ export const PairService: GenService<{
     methodKind: "unary";
     input: typeof SearchArchiveRequestSchema;
     output: typeof SearchArchiveResponseSchema;
+  },
+  /**
+   * Opens the repository's pi chat with a model (empty: Settings › Pair model, else the AI model), so the pane can
+   * watch it; sends nothing to the model. A model change reopens the chat; refused while an answer runs.
+   *
+   * @generated from rpc anvil.v1.PairService.OpenPair
+   */
+  openPair: {
+    methodKind: "unary";
+    input: typeof OpenPairRequestSchema;
+    output: typeof OpenPairResponseSchema;
+  },
+  /**
+   * Starts the repository's conversation afresh: closes its chat, moves pi's saved session aside (renamed, never
+   * deleted) and deletes its turns. Refused while an answer runs.
+   *
+   * @generated from rpc anvil.v1.PairService.ClearPair
+   */
+  clearPair: {
+    methodKind: "unary";
+    input: typeof ClearPairRequestSchema;
+    output: typeof ClearPairResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_anvil_v1_pair, 0);

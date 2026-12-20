@@ -193,9 +193,4 @@
     border-radius: 5px;
     padding: 10px 12px;
   }
-  /* A Pair answer link that was not fetched for that answer: struck through, not an anchor. */
-  .pair-unfetched {
-    text-decoration: line-through;
-    color: var(--muted-foreground);
-  }
 }

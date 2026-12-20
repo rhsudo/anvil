@@ -28,12 +28,12 @@ const turn = (id: string, role: number, text: string, turnState = 1): Turn =>
 const snap = (turns: Turn[], running = false, error = ''): Snapshot =>
 	({ turns, running, error }) as unknown as Snapshot;
 
-type Calls = { watch: string[]; ask: unknown[]; stop: unknown[]; archive: string[] };
+type Calls = { watch: string[]; ask: unknown[]; stop: unknown[]; open: unknown[]; clear: unknown[] };
 type FakeClient = PairClient & { calls: Calls };
 type Watch = (path: string, n: number) => Iterable<Snapshot> | AsyncIterable<Snapshot>;
 
 function fakeClient(watch: Watch, overrides: Record<string, unknown> = {}): FakeClient {
-	const calls: Calls = { watch: [], ask: [], stop: [], archive: [] };
+	const calls: Calls = { watch: [], ask: [], stop: [], open: [], clear: [] };
 	let watching = 0;
 	const client: Record<string, unknown> = {
 		calls,
@@ -50,9 +50,13 @@ function fakeClient(watch: Watch, overrides: Record<string, unknown> = {}): Fake
 			calls.stop.push(req);
 			return Promise.resolve({});
 		},
-		searchArchive(req: { query: string }) {
-			calls.archive.push(req.query);
-			return Promise.resolve({ hits: [] });
+		openPair(req: { model: string }) {
+			calls.open.push(req);
+			return Promise.resolve({ chatId: 'pair-1', model: req.model || 'local/fast' });
+		},
+		clearPair(req: unknown) {
+			calls.clear.push(req);
+			return Promise.resolve({});
 		}
 	};
 	Object.assign(client, overrides);
@@ -63,59 +67,27 @@ const idleWatch: Watch = function* () {
 	yield snap([]);
 };
 
-async function until(ok: () => boolean, what: string) {
-	const end = Date.now() + 2000;
-	while (!ok()) {
-		if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-		await new Promise((r) => setTimeout(r, 2));
-	}
-}
-
-void test('watchPair replaces turns/running/error from snapshots and reconnects after the stream ends', async () => {
+void test('readPair takes one snapshot, closes the stream and keeps repositories apart', async () => {
 	state.resetPairState();
-	const history = [turn('r1', 1, 'hello'), turn('a1', 2, 'hi')];
-	const running = [...history, turn('r2', 1, 'again'), turn('a2', 2, '', 2)];
-	const client = fakeClient(function* (_path, n) {
-		yield snap(n === 0 ? history : running, n === 1);
-	});
-	const abort = new AbortController();
-	const done = state.watchPair('a', client, abort.signal, 25);
-	try {
-		await until(() => state.pairFor('a').turns.length === 2 && state.pairFor('a').loaded, 'history');
-		await until(() => state.pairFor('a').turns.length === 4 && state.pairFor('a').running, 'second snapshot');
-		const p = state.pairFor('a');
-		assert.equal(p.loaded, true);
-		assert.equal(p.streamError, '');
-		assert.equal(p.error, '');
-		assert.equal(p.turns[1].text, 'hi');
-	} finally {
-		abort.abort();
-		await done;
-	}
-	assert.ok(client.calls.watch.length >= 2, 'reconnected after the clean stream end');
-});
-
-void test('two repositories keep separate state', async () => {
-	state.resetPairState();
+	let closed = 0;
 	const client = fakeClient(function* (path) {
-		yield snap([turn(path, 1, `answer for ${path}`)]);
+		try {
+			yield snap([turn(path, 1, `answer for ${path}`)], path === 'repo/b', path === 'repo/b' ? 'failed' : '');
+			yield snap([]);
+		} finally {
+			closed++;
+		}
 	});
-	const a = new AbortController();
-	const b = new AbortController();
-	const wa = state.watchPair('repo/a', client, a.signal, 25);
-	const wb = state.watchPair('repo/b', client, b.signal, 25);
-	try {
-		await until(() => state.pairFor('repo/a').loaded && state.pairFor('repo/b').loaded, 'both repos');
-		assert.equal(state.pairFor('repo/a').turns[0].text, 'answer for repo/a');
-		assert.equal(state.pairFor('repo/b').turns[0].text, 'answer for repo/b');
-	} finally {
-		a.abort();
-		b.abort();
-		await Promise.all([wa, wb]);
-	}
+	assert.equal(await state.readPair('repo/a', client), false);
+	assert.equal(await state.readPair('repo/b', client), true);
+	assert.equal(closed, 2, 'each read closes its stream after the first snapshot');
+	assert.equal(state.pairFor('repo/a').turns[0].text, 'answer for repo/a');
+	assert.equal(state.pairFor('repo/a').loaded, true);
+	assert.equal(state.pairFor('repo/b').running, true);
+	assert.equal(state.pairFor('repo/b').error, 'failed');
 });
 
-void test('a stream error sets streamError and reconnects; a later snapshot clears it', async () => {
+void test('a failed read sets streamError and the next snapshot clears it', async () => {
 	state.resetPairState();
 	let attempts = 0;
 	const client = fakeClient(function* (path) {
@@ -123,31 +95,28 @@ void test('a stream error sets streamError and reconnects; a later snapshot clea
 		if (attempts === 1) throw Object.assign(new Error('offline'), { rawMessage: 'connection refused' });
 		yield snap([turn(path, 1, 'back')]);
 	});
-	const abort = new AbortController();
-	const done = state.watchPair('r', client, abort.signal, 25);
-	try {
-		await until(() => state.pairFor('r').streamError === 'connection refused', 'streamError');
-		await until(() => state.pairFor('r').loaded && state.pairFor('r').streamError === '', 'recovery');
-		assert.equal(state.pairFor('r').turns[0].text, 'back');
-	} finally {
-		abort.abort();
-		await done;
-	}
+	await state.readPair('r', client);
+	assert.equal(state.pairFor('r').streamError, 'connection refused');
+	await state.readPair('r', client);
+	assert.equal(state.pairFor('r').streamError, '');
+	assert.equal(state.pairFor('r').turns[0].text, 'back');
 });
 
-void test('an abort ends watchPair without another request', async () => {
+void test('settlePair reads until no answer runs, and stops after its tries', async () => {
 	state.resetPairState();
-	const client = fakeClient(function* () {
-		yield snap([]);
+	const client = fakeClient(function* (_path, n) {
+		yield snap([turn('a1', 2, n < 2 ? '' : 'done', n < 2 ? 2 : 1)], n < 2);
 	});
-	const abort = new AbortController();
-	const done = state.watchPair('r', client, abort.signal, 25);
-	await until(() => state.pairFor('r').loaded, 'first snapshot');
-	abort.abort();
-	await done;
-	const count = client.calls.watch.length;
-	await new Promise((r) => setTimeout(r, 10));
-	assert.equal(client.calls.watch.length, count);
+	await state.settlePair('r', client, undefined, 10, 1);
+	assert.equal(client.calls.watch.length, 3);
+	assert.equal(state.pairFor('r').running, false);
+	assert.equal(state.pairFor('r').turns[0].text, 'done');
+
+	const busy = fakeClient(function* () {
+		yield snap([], true);
+	});
+	await state.settlePair('r', busy, undefined, 3, 1);
+	assert.equal(busy.calls.watch.length, 3);
 });
 
 void test('askPair passes attachments and records refusals in actionError', async () => {
@@ -155,7 +124,7 @@ void test('askPair passes attachments and records refusals in actionError', asyn
 	const attachment = { path: 'src/a.rs', startLine: 1, endLine: 2, text: 'fn a() {}' } as unknown as Attachment;
 	const ok = fakeClient(idleWatch);
 	await state.askPair('repo', 'why?', [attachment], ok);
-	assert.deepEqual(ok.calls.ask, [{ path: 'repo', text: 'why?', attachments: [attachment] }]);
+	assert.deepEqual(ok.calls.ask, [{ path: 'repo', text: 'why?', attachments: [attachment], model: '' }]);
 	assert.equal(state.pairFor('repo').asking, false);
 	assert.equal(state.pairFor('repo').actionError, '');
 
@@ -185,64 +154,51 @@ void test('stopPair calls StopPair and records failures', async () => {
 	assert.equal(state.pairFor('repo').actionError, 'stop refused');
 });
 
-void test('searchPairArchive stores hits, clears for a blank query and keeps errors', async () => {
+void test('openPairChat returns the chat and model, and records a refusal', async () => {
 	state.resetPairState();
-	const hit = { path: '/work/a', turnId: 't1', snippet: 'a [match] here', createdMs: 1 };
-	const client = fakeClient(idleWatch);
-	client.searchArchive = (req) => {
-		client.calls.archive.push(req.query ?? '');
-		return Promise.resolve({ hits: [hit] } as never);
-	};
-	await state.searchPairArchive('  match  ', client);
-	assert.deepEqual(client.calls.archive, ['match']);
-	assert.deepEqual(state.pairState.archive.hits, [hit]);
-	assert.equal(state.pairState.archive.query, 'match');
-	assert.equal(state.pairState.archive.searched, true);
-	assert.equal(state.pairState.archive.loading, false);
-
-	await state.searchPairArchive('   ', client);
-	assert.deepEqual(state.pairState.archive.hits, []);
-	assert.equal(state.pairState.archive.searched, false);
-	assert.equal(client.calls.archive.length, 1, 'blank query made no call');
+	const ok = fakeClient(idleWatch);
+	const opened = await state.openPairChat('repo', 'local/plain', ok);
+	assert.deepEqual(opened, { chatId: 'pair-1', model: 'local/plain' });
+	assert.deepEqual(ok.calls.open, [{ path: 'repo', model: 'local/plain' }]);
 
 	const fail = fakeClient(idleWatch, {
-		searchArchive() {
-			return Promise.reject(new Error('archive unavailable'));
+		openPair() {
+			return Promise.reject(new Error('Choose a model for Pair.'));
 		}
 	});
-	await state.searchPairArchive('oops', fail);
-	assert.deepEqual(state.pairState.archive.hits, []);
-	assert.equal(state.pairState.archive.error, 'archive unavailable');
-	assert.equal(state.pairState.archive.loading, false);
+	assert.equal(await state.openPairChat('repo', '', fail), undefined);
+	assert.equal(state.pairFor('repo').actionError, 'Choose a model for Pair.');
 });
 
-void test('focusTurn sets the target and resetPairState clears it with the conversations', async () => {
+void test('clearPair calls ClearPair and records a refusal', async () => {
 	state.resetPairState();
-	state.focusTurn('/work/a', 'turn-7');
-	assert.deepEqual(state.pairState.focus, { repo: '/work/a', turnId: 'turn-7' });
+	const ok = fakeClient(idleWatch);
+	assert.equal(await state.clearPair('repo', ok), true);
+	assert.deepEqual(ok.calls.clear, [{ path: 'repo' }]);
+	assert.equal(state.pairFor('repo').clearing, false);
 
+	const fail = fakeClient(idleWatch, {
+		clearPair() {
+			return Promise.reject(new Error('stop it first'));
+		}
+	});
+	assert.equal(await state.clearPair('repo', fail), false);
+	assert.equal(state.pairFor('repo').actionError, 'stop it first');
+	assert.equal(state.pairFor('repo').clearing, false);
+});
+
+void test('resetPairState clears the conversations, and a read loads them again', async () => {
+	state.resetPairState();
 	const client = fakeClient(function* () {
 		yield snap([turn('r1', 1, 'kept')]);
 	});
-	const abort = new AbortController();
-	const done = state.watchPair('/work/a', client, abort.signal, 25);
-	await until(() => state.pairFor('/work/a').loaded, 'loaded');
-	abort.abort();
-	await done;
+	await state.readPair('/work/a', client);
+	assert.equal(state.pairFor('/work/a').loaded, true);
 
 	state.resetPairState();
-	assert.equal(state.pairState.focus, null);
 	assert.deepEqual(state.pairState.repos, {});
 	assert.deepEqual(state.pairFor('/work/a').turns, []);
 
-	// Re-watching after a reset/reload loads the saved conversation from the server's history again.
-	const again = fakeClient(function* () {
-		yield snap([turn('r1', 1, 'kept')]);
-	});
-	const abort2 = new AbortController();
-	const done2 = state.watchPair('/work/a', again, abort2.signal, 25);
-	await until(() => state.pairFor('/work/a').loaded, 'reloaded');
+	await state.readPair('/work/a', client);
 	assert.equal(state.pairFor('/work/a').turns[0].text, 'kept');
-	abort2.abort();
-	await done2;
 });

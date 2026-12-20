@@ -16,7 +16,9 @@
 //                       the folder pi runs in: separated by a line `=====`, the first, or one per prompt in
 //                       order across runs when FAKE_PI_REPLIES_N names a file to count in (the last repeats)
 //   FAKE_PI_PROMPTS     append {pid, prompt} here for each prompt
-// A message containing "exit 1" makes it print to stderr and exit 1 mid-reply; one containing "slowly" replays slowly.
+// A message containing "exit 1" makes it print to stderr and exit 1 mid-reply; one containing "slowly" replays slowly;
+// one containing "replay-tool" replays the recorded tool.jsonl (thinking, a tool call, a Markdown answer), a Pair
+// child's too. A Pair child's scripted calls show as tool calls, as pi shows its extension's tools.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { dirname, join } from 'node:path';
@@ -42,15 +44,18 @@ const transcript = process.env.FAKE_PI_TRANSCRIPT ?? join(here, '../../crates/co
 const send = (record) => process.stdout.write(JSON.stringify(record) + '\n');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// The recorded reply: what pi emits after it takes in the user's message, up to the end of the run.
-const records = readFileSync(transcript, 'utf8')
-	.trim()
-	.split('\n')
-	.map((l) => JSON.parse(l))
-	.filter((r) => r.type !== 'response');
-const userEnd = records.findIndex((r) => r.type === 'message_end' && r.message.role === 'user');
-const end = records.findIndex((r) => r.type === 'agent_end');
-const reply = records.slice(userEnd + 1, end);
+/** A recorded reply: what pi emits after it takes in the user's message, up to the end of the run. */
+function recorded(file) {
+	const records = readFileSync(file, 'utf8')
+		.trim()
+		.split('\n')
+		.map((l) => JSON.parse(l))
+		.filter((r) => r.type !== 'response');
+	const userEnd = records.findIndex((r) => r.type === 'message_end' && r.message.role === 'user');
+	const end = records.findIndex((r) => r.type === 'agent_end');
+	return records.slice(userEnd + 1, end);
+}
+const reply = recorded(transcript);
 
 // The saved session: one message per line.
 const sessionDir = arg('--session-dir');
@@ -161,11 +166,15 @@ async function takeIn(text, delay) {
 		process.stderr.write('model endpoint refused the request\n');
 		process.exit(1);
 	}
-	if (process.env.ANVIL_PAIR_TOKEN) {
+	if (process.env.ANVIL_PAIR_TOKEN && !text.includes('replay-tool')) {
 		const { answer, calls } = pairScript();
-		for (const call of calls) {
+		for (const [i, call] of calls.entries()) {
+			const id = `pair-call-${i}`;
+			const toolCall = { type: 'toolCall', id, name: call.tool, arguments: call.args ?? {} };
+			send({ type: 'message_update', assistantMessageEvent: { type: 'toolcall_end', contentIndex: 0, toolCall } });
 			const reply = await pairAsk(call.tool, call.args ?? {});
 			const result = typeof reply.text === 'string' ? reply.text : String(reply.error ?? '');
+			send({ type: 'tool_execution_end', toolCallId: id, toolName: call.tool, result: { content: [{ type: 'text', text: result }] }, isError: false });
 			if (process.env.FAKE_PI_PAIR_LOG)
 				appendFileSync(process.env.FAKE_PI_PAIR_LOG, JSON.stringify({ pid: process.pid, tool: call.tool, args: call.args ?? {}, result }) + '\n');
 			if (delay) await sleep(delay);
@@ -187,7 +196,7 @@ async function takeIn(text, delay) {
 		keep(records[records.length - 1].message);
 		return;
 	}
-	for (const r of reply) {
+	for (const r of text.includes('replay-tool') ? recorded(join(here, '../../crates/core/tests/data/pi/tool.jsonl')) : reply) {
 		if (delay) await sleep(delay);
 		send(r);
 		// pi saves each message as it ends.

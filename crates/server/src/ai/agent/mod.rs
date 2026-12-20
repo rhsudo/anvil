@@ -436,6 +436,21 @@ impl Agent {
             .map_err(down)?
     }
 
+    /// Moves a closed chat's saved session aside (renamed `<file>.cleared-<ms>`, never deleted), so its id starts a
+    /// fresh session the next time it opens. No saved session is nothing to move.
+    pub fn set_aside_session(&self, id: &str) -> Result<(), String> {
+        let Some(file) = saved_session(&self.config.sessions(), id) else {
+            return Ok(());
+        };
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let mut aside = file.clone().into_os_string();
+        aside.push(format!(".cleared-{millis}"));
+        std::fs::rename(&file, &aside)
+            .map_err(|e| format!("moving the chat's saved session aside failed: {e}"))
+    }
+
     /// The pid of a chat's running pi, if any (tests).
     pub async fn pid(&self, id: &str) -> Option<u32> {
         self.chat(id).await.ok()?.send(chat::Pid).await.ok()?

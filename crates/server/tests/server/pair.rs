@@ -1283,3 +1283,247 @@ async fn pair_parenthesized_url_citation_is_fetched() {
     assert_eq!(links[0]["fetched"].as_bool(), Some(true));
     assert_eq!(links[0]["sourceIndex"].as_i64().unwrap_or(0), 0);
 }
+
+async fn wait_running(a: &Anvil, repo: &str) {
+    let mut rx = stream(&a.base, "PairService/WatchPair", json!({"path": repo})).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let m = rx.recv().await.expect("the watch stream ended");
+            if m.get("running").and_then(Value::as_bool) == Some(true) {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the answer is running");
+}
+
+fn pair_children(argv: &Path) -> Vec<Vec<String>> {
+    read_jsonl(argv)
+        .iter()
+        .filter(|r| r["pair"].as_bool() == Some(true))
+        .map(|r| {
+            r["argv"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pair_open_picks_a_model_reopens_on_a_change_and_ask_uses_it() {
+    let env = pair_setup(
+        &[],
+        &[],
+        &["Plain answer.".to_string()],
+        &[vec![]],
+        3,
+        3,
+        &[],
+    )
+    .await;
+    let token = || async { env.a.actors.pair.test_chat_token(&env.repo).await.unwrap() };
+
+    // No model asked for: Settings › Pair model.
+    let opened = env
+        .a
+        .call("PairService/OpenPair", json!({"path": env.repo}))
+        .await;
+    assert_eq!(opened["model"], "local/fast", "{opened}");
+    let chat_id = opened["chatId"].as_str().unwrap_or_default().to_string();
+    assert!(chat_id.starts_with("pair-"), "{opened}");
+    let fast = token().await.expect("a token");
+
+    // The same model again keeps the chat and its token.
+    let again = env
+        .a
+        .call(
+            "PairService/OpenPair",
+            json!({"path": env.repo, "model": "local/fast"}),
+        )
+        .await;
+    assert_eq!(again["chatId"], chat_id.as_str());
+    assert_eq!(token().await.as_deref(), Some(fast.as_str()));
+
+    // Another model reopens the same chat with a new token.
+    let plain = env
+        .a
+        .call(
+            "PairService/OpenPair",
+            json!({"path": env.repo, "model": "local/plain"}),
+        )
+        .await;
+    assert_eq!(plain["model"], "local/plain", "{plain}");
+    assert_eq!(plain["chatId"], chat_id.as_str());
+    let plain_token = token().await.expect("a token");
+    assert_ne!(plain_token, fast, "a model change rotates the token");
+
+    // Ask with the picked model runs it without reopening the chat.
+    env.a
+        .call(
+            "PairService/Ask",
+            json!({"path": env.repo, "text": "Which model?", "model": "local/plain"}),
+        )
+        .await;
+    let snap = wait_settled(&env.a, &env.repo).await;
+    assert_eq!(turns(&snap)[1]["text"], "Plain answer.", "{snap}");
+    assert_eq!(token().await.as_deref(), Some(plain_token.as_str()));
+    let children = pair_children(&env.argv);
+    assert_eq!(
+        children.len(),
+        1,
+        "one pi, started by the answer: {children:?}"
+    );
+    let args = &children[0];
+    let at = args.iter().position(|a| a == "--model").expect("--model");
+    assert_eq!(args[at + 1], "local/plain", "{args:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pair_clear_empties_the_turns_and_moves_the_saved_session_aside() {
+    let env = pair_setup(
+        &[],
+        &[],
+        &["First answer.".to_string(), "Fresh answer.".to_string()],
+        &[vec![], vec![]],
+        3,
+        3,
+        &[],
+    )
+    .await;
+    ask_pair(&env.a, &env.repo, "First question").await;
+    wait_settled(&env.a, &env.repo).await;
+    let chat_id = read_jsonl(&env.argv)
+        .iter()
+        .find(|r| r["pair"].as_bool() == Some(true))
+        .and_then(|r| r["session"].as_str())
+        .expect("chat id")
+        .to_string();
+    let sessions = env.dir.path().join("pi/sessions");
+    let saved = sessions.join(format!("{chat_id}.jsonl"));
+    assert!(saved.exists(), "pi saved the conversation");
+
+    env.a
+        .call("PairService/ClearPair", json!({"path": env.repo}))
+        .await;
+    let cleared = snapshot_once(&env.a, &env.repo).await;
+    assert!(turns(&cleared).is_empty(), "{cleared}");
+    assert!(!saved.exists(), "the saved session is moved aside");
+    let aside: Vec<PathBuf> = std::fs::read_dir(&sessions)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(&format!("{chat_id}.jsonl.cleared-")))
+        })
+        .collect();
+    assert_eq!(aside.len(), 1, "renamed, not deleted: {aside:?}");
+    let old = std::fs::read_to_string(&aside[0]).unwrap();
+    assert!(old.contains("First question"), "{old}");
+
+    // The next answer starts a fresh pi session.
+    ask_pair(&env.a, &env.repo, "Second question").await;
+    let snap = wait_settled(&env.a, &env.repo).await;
+    let ts = turns(&snap);
+    assert_eq!(ts.len(), 2, "{snap}");
+    assert_eq!(ts[1]["text"], "Fresh answer.");
+    let last = pair_children(&env.argv).pop().expect("a pi");
+    assert!(last.iter().any(|a| a == "--session-id"), "{last:?}");
+    let fresh = std::fs::read_to_string(&saved).unwrap();
+    assert!(!fresh.contains("First question"), "{fresh}");
+
+    // The cleared turns stay gone after a restart.
+    let env = env.restart().await;
+    let reloaded = snapshot_once(&env.a, &env.repo).await;
+    assert_eq!(turns(&reloaded), ts);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pair_clear_and_a_model_change_are_refused_while_answering() {
+    let env = pair_setup(
+        &[],
+        &[],
+        &["Late answer.".to_string()],
+        &[vec![]],
+        3,
+        3,
+        &[("FAKE_PI_DELAY_MS", "1200")],
+    )
+    .await;
+    ask_pair(&env.a, &env.repo, "Explain slowly").await;
+    wait_running(&env.a, &env.repo).await;
+    let clear = env
+        .a
+        .refused("PairService/ClearPair", json!({"path": env.repo}))
+        .await;
+    assert!(clear.contains("stop it first"), "{clear}");
+    let open = env
+        .a
+        .refused(
+            "PairService/OpenPair",
+            json!({"path": env.repo, "model": "local/plain"}),
+        )
+        .await;
+    assert!(open.contains("once it finishes"), "{open}");
+
+    env.a
+        .call("PairService/StopPair", json!({"path": env.repo}))
+        .await;
+    let snap = wait_settled(&env.a, &env.repo).await;
+    assert_eq!(turns(&snap).len(), 2, "the conversation is kept: {snap}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pair_open_with_no_model_joins_the_open_chat_even_mid_answer() {
+    let env = pair_setup(
+        &[],
+        &[],
+        &["Late answer.".to_string()],
+        &[vec![]],
+        3,
+        3,
+        &[("FAKE_PI_DELAY_MS", "1200")],
+    )
+    .await;
+    // The reader picked local/plain (Settings › Pair model is local/fast) and asked.
+    env.a
+        .call(
+            "PairService/OpenPair",
+            json!({"path": env.repo, "model": "local/plain"}),
+        )
+        .await;
+    env.a
+        .call(
+            "PairService/Ask",
+            json!({"path": env.repo, "text": "Explain slowly", "model": "local/plain"}),
+        )
+        .await;
+    wait_running(&env.a, &env.repo).await;
+
+    // A pane opened now (a reload, a second window) asks for no model: it joins the running chat, not refused.
+    let joined = env
+        .a
+        .call("PairService/OpenPair", json!({"path": env.repo}))
+        .await;
+    assert_eq!(joined["model"], "local/plain", "{joined}");
+    assert!(
+        joined["chatId"]
+            .as_str()
+            .is_some_and(|c| c.starts_with("pair-")),
+        "{joined}"
+    );
+
+    let snap = wait_settled(&env.a, &env.repo).await;
+    assert_eq!(turns(&snap)[1]["text"], "Late answer.", "{snap}");
+    // Idle, an empty pick still keeps the reader's model.
+    let idle = env
+        .a
+        .call("PairService/OpenPair", json!({"path": env.repo}))
+        .await;
+    assert_eq!(idle["model"], "local/plain", "{idle}");
+}

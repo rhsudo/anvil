@@ -13,6 +13,12 @@ service PairService {
   rpc StopPair(StopPairRequest) returns (StopPairResponse);
   // Searches every repository's Pair turns in the archive.
   rpc SearchArchive(SearchArchiveRequest) returns (SearchArchiveResponse);
+  // Opens the repository's pi chat with a model (empty: Settings › Pair model, else the AI model), so the pane can
+  // watch it; sends nothing to the model. A model change reopens the chat; refused while an answer runs.
+  rpc OpenPair(OpenPairRequest) returns (OpenPairResponse);
+  // Starts the repository's conversation afresh: closes its chat, moves pi's saved session aside (renamed, never
+  // deleted) and deletes its turns. Refused while an answer runs.
+  rpc ClearPair(ClearPairRequest) returns (ClearPairResponse);
 }
 
 // Who wrote one turn.
@@ -99,6 +105,8 @@ message AskRequest {
   string path = 1;
   string text = 2;
   repeated PairAttachment attachments = 3;
+  // The model for this answer; empty: Settings › Pair model, else the AI model.
+  string model = 4;
 }
 
 message AskResponse {
@@ -118,3 +126,22 @@ message SearchArchiveRequest {
 message SearchArchiveResponse {
   repeated PairArchiveHit hits = 1;
 }
+
+message OpenPairRequest {
+  string path = 1;
+  // Empty: Settings › Pair model, else the AI model.
+  string model = 2;
+}
+
+message OpenPairResponse {
+  // The repository's pi chat, for AgentService.WatchChat.
+  string chat_id = 1;
+  // The model the chat runs.
+  string model = 2;
+}
+
+message ClearPairRequest {
+  string path = 1;
+}
+
+message ClearPairResponse {}

@@ -1,149 +1,128 @@
+<!--
+	Pair's pane: the repository's pi chat as it runs (thinking, tool calls, the answer rendered), the model it runs
+	and Clear to start afresh. Questions go through PairService (its budget, sources and token); the chat is read with
+	the shared ChatView. The last answer's fetched sources, or its Unsourced flag, show below the conversation.
+-->
 <script lang="ts">
-	import { tick } from 'svelte';
-	import { Banner, EmptyState, Spinner, btn, input } from '@anvil/design-system';
-	import { PairRole, type PairTurn } from '../client/anvil/v1/pair_pb.ts';
+	import { untrack } from 'svelte';
+	import { Banner, SelectField, btn } from '@anvil/design-system';
+	import { PairRole, PairTurnState } from '../client/anvil/v1/pair_pb.ts';
 	import { pair } from './api.ts';
+	import { ai, loadAi } from './ai.svelte.ts';
 	import { pairAvailable } from './mode.svelte.ts';
-	import ConversationView from './ConversationView.svelte';
-	import PairAnswer from './PairAnswer.svelte';
-	import { askPair, focusTurn, pairFor, pairState, searchPairArchive, stopPair, watchPair, type PairFocus } from './pairState.svelte.ts';
-	import { folderName, openPair } from './terminals.svelte.ts';
+	import ChatView from './ChatView.svelte';
+	import { askPair, clearPair, openPairChat, pairFor, readPair, settlePair, stopPair } from './pairState.svelte.ts';
 
 	let { repo }: { repo: string } = $props();
 
-	let historyQuery = $state('');
-	let paneEl: HTMLElement | undefined = $state();
-	let lastFocus: PairFocus | null = null;
 	const repoState = $derived(pairFor(repo));
-	const archive = $derived(pairState.archive);
+	/** The model the next answer runs: OpenPair's answer, then the reader's pick. */
+	let model = $state('');
+	/** The chat as last opened; a new key remounts the conversation (a model change or Clear reopens pi). */
+	let opened = $state<{ chatId: string; key: number } | undefined>();
+	let opens = 0;
+	/** pi is writing a reply in the chat. */
+	let chatRunning = $state(false);
+	const busy = $derived(chatRunning || repoState.running || repoState.asking);
+
+	const answer = $derived(repoState.turns.findLast((t) => t.role === PairRole.PAIR));
+	const done = $derived(answer?.state === PairTurnState.DONE ? answer : undefined);
+	const models = $derived.by(() => {
+		const listed = ai.models.map((m) => ({ value: m.id, label: m.id }));
+		return model && !listed.some((m) => m.value === model) ? [{ value: model, label: model }, ...listed] : listed;
+	});
+
+	async function open(pick: string) {
+		const r = await openPairChat(repo, pick, pair);
+		if (!r) return;
+		model = r.model;
+		opened = { chatId: r.chatId, key: ++opens };
+	}
+
+	async function clear() {
+		if (!(await clearPair(repo, pair))) return;
+		await readPair(repo, pair);
+		await open(model);
+	}
+
+	async function ask(text: string) {
+		await askPair(repo, text, [], pair, model);
+		// Until pi starts (then its end reads the answer), or the answer ended before it did (a refusal to start).
+		if (!repoState.actionError) await settlePair(repo, pair, (running) => !running || chatRunning);
+	}
+
+	async function stop() {
+		await stopPair(repo, pair);
+		await settlePair(repo, pair);
+	}
+
+	/** pi started or ended a reply: once it ends, Pair's answer turn (its sources) is read. */
+	function onrunning(running: boolean) {
+		const ended = chatRunning && !running;
+		chatRunning = running;
+		if (ended) void settlePair(repo, pair);
+	}
 
 	$effect(() => {
 		if (!pairAvailable() || !repo) return;
-		const abort = new AbortController();
-		void watchPair(repo, pair, abort.signal);
-		return () => abort.abort();
+		untrack(() => {
+			opened = undefined;
+			model = '';
+			chatRunning = false;
+			void loadAi();
+			void readPair(repo, pair);
+			// Refused only while an answer runs on settings the chat no longer has: open once it ends.
+			void open('').then(async () => {
+				if (opened) return;
+				await settlePair(repo, pair);
+				await open('');
+			});
+		});
 	});
-
-	$effect(() => {
-		const focus = pairState.focus;
-		if (!focus || focus.repo !== repo || !repoState.loaded) return;
-		if (!repoState.turns.some((turn) => turn.id === focus.turnId)) return;
-		if (lastFocus === focus) return;
-		lastFocus = focus;
-		void tick().then(() => scrollToTurn(focus.turnId));
-	});
-
-	/** Scrolls the focused turn to the top of the conversation box only. */
-	function scrollToTurn(turnId: string) {
-		const el = paneEl?.querySelector(`[data-turn-id="${CSS.escape(turnId)}"]`);
-		if (!(el instanceof HTMLElement)) return;
-		let box = el.parentElement;
-		while (box && box !== paneEl) {
-			if (/(auto|scroll)/.test(getComputedStyle(box).overflowY)) break;
-			box = box.parentElement;
-		}
-		if (!box || box === paneEl) {
-			el.scrollIntoView({ block: 'start' });
-			return;
-		}
-		box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top;
-	}
-
-	function openHit(path: string, turnId: string) {
-		focusTurn(path, turnId);
-		openPair(path);
-	}
-
-	const isFocused = (turn: PairTurn) => pairState.focus?.repo === repo && pairState.focus.turnId === turn.id;
 </script>
 
 {#if pairAvailable()}
-	<section bind:this={paneEl} class="flex min-h-0 flex-1 flex-col gap-2 p-3" data-testid="pair-pane" aria-label="Pair">
-		<form
-			class="flex flex-none items-center gap-2"
-			onsubmit={(e) => {
-				e.preventDefault();
-				void searchPairArchive(historyQuery, pair);
-			}}
-		>
-			<input
-				class="{input} flex-1"
-				type="search"
-				aria-label="Search Pair history"
-				placeholder="Search Pair history across all repositories"
-				bind:value={historyQuery}
-			/>
-			<button type="submit" class={btn('primary')} disabled={archive.loading}>Search</button>
-		</form>
-		{#if archive.loading}
-			<p class="m-0 flex items-center gap-2 text-[length:var(--type-caption)] text-muted-foreground" role="status">
-				<Spinner label="Searching Pair history" />
-				Searching history…
-			</p>
-		{/if}
-		{#if archive.error}<Banner tone="danger" icon="alert">{archive.error}</Banner>{/if}
-		{#if !archive.loading && archive.searched && !archive.error}
-			{#if archive.hits.length}
-				<ul class="m-0 flex max-h-48 flex-none list-none flex-col gap-1 overflow-auto p-0" aria-label="Pair history" data-testid="pair-history">
-					{#each archive.hits as hit, i (i)}
-						<li>
-							<button
-								type="button"
-								class="flex w-full flex-col gap-0.5 rounded-[var(--ds-radius)] border border-border bg-card p-2 text-left hover:bg-muted"
-								data-testid="pair-history-hit"
-								onclick={() => openHit(hit.path, hit.turnId)}
-							>
-								<span class="font-mono text-[11px] text-muted-foreground" title={hit.path}>{folderName(hit.path)}</span>
-								<span class="font-sans text-[13px] whitespace-pre-wrap [overflow-wrap:anywhere]">{hit.snippet}</span>
-							</button>
-						</li>
-					{/each}
-				</ul>
-			{:else}
-				<p class="m-0 text-[length:var(--type-caption)] text-muted-foreground" data-testid="pair-history-empty">No Pair history matches “{archive.query}”.</p>
-			{/if}
-		{/if}
+	<section class="flex min-h-0 flex-1 flex-col gap-2 p-3" data-testid="pair-pane" aria-label="Pair">
+		<div class="flex flex-none items-center gap-2">
+			<div class="min-w-0 flex-1">
+				<SelectField
+					ariaLabel="Pair model"
+					compact
+					bind:value={model}
+					options={models}
+					disabled={busy || !models.length}
+					onchange={(v: string) => void open(v)}
+				/>
+			</div>
+			<button type="button" class={btn()} disabled={busy || repoState.clearing} onclick={() => void clear()}>Clear</button>
+		</div>
 		{#if repoState.actionError}<Banner tone="danger" icon="alert">{repoState.actionError}</Banner>{/if}
 		{#if repoState.streamError}<Banner tone="danger" icon="alert">{repoState.streamError}</Banner>{/if}
-		<ConversationView
-			turns={repoState.turns}
-			loading={repoState.running || repoState.asking}
-			label="Pair conversation"
-			inputLabel="Ask Pair"
-			placeholder="Ask a short question"
-			submitLabel="Ask"
-			onsubmit={(text: string) => askPair(repo, text, [], pair)}
-		>
-			{#snippet render(turn: PairTurn)}
-				<div class="flex flex-col gap-2" data-turn-id={turn.id} data-focused={isFocused(turn) ? 'true' : undefined}>
-					{#if turn.role === PairRole.READER}
-						<p
-							class="m-0 max-w-[85%] self-end rounded-xl bg-muted px-3 py-2.5 font-sans text-[14px] whitespace-pre-wrap [overflow-wrap:anywhere]"
-						>
-							{turn.text}
-						</p>
-						{#if turn.attachments.length}
-							<div class="flex max-w-[85%] flex-col gap-2 self-end">
-								{#each turn.attachments as attachment, j (j)}
-									<div class="rounded-[var(--ds-radius)] border border-border bg-card p-2" data-testid="pair-attachment">
-										<div class="font-mono text-[12px]">
-											{attachment.path}{#if attachment.startLine > 0}<span class="text-muted-foreground"> · lines {attachment.startLine}{#if attachment.endLine > 0}–{attachment.endLine}{/if}</span>{/if}
-										</div>
-										{#if attachment.text}
-											<pre class="m-0 mt-1 overflow-auto rounded border border-border bg-muted/40 p-2 font-mono text-[12px] whitespace-pre-wrap">{attachment.text}</pre>
-										{/if}
-									</div>
-								{/each}
-							</div>
+		{#if repoState.error}<Banner tone="danger" icon="alert">{repoState.error}</Banner>{/if}
+		{#if opened}
+			{#key opened.key}
+				<ChatView chatId={opened.chatId} onsend={ask} onstop={stop} {onrunning}>
+					{#snippet after()}
+						{#if done?.sources.length}
+							<section class="flex flex-none flex-col gap-1" aria-label="Sources" data-testid="pair-sources">
+								<h4 class="m-0 text-[12px] font-medium text-muted-foreground">Sources</h4>
+								<ol class="m-0 flex list-none flex-col gap-1 p-0">
+									{#each done.sources as source, i (i)}
+										<li class="flex min-w-0 flex-col">
+											<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- a cited page on the web, outside Anvil -->
+											<a href={source.url} target="_blank" rel="noreferrer" class="truncate font-sans text-[13px] text-ring underline underline-offset-2">{source.title || source.url}</a>
+											<span class="truncate font-mono text-[11px] text-muted-foreground">{source.url}</span>
+										</li>
+									{/each}
+								</ol>
+							</section>
 						{/if}
-					{:else if turn.role === PairRole.PAIR}
-						<PairAnswer {turn} stopping={repoState.stopping} onstop={() => stopPair(repo, pair)} />
-					{/if}
-				</div>
-			{/snippet}
-			{#snippet empty()}
-				<EmptyState title="Ask Pair" text="Ask a short question. Pair answers from the web and cites the pages it fetched." />
-			{/snippet}
-		</ConversationView>
+						{#if done?.unsourced}
+							<span data-testid="pair-unsourced" class="flex-none self-start rounded-full border border-[var(--ds-warning)] px-2 text-[length:var(--type-caption)] text-[var(--ds-warning)]">Unsourced</span>
+						{/if}
+					{/snippet}
+				</ChatView>
+			{/key}
+		{/if}
 	</section>
 {/if}

@@ -1205,6 +1205,14 @@ web citations. Its server lives in `crates/server/src/ai/pair.rs` (`PairActor`),
   `Ask` refuses while that repository's answer runs (`StopPair` stops it, and idle is a no-op); a running answer shows
   as a `Running` turn moment by moment, then `Done`, `Stopped` or `Error` (pi errors show as an inline error turn). An
   interrupted `Running` turn loaded after a restart becomes `Stopped`.
+- *The pane is the pi chat.* The Pair pane shows the repository's pi chat live through `ChatView` (`AgentService.WatchChat`:
+  thinking, tool calls, the answer as server-rendered Markdown), while questions and Stop still go through
+  `PairService` (its budget, token and sources). `OpenPair` opens the chat with the pane's model (empty: Settings › Pair
+  model, else the AI model; a model that does not take the settings' thinking level runs at its lowest) and sends
+  nothing; `Ask` carries the same model, so the run never reopens needlessly. `ClearPair` is pi's `/new`: it closes the
+  chat, renames the saved session `<file>.cleared-<ms>` (never deleted) and deletes the repository's turns, so the next
+  open starts a fresh session with a new token. Both refuse a change while an answer runs. The pane has no archive
+  search; `SearchArchive` stays on the server for `buf breaking`.
 
 ## The three modes: Assistant, Pair and Quiet
 

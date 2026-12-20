@@ -6,7 +6,7 @@
 <script lang="ts">
 	import Editor from './Editor.svelte';
 	import { fences } from './diagrams/fences.ts';
-	import { onMount } from 'svelte';
+	import { onMount, type Snippet } from 'svelte';
 	import { ConnectError } from '@connectrpc/connect';
 	import { agent } from './api.ts';
 	import { apply, fromHistory, type Chat } from './chat.svelte.ts';
@@ -15,8 +15,26 @@
 	import { btn } from '@anvil/design-system';
 
 	/** `model`: reopen the saved session (pi has ended) with it before reading. `readonly`: no message box (a finished
-	 * AI review's run, shown as it went). */
-	let { chatId, model = '', readonly = false }: { chatId: string; model?: string; readonly?: boolean } = $props();
+	 * AI review's run, shown as it went). `onsend`/`onstop`: a caller that owns the chat (Pair) sends and stops through
+	 * its own service; while pi answers there is no steer or follow-up then, only Stop. `onrunning`: told each time pi
+	 * starts or ends a reply. `after`: shown below the transcript. */
+	let {
+		chatId,
+		model = '',
+		readonly = false,
+		onsend,
+		onstop,
+		onrunning,
+		after
+	}: {
+		chatId: string;
+		model?: string;
+		readonly?: boolean;
+		onsend?: (text: string) => Promise<void>;
+		onstop?: () => Promise<void>;
+		onrunning?: (running: boolean) => void;
+		after?: Snippet;
+	} = $props();
 
 	let chat = $state<Chat | undefined>();
 	let watchError = $state('');
@@ -26,6 +44,8 @@
 	let stopError = $state('');
 	let next = 0;
 
+	const REWATCH_TRIES = 5;
+	const REWATCH_MS = 300;
 	let unwatch = () => {};
 	function watch() {
 		unwatch();
@@ -33,14 +53,25 @@
 		const abort = new AbortController();
 		unwatch = () => abort.abort();
 		void (async () => {
-			try {
-				if (model) await agent.openChat({ chatId, model, thinking: '' });
-				for await (const r of agent.watchChat({ chatId }, { signal: abort.signal })) {
-					if (!r.event) chat = fromHistory(r.history, r.running);
-					else if (chat) apply(chat, r.event);
+			// The stream ends cleanly when the server reopens the chat (a new pi on the same id): watch again, and only
+			// after a few failed tries in a row say so, so a reply on the new pi still shows.
+			let failures = 0;
+			while (!abort.signal.aborted) {
+				try {
+					if (model) await agent.openChat({ chatId, model, thinking: '' });
+					for await (const r of agent.watchChat({ chatId }, { signal: abort.signal })) {
+						failures = 0;
+						if (!r.event) chat = fromHistory(r.history, r.running);
+						else if (chat) apply(chat, r.event);
+					}
+				} catch (e) {
+					if (abort.signal.aborted) return;
+					if (++failures >= REWATCH_TRIES) {
+						watchError = ConnectError.from(e).rawMessage;
+						return;
+					}
 				}
-			} catch (e) {
-				if (!abort.signal.aborted) watchError = ConnectError.from(e).rawMessage;
+				await new Promise((r) => setTimeout(r, REWATCH_MS));
 			}
 		})();
 	}
@@ -51,12 +82,13 @@
 
 	function send(followUp: boolean) {
 		const text = draft.trim();
-		if (!text) return;
+		// A caller's own send has no steer or follow-up: the message waits in the box until pi finishes.
+		if (!text || (onsend && running)) return;
 		draft = '';
 		const id = next++;
 		sending.push({ id, text, state: 'pending', error: '' });
 		startRequest(
-			() => agent.send({ chatId, text, followUp }),
+			() => (onsend ? onsend(text) : agent.send({ chatId, text, followUp })),
 			(state, error) => {
 				const s = sending.find((m) => m.id === id);
 				if (s) Object.assign(s, { state, error });
@@ -68,7 +100,7 @@
 	async function stop() {
 		stopError = '';
 		try {
-			await agent.stop({ chatId });
+			await (onstop ? onstop() : agent.stop({ chatId }));
 		} catch (e) {
 			stopError = ConnectError.from(e).rawMessage;
 		}
@@ -76,6 +108,7 @@
 
 	const caption = 'text-[length:var(--type-caption)] text-muted-foreground';
 	const running = $derived(chat?.running ?? false);
+	$effect(() => onrunning?.(running));
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col gap-3">
@@ -132,6 +165,7 @@
 			</li>
 		{/each}
 	</ol>
+	{@render after?.()}
 	{#if chat?.waiting !== undefined}
 		<p class={caption} role="status">
 			Waiting for the model…{chat.waiting ? ` (${chat.waiting} ahead)` : ' (next)'}
@@ -166,14 +200,16 @@
 			<Editor
 				bind:value={draft}
 				label="Message"
-				placeholder={running ? 'Steer pi (Enter), or follow up after it finishes' : 'Message pi (Enter sends, Shift+Enter for a new line)'}
+				placeholder={running && !onsend ? 'Steer pi (Enter), or follow up after it finishes' : 'Message pi (Enter sends, Shift+Enter for a new line)'}
 				height={72}
 				autofocus={false}
 				enterSends
 				onsave={() => chat && send(false)}
 			/>
 		</div>
-		{#if running}
+		{#if running && onsend}
+			<button type="button" class={btn()} onclick={stop}>Stop</button>
+		{:else if running}
 			<button type="submit" class={btn('primary')} disabled={!draft.trim()} title="pi takes it in before its next step">Steer</button>
 			<button type="button" class={btn()} disabled={!draft.trim()} onclick={() => send(true)} title="pi takes it in once it finishes">Follow up</button>
 			<button type="button" class={btn()} onclick={stop}>Stop</button>
