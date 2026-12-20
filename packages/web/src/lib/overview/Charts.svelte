@@ -10,7 +10,13 @@
 	const DAY = 86_400_000;
 	const card = 'flex min-w-0 flex-col overflow-hidden rounded-lg border border-[var(--ds-line)] bg-card';
 	const date = (ms: number) => new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-	const throughput = $derived(throughputChart(stats?.throughput ?? [], date));
+	// The server sends both: 12 weeks, and the last 28 days.
+	let per = $state('week');
+	const throughput = $derived(
+		per === 'week'
+			? throughputChart((stats?.throughput ?? []).map((w) => ({ ...w, startMs: w.weekStartMs })), date)
+			: throughputChart((stats?.throughputDays ?? []).map((d) => ({ ...d, startMs: d.dayStartMs })), date)
+	);
 	let by = $state('state');
 	const slices = $derived(breakdownSlices(by === 'state' ? (stats?.breakdownState ?? []) : (stats?.breakdownLane ?? [])));
 	const pulse = $derived(stats?.pulse);
@@ -30,12 +36,24 @@
 		<section class={card} aria-label="Throughput">
 			<PaneTitle title="Throughput" />
 			<div class="flex flex-col gap-1 p-3">
-				<BarChart label="Issues created and closed, and PRs merged, per week" {...throughput} />
+				<div class="flex justify-end">
+					<SegmentedControl
+						label="Throughput per"
+						bind:value={per}
+						items={[
+							{ id: 'week', label: 'Weekly' },
+							{ id: 'day', label: 'Daily' }
+						]}
+					/>
+				</div>
+				<BarChart label="Issues created and closed, and PRs merged, per {per}" {...throughput} />
 				<p class="m-0 font-sans text-[11px] text-muted-foreground">Merged counts Local and goal PRs.</p>
 			</div>
 		</section>
 		<section class={card} aria-label="Breakdown">
-			<PaneTitle title="Breakdown">
+			<PaneTitle title="Breakdown" />
+			<div class="flex flex-col gap-1 p-3">
+				<div class="flex justify-end">
 					<SegmentedControl
 						label="Breakdown by"
 						bind:value={by}
@@ -44,8 +62,9 @@
 							{ id: 'lane', label: 'Lane' }
 						]}
 					/>
-			</PaneTitle>
-			<div class="p-3"><Donut label="Open issues by {by}" {slices} /></div>
+				</div>
+				<Donut label="Open issues by {by}" {slices} />
+			</div>
 		</section>
 	</div>
 	<section class={card} aria-label="Pulse">
@@ -58,6 +77,7 @@
 				total={pulse?.total ?? 0}
 				activeDays={pulse?.activeDays ?? 0}
 				dayLabel={(i) => date(first + i * DAY)}
+				monthOf={(i) => new Date(first + i * DAY).toLocaleDateString(undefined, { month: 'short' })}
 			/>
 		</div>
 	</section>
@@ -72,17 +92,20 @@
 		{/each}
 	</section>
 	<section class={card} aria-label="Burnup">
-		<PaneTitle title="Burnup">
-			<SegmentedControl
-				label="Burnup range"
-				bind:value={range}
-				items={[
-					{ id: '2', label: '2 weeks' },
-					{ id: '4', label: '4 weeks' },
-					{ id: '12', label: '12 weeks' }
-				]}
-			/>
-		</PaneTitle>
-		<div class="p-3"><LineChart label="Open work: scope and done per day" {...burnup} /></div>
+		<PaneTitle title="Burnup" />
+		<div class="flex flex-col gap-1 p-3">
+			<div class="flex justify-end">
+				<SegmentedControl
+					label="Burnup range"
+					bind:value={range}
+					items={[
+						{ id: '2', label: '2 weeks' },
+						{ id: '4', label: '4 weeks' },
+						{ id: '12', label: '12 weeks' }
+					]}
+				/>
+			</div>
+			<LineChart label="Open work: scope and done per day" {...burnup} />
+		</div>
 	</section>
 </div>

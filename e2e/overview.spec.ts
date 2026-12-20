@@ -277,6 +277,24 @@ test('Priorities shows five, and Show all the rest', async ({ page }) => {
 	await expect(rows).toHaveCount(5);
 });
 
+test('Throughput shows 12 weeks, or the last 28 days with today last', async ({ page }) => {
+	// Its own repository, so the earlier tests' issues don't move its numbers.
+	const dir = repo();
+	expect((await api(page, 'LocalService/AddRepo', { path: dir })).ok()).toBe(true);
+	for (const title of ['Daily one', 'Daily two'])
+		expect((await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title, body: 'x' })).ok()).toBe(true);
+
+	await page.goto('/overview');
+	await choose(page, 'Repository', basename(dir));
+	const rows = section(page, 'Throughput').locator('tbody tr');
+	await expect(rows).toHaveCount(12);
+	await section(page, 'Throughput').getByRole('button', { name: 'Daily', exact: true }).click();
+	await expect(rows).toHaveCount(28);
+	// Today: two created, none closed or merged.
+	await expect(rows.last().locator('td')).toHaveText(['2', '0', '0']);
+	await choose(page, 'Repository', 'All repositories');
+});
+
 test('the Burnup shows scope and done per day for the chosen repository, over 2, 4 or 12 weeks', async ({ page }) => {
 	// Its own repository, so the earlier tests' issues don't move its numbers.
 	const dir = repo();

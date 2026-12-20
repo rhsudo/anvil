@@ -12,6 +12,7 @@ import {
 	foldSlices,
 	heatLevels,
 	heatmapCells,
+	heatmapMonths,
 	heatmapSummary,
 	lineChart,
 	sparklinePoints,
@@ -170,6 +171,18 @@ void test('heatmap cells: a column per week, rows Monday first, the first day on
 	assert.deepEqual([h.cells[1].col, h.cells[1].row], [1, 0]);
 	assert.deepEqual([h.cells[181].col, h.cells[181].row], [26, 5]);
 	assert.equal(h.weeks, 27);
+});
+
+void test('heatmap months: a name where a month starts, the first one only with room for it', () => {
+	// 35 days from Wednesday Jan 28: column 1 starts on Monday Feb 2, column 5 on Monday Mar 2.
+	const month = (i: number) => (i < 4 ? 'Jan' : i < 32 ? 'Feb' : 'Mar');
+	const { cells } = heatmapCells(Array(35).fill(0), 3);
+	// Jan's column 0 is dropped: Feb starts at column 1, too close for both names.
+	assert.deepEqual(heatmapMonths(cells, month), [
+		{ col: 1, label: 'Feb' },
+		{ col: 5, label: 'Mar' }
+	]);
+	assert.deepEqual(heatmapMonths([], month), []);
 });
 
 void test('heatmap summary: the total, the active days and the busiest day', () => {

@@ -37,13 +37,13 @@ export function prRowInRepo(filter: string, forge: string, memberRepo: string, u
 	return !!forge && memberRepo === forge;
 }
 
-/** Throughput as the bar chart draws it: created and closed bars, merged a line, a category per week. */
+/** Throughput as the bar chart draws it: created and closed bars, merged a line, a category per week or per day. */
 export function throughputChart(
-	weeks: Pick<DashboardWeek, 'weekStartMs' | 'created' | 'closed' | 'merged'>[],
-	label: (weekStartMs: number) => string
+	weeks: (Pick<DashboardWeek, 'created' | 'closed' | 'merged'> & { startMs: bigint | number })[],
+	label: (startMs: number) => string
 ) {
 	return {
-		categories: weeks.map((w) => label(Number(w.weekStartMs))),
+		categories: weeks.map((w) => label(Number(w.startMs))),
 		bars: [
 			{ label: 'Created', values: weeks.map((w) => w.created) },
 			{ label: 'Closed', values: weeks.map((w) => w.closed) }
