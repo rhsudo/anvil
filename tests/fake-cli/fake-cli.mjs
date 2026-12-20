@@ -15,16 +15,42 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
-// As Claude Code does in its config directory: the conversation in `projects/<cwd>/<session>.jsonl`.
+// As Claude Code does in its config directory: the conversation in `projects/<cwd>/<session>.jsonl`, with a top-level
+// ISO timestamp on every entry (as Claude Code and pi write them) and the session id from `--session-id` or `--resume`.
 const args = process.argv.slice(2);
-function transcript(role, text) {
-	const at = args.indexOf('--session-id');
-	if (!process.env.CLAUDE_CONFIG_DIR || at < 0) return;
+const sessionId = (() => {
+	for (const flag of ['--session-id', '--resume']) {
+		const at = args.indexOf(flag);
+		if (at >= 0 && args[at + 1]) return args[at + 1];
+	}
+	return '';
+})();
+function transcript(role, text, atMs = Date.now()) {
+	if (!process.env.CLAUDE_CONFIG_DIR || !sessionId) return;
 	const dir = `${process.env.CLAUDE_CONFIG_DIR}/projects/fake`;
 	mkdirSync(dir, { recursive: true });
-	appendFileSync(`${dir}/${args[at + 1]}.jsonl`, JSON.stringify({ type: role, message: { role, content: [{ type: 'text', text }] } }) + '\n');
+	const entry = {
+		type: role,
+		timestamp: new Date(atMs).toISOString(),
+		message: { role, content: [{ type: 'text', text }] }
+	};
+	appendFileSync(`${dir}/${sessionId}.jsonl`, JSON.stringify(entry) + '\n');
 }
-if (args.includes('--')) transcript('user', args[args.length - 1]);
+const brief = args.includes('--') ? args[args.length - 1] : '';
+const review =
+	brief.startsWith('Use the reviewer skill') ||
+	args.includes('--resume') ||
+	(process.env.FAKE_CLI_REVIEW_HOLD === '1' && !args.includes('--'));
+const silentReview = process.env.FAKE_CLI_SILENT_REVIEW === '1' && review;
+// A held review prints its argv like any session but never records one, so a stop-and-resume can observe the new argv.
+const heldReview = process.env.FAKE_CLI_REVIEW_HOLD === '1' && review;
+// A silent review prints nothing at all, so its terminal output activity does not look like model streaming.
+if (!silentReview) process.stdout.write(`argv:${process.argv.slice(2).join('|')}\r\nready\r\n`);
+if (args.includes('--')) {
+	// A review's stale initial prompt (`FAKE_CLI_STALE_MS`) lets a stall test skip real stall minutes.
+	const stale = brief.startsWith('Use the reviewer skill') ? Number(process.env.FAKE_CLI_STALE_MS || 0) : 0;
+	transcript('user', brief, Date.now() - (stale > 0 ? stale : 0));
+}
 
 // As Claude Code and pi do: start the MCP server Anvil configured (its relay to Anvil's socket) and speak MCP on its
 // stdio, with `${VAR}` in its `env` expanded from this process's environment.
@@ -91,9 +117,7 @@ const facts = () =>
 			{ id: '2', text: 'The reader sees a progress bar while it loads.', automated: false }
 		]
 	});
-process.stdout.write(`argv:${process.argv.slice(2).join('|')}\r\nready\r\n`);
-const brief = args.includes('--') ? args[args.length - 1] : '';
-if (brief.startsWith('Use the reviewer skill')) {
+if (brief.startsWith('Use the reviewer skill') && !silentReview && !heldReview) {
 	const reply = readFileSync(new URL('../fake-pi/review-reply.txt', import.meta.url), 'utf8');
 	const output = JSON.parse(reply.split('<anvil-review:{NONCE}>')[1].split('</anvil-review:{NONCE}>')[0].replaceAll('{CWD}', process.cwd()));
 	const facts = (brief.split("## The group's facts\n\n")[1] ?? '')
@@ -205,7 +229,7 @@ process.stdin.on('data', (chunk) => {
 		}
 		else {
 			transcript('user', line);
-			process.stdout.write(`you said: ${line.replaceAll('\n', '⏎')}\r\n`);
+			if (!silentReview) process.stdout.write(`you said: ${line.replaceAll('\n', '⏎')}\r\n`);
 		}
 		line = '';
 	}

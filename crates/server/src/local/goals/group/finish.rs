@@ -1,20 +1,22 @@
 //! finish_group: before a group closes, Anvil pushes its commits to the goal's PR, where CI runs, and runs one local
 //! review of its commits against the group's base meanwhile; it answers once both are done, with the red checks and
-//! the findings together. No test runs on this machine. The session records its verdicts, fixes what they confirm and
-//! calls finish_group again, which pushes and waits for CI only. The group closes itself once CI is green at its head
-//! and every finding has a verdict. The review runs because the reader started the group (invariant 6); the session
-//! page shows the phase and Stop ends it (`StopFinish`).
+//! the findings together, or returns early with what is done and what still runs on red CI, an inbox tag to the group
+//! session, or Stop (the review stays in the background unless stopped). No test runs on this machine. The session
+//! records its verdicts, fixes what they confirm and calls finish_group again, which pushes and waits for CI only.
+//! The group closes itself once CI is green at its head and every finding has a verdict. The review runs because the
+//! reader started the group (invariant 6); the session page shows the phase and Stop ends it (`StopFinish`). The
+//! review deadline lives in the Goals actor's tick from `review_sessions.started_ms`.
 
 use crate::local::spans;
 use tokio::sync::watch;
 
 use super::*;
 use crate::local::checks::{AtHead, LocalChecks};
-use crate::local::issues::PrHome;
+use crate::local::inbox::Inbox;
+use crate::local::issues::{PrHome, StoredPr};
 use crate::otp::Handle;
 use crate::review::pr::{GetChecks, PrActor};
 use anvil_core::local::checks::{FinishCi, HeadChecks, finish_ci};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// What a finish_group call runs: the first, CI and the review; after the verdicts, CI only.
@@ -48,6 +50,8 @@ pub enum Ci {
     None,
     Green,
     Red,
+    /// CI has not answered yet (only for a state line on an early return).
+    Running,
 }
 
 impl Ci {
@@ -56,12 +60,13 @@ impl Ci {
             Ci::None => "none",
             Ci::Green => "green",
             Ci::Red => "red",
+            Ci::Running => "running",
         }
     }
 
     /// The group may close on it.
     fn passes(self) -> bool {
-        self != Ci::Red
+        matches!(self, Ci::Green | Ci::None)
     }
 }
 
@@ -257,26 +262,13 @@ pub(in crate::local::goals) async fn write_finishing(
     ledger.commit(tx).await
 }
 
-/// `work`, unless the reader stops it first (dropping it kills its command).
-async fn stoppable<T>(
-    stop: &mut watch::Receiver<bool>,
-    work: impl Future<Output = T>,
-) -> Result<T, AppError> {
-    tokio::select! {
-        t = work => Ok(t),
-        _ = stop.wait_for(|s| *s) => Err(stopped()),
-    }
-}
-
 /// Undoes what a finish_group call leaves behind however it ends (done, refused, stopped, or the agent's call
-/// dropped): the goal stops being busy, and a review it started is stopped.
+/// dropped): the goal stops being busy and its finishing phase clears. A review it leaves running stays running.
 struct Ending {
     goals: Goals,
     session: String,
     goal: String,
     n: i64,
-    /// The review session running.
-    review: Option<String>,
     /// Ended in the call: nothing left for the drop.
     ended: bool,
 }
@@ -290,19 +282,13 @@ impl Ending {
             self.session.clone(),
             self.goal.clone(),
             self.n,
-            self.review.take(),
         )
         .await;
     }
 }
 
-/// What a finish leaves: its review stopped, the goal free.
-async fn end(goals: Goals, session: String, goal: String, n: i64, review: Option<String>) {
-    if let Some(session) = review
-        && let Err(e) = goals.stop_review(&session).await
-    {
-        eprintln!("anvil: stopping finish_group's review session failed: {e:?}");
-    }
+/// What a finish leaves: the goal free.
+async fn end(goals: Goals, session: String, goal: String, n: i64) {
     goals.finish_end(&session, &goal, n).await;
 }
 
@@ -318,7 +304,7 @@ impl Drop for Ending {
             self.goal.clone(),
             self.n,
         );
-        tokio::spawn(end(goals, session, goal, n, self.review.take()));
+        tokio::spawn(end(goals, session, goal, n));
     }
 }
 
@@ -337,20 +323,21 @@ pub async fn finish_group(
     goals: &Goals,
     pr: &Handle<PrActor>,
     checks: &Handle<LocalChecks>,
+    inbox: &Inbox,
     session: &str,
     notes: &str,
 ) -> Result<String, AppError> {
+    let began = spans::now_ms();
     let job = goals.finish_begin(session, notes).await?;
     let (pool, goal, n, started) = (job.pool.clone(), job.goal.clone(), job.n, spans::now_ms());
-    let mut ending = Ending {
+    let ending = Ending {
         goals: goals.clone(),
         session: session.to_owned(),
         goal: job.goal.clone(),
         n: job.n,
-        review: None,
         ended: false,
     };
-    let done = finish(goals, pr, checks, session, job, &mut ending).await;
+    let done = finish(goals, pr, checks, inbox, session, job, began).await;
     ending.end().await;
     let span = spans::Span::Finish {
         refused: done.is_err(),
@@ -421,6 +408,83 @@ fn get_checks(repo: String, head: &str) -> GetChecks {
     }
 }
 
+/// CI at `head` read once, without waiting: green, red, none, or still running. Used for the state line of a Stop.
+async fn ci_state_at(
+    pr: &Handle<PrActor>,
+    checks: &Handle<LocalChecks>,
+    home: Option<PrHome>,
+    head: &str,
+) -> Result<Ci, AppError> {
+    match home {
+        None => Ok(Ci::None),
+        Some(PrHome::Forgejo(repo)) => {
+            let (got, _) =
+                crate::review::pr::wait_checks(pr, get_checks(repo, head), false).await?;
+            if got.checks.is_empty() {
+                return Ok(Ci::None);
+            }
+            if got.running > 0 {
+                return Ok(Ci::Running);
+            }
+            Ok(if red_lines(&got).is_empty() {
+                Ci::Green
+            } else {
+                Ci::Red
+            })
+        }
+        Some(PrHome::Local(path)) => {
+            let at = checks
+                .send(AtHead {
+                    repo: path,
+                    sha: head.to_owned(),
+                })
+                .await
+                .map_err(crate::local::checks::down)??;
+            Ok(match finish_ci(&at) {
+                FinishCi::NoChecks => Ci::None,
+                FinishCi::Green => Ci::Green,
+                FinishCi::Red => Ci::Red,
+                FinishCi::Wait => Ci::Running,
+                FinishCi::Held(_) => Ci::Red,
+            })
+        }
+    }
+}
+
+/// The group session is told this when the reader stops a review, in finish_group's answer or its inbox.
+fn review_stopped(head: &str, ci: Ci) -> String {
+    format!(
+        "review stopped by the reader. CI at {head}: {}. Call finish_group again to review the current head.",
+        ci.as_str()
+    )
+}
+
+/// finish_group's answer when the reader stopped its review: the CI state read once without blocking, unless the
+/// CI wait already finished (then its state is used). A Retest round has no review and keeps the old stop refusal.
+async fn stopped_finish(
+    review: Option<&str>,
+    ci_done: &Option<Result<(Ci, String), AppError>>,
+    pr: &Handle<PrActor>,
+    checks: &Handle<LocalChecks>,
+    home: Option<&PrHome>,
+    head: &str,
+) -> Result<String, AppError> {
+    if review.is_none() {
+        return Err(stopped());
+    }
+    let known = match ci_done {
+        Some(Ok((ci, _))) => Some(*ci),
+        _ => None,
+    };
+    let ci = match known {
+        Some(ci) => ci,
+        None => ci_state_at(pr, checks, home.cloned(), head)
+            .await
+            .unwrap_or(Ci::Running),
+    };
+    Ok(review_stopped(head, ci))
+}
+
 /// The failing checks, one line each with its job for job_log.
 fn red_lines(got: &crate::proto::anvil::v1::GetChecksResponse) -> String {
     got.checks
@@ -479,9 +543,10 @@ async fn finish(
     goals: &Goals,
     pr: &Handle<PrActor>,
     checks: &Handle<LocalChecks>,
+    inbox: &Inbox,
     session: &str,
     mut job: Job,
-    ending: &mut Ending,
+    began: i64,
 ) -> Result<String, AppError> {
     let (worktree, base) = (job.worktree.clone(), job.base.clone());
     let head = git_text(&worktree, &["rev-parse", "HEAD"]).await?;
@@ -508,19 +573,17 @@ async fn finish(
         local: !published.pushed,
     };
     spans::ran(&job.pool, span, &job.goal, job.n, &head, pushing).await;
-    // The review session runs while CI does (a session in the dock, CI on Forgejo); Stop ends both with the call.
+    // The review session runs while CI does (a session in the dock, CI on Forgejo). finish_group answers when both
+    // are done, or returns early (below): the review it leaves running stays in the background.
     let reviewing = spans::now_ms();
     let review = match job.round {
-        Round::Review => {
-            let session = goals
+        Round::Review => Some(
+            goals
                 .start_review(&job.goal, job.n, &worktree, &base, &head)
-                .await?;
-            ending.review = Some(session.clone());
-            Some(session)
-        }
+                .await?,
+        ),
         Round::Retest => None,
     };
-    let limit = crate::actors::review_minutes(&job.pool).await?;
     let (pool, goal, n) = (job.pool.clone(), job.goal.clone(), job.n);
     let first = if review.is_some() {
         Finishing::Ci
@@ -528,52 +591,149 @@ async fn finish(
         Finishing::CiLeft
     };
     goals.phase(session, &goal, n, first).await?;
-    // Whichever of CI and the review ends first says so, so the session page names the one still running.
-    let (ci_done, review_done) = (AtomicBool::new(false), AtomicBool::new(false));
-    let left = |done: &AtomicBool, other: &AtomicBool, phase: Finishing| {
-        done.store(true, Ordering::Relaxed);
-        let (goal, other) = (goal.clone(), other.load(Ordering::Relaxed));
+    let home_for_stop = published.home.clone();
+    let waited = {
+        let (pool, goal, head) = (pool.clone(), goal.clone(), head.clone());
         async move {
-            if !other && let Err(e) = goals.phase(session, &goal, n, phase).await {
-                eprintln!("anvil: noting finish_group's phase failed: {e:?}");
+            let waiting = spans::now_ms();
+            let got = ci_at(pr, checks, published.home, &head).await;
+            let outcome = match &got {
+                Ok((Ci::Green, _)) => spans::Ci::Green,
+                Ok((Ci::Red, _)) => spans::Ci::Red,
+                Ok((Ci::None, _)) => spans::Ci::None,
+                Ok((Ci::Running, _)) | Err(_) => spans::Ci::Waiting,
+            };
+            spans::ran(&pool, spans::Span::Ci(outcome), &goal, n, &head, waiting).await;
+            got
+        }
+    };
+    let reviewed = {
+        let review = review.clone();
+        async move {
+            match review {
+                Some(session) => reviewed(goals, &session).await.map(Some),
+                None => Ok(None),
             }
         }
     };
-    let reviewed = async {
-        let got = match review {
-            Some(session) => reviewed(goals, &session, limit).await.map(Some),
-            None => {
-                review_done.store(true, Ordering::Relaxed);
-                return Ok(None);
-            }
-        };
-        left(&review_done, &ci_done, Finishing::CiLeft).await;
-        let outcome = match &got {
+    let log_review = |got: &Result<Option<String>, AppError>| {
+        let outcome = match got {
             Ok(Some(md)) if md.is_empty() => spans::Review::Clean,
             Ok(_) => spans::Review::Findings,
             Err(_) => spans::Review::Failed,
         };
         let span = spans::Span::Review(outcome);
-        spans::ran(&pool, span, &goal, n, &head, reviewing).await;
-        got
+        let (pool, goal, head) = (pool.clone(), goal.clone(), head.clone());
+        async move { spans::ran(&pool, span, &goal, n, &head, reviewing).await }
     };
-    let waited = async {
-        let waiting = spans::now_ms();
-        let got = ci_at(pr, checks, published.home, &head).await;
-        left(&ci_done, &review_done, Finishing::ReviewLeft).await;
-        let outcome = match &got {
-            Ok((Ci::Green, _)) => spans::Ci::Green,
-            Ok((Ci::Red, _)) => spans::Ci::Red,
-            Ok((Ci::None, _)) => spans::Ci::None,
-            Err(_) => spans::Ci::Waiting,
-        };
-        spans::ran(&pool, spans::Span::Ci(outcome), &goal, n, &head, waiting).await;
-        got
+    let mut ci_fut = Box::pin(waited);
+    let mut review_fut = Box::pin(reviewed);
+    let mut ci_done: Option<Result<(Ci, String), AppError>> = None;
+    let mut review_done: Option<Result<Option<String>, AppError>> = None;
+    // A tag created since this call began is checked every half second without consuming it: the session's hook
+    // still gets the message, and an old pending tag never returns a later call early.
+    let mut tags = tokio::time::interval_at(tokio::time::Instant::now() + TAG_POLL, TAG_POLL);
+    tags.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let (ci, red, findings) = loop {
+        let is_stopped = *job.stop.borrow();
+        if is_stopped {
+            return stopped_finish(
+                review.as_deref(),
+                &ci_done,
+                pr,
+                checks,
+                home_for_stop.as_ref(),
+                &head,
+            )
+            .await;
+        }
+        if ci_done.is_some() && review_done.is_some() {
+            let (ci, red) = ci_done.take().expect("CI done")?;
+            let findings = review_done.take().expect("review done")?;
+            break (ci, red, findings);
+        }
+        // Red CI returns early with its failing checks unless the review has already finished to be handed back with
+        // it (a later call on the same head picks the review's result up).
+        if review_done.is_none()
+            && matches!(&ci_done, Some(Ok((Ci::Red, _))))
+            && let Some(session) = &review
+        {
+            match goals.review_result(session).await {
+                Ok(Some(findings)) => {
+                    let got = Ok(Some(findings));
+                    log_review(&got).await;
+                    review_done = Some(got);
+                    continue;
+                }
+                Ok(None) => {
+                    let red = match ci_done.as_ref() {
+                        Some(Ok((_, red))) => red.clone(),
+                        _ => String::new(),
+                    };
+                    let red = format!(
+                        "CI is red at {head}:\n{red}\nRead each failing job with job_log, fix the cause, commit, and \
+                         call finish_group again.\n\nThe review session {session} started and still runs in the \
+                         background: call finish_group again on this head to pick up its result."
+                    );
+                    return Err(AppError::Precondition(format!("failed: {red}")));
+                }
+                Err(e) => {
+                    let got = Err(e);
+                    log_review(&got).await;
+                    review_done = Some(got);
+                    continue;
+                }
+            }
+        }
+        tokio::select! {
+            _ = async { job.stop.wait_for(|s| *s).await.is_ok() } => {
+                return stopped_finish(
+                    review.as_deref(),
+                    &ci_done,
+                    pr,
+                    checks,
+                    home_for_stop.as_ref(),
+                    &head,
+                )
+                .await;
+            }
+            _ = tags.tick() => {
+                if inbox.pending_tags(session, began).await? {
+                    let ci_state = match &ci_done {
+                        Some(Ok((ci, _))) => ci.as_str(),
+                        _ => Ci::Running.as_str(),
+                    };
+                    let review_state = match (&review, &review_done) {
+                        (Some(id), Some(Ok(_))) => format!("review session {id} finished"),
+                        (Some(id), Some(Err(_))) => format!("review session {id} ended without a result"),
+                        (Some(id), None) => format!("review session {id} still runs"),
+                        (None, _) => "no review this round".to_owned(),
+                    };
+                    return Ok(format!(
+                        "finish_group returned early: an inbox message tagged this session. CI at {head}: {ci_state}; \
+                         {review_state}. Read the message, then call finish_group again to collect what is left."
+                    ));
+                }
+            }
+            res = ci_fut.as_mut(), if ci_done.is_none() => {
+                let done = res.is_ok();
+                ci_done = Some(res);
+                if done && review_done.is_none() && review.is_some() {
+                    goals.phase(session, &goal, n, Finishing::ReviewLeft).await?;
+                }
+            }
+            res = review_fut.as_mut(), if review_done.is_none() => {
+                if review.is_some() {
+                    log_review(&res).await;
+                }
+                let ci_left = ci_done.is_none();
+                review_done = Some(res);
+                if ci_left {
+                    goals.phase(session, &goal, n, Finishing::CiLeft).await?;
+                }
+            }
+        }
     };
-    let (ci, findings) = stoppable(&mut job.stop, async { tokio::join!(waited, reviewed) }).await?;
-    ending.review = None;
-    let (ci, red) = ci?;
-    let findings = findings?;
     let red = if ci == Ci::Red {
         format!(
             "CI is red at {head}:\n{red}\nRead each failing job with job_log, fix the cause, commit, and call \
@@ -625,20 +785,13 @@ async fn finish(
     }
 }
 
-/// The review session's findings once it records them ('' when it found nothing). One that runs past the review time
-/// limit (Settings › AI) is stopped, and one that ends without recording fails the call: finish_group runs a new one.
-async fn reviewed(goals: &Goals, session: &str, minutes: u32) -> Result<String, AppError> {
-    let until = tokio::time::Instant::now() + Duration::from_secs(u64::from(minutes) * 60);
+/// The review session's findings once it records them ('' when it found nothing). The overall review deadline is
+/// enforced by the Goals actor's tick (from `review_sessions.started_ms` and Settings › AI's review time limit), so it
+/// also ends a review left running after an early return.
+async fn reviewed(goals: &Goals, session: &str) -> Result<String, AppError> {
     loop {
         if let Some(findings) = goals.review_result(session).await? {
             return Ok(findings);
-        }
-        if tokio::time::Instant::now() >= until {
-            goals.stop_review(session).await?;
-            return Err(AppError::Precondition(format!(
-                "The review session did not finish within {minutes} min (Settings › AI › Review time limit), and \
-                 Anvil stopped it. Call finish_group again to run a new one."
-            )));
         }
         tokio::time::sleep(REVIEW_POLL).await;
     }
@@ -646,6 +799,93 @@ async fn reviewed(goals: &Goals, session: &str, minutes: u32) -> Result<String, 
 
 /// How often finish_group looks for the review session's report.
 const REVIEW_POLL: Duration = Duration::from_millis(500);
+/// How often finish_group checks whether an inbox message tags the group session.
+const TAG_POLL: Duration = Duration::from_millis(500);
+
+/// An unrecorded, unfailed review session still live for a goal, for the one Stop action.
+pub(in crate::local::goals) struct ActiveReview {
+    pub(in crate::local::goals) session: String,
+    pub(in crate::local::goals) goal: String,
+    pub(in crate::local::goals) n: i64,
+    pub(in crate::local::goals) head: String,
+}
+
+/// The slow half of the one Stop action, run off the Goals actor loop: ends the active review through Terminals, and
+/// when no finish wait is active and `notify` is set, tells the group session in its inbox tagged to it.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::local::goals) async fn finish_stop(
+    pool: &SqlitePool,
+    terminals: &Terminals,
+    inbox: &Inbox,
+    pr: &Handle<PrActor>,
+    checks: &Handle<LocalChecks>,
+    review: Option<ActiveReview>,
+    wait_active: bool,
+    notify: bool,
+) -> Result<(), AppError> {
+    let Some(review) = review else {
+        return Ok(());
+    };
+    terminals.end(&review.session, "cancelled").await?;
+    if !wait_active && notify {
+        let row: Option<(String, String)> = sqlx::query_as(
+            "SELECT COALESCE(gg.session_id, ''), g.cwd FROM goal_groups gg \
+             JOIN goals g ON g.id = gg.goal_id WHERE gg.goal_id = ? AND gg.n = ?",
+        )
+        .bind(&review.goal)
+        .bind(review.n)
+        .fetch_optional(pool)
+        .await?;
+        if let Some((session, cwd)) = row
+            && !session.is_empty()
+        {
+            let ci = goal_ci_state(pool, pr, checks, &review).await;
+            let message = crate::local::inbox::Message {
+                actor: Actor::System("anvil"),
+                body: review_stopped(&review.head, ci),
+                tags: vec![session],
+                questions: vec![],
+                info: false,
+            };
+            inbox
+                .start_thread(&cwd, "Review stopped by the reader", message)
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+/// CI at the review's head read once without blocking, from the goal's PR home.
+async fn goal_ci_state(
+    pool: &SqlitePool,
+    pr: &Handle<PrActor>,
+    checks: &Handle<LocalChecks>,
+    review: &ActiveReview,
+) -> Ci {
+    let pr_url: Option<String> = sqlx::query_scalar(
+        "SELECT COALESCE(pr_url, '') FROM goal_groups WHERE goal_id = ? AND n = ?",
+    )
+    .bind(&review.goal)
+    .bind(review.n)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let Some(pr_url) = pr_url else {
+        return Ci::Running;
+    };
+    let home = if pr_url.is_empty() {
+        None
+    } else {
+        match crate::local::issues::stored_pr(pool, &pr_url).await {
+            Ok(StoredPr::Found(home, _)) => Some(home),
+            _ => return Ci::Running,
+        }
+    };
+    ci_state_at(pr, checks, home, &review.head)
+        .await
+        .unwrap_or(Ci::Running)
+}
 
 /// What a passing CI says.
 fn passed(ci: Ci) -> &'static str {
@@ -982,17 +1222,57 @@ impl GoalsServer {
         self.ledger.commit(tx).await
     }
 
-    /// The reader's Stop on a running finish_group.
-    pub(super) fn stop_finish(&self, goal: &str) -> Result<(), AppError> {
-        match self.stops.get(goal) {
-            Some(tx) => {
-                tx.send_replace(true);
-                Ok(())
+    /// One unrecorded, unfailed review session still live for `goal` (if any).
+    pub(in crate::local::goals) async fn active_review_for_goal(
+        &self,
+        goal: &str,
+    ) -> Result<Option<ActiveReview>, AppError> {
+        let rows: Vec<(String, String, i64, String)> = sqlx::query_as(
+            "SELECT session_id, goal_id, n, head FROM review_sessions \
+             WHERE goal_id = ? AND recorded_ms IS NULL AND failed_ms IS NULL AND failure IS NULL \
+             ORDER BY started_ms DESC",
+        )
+        .bind(goal)
+        .fetch_all(self.pool())
+        .await?;
+        for (session, goal, n, head) in rows {
+            if self.terminals.purpose_live(&session).await? {
+                return Ok(Some(ActiveReview {
+                    session,
+                    goal,
+                    n,
+                    head,
+                }));
             }
-            None => Err(AppError::Precondition(
-                "finish_group is not running for this goal.".into(),
-            )),
         }
+        Ok(None)
+    }
+
+    /// One unrecorded, unfailed review session still live for `session` (if any).
+    pub(in crate::local::goals) async fn active_review_for_session(
+        &self,
+        session: &str,
+    ) -> Result<Option<ActiveReview>, AppError> {
+        let row: Option<(String, String, i64, String)> = sqlx::query_as(
+            "SELECT session_id, goal_id, n, head FROM review_sessions \
+             WHERE session_id = ? AND recorded_ms IS NULL AND failed_ms IS NULL AND failure IS NULL",
+        )
+        .bind(session)
+        .fetch_optional(self.pool())
+        .await?;
+        let Some((session, goal, n, head)) = row else {
+            return Ok(None);
+        };
+        Ok(self
+            .terminals
+            .purpose_live(&session)
+            .await?
+            .then_some(ActiveReview {
+                session,
+                goal,
+                n,
+                head,
+            }))
     }
 
     /// The reader skips a red test command that also fails on the base, with a reason.
@@ -1092,7 +1372,43 @@ impl HandleCall<goal::StopFinish> for GoalsServer {
         m: goal::StopFinish,
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::StopFinish> {
-        Reply::now(self.stop_finish(&m.goal_id))
+        let wait_active = self.stops.contains_key(&m.goal_id);
+        let review = match self.active_review_for_goal(&m.goal_id).await {
+            Ok(review) => review,
+            Err(e) => return Reply::now(Err(e)),
+        };
+        if review.is_none() && !wait_active {
+            return Reply::now(Err(AppError::Precondition(
+                "finish_group is not running for this goal.".into(),
+            )));
+        }
+        if wait_active && let Some(tx) = self.stops.get(&m.goal_id) {
+            tx.send_replace(true);
+        }
+        let Some(review) = review else {
+            return Reply::now(Ok(()));
+        };
+        let (pool, terminals, inbox, pr, checks) = (
+            self.pool.clone(),
+            self.terminals.clone(),
+            self.inbox.clone(),
+            self.pr.clone(),
+            self.local_checks.clone(),
+        );
+        Reply::then(async move {
+            let result = finish_stop(
+                &pool,
+                &terminals,
+                &inbox,
+                &pr,
+                &checks,
+                Some(review),
+                wait_active,
+                true,
+            )
+            .await;
+            move |_: &mut GoalsServer| result
+        })
     }
 }
 

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::{call, serve_with, stream};
+use super::{call, serve_with_clock, stream};
 
 /// An agent CLI stand-in that only waits: the test calls the MCP server itself (`anvil mcp`), as the CLI would.
 pub const FAKE: &str = "sh -c 'exec cat' fake";
@@ -38,6 +38,8 @@ pub struct Anvil {
     pub outbox: anvil_server::itsaplan::mirror::Outbox,
     /// The PR watcher, to look at the goals' PRs now.
     pub notify: anvil_server::local::notify::Notify,
+    /// The terminals handle, for tests of stall restarts and session state.
+    pub terminals: anvil_server::local::terminals::Terminals,
 }
 
 impl Anvil {
@@ -101,8 +103,21 @@ pub async fn setup() -> Anvil {
     setup_with(&[]).await
 }
 
+/// `setup` with an injected clock (for stall tests): the Anvil and the atomic clock tests advance.
+pub async fn setup_at(start: i64) -> (Anvil, std::sync::Arc<std::sync::atomic::AtomicI64>) {
+    let (now, at) = super::clock(start);
+    (setup_env_with_clock(&[], now).await, at)
+}
+
 /// `setup`, with `env` added to the fake pi's environment.
 pub async fn setup_with(env: &[(&str, &str)]) -> Anvil {
+    setup_env_with_clock(env, anvil_server::review::queue::system_clock()).await
+}
+
+async fn setup_env_with_clock(
+    env: &[(&str, &str)],
+    now: anvil_server::review::queue::Clock,
+) -> Anvil {
     anvil_server::local::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
     let dir = tempfile::tempdir().unwrap();
     let agent_dir = dir.path().join("pi");
@@ -122,7 +137,8 @@ pub async fn setup_with(env: &[(&str, &str)]) -> Anvil {
         .collect(),
         timeout: Duration::from_secs(5),
     };
-    let (base, outbox, notify) = serve_with(&dir.path().join("anvil.db"), Some(config)).await;
+    let (base, outbox, notify, terminals) =
+        serve_with_clock(&dir.path().join("anvil.db"), Some(config), now).await;
     let (status, _) = call(
         &base,
         "SettingsService/UpdateSettings",
@@ -137,6 +153,7 @@ pub async fn setup_with(env: &[(&str, &str)]) -> Anvil {
         work: tempfile::tempdir().unwrap(),
         outbox,
         notify,
+        terminals,
     }
 }
 

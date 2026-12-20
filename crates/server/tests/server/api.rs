@@ -5,7 +5,7 @@ use anvil_server::{
     actors::{GetSettings, UpdateSettings},
     app, open_db,
     proto::anvil::v1::{
-        Agent, AgentKind, Agents, CodeIntelligence, ModelCalls, ReviewLimit, Settings,
+        Agent, AgentKind, Agents, CodeIntelligence, ModelCalls, ReviewLimit, Settings, StallLimit,
     },
     start_actors,
 };
@@ -61,6 +61,11 @@ async fn settings_survive_reopening_the_database() {
             ..Default::default()
         }
         .into(),
+        stall_limit: StallLimit {
+            minutes: 12,
+            ..Default::default()
+        }
+        .into(),
         // Review sessions run Claude Code with a model of the reader's choosing (pi by default, below).
         review_session: Agent {
             kind: AgentKind::AGENT_KIND_CLAUDE.into(),
@@ -93,6 +98,7 @@ async fn settings_survive_reopening_the_database() {
     );
     assert_eq!(saved.model_calls.as_option().map(|m| m.at_once), Some(3));
     assert_eq!(saved.review_limit.as_option().map(|r| r.minutes), Some(90));
+    assert_eq!(saved.stall_limit.as_option().map(|s| s.minutes), Some(12));
     assert_eq!(
         saved.review_session.as_option().map(|r| r.model.clone()),
         Some("opus".into())
@@ -102,6 +108,22 @@ async fn settings_survive_reopening_the_database() {
         Some(anvil_server::proto::anvil::v1::Mode::MODE_ASSISTANT)
     );
 
+    let refused = first
+        .settings
+        .send(UpdateSettings(Box::new(Settings {
+            stall_limit: StallLimit {
+                minutes: 1441,
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        })))
+        .await
+        .unwrap();
+    assert!(
+        refused.is_err(),
+        "a stall limit over 1440 minutes is refused"
+    );
     let second = start_actors(open_db(&path).await.unwrap(), Duration::from_secs(60))
         .await
         .unwrap();
@@ -214,6 +236,7 @@ async fn health_and_settings_over_http() {
         "briefings": {},
         "modelCalls": {"atOnce": 1},
         "reviewLimit": {"minutes": 120},
+        "stallLimit": {"minutes": 5},
         "reviewSession": {"kind": "AGENT_KIND_PI"},
         "terminals": {},
         "agents": {},

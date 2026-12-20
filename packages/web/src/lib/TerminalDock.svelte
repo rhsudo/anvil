@@ -239,10 +239,14 @@
 {#snippet actions(s: TerminalSession)}
 	{#if s.state}
 		<span class="mr-auto text-muted-foreground">{s.state}</span>
-		{#if s.state === 'running'}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.pauseSession({ id: s.id }))}>Pause</button>{/if}
-		{#if s.state === 'paused'}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.resumeSession({ id: s.id }))}>Resume</button>{/if}
-		{#if s.purpose === 'repo'}<Checkbox class="gap-1.5" title="Anvil types one line into the session when its group's CI, AI review or PR changes" checked={s.notify} disabled={busy} onchange={(on: boolean) => act(() => terminal.setSessionNotify({ id: s.id, on }))}>PR updates</Checkbox>{/if}
-		{#if isLive(s)}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.cancelSession({ id: s.id }))}>Cancel</button>{/if}
+		{#if s.purpose === 'review'}
+			{#if isLive(s)}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.cancelSession({ id: s.id }))}>Stop</button>{/if}
+		{:else}
+			{#if s.state === 'running'}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.pauseSession({ id: s.id }))}>Pause</button>{/if}
+			{#if s.state === 'paused'}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.resumeSession({ id: s.id }))}>Resume</button>{/if}
+			{#if s.purpose === 'repo'}<Checkbox class="gap-1.5" title="Anvil types one line into the session when its group's CI, AI review or PR changes" checked={s.notify} disabled={busy} onchange={(on: boolean) => act(() => terminal.setSessionNotify({ id: s.id, on }))}>PR updates</Checkbox>{/if}
+			{#if isLive(s)}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.cancelSession({ id: s.id }))}>Cancel</button>{/if}
+		{/if}
 		{#if s.canClose}<button type="button" class={btn('primary')} disabled={busy} onclick={() => act(() => terminal.closeSession({ id: s.id }))}>Close</button>{/if}
 	{:else}
 		<span class="mr-auto min-w-0 truncate font-mono text-[11px] text-muted-foreground">{s.cwd}</span>

@@ -21,15 +21,18 @@ use crate::local::issues::Issues;
 use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
 use crate::local::proposals::{Answer, Board, ProposalKind};
 use crate::local::terminals::{Purpose, StartSession, Terminals};
+use crate::local::terminals::{StallCandidate, StallState};
 use crate::otp::{CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, INFINITY, Reply};
 use crate::proto::anvil::v1::{
     Decision, GetGoalResponse, GetLaneGoalResponse, Goal, GoalCorrection, GoalDeviation, GoalGroup,
     GoalHistoryLine, GoalStage, GoalStep, LaneIssueMark, Proposal,
 };
+use crate::review::queue::Clock;
 use crate::{casts, requests};
 use anvil_core::local::goal::{LaneMark, Owner, Progress};
 use anvil_core::local::plan::{self, Plan};
 use anvil_core::local::terminal::{Kind, uuid_v4};
+use review::ReviewFailure;
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
 
@@ -343,6 +346,66 @@ async fn approve_steps(
     ledger::record(tx, &Actor::Reader, change).await
 }
 
+/// What a review, group or goal-setup session still owes before it may stop: decided from its purpose and the goal's
+/// state, with no timer (invariant 9: an enum, never a string).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Owed {
+    /// A review session's `record_review` for the group it reviews.
+    RecordReview,
+    /// A group session's next live open step.
+    CompleteStep(String),
+    /// A group session whose steps are all done: `finish_group`.
+    FinishGroup,
+    /// A setup session's next proposal (interview, facts or plan).
+    Proposal,
+}
+
+impl Owed {
+    /// The owed item's own name, as the hook's reason and the goal's history show it.
+    pub fn as_str(&self) -> String {
+        match self {
+            Owed::RecordReview => "record_review".into(),
+            Owed::CompleteStep(id) => format!("complete_step {id}"),
+            Owed::FinishGroup => "finish_group".into(),
+            Owed::Proposal => "proposal".into(),
+        }
+    }
+
+    /// What the session must do to clear what it owes.
+    pub fn clear(&self) -> String {
+        match self {
+            Owed::RecordReview => {
+                "Call record_review with the group's findings and verdicts.".into()
+            }
+            Owed::CompleteStep(id) => format!("Call complete_step with id {id}."),
+            Owed::FinishGroup => "Call finish_group.".into(),
+            Owed::Proposal => {
+                "Call propose_interview, propose_facts or propose_plan with your next proposal."
+                    .into()
+            }
+        }
+    }
+}
+
+/// A session's owed item, with the goal and group it concerns (for the nudge history and the give-up card).
+#[derive(Clone, Debug)]
+pub struct OwedItem {
+    pub owed: Owed,
+    pub goal: String,
+    pub group: i64,
+}
+
+/// The Stop hook's answer for a session.
+#[derive(Clone, Debug)]
+pub enum StopOutcome {
+    /// The session may stop: nothing owed, waiting on the reader, or a spent budget already gave up.
+    Allow,
+    /// Send the session back to work with what it owes and this nudge's number (1 of 2, 2 of 2).
+    Nudge { owed: Owed, count: u8 },
+    /// Two nudges went by: Anvil posted an inbox card (and failed a review); let the session stop.
+    GiveUp { owed: Owed },
+}
+
 pub struct GoalsServer {
     pool: SqlitePool,
     /// Resolves a repository to its forges: PRs are opened, read and written there.
@@ -352,10 +415,18 @@ pub struct GoalsServer {
     board: Board,
     terminals: Terminals,
     issues: Issues,
+    /// The goal's PR, for finish_group's Stop: its CI state is read once without blocking.
+    pr: Handle<crate::review::pr::PrActor>,
+    /// Local checks, for finish_group's Stop: its CI state is read once without blocking.
+    local_checks: Handle<crate::local::checks::LocalChecks>,
     /// Goals whose group is being started, closed or verified off the loop: one at a time per goal.
     busy: HashSet<String>,
     /// Each running finish_group's or run_tests' Stop, by goal.
     stops: HashMap<String, tokio::sync::watch::Sender<bool>>,
+    /// Each session's two-nudge budget for what it currently owes: the owed item and its nudge count.
+    nudges: HashMap<String, (Owed, u8)>,
+    /// The clock stall detection uses (injected in tests).
+    clock: Clock,
     /// Repositories whose container can't run now (Docker down): the inbox heard of it once; a run that reaches the
     /// container clears it.
     no_container: HashSet<String>,
@@ -682,6 +753,7 @@ impl Goals {
         self.server.send(msg).await.map_err(down)?
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn child_spec(
         &self,
         pool: SqlitePool,
@@ -689,6 +761,9 @@ impl Goals {
         issues: Issues,
         inbox: crate::local::inbox::Inbox,
         forges: Handle<Forges>,
+        pr: Handle<crate::review::pr::PrActor>,
+        local_checks: Handle<crate::local::checks::LocalChecks>,
+        clock: Clock,
     ) -> ChildSpec {
         ChildSpec::worker(
             "goals",
@@ -702,6 +777,9 @@ impl Goals {
                 issues,
                 self.work.clone(),
                 inbox,
+                pr,
+                local_checks,
+                clock,
             ),
         )
     }
@@ -1067,7 +1145,8 @@ impl Goals {
         self.server.send(msg).await.map_err(down)?
     }
 
-    /// Ends a review session that hasn't recorded its review.
+    /// The reader's Stop on a review session (its console tab): ends it and its goal's finish_group wait together,
+    /// and tells the group session when no wait is active.
     pub async fn stop_review(&self, session: &str) -> Result<(), AppError> {
         let msg = goal::StopReview {
             session: session.to_owned(),
@@ -1119,6 +1198,14 @@ impl Goals {
             goal_id: goal_id.to_owned(),
             n,
             pr_url: pr_url.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// The Stop hook's decision for `session`: what it owes (if anything) and whether this is a nudge.
+    pub async fn stop_decision(&self, session: &str) -> Result<StopOutcome, AppError> {
+        let msg = goal::StopDecision {
+            session: session.to_owned(),
         };
         self.server.send(msg).await.map_err(down)?
     }
@@ -1297,6 +1384,353 @@ impl Goals {
     }
 }
 
+impl GoalsServer {
+    /// Checks each running goal-owned session's log tail for a stalled model, once every `work::STALL_TICK`: retries
+    /// an awaiting model up to 2 times (reopening the session and typing continue), posts an inbox card per retry,
+    /// then gives up once with a card (and fails a stalled review at once). Also enforces the overall review deadline
+    /// from `review_sessions.started_ms` + Settings › AI's review time limit, including reviews left in the background.
+    async fn stall_tick(&mut self) -> Result<(), AppError> {
+        self.review_timeout_tick().await?;
+        let candidates = self.terminals.stall_candidates().await?;
+        if candidates.is_empty() {
+            return Ok(());
+        }
+        let limit_ms = i64::from(crate::actors::stall_minutes(self.pool()).await?) * 60_000;
+        let now = (self.clock)();
+        for candidate in candidates {
+            if let Err(e) = self.stall_check(&candidate, now, limit_ms).await {
+                eprintln!(
+                    "anvil: checking session {} for a model stall failed: {e:?}",
+                    candidate.id
+                );
+            }
+        }
+        Ok(())
+    }
+
+    async fn stall_check(
+        &mut self,
+        candidate: &StallCandidate,
+        now: i64,
+        limit_ms: i64,
+    ) -> Result<(), AppError> {
+        use anvil_core::local::transcript::LastEntry;
+        if candidate.purpose == Purpose::Review {
+            let done: Option<bool> = sqlx::query_scalar(
+                "SELECT recorded_ms IS NOT NULL OR failed_ms IS NOT NULL OR failure IS NOT NULL \
+                 FROM review_sessions WHERE session_id = ?",
+            )
+            .bind(&candidate.id)
+            .fetch_optional(self.pool())
+            .await?;
+            if done != Some(false) {
+                return Ok(());
+            }
+        }
+        let entry = crate::local::session_log::last_entry(
+            self.pool(),
+            candidate.kind.as_str(),
+            &candidate.agent_session,
+        );
+        let state = &candidate.state;
+        match entry {
+            // A missing or unparseable log is not a stall.
+            None => Ok(()),
+            // A running tool call or a finished turn is never a stall; new output ends the episode.
+            Some(LastEntry::ToolRunning { .. }) | Some(LastEntry::TurnEnded { .. }) => {
+                if state.since_ms.is_some()
+                    || state.retries != 0
+                    || state.gave_up
+                    || state.retry_ms.is_some()
+                {
+                    self.terminals
+                        .set_stall(&candidate.id, StallState::default())
+                        .await?;
+                }
+                Ok(())
+            }
+            Some(LastEntry::AwaitingModel { at_ms }) => {
+                if state.gave_up || now.saturating_sub(at_ms) < limit_ms {
+                    return Ok(());
+                }
+                // Streaming output reaches the terminal before its transcript entry ends: recent output after the
+                // awaiting entry means the model is still alive.
+                if candidate
+                    .last_output
+                    .is_some_and(|out| out > at_ms && now.saturating_sub(out) < limit_ms)
+                {
+                    return Ok(());
+                }
+                // A new stale awaiting entry, or the same one once the stall limit has passed since the last retry
+                // (a lost `continue` must still run out the budget).
+                let new_miss = state.since_ms.is_none_or(|since| at_ms > since)
+                    || state
+                        .retry_ms
+                        .is_some_and(|retried| now.saturating_sub(retried) >= limit_ms);
+                if !new_miss {
+                    return Ok(());
+                }
+                let Some((goal_id, group_n, title, cwd)) =
+                    self.goal_of_session(&candidate.id).await?
+                else {
+                    return Ok(());
+                };
+                let since = state.since_ms.unwrap_or(at_ms);
+                if state.retries >= 2 {
+                    let next = StallState {
+                        since_ms: Some(since),
+                        retries: state.retries,
+                        gave_up: true,
+                        retry_ms: state.retry_ms,
+                    };
+                    self.terminals.set_stall(&candidate.id, next).await?;
+                    let is_review = candidate.purpose == Purpose::Review;
+                    if is_review {
+                        self.fail_stalled_review(&candidate.id, &goal_id, group_n)
+                            .await?;
+                    }
+                    let role = session_role(candidate.purpose, group_n, &title);
+                    let body = format!(
+                        "Session {} ({role}) has been silent since {}; after 2 retries Anvil stopped retrying.{}",
+                        candidate.id,
+                        anvil_core::workbench::ms_iso(since),
+                        if is_review {
+                            " The review failed: call finish_group again to run a new review."
+                        } else {
+                            " The session stays open and stoppable."
+                        }
+                    );
+                    self.post_stall_card(
+                        &cwd,
+                        &format!("Session {} stopped replying: Anvil gave up", candidate.id),
+                        body,
+                    )
+                    .await?;
+                    return Ok(());
+                }
+                let attempt = state.retries + 1;
+                if let Err(e) = self.terminals.restart_stalled(&candidate.id).await {
+                    eprintln!(
+                        "anvil: restarting stalled session {} failed: {e:?}",
+                        candidate.id
+                    );
+                    return Ok(());
+                }
+                // Give the resumed TUI a moment to read its input before typing; count and announce only once both
+                // the restart and the typing succeeded.
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                let mut typed = self.terminals.type_line(&candidate.id, "continue").await;
+                if !typed {
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    typed = self.terminals.type_line(&candidate.id, "continue").await;
+                }
+                if !typed {
+                    eprintln!(
+                        "anvil: typing continue into stalled session {} failed",
+                        candidate.id
+                    );
+                    return Ok(());
+                }
+                let next = StallState {
+                    since_ms: Some(since),
+                    retries: attempt,
+                    gave_up: false,
+                    retry_ms: Some(now),
+                };
+                self.terminals.set_stall(&candidate.id, next).await?;
+                let role = session_role(candidate.purpose, group_n, &title);
+                let body = format!(
+                    "Session {} ({role}) has been silent since {}; Anvil reopened its conversation and typed \
+                     continue (retry {attempt} of 2).",
+                    candidate.id,
+                    anvil_core::workbench::ms_iso(since)
+                );
+                self.post_stall_card(
+                    &cwd,
+                    &format!("Session {} stalled: retry {attempt} of 2", candidate.id),
+                    body,
+                )
+                .await?;
+                Ok(())
+            }
+        }
+    }
+
+    async fn post_stall_card(
+        &self,
+        cwd: &str,
+        subject: &str,
+        body: String,
+    ) -> Result<(), AppError> {
+        let message = crate::local::inbox::Message {
+            actor: Actor::System("anvil"),
+            body,
+            tags: vec![],
+            questions: vec![],
+            info: false,
+        };
+        self.inbox.start_thread(cwd, subject, message).await?;
+        Ok(())
+    }
+
+    /// The goal, group, title and folder a goal-owned session belongs to, from the tables this actor owns.
+    async fn goal_of_session(
+        &self,
+        session: &str,
+    ) -> Result<Option<(String, i64, String, String)>, AppError> {
+        if let Some(row) = sqlx::query_as::<_, (String, i64, String, String)>(
+            "SELECT rs.goal_id, rs.n, g.title, g.cwd FROM review_sessions rs \
+             JOIN goals g ON g.id = rs.goal_id WHERE rs.session_id = ?",
+        )
+        .bind(session)
+        .fetch_optional(self.pool())
+        .await?
+        {
+            return Ok(Some(row));
+        }
+        for sql in [
+            "SELECT gg.goal_id, gg.n, g.title, g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
+             WHERE gg.session_id = ? ORDER BY gg.n DESC LIMIT 1",
+            "SELECT gg.goal_id, gg.n, g.title, g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
+             WHERE gg.plan_session_id = ? ORDER BY gg.n DESC LIMIT 1",
+        ] {
+            if let Some(row) = sqlx::query_as::<_, (String, i64, String, String)>(sql)
+                .bind(session)
+                .fetch_optional(self.pool())
+                .await?
+            {
+                return Ok(Some(row));
+            }
+        }
+        if let Some(row) = sqlx::query_as::<_, (String, i64, String, String)>(
+            "SELECT ds.goal_id, 0, g.title, g.cwd FROM describe_sessions ds \
+             JOIN goals g ON g.id = ds.goal_id WHERE ds.session_id = ?",
+        )
+        .bind(session)
+        .fetch_optional(self.pool())
+        .await?
+        {
+            return Ok(Some(row));
+        }
+        Ok(sqlx::query_as::<_, (String, i64, String, String)>(
+            "SELECT g.id, 0, g.title, g.cwd FROM goals g WHERE g.session_id = ? LIMIT 1",
+        )
+        .bind(session)
+        .fetch_optional(self.pool())
+        .await?)
+    }
+
+    /// Ends every review past `started_ms` + the review time limit, even one left running after finish_group returned
+    /// early: marks it failed with [`ReviewFailure::Timeout`] (so a later finish_group starts fresh) and stops its
+    /// terminal once through the Terminals handle.
+    async fn review_timeout_tick(&mut self) -> Result<(), AppError> {
+        let now = (self.clock)();
+        let rows: Vec<(String, String, i64, i64)> = sqlx::query_as(
+            "SELECT session_id, goal_id, n, started_ms FROM review_sessions \
+             WHERE recorded_ms IS NULL AND failed_ms IS NULL AND failure IS NULL",
+        )
+        .fetch_all(self.pool())
+        .await?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let limit_ms = i64::from(crate::actors::review_minutes(self.pool()).await?) * 60_000;
+        for (session, goal, n, started_ms) in rows {
+            if now.saturating_sub(started_ms) < limit_ms {
+                continue;
+            }
+            // A stopped review stays stopped, not failed: only a live review hits its deadline.
+            if !self.terminals.purpose_live(&session).await? {
+                continue;
+            }
+            if self
+                .fail_review(&session, &goal, n, ReviewFailure::Timeout, json!({}))
+                .await?
+                && let Err(e) = self.terminals.end(&session, "cancelled").await
+            {
+                eprintln!("anvil: ending timed-out review session {session} failed: {e:?}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Marks an unrecorded, unfailed review failed with one typed failure and records the goal's `review_failed`
+    /// event in the same transaction. Returns false when the row was already recorded or failed.
+    async fn fail_review(
+        &self,
+        session: &str,
+        goal: &str,
+        n: i64,
+        failure: ReviewFailure,
+        details: Value,
+    ) -> Result<bool, AppError> {
+        let mut tx = crate::begin(self.pool()).await?;
+        let updated = sqlx::query(
+            "UPDATE review_sessions SET failed_ms = ?, failure = ? \
+             WHERE session_id = ? AND recorded_ms IS NULL AND failed_ms IS NULL AND failure IS NULL",
+        )
+        .bind(now_ms())
+        .bind(failure.as_str())
+        .bind(session)
+        .execute(&mut *tx)
+        .await?;
+        if updated.rows_affected() == 0 {
+            return Ok(false);
+        }
+        let mut to = json!({
+            "group": n,
+            "session": session,
+            "failure": failure.as_str(),
+            "owed": "record_review",
+        });
+        if let (Some(to), Some(details)) = (to.as_object_mut(), details.as_object()) {
+            for (key, value) in details {
+                to.insert(key.clone(), value.clone());
+            }
+        }
+        let change = Change {
+            subject: Subject::Goal,
+            id: goal,
+            action: "review_failed",
+            from: Value::Null,
+            to,
+        };
+        ledger::record(&mut tx, &Actor::System("anvil"), change).await?;
+        self.ledger.commit(tx).await?;
+        Ok(true)
+    }
+
+    /// Fails a stalled review at once: finish_group's `ReviewResult` poll returns the failure without waiting for
+    /// the overall review time limit.
+    async fn fail_stalled_review(
+        &mut self,
+        session: &str,
+        goal: &str,
+        n: i64,
+    ) -> Result<(), AppError> {
+        self.fail_review(
+            session,
+            goal,
+            n,
+            ReviewFailure::Stalled,
+            json!({ "retries": 2 }),
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+/// What a stalled session is, for its inbox card.
+fn session_role(purpose: Purpose, group: i64, title: &str) -> String {
+    match purpose {
+        Purpose::Review => format!("review session for group {group} of \"{title}\""),
+        Purpose::Plan => format!("plan session for group {group} of \"{title}\""),
+        Purpose::Group => format!("group session for group {group} of \"{title}\""),
+        Purpose::Describe => format!("PR description session for \"{title}\""),
+        _ => format!("goal-setup session for \"{title}\""),
+    }
+}
+
 pub mod goal {
     use super::*;
     pub struct StartSetup {
@@ -1393,6 +1827,10 @@ pub mod goal {
         pub pr_url: String,
     }
     pub struct GroupStatus {
+        pub session: String,
+    }
+    /// The Stop hook asking what `session` owes and whether it is nudged now.
+    pub struct StopDecision {
         pub session: String,
     }
     pub struct CompleteStep {
@@ -1492,7 +1930,8 @@ pub mod goal {
     pub struct ReviewResult {
         pub session: String,
     }
-    /// Ends a review session that hasn't recorded (finish_group stopped, or past its time limit).
+    /// The reader's Stop on a review session (its console tab): ends the review and its goal's finish_group wait
+    /// together, posting to the group session's inbox when no wait is active.
     pub struct StopReview {
         pub session: String,
     }
@@ -1608,6 +2047,7 @@ pub mod goal {
         StartGroup => Result<String, AppError>, timeout = INFINITY;
         AdoptGroup => Result<(), AppError>;
         GroupStatus => Result<Value, AppError>, timeout = INFINITY;
+        StopDecision => Result<crate::local::goals::StopOutcome, AppError>;
         CompleteStep => Result<(bool, String), AppError>, timeout = INFINITY;
         RunTests => Result<(bool, String), AppError>, timeout = INFINITY;
         RecordDeviation => Result<(), AppError>, timeout = INFINITY;
@@ -1664,13 +2104,16 @@ impl GenServer for GoalsServer {
         Issues,
         Work,
         crate::local::inbox::Inbox,
+        Handle<crate::review::pr::PrActor>,
+        Handle<crate::local::checks::LocalChecks>,
+        Clock,
     );
     type Call = goal::Call;
     type Cast = goal::Cast;
     type Info = work::Info;
 
     async fn init(
-        (pool, forges, ledger, board, terminals, issues, work, inbox): Self::Args,
+        (pool, forges, ledger, board, terminals, issues, work, inbox, pr, local_checks, clock): Self::Args,
         ctx: &Ctx<Self>,
     ) -> Result<Self, String> {
         work::watch_ledger(ledger.watch(), ctx);
@@ -1713,9 +2156,13 @@ impl GenServer for GoalsServer {
             board,
             terminals,
             issues,
+            pr,
+            local_checks,
             busy: HashSet::new(),
             no_container: HashSet::new(),
             stops: HashMap::new(),
+            nudges: HashMap::new(),
+            clock,
             work,
             inbox,
             starting: HashSet::new(),
@@ -1727,6 +2174,7 @@ impl GenServer for GoalsServer {
         };
         let mut server = server;
         server.run_queue(ctx).await;
+        ctx.send_after(work::STALL_TICK, work::Info::StallTick);
         Ok(server)
     }
 
@@ -1752,6 +2200,12 @@ impl GenServer for GoalsServer {
             },
             work::Info::Probed { key, can } => self.probed(key, can, me),
             work::Info::Recheck => {}
+            work::Info::StallTick => {
+                if let Err(e) = self.stall_tick().await {
+                    eprintln!("anvil: checking sessions for a model stall failed: {e:?}");
+                }
+                me.send_after(work::STALL_TICK, work::Info::StallTick);
+            }
         }
         self.run_queue(me).await;
         Flow::Continue
@@ -1797,7 +2251,11 @@ impl HandleCall<goal::ProposeInterview> for GoalsServer {
         m: goal::ProposeInterview,
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::ProposeInterview> {
-        Reply::now(self.propose_interview(&m.session, &m.questions).await)
+        let proposed = self.propose_interview(&m.session, &m.questions).await;
+        if proposed.is_ok() {
+            self.nudges.remove(&m.session);
+        }
+        Reply::now(proposed)
     }
 }
 
@@ -1807,7 +2265,11 @@ impl HandleCall<goal::ProposeFacts> for GoalsServer {
         m: goal::ProposeFacts,
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::ProposeFacts> {
-        Reply::now(self.propose_facts(&m.session, &m.facts).await)
+        let proposed = self.propose_facts(&m.session, &m.facts).await;
+        if proposed.is_ok() {
+            self.nudges.remove(&m.session);
+        }
+        Reply::now(proposed)
     }
 }
 
@@ -1840,7 +2302,11 @@ impl HandleCall<goal::ProposePlan> for GoalsServer {
         m: goal::ProposePlan,
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::ProposePlan> {
-        Reply::now(self.propose_plan(&m.session, &m.markdown).await)
+        let proposed = self.propose_plan(&m.session, &m.markdown).await;
+        if proposed.is_ok() {
+            self.nudges.remove(&m.session);
+        }
+        Reply::now(proposed)
     }
 }
 
@@ -1856,10 +2322,13 @@ impl HandleCall<goal::AcceptCorrection> for GoalsServer {
 
 impl HandleCall<goal::Decide> for GoalsServer {
     async fn handle_call(&mut self, m: goal::Decide, _: &Ctx<Self>) -> Reply<Self, goal::Decide> {
-        Reply::now(
-            self.decide(&m.session, m.decision, &m.feedback, &m.result, &m.by)
-                .await,
-        )
+        let decided = self
+            .decide(&m.session, m.decision, &m.feedback, &m.result, &m.by)
+            .await;
+        if decided.is_ok() {
+            self.nudges.remove(&m.session);
+        }
+        Reply::now(decided)
     }
 }
 
@@ -1941,6 +2410,16 @@ impl HandleCall<goal::AddCorrection> for GoalsServer {
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::AddCorrection> {
         Reply::now(self.add_correction(&m.id, &m.text, &m.replaces).await)
+    }
+}
+
+impl HandleCall<goal::StopDecision> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::StopDecision,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::StopDecision> {
+        Reply::now(self.stop_decision(&m.session).await)
     }
 }
 
@@ -2692,6 +3171,187 @@ impl GoalsServer {
             .fetch_optional(self.pool())
             .await?
             .ok_or_else(|| AppError::Precondition("This session sets up no goal.".into()))
+    }
+
+    /// A setup session owes its next proposal while it sets up a goal and nothing waits on the reader.
+    async fn setup_owed(&self, session: &str) -> Result<Option<OwedItem>, AppError> {
+        let goal: Option<String> =
+            sqlx::query_scalar("SELECT id FROM goals WHERE session_id = ? AND progress = 'setup'")
+                .bind(session)
+                .fetch_optional(self.pool())
+                .await?;
+        Ok(goal.map(|goal| OwedItem {
+            owed: Owed::Proposal,
+            goal,
+            group: 0,
+        }))
+    }
+
+    /// Whether `session` waits on the reader: a pending proposal, or an inbox thread waiting on a message or question
+    /// from it.
+    async fn waiting_on_reader(&self, session: &str) -> Result<bool, AppError> {
+        if self.board.get(session).await?.is_some() {
+            return Ok(true);
+        }
+        let inbox = self.inbox.watch().borrow().clone();
+        Ok(inbox.threads.iter().any(|t| {
+            t.waiting
+                && (t
+                    .messages
+                    .iter()
+                    .rev()
+                    .find(|m| !m.session_id.is_empty())
+                    .is_some_and(|m| m.session_id == session)
+                    || t.messages.iter().any(|m| {
+                        m.session_id == session && m.questions.iter().any(|q| q.answer.is_empty())
+                    }))
+        }))
+    }
+
+    /// What `session` owes before it may stop: decided from its purpose and the goal's state, with no timer.
+    pub(super) async fn owed(&self, session: &str) -> Result<Option<OwedItem>, AppError> {
+        let Some((purpose, state)) = self.terminals.purpose_state(session).await? else {
+            return Ok(None);
+        };
+        if !matches!(state.as_str(), "running" | "paused") {
+            return Ok(None);
+        }
+        if self.waiting_on_reader(session).await? {
+            return Ok(None);
+        }
+        match purpose {
+            Purpose::Review => self.review_owed(session).await,
+            Purpose::Group => self.group_owed(session).await,
+            Purpose::Setup => self.setup_owed(session).await,
+            _ => Ok(None),
+        }
+    }
+
+    /// The Stop hook's decision for `session`: uses and counts the two-nudge budget of what it owes.
+    pub(super) async fn stop_decision(&mut self, session: &str) -> Result<StopOutcome, AppError> {
+        let Some(item) = self.owed(session).await? else {
+            self.nudges.remove(session);
+            return Ok(StopOutcome::Allow);
+        };
+        let count = match self.nudges.get(session) {
+            Some((prev, n)) if *prev == item.owed => n.saturating_add(1),
+            _ => 1,
+        };
+        if count > 2 {
+            if count == 3 {
+                self.give_up(session, &item).await?;
+            }
+            self.nudges
+                .insert(session.to_owned(), (item.owed.clone(), count));
+            return Ok(if count == 3 {
+                StopOutcome::GiveUp { owed: item.owed }
+            } else {
+                StopOutcome::Allow
+            });
+        }
+        self.nudges
+            .insert(session.to_owned(), (item.owed.clone(), count));
+        self.record_nudge(session, &item, count).await?;
+        Ok(StopOutcome::Nudge {
+            owed: item.owed,
+            count,
+        })
+    }
+
+    /// After the two nudges are spent: post an inbox card naming the session and what it owes, and fail a review at
+    /// once so finish_group sees it without waiting for the review time limit.
+    async fn give_up(&mut self, session: &str, item: &OwedItem) -> Result<(), AppError> {
+        let (title, cwd): (String, String) =
+            sqlx::query_as("SELECT title, cwd FROM goals WHERE id = ?")
+                .bind(&item.goal)
+                .fetch_optional(self.pool())
+                .await?
+                .ok_or_else(|| AppError::Precondition(format!("No goal {}.", item.goal)))?;
+        let owed = item.owed.as_str();
+        let mut review_failed = false;
+        let mut tx = crate::begin(self.pool()).await?;
+        if matches!(&item.owed, Owed::RecordReview) {
+            let failure = ReviewFailure::Nudges;
+            let updated = sqlx::query(
+                "UPDATE review_sessions SET failed_ms = ?, failure = ? \
+                 WHERE session_id = ? AND recorded_ms IS NULL",
+            )
+            .bind(now_ms())
+            .bind(failure.as_str())
+            .bind(session)
+            .execute(&mut *tx)
+            .await?;
+            if updated.rows_affected() > 0 {
+                review_failed = true;
+                let change = Change {
+                    subject: Subject::Goal,
+                    id: &item.goal,
+                    action: "review_failed",
+                    from: Value::Null,
+                    to: json!({
+                        "group": item.group,
+                        "session": session,
+                        "failure": failure.as_str(),
+                        "owed": owed,
+                        "nudges": 2,
+                    }),
+                };
+                ledger::record(&mut tx, &Actor::System("anvil"), change).await?;
+            }
+        }
+        self.ledger.commit(tx).await?;
+        let role = match &item.owed {
+            Owed::RecordReview => {
+                format!("review session for group {} of \"{title}\"", item.group)
+            }
+            Owed::CompleteStep(_) | Owed::FinishGroup => {
+                format!("group session for group {} of \"{title}\"", item.group)
+            }
+            Owed::Proposal => format!("goal-setup session for \"{title}\""),
+        };
+        let subject = format!("A session stopped while it owed {owed}");
+        let body = format!(
+            "Session {session} ({role}) owed {owed} and was nudged twice; Anvil has stopped nudging it.{}",
+            if review_failed {
+                " The review failed: call finish_group again to run a new review."
+            } else {
+                " Call it, or check its session, to carry on."
+            }
+        );
+        let message = crate::local::inbox::Message {
+            actor: Actor::System("anvil"),
+            body,
+            tags: vec![],
+            questions: vec![],
+            info: false,
+        };
+        self.inbox.start_thread(&cwd, &subject, message).await?;
+        Ok(())
+    }
+
+    /// Records the nudge in the goal's ledger (the page's history shows it: the CLI tab may not).
+    async fn record_nudge(
+        &self,
+        session: &str,
+        item: &OwedItem,
+        count: u8,
+    ) -> Result<(), AppError> {
+        let mut tx = crate::begin(self.pool()).await?;
+        let change = Change {
+            subject: Subject::Goal,
+            id: &item.goal,
+            action: "nudge",
+            from: Value::Null,
+            to: json!({
+                "group": item.group,
+                "session": session,
+                "owed": item.owed.as_str(),
+                "count": count,
+                "of": 2,
+            }),
+        };
+        ledger::record(&mut tx, &Actor::System("anvil"), change).await?;
+        self.ledger.commit(tx).await
     }
 
     /// Whether a goal is set up ahead: its issue is still queued (the work queue's row names it before its turn).
@@ -3701,7 +4361,72 @@ impl GoalsServer {
 
     /// The goal, its stages (rendered), groups with steps, corrections, deviations, and the export.
     async fn get(&self, id: &str) -> Result<GetGoalResponse, AppError> {
-        let goal = self.goal(id).await?;
+        let mut goal = self.goal(id).await?;
+        // The single stall state lives on each terminal session; this actor asks its handle's snapshot (never the
+        // terminals table) and pairs a group's active review session with its stall.
+        let blocks = self.terminals.watch().borrow().clone();
+        let stall_by_session: HashMap<String, i64> = blocks
+            .sessions
+            .iter()
+            .filter(|s| s.stall_since_ms > 0)
+            .map(|s| (s.id.clone(), s.stall_since_ms))
+            .collect();
+        goal.stall_since_ms = stall_by_session.get(&goal.session_id).copied().unwrap_or(0);
+        if goal.stall_since_ms == 0 {
+            let describe: Option<String> = sqlx::query_scalar(
+                "SELECT session_id FROM describe_sessions WHERE goal_id = ? AND written_ms IS NULL \
+                 AND ended_ms IS NULL ORDER BY started_ms DESC LIMIT 1",
+            )
+            .bind(id)
+            .fetch_optional(self.pool())
+            .await?;
+            goal.stall_since_ms = describe
+                .and_then(|s| stall_by_session.get(&s).copied())
+                .unwrap_or(0);
+        }
+        let plan_session_by_group: HashMap<(String, i64), String> = sqlx::query_as::<
+            _,
+            (String, i64, String),
+        >(
+            "SELECT goal_id, n, plan_session_id FROM goal_groups WHERE goal_id = ? AND plan_session_id != ''",
+        )
+        .bind(id)
+        .fetch_all(self.pool())
+        .await?
+        .into_iter()
+        .map(|(g, n, session)| ((g, n), session))
+        .collect();
+        let review_session_by_group: HashMap<(String, i64), String> = {
+            let rows: Vec<(String, i64, String)> = sqlx::query_as(
+                "SELECT goal_id, n, session_id FROM review_sessions \
+                 WHERE goal_id = ? AND recorded_ms IS NULL ORDER BY started_ms DESC",
+            )
+            .bind(id)
+            .fetch_all(self.pool())
+            .await?;
+            let mut map = HashMap::new();
+            for (g, n, s) in rows {
+                map.entry((g, n)).or_insert(s);
+            }
+            map
+        };
+        let active_review_by_group: HashMap<(String, i64), String> = {
+            let rows: Vec<(String, i64, String)> = sqlx::query_as(
+                "SELECT goal_id, n, session_id FROM review_sessions \
+                 WHERE goal_id = ? AND recorded_ms IS NULL AND failed_ms IS NULL AND failure IS NULL \
+                 ORDER BY started_ms DESC",
+            )
+            .bind(id)
+            .fetch_all(self.pool())
+            .await?;
+            let mut map = HashMap::new();
+            for (g, n, s) in rows {
+                if self.terminals.purpose_live(&s).await? {
+                    map.entry((g, n)).or_insert(s);
+                }
+            }
+            map
+        };
         let stages: Vec<(String, i64, String, String, i64)> = sqlx::query_as(
             "SELECT stage, n, markdown, json, created_ms FROM goal_stages WHERE goal_id = ? ORDER BY created_ms, n",
         )
@@ -3781,9 +4506,30 @@ impl GoalsServer {
                 )| {
                     let (finishing, finished, skippable, skips) =
                         group::finish::shown((finishing, head, fails, skips));
+                    let group_session = session.as_deref().unwrap_or_default().to_owned();
+                    let review_stall = review_session_by_group
+                        .get(&(id.to_owned(), n))
+                        .and_then(|s| stall_by_session.get(s))
+                        .copied()
+                        .unwrap_or(0);
+                    let (stall_since_ms, stall_review) = if review_stall > 0 {
+                        (review_stall, true)
+                    } else {
+                        let group_stall =
+                            stall_by_session.get(&group_session).copied().unwrap_or(0);
+                        let plan_stall = plan_session_by_group
+                            .get(&(id.to_owned(), n))
+                            .and_then(|s| stall_by_session.get(s))
+                            .copied()
+                            .unwrap_or(0);
+                        (group_stall.max(plan_stall), false)
+                    };
                     GoalGroup {
                         verifying,
                         pr_open,
+                        stall_since_ms,
+                        stall_review,
+                        review_active: active_review_by_group.contains_key(&(id.to_owned(), n)),
                         finishing,
                         finished,
                         skippable,
@@ -3837,21 +4583,25 @@ impl GoalsServer {
             })
             .collect();
         // The watcher's events (local/notify.rs), one sentence each.
-        let events: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT at_ms, to_json FROM events WHERE subject = 'goal' AND subject_id = ? AND action = 'pr_event' \
-             ORDER BY id",
+        let events: Vec<(i64, String, String)> = sqlx::query_as(
+            "SELECT at_ms, action, to_json FROM events WHERE subject = 'goal' AND subject_id = ? \
+             AND action IN ('pr_event', 'nudge') ORDER BY id",
         )
         .bind(id)
         .fetch_all(self.pool())
         .await?;
         let history = events
             .into_iter()
-            .filter_map(|(at_ms, to)| {
+            .filter_map(|(at_ms, action, to)| {
                 let e: Value = serde_json::from_str(&to).ok()?;
                 Some(GoalHistoryLine {
                     at_ms,
                     group_n: e["group"].as_i64().unwrap_or_default() as i32,
-                    text: history_line(&e),
+                    text: if action == "nudge" {
+                        nudge_line(&e)
+                    } else {
+                        history_line(&e)
+                    },
                     ..Default::default()
                 })
             })
@@ -3916,6 +4666,16 @@ impl GoalsServer {
         got.markdown = export(&got);
         Ok(got)
     }
+}
+
+/// A nudge event as the goal page's history says it.
+fn nudge_line(e: &Value) -> String {
+    format!(
+        "nudged: owes {} ({} of {})",
+        e["owed"].as_str().unwrap_or_default(),
+        e["count"].as_u64().unwrap_or_default(),
+        e["of"].as_u64().unwrap_or(2)
+    )
 }
 
 /// A watcher event as the goal page's history says it.
@@ -4155,10 +4915,14 @@ mod tests {
             ledger: Ledger::default(),
             terminals: Terminals::new(pool.clone()).unwrap(),
             issues: Issues::new(board.clone(), Ledger::default()),
+            pr: Handle::new(),
+            local_checks: Handle::new(),
             board,
             busy: HashSet::new(),
             no_container: HashSet::new(),
             stops: HashMap::new(),
+            nudges: HashMap::new(),
+            clock: crate::review::queue::system_clock(),
             work: Work::new(tokio::sync::watch::channel(Default::default()).0),
             inbox: crate::local::inbox::Inbox::default(),
             starting: HashSet::new(),

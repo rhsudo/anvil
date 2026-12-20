@@ -268,28 +268,24 @@ fn given(mcp: &Mcp, session: &str, said: Vec<String>) {
 }
 
 /// The Stop hook of Claude Code (`anvil hook stop`) and of pi (Anvil's `anvil-stop.ts`). `input` is Claude Code's
-/// hook input. A running group session with open steps is sent back to work once; a second stop in a row, or any
-/// other session, passes.
-pub async fn stop(mcp: &Mcp, session: &str, input: &serde_json::Value) -> serde_json::Value {
-    let again = input["stop_hook_active"].as_bool().unwrap_or(false);
-    // A plan session builds nothing: its group's open steps are the next session's.
-    if let Ok(Some((crate::local::terminals::Purpose::Plan, _))) =
-        mcp.terminals.purpose_state(session).await
-    {
-        return json!({});
+/// hook input: both CLIs replay `stop_hook_active`, which the goal actor ignores for what a session owes (otherwise
+/// the second nudge would be suppressed); the two-nudge budget lives in the goal actor. A review, group or goal-setup
+/// session that still owes work is sent back once or twice with what it owes; anything else, or a spent budget,
+/// passes.
+pub async fn stop(mcp: &Mcp, session: &str, _input: &serde_json::Value) -> serde_json::Value {
+    use crate::local::goals::StopOutcome;
+    match mcp.goals.stop_decision(session).await {
+        Ok(StopOutcome::Nudge { owed, count }) => json!({
+            "decision": "block",
+            "reason": format!(
+                "nudged: owes {} ({count} of 2). {}",
+                owed.as_str(),
+                owed.clear()
+            ),
+        }),
+        // Allow, or the goal actor is down: the session stops (fail-open).
+        _ => json!({}),
     }
-    // Not a running group session: nothing to keep it at.
-    let open: Vec<String> = match mcp.goals.group_status(session).await {
-        Ok(status) => status["steps"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|s| s["done"] != true)
-            .filter_map(|s| s["id"].as_str().map(str::to_owned))
-            .collect(),
-        Err(_) => vec![],
-    };
-    stop_decision(again, &open)
 }
 
 /// The draft gate (goals/workflow-in-app): a group's plan session leaving plan mode (Claude Code's `ExitPlanMode`
@@ -352,22 +348,6 @@ pub async fn plan(
             json!({ "decision": "denied", "feedback": "The plan was withdrawn without a decision." })
         }
     }
-}
-
-/// The Stop hook's answer: block (with what to do) while steps are open, unless this stop follows a block.
-fn stop_decision(again: bool, open: &[String]) -> serde_json::Value {
-    if again || open.is_empty() {
-        return json!({});
-    }
-    json!({
-        "decision": "block",
-        "reason": format!(
-            "Steps {} are still open. Work the next one and call complete_step with its id. If it is a manual \
-             step, call group_status: the reader ticks it. If you are waiting for the reader, say what you need \
-             and stop.",
-            open.join(", ")
-        ),
-    })
 }
 
 /// Compares in time that does not depend on where the inputs differ.
@@ -1868,6 +1848,7 @@ impl Mcp {
                     &self.goals,
                     &self.pr,
                     &self.local_checks,
+                    &self.inbox,
                     &session,
                     &field("notes"),
                 )
@@ -2763,6 +2744,22 @@ fn goal_status(
             )),
             _ => None,
         });
+    }
+    // A stalled model is shown from its first miss: the setup session's, and each group's (its review's or its own).
+    if g.stall_since_ms > 0 {
+        out += &format!(
+            "stall: {}\n",
+            anvil_core::local::stall::label(false, g.stall_since_ms)
+        );
+    }
+    for gr in &got.groups {
+        if gr.stall_since_ms > 0 {
+            out += &format!(
+                "stall: group {}: {}\n",
+                gr.n,
+                anvil_core::local::stall::label(gr.stall_review, gr.stall_since_ms)
+            );
+        }
     }
     let waits = match (waiting.first(), g.progress.as_str(), thread) {
         (Some(kind), _, _) => format!("the reader's decision on the {kind}"),
@@ -3743,25 +3740,6 @@ mod review_tool_tests {
             out.starts_with("running: waiting") && out.contains("Unfinished"),
             "{out}"
         );
-    }
-}
-
-#[cfg(test)]
-mod stop_tests {
-    use super::stop_decision;
-
-    #[test]
-    fn blocks_once_while_steps_are_open() {
-        let open = vec!["1.2".to_owned()];
-        assert_eq!(stop_decision(false, &open)["decision"], "block");
-        assert!(
-            stop_decision(false, &open)["reason"]
-                .as_str()
-                .unwrap()
-                .contains("1.2")
-        );
-        assert_eq!(stop_decision(true, &open), serde_json::json!({}));
-        assert_eq!(stop_decision(false, &[]), serde_json::json!({}));
     }
 }
 

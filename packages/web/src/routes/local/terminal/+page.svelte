@@ -14,6 +14,7 @@
 	import Terminal from '#lib/Terminal.svelte';
 	import SessionPanels from '#lib/SessionPanels.svelte';
 	import { sessionName, sessionPlace, sessions, showInDock } from '#lib/terminals.svelte.ts';
+	import { stallLabel } from '#lib/stall.ts';
 	import { btn, Checkbox, EmptyState, Toolbar } from '@anvil/design-system';
 	import { assistant, mode } from '#lib/mode.svelte.ts';
 	import { Mode } from '../../../client/anvil/v1/settings_pb.ts';
@@ -54,6 +55,7 @@
 
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
 	<Toolbar title={s ? sessionName(s) : 'Terminal'} sub={s?.cwd}>
+		{#if s?.stallSinceMs}<span data-testid="terminal-stall" role="status" class="text-[length:var(--type-control)] text-[var(--ds-warning)]">{stallLabel(s.purpose === 'review', s.stallSinceMs)}</span>{/if}
 		{#if goalId}<a class="text-[length:var(--type-control)] underline" href="{resolve('/local/goal')}?id={encodeURIComponent(goalId)}">Open the goal</a>{/if}
 		{#if s?.title}<span class="text-[length:var(--type-caption)] text-muted-foreground">{sessionPlace(s)}</span>{/if}
 		{#if s?.folderGone}<span class="text-[length:var(--type-caption)] text-[var(--ds-warning)]">folder gone</span>{/if}
@@ -62,10 +64,14 @@
 		{/if}
 		{#if s?.state}
 			{#if s.state === 'crashing'}<span class="text-[length:var(--type-control)] text-[var(--ds-warning)]" role="status">keeps exiting</span>{/if}
-			{#if s.state === 'running'}<button type="button" class={btn()} onclick={() => act(() => terminal.pauseSession({ id }))}>Pause</button>{/if}
-			{#if s.state === 'paused'}<button type="button" class={btn()} onclick={() => act(() => terminal.resumeSession({ id }))}>Resume</button>{/if}
-			{#if s.purpose === 'repo'}<Checkbox class="gap-1.5 text-[13px]" title="Anvil types one line into the session when its group's CI, AI review or PR changes" checked={s.notify} onchange={(on: boolean) => act(() => terminal.setSessionNotify({ id, on }))}>PR updates</Checkbox>{/if}
-			{#if live}<button type="button" class={btn()} onclick={() => act(() => terminal.cancelSession({ id }))}>Cancel</button>{/if}
+			{#if s.purpose === 'review'}
+				{#if live}<button type="button" class={btn()} onclick={() => act(() => terminal.cancelSession({ id }))}>Stop</button>{/if}
+			{:else}
+				{#if s.state === 'running'}<button type="button" class={btn()} onclick={() => act(() => terminal.pauseSession({ id }))}>Pause</button>{/if}
+				{#if s.state === 'paused'}<button type="button" class={btn()} onclick={() => act(() => terminal.resumeSession({ id }))}>Resume</button>{/if}
+				{#if s.purpose === 'repo'}<Checkbox class="gap-1.5 text-[13px]" title="Anvil types one line into the session when its group's CI, AI review or PR changes" checked={s.notify} onchange={(on: boolean) => act(() => terminal.setSessionNotify({ id, on }))}>PR updates</Checkbox>{/if}
+				{#if live}<button type="button" class={btn()} onclick={() => act(() => terminal.cancelSession({ id }))}>Cancel</button>{/if}
+			{/if}
 			{#if s.canClose}<button type="button" class={btn('primary')} onclick={() => act(() => terminal.closeSession({ id }))}>Close</button>{/if}
 		{:else}
 			{#if s?.running}<button type="button" class={btn()} onclick={() => act(() => terminal.stopTerminal({ id }))}>Stop</button>{/if}

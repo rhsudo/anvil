@@ -17,6 +17,7 @@
 	import IssueActions from './IssueActions.svelte';
 	import { proposals } from './issues.svelte.ts';
 	import { assistant } from './mode.svelte.ts';
+	import { stallLabel } from './stall.ts';
 	import type { Issue } from '../client/anvil/v1/issue_pb.ts';
 	import type { TerminalSession } from '../client/anvil/v1/terminal_pb.ts';
 
@@ -35,6 +36,7 @@
 	const proposal = $derived(proposals.list.find((p) => p.sessionId === id));
 	const live = $derived(s?.state === 'running' || s?.state === 'paused' || s?.state === 'crashing');
 	const steps = $derived((s?.purpose === 'group' || s?.purpose === 'repo') && !!s.steps.length);
+	const stalled = $derived(!!s?.stallSinceMs);
 
 	// After an approval the proposal leaves the list; its issue stays beside the terminal for Save or File.
 	let approved = $state<Issue | undefined>();
@@ -108,7 +110,7 @@
 </script>
 
 <!-- Quiet mode: no agent's proposal or step shows; they are kept, and show again in Assistant mode. -->
-{#if (proposal || steps || approved) && assistant()}
+{#if (proposal || steps || approved || stalled) && assistant()}
 	<div
 		bind:this={box}
 		class={fill
@@ -134,6 +136,9 @@
 			<div class="group/h absolute inset-y-0 left-0 z-[1] grid w-2 cursor-col-resize place-items-center hover:bg-muted/60" onpointerdown={widen} title="Drag to resize">
 				<span class="h-10 w-1 rounded-full bg-border group-hover/h:bg-primary"></span>
 			</div>
+		{/if}
+		{#if s?.stallSinceMs}
+			<p class="m-0 {below ? 'px-1 pb-2' : 'p-2'} text-[length:var(--type-control)] text-[var(--ds-warning)]" data-testid="session-stall" role="status">{stallLabel(s.purpose === 'review', s.stallSinceMs)}</p>
 		{/if}
 		{#if proposal}
 			<aside class="min-h-0">

@@ -44,6 +44,7 @@
 	/** How many model calls run at once (G8). */
 	let modelCalls = $state('1');
 	let reviewMinutes = $state('120');
+	let stallMinutes = $state('5');
 	// Settings › AI › Review sessions: the CLI and model a group's review session runs (pi by default).
 	let reviewCli = $state(String(AgentKind.PI));
 	let reviewModel = $state('');
@@ -210,7 +211,7 @@
 	const fields = (): Record<string, string[]> => ({
 		Forgejo: [baseUrl, watched, inactivityDays],
 		'Job logs': [logDays, logMb],
-		AI: [aiModel, aiThinking, modelCalls, reviewMinutes, reviewCli, reviewModel],
+		AI: [aiModel, aiThinking, modelCalls, reviewMinutes, stallMinutes, reviewCli, reviewModel],
 		Pair: [pairModel, pairThinking, pairSearches, pairFetches],
 		Briefings: [briefModel, briefThinking],
 		Terminals: [claudeCommand, piCommand, JSON.stringify(agents), String(contact), String(contactDecides), String(contactMerges)]
@@ -317,6 +318,7 @@
 		briefThinking = s?.briefings?.thinking ?? '';
 		modelCalls = String(s?.modelCalls?.atOnce || 1);
 		reviewMinutes = String(s?.reviewLimit?.minutes || 120);
+		stallMinutes = String(s?.stallLimit?.minutes || 5);
 		reviewCli = String(s?.reviewSession?.kind || AgentKind.PI);
 		reviewModel = s?.reviewSession?.model ?? '';
 		claudeCommand = s?.terminals?.claudeCommand ?? '';
@@ -370,6 +372,7 @@
 					briefings: { model: briefModel, thinking: !briefLevels.length || briefLevels.includes(briefThinking) ? briefThinking : '' },
 					modelCalls: { atOnce: Number(modelCalls) || 1 },
 					reviewLimit: { minutes: Number(reviewMinutes) || 120 },
+					stallLimit: { minutes: Number(stallMinutes) || 5 },
 					reviewSession: { kind: Number(reviewCli) as AgentKind, model: reviewModel },
 					terminals: { claudeCommand, piCommand },
 					agents: { agents, contact, contactDecides: contact !== AgentKind.UNSPECIFIED && contactDecides, contactMerges: contact !== AgentKind.UNSPECIFIED && contactDecides && contactMerges }
@@ -543,6 +546,18 @@
 					label="Review time limit (minutes)"
 					help="How long one AI review may run before Anvil ends it: a PR's, a folder's, or a goal group's at finish. Stop ends it sooner."
 					bind:value={reviewMinutes}
+					disabled={!loaded}
+				/>
+				<TextField
+					layout="row"
+					form="settings-form"
+					id="stall-minutes"
+					type="number"
+					min={1}
+					max={1440}
+					label="Stall limit (minutes)"
+					help="How long a model call may go silent before Anvil reopens the session and types continue."
+					bind:value={stallMinutes}
 					disabled={!loaded}
 				/>
 				<SelectField

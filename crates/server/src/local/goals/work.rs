@@ -1623,7 +1623,12 @@ pub enum Info {
     },
     /// An agent that couldn't run is due a recheck.
     Recheck,
+    /// Check running goal-owned sessions for a stalled model and retry or give up.
+    StallTick,
 }
+
+/// How often the goal actor checks running goal-owned sessions' logs for a stall.
+pub(super) const STALL_TICK: Duration = Duration::from_secs(2);
 
 pub(super) fn watch_sessions(
     mut rx: watch::Receiver<WatchTerminalsResponse>,

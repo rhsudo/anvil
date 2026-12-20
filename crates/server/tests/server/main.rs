@@ -45,6 +45,7 @@ mod repositories;
 mod search;
 mod session_tools;
 mod socket;
+mod stalled_model;
 mod stats;
 mod structure;
 mod summary;

@@ -7,8 +7,73 @@
 use super::*;
 use anvil_core::ai::review::{Finding, findings_markdown, validate};
 
+/// A review row for [`GoalsServer::review_owed`]: goal, group, failed_ms, failure.
+type ReviewOwedRow = (String, i64, Option<i64>, Option<String>);
+/// A review row at a head for [`goal::StartReview`]: session, recorded, failed_ms, failure.
+type ReviewHeadRow = (String, bool, bool, Option<String>);
+/// A review row for [`goal::RecordReview`]: goal, group, base, recorded, failed_ms, failure.
+type ReviewRecordRow = (String, i64, String, bool, bool, Option<String>);
+/// A review row for [`goal::ReviewResult`]: recorded_ms, findings, failed_ms, failure.
+type ReviewResultRow = (Option<i64>, String, Option<i64>, Option<String>);
+
 /// A fact's verdict, as a review session records it.
 const VERDICTS: [&str; 2] = ["APPROVE", "REJECT"];
+
+/// Why a review session failed without recording a review (invariant 9: an enum, never a string).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewFailure {
+    /// The model stopped without calling record_review after two nudges.
+    Nudges,
+    /// The model stalled and did not recover after two retries.
+    Stalled,
+    /// The review ran past Settings › AI's review time limit.
+    Timeout,
+}
+
+impl ReviewFailure {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReviewFailure::Nudges => "nudges",
+            ReviewFailure::Stalled => "stalled",
+            ReviewFailure::Timeout => "timeout",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<ReviewFailure> {
+        match s {
+            "nudges" => Some(ReviewFailure::Nudges),
+            "stalled" => Some(ReviewFailure::Stalled),
+            "timeout" => Some(ReviewFailure::Timeout),
+            _ => None,
+        }
+    }
+
+    /// What the reader and finish_group are told.
+    pub fn cause(self) -> &'static str {
+        match self {
+            ReviewFailure::Nudges => {
+                "the model stopped without calling record_review after 2 nudges"
+            }
+            ReviewFailure::Stalled => {
+                "the model stalled without calling record_review after 2 retries"
+            }
+            ReviewFailure::Timeout => "the review ran past the review time limit (Settings › AI)",
+        }
+    }
+}
+
+/// Parses the stored failure once: NULL is none; a non-empty cause Anvil doesn't know is an error, never a silent
+/// success.
+pub(super) fn parse_failure(raw: Option<&str>) -> Result<Option<ReviewFailure>, AppError> {
+    match raw {
+        None => Ok(None),
+        Some(text) => ReviewFailure::parse(text).map(Some).ok_or_else(|| {
+            AppError::Precondition(format!(
+                "The review session's failure is not one Anvil knows: {text:?}."
+            ))
+        }),
+    }
+}
 
 /// The review session's first words: its skill, the range, the group's facts and its steps with their checks' output.
 fn brief(
@@ -136,6 +201,32 @@ impl GoalsServer {
     }
 }
 
+impl GoalsServer {
+    /// What a review session owes: `record_review` until it records one (none once recorded, failed, ended or waiting
+    /// on the reader).
+    pub(super) async fn review_owed(&self, session: &str) -> Result<Option<OwedItem>, AppError> {
+        let row: Option<ReviewOwedRow> = sqlx::query_as(
+            "SELECT goal_id, n, failed_ms, failure FROM review_sessions \
+             WHERE session_id = ? AND recorded_ms IS NULL",
+        )
+        .bind(session)
+        .fetch_optional(self.pool())
+        .await?;
+        let Some((goal, n, failed_ms, failure)) = row else {
+            return Ok(None);
+        };
+        let cause = parse_failure(failure.as_deref())?;
+        if failed_ms.is_some() || cause.is_some() {
+            return Ok(None);
+        }
+        Ok(Some(OwedItem {
+            owed: Owed::RecordReview,
+            goal,
+            group: n,
+        }))
+    }
+}
+
 impl HandleCall<goal::StartReview> for GoalsServer {
     async fn handle_call(
         &mut self,
@@ -143,9 +234,10 @@ impl HandleCall<goal::StartReview> for GoalsServer {
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::StartReview> {
         let prepared = async {
-            // One recorded at this head is kept, and one still running at it is joined.
-            let rows: Vec<(String, bool)> = sqlx::query_as(
-                "SELECT session_id, recorded_ms IS NOT NULL FROM review_sessions \
+            // At this head: one recorded is kept, one still running is joined, a failed one starts fresh, and a stopped
+            // one (ended/cancelled without recorded/failed/failure) has its CLI conversation resumed in a new session.
+            let rows: Vec<ReviewHeadRow> = sqlx::query_as(
+                "SELECT session_id, recorded_ms IS NOT NULL, failed_ms IS NOT NULL, failure FROM review_sessions \
                  WHERE goal_id = ? AND n = ? AND head = ? ORDER BY started_ms DESC",
             )
             .bind(&m.goal)
@@ -153,14 +245,26 @@ impl HandleCall<goal::StartReview> for GoalsServer {
             .bind(&m.head)
             .fetch_all(self.pool())
             .await?;
-            for (session, recorded) in rows {
-                let state = self.terminals.purpose_state(&session).await?;
-                let ended = matches!(
-                    state.as_ref().map(|(_, s)| s.as_str()),
-                    Some("cancelled" | "closed") | None
-                );
-                if recorded || !ended {
+            let mut resume = String::new();
+            if let Some((session, recorded, failed_ms, failure)) = rows.into_iter().next() {
+                let cause = parse_failure(failure.as_deref())?;
+                if recorded {
                     return Ok(Err(session));
+                }
+                // The newest same-head row failed: start fresh. Stopped, not failed: reopen its CLI conversation
+                // (empty when the row has no conversation id). A live one is joined.
+                if !failed_ms && cause.is_none() {
+                    let state = self.terminals.purpose_session_state(&session).await?;
+                    let ended = !state.as_ref().is_some_and(|(_, state)| state.live());
+                    if !ended {
+                        return Ok(Err(session));
+                    }
+                    resume = self
+                        .terminals
+                        .conversation(&session)
+                        .await?
+                        .trim()
+                        .to_owned();
                 }
             }
             let got = self.get(&m.goal).await?;
@@ -191,7 +295,7 @@ impl HandleCall<goal::StartReview> for GoalsServer {
                 size: (0, 0),
                 purpose: Purpose::Review,
                 issue_type: String::new(),
-                resume: String::new(),
+                resume,
             }))
         };
         let start = match prepared.await {
@@ -202,6 +306,32 @@ impl HandleCall<goal::StartReview> for GoalsServer {
         // Started and linked in this message, as a setup session is: the session's record_review is a later message,
         // so it always finds its row.
         let kind = start.kind.clone();
+        let resumed = !start.resume.trim().is_empty();
+        // Starting a new review (fresh or resumed) supersedes any other live review of this group: an old-head or
+        // failed-row background review is stopped as a stopped row (unrecorded/unfailed, terminal cancelled).
+        let superseded: Vec<String> = match sqlx::query_scalar(
+            "SELECT session_id FROM review_sessions WHERE goal_id = ? AND n = ? \
+             AND recorded_ms IS NULL AND failed_ms IS NULL AND failure IS NULL",
+        )
+        .bind(&m.goal)
+        .bind(m.n)
+        .fetch_all(self.pool())
+        .await
+        {
+            Ok(rows) => rows,
+            Err(e) => return Reply::now(Err(e.into())),
+        };
+        for old in superseded {
+            match self.terminals.purpose_live(&old).await {
+                Ok(true) => {
+                    if let Err(e) = self.terminals.end(&old, "cancelled").await {
+                        eprintln!("anvil: stopping superseded review session {old} failed: {e:?}");
+                    }
+                }
+                Ok(false) => {}
+                Err(e) => return Reply::now(Err(e)),
+            }
+        }
         let session = match self.terminals.start_session(start).await {
             Ok(s) => s.id,
             Err(e) => return Reply::now(Err(e)),
@@ -217,7 +347,7 @@ impl HandleCall<goal::StartReview> for GoalsServer {
             .bind(m.n)
             .bind(&m.base)
             .bind(&m.head)
-            .bind(now_ms())
+            .bind((self.clock)())
             .execute(&mut *tx)
             .await?;
             let change = Change {
@@ -238,6 +368,34 @@ impl HandleCall<goal::StartReview> for GoalsServer {
             }
             return Reply::now(Err(e));
         }
+        if resumed {
+            // `--resume` / `--session-id` opens the conversation without a prompt: wait off the actor loop until the
+            // resumed CLI has drawn its prompt (output seen, then quiet), then tell it why it is back.
+            let terminals = self.terminals.clone();
+            let session = session.clone();
+            tokio::spawn(async move {
+                let told = "The reader stopped this review; the head is unchanged. Continue the review and call \
+                            record_review.";
+                if !terminals
+                    .wait_ready(
+                        &session,
+                        std::time::Duration::from_millis(300),
+                        std::time::Duration::from_secs(15),
+                    )
+                    .await
+                {
+                    return;
+                }
+                let mut typed = terminals.type_line(&session, told).await;
+                if !typed {
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    typed = terminals.type_line(&session, told).await;
+                }
+                if !typed {
+                    eprintln!("anvil: typing the resume line into review session {session} failed");
+                }
+            });
+        }
         Reply::now(Ok(session))
     }
 }
@@ -249,18 +407,26 @@ impl HandleCall<goal::RecordReview> for GoalsServer {
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::RecordReview> {
         let done = async {
-            let row: Option<(String, i64, String, bool)> = sqlx::query_as(
-                "SELECT goal_id, n, base, recorded_ms IS NOT NULL FROM review_sessions WHERE session_id = ?",
+            let row: Option<ReviewRecordRow> = sqlx::query_as(
+                "SELECT goal_id, n, base, recorded_ms IS NOT NULL, failed_ms IS NOT NULL, failure \
+                 FROM review_sessions WHERE session_id = ?",
             )
             .bind(&m.session)
             .fetch_optional(self.pool())
             .await?;
-            let Some((goal, n, base, recorded)) = row else {
+            let Some((goal, n, base, recorded, failed_ms, failure)) = row else {
                 return Err(AppError::Precondition(
                     "This session reviews no group: record_review works only in a review session."
                         .into(),
                 ));
             };
+            let cause = parse_failure(failure.as_deref())?;
+            if failed_ms || cause.is_some() {
+                return Err(AppError::Precondition(format!(
+                    "This review session failed: {}. Call finish_group again to run a new one.",
+                    cause.map_or("it failed", |f| f.cause())
+                )));
+            }
             if recorded {
                 return Err(AppError::Precondition(
                     "This review is recorded already: stop here.".into(),
@@ -304,15 +470,24 @@ impl HandleCall<goal::ReviewResult> for GoalsServer {
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::ReviewResult> {
         let got = async {
-            let recorded: Option<Option<String>> = sqlx::query_scalar(
-                "SELECT CASE WHEN recorded_ms IS NULL THEN NULL ELSE findings END FROM review_sessions \
-                 WHERE session_id = ?",
+            let row: Option<ReviewResultRow> = sqlx::query_as(
+                "SELECT recorded_ms, findings, failed_ms, failure FROM review_sessions WHERE session_id = ?",
             )
             .bind(&m.session)
             .fetch_optional(self.pool())
             .await?;
-            if let Some(Some(findings)) = recorded {
-                return Ok(Some(findings));
+            if let Some((recorded_ms, findings, failed_ms, failure)) = row {
+                let cause = parse_failure(failure.as_deref())?;
+                if failed_ms.is_some() || cause.is_some() {
+                    let why = cause.map_or("it failed", |f| f.cause());
+                    return Err(AppError::Precondition(format!(
+                        "The review session {} failed: {why}. Call finish_group again to run a new one.",
+                        m.session
+                    )));
+                }
+                if recorded_ms.is_some() {
+                    return Ok(Some(findings));
+                }
             }
             match self
                 .terminals
@@ -342,22 +517,45 @@ impl HandleCall<goal::StopReview> for GoalsServer {
         m: goal::StopReview,
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::StopReview> {
-        let recorded: Result<bool, sqlx::Error> = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM review_sessions WHERE session_id = ? AND recorded_ms IS NOT NULL)",
-        )
-        .bind(&m.session)
-        .fetch_one(self.pool())
-        .await;
-        match recorded {
-            Ok(true) => Reply::now(Ok(())),
-            Ok(false) => {
-                let terminals = self.terminals.clone();
-                Reply::then(async move {
-                    let ended = terminals.end(&m.session, "cancelled").await;
-                    move |_: &mut GoalsServer| ended
-                })
-            }
-            Err(e) => Reply::now(Err(e.into())),
+        let review = match self.active_review_for_session(&m.session).await {
+            Ok(review) => review,
+            Err(e) => return Reply::now(Err(e)),
+        };
+        let wait_active = review
+            .as_ref()
+            .is_some_and(|review| self.stops.contains_key(&review.goal));
+        if wait_active
+            && let Some(review) = &review
+            && let Some(tx) = self.stops.get(&review.goal)
+        {
+            tx.send_replace(true);
         }
+        let terminals = self.terminals.clone();
+        let Some(review) = review else {
+            return Reply::then(async move {
+                let ended = terminals.end(&m.session, "cancelled").await;
+                move |_: &mut GoalsServer| ended
+            });
+        };
+        let (pool, inbox, pr, checks) = (
+            self.pool.clone(),
+            self.inbox.clone(),
+            self.pr.clone(),
+            self.local_checks.clone(),
+        );
+        Reply::then(async move {
+            let result = super::group::finish::finish_stop(
+                &pool,
+                &terminals,
+                &inbox,
+                &pr,
+                &checks,
+                Some(review),
+                wait_active,
+                true,
+            )
+            .await;
+            move |_: &mut GoalsServer| result
+        })
     }
 }
