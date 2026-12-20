@@ -19,6 +19,7 @@ pub mod proposals;
 pub mod prs;
 pub mod pty;
 pub mod relay;
+pub mod session_log;
 pub mod session_tools;
 pub mod spans;
 pub mod stats;

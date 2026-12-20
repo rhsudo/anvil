@@ -721,11 +721,28 @@ pub async fn serve_with(
     String,
     anvil_server::itsaplan::mirror::Outbox,
     anvil_server::local::notify::Notify,
+    anvil_server::local::terminals::Terminals,
+) {
+    serve_with_clock(db, config, anvil_server::review::queue::system_clock()).await
+}
+
+/// As `serve_with`, with the injected clock the queue and goal stall checks read.
+pub async fn serve_with_clock(
+    db: &std::path::Path,
+    config: Option<anvil_server::ai::agent::PiConfig>,
+    now: anvil_server::review::queue::Clock,
+) -> (
+    String,
+    anvil_server::itsaplan::mirror::Outbox,
+    anvil_server::local::notify::Notify,
+    anvil_server::local::terminals::Terminals,
 ) {
     // As `startup::start` does: a test run from Anvil (a verify) starts at its parent's limit.
     anvil_server::startup::raise_open_files();
-    let mut actors = anvil_server::start_actors(
+    let mut actors = anvil_server::start_actors_with(
         anvil_server::open_db(db).await.unwrap(),
+        Duration::from_secs(60),
+        now,
         Duration::from_secs(60),
     )
     .await
@@ -739,13 +756,17 @@ pub async fn serve_with(
     actors.terminals.cli().write(&socket).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let (outbox, notify) = (actors.outbox.clone(), actors.notify.clone());
+    let (outbox, notify, terminals) = (
+        actors.outbox.clone(),
+        actors.notify.clone(),
+        actors.terminals.clone(),
+    );
     tokio::spawn(async move {
         axum::serve(listener, anvil_server::app(&actors))
             .await
             .unwrap()
     });
-    (base, outbox, notify)
+    (base, outbox, notify, terminals)
 }
 
 pub async fn call(base: &str, method: &str, body: Value) -> (u16, Value) {

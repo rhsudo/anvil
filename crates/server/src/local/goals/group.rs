@@ -3140,6 +3140,43 @@ impl HandleCall<goal::OneShot> for GoalsServer {
     }
 }
 
+impl GoalsServer {
+    /// What a running group session owes: its next live open step (`complete_step <id>`), `finish_group` when every
+    /// step is done, and nothing while the next step waits on the reader (`asked_ms` set by `complete_step` with
+    /// `ask`), while a `finish_group` is in flight (`finishing` set), or when the group isn't running.
+    pub(super) async fn group_owed(&self, session: &str) -> Result<Option<OwedItem>, AppError> {
+        let row: Option<(String, i64)> = sqlx::query_as(
+            "SELECT goal_id, n FROM goal_groups WHERE session_id = ? AND state = 'running' \
+             AND finishing = ''",
+        )
+        .bind(session)
+        .fetch_optional(self.pool())
+        .await?;
+        let Some((goal, n)) = row else {
+            return Ok(None);
+        };
+        let next: Option<(String, Option<i64>)> = sqlx::query_as(
+            "SELECT id, asked_ms FROM goal_steps WHERE goal_id = ? AND group_n = ? AND done_ms IS NULL \
+             AND replaced_ms IS NULL \
+             ORDER BY CAST(substr(id, instr(id, '.') + 1) AS INTEGER) LIMIT 1",
+        )
+        .bind(&goal)
+        .bind(n)
+        .fetch_optional(self.pool())
+        .await?;
+        let owed = match next {
+            None => Owed::FinishGroup,
+            Some((_, Some(_))) => return Ok(None),
+            Some((id, None)) => Owed::CompleteStep(id),
+        };
+        Ok(Some(OwedItem {
+            owed,
+            goal,
+            group: n,
+        }))
+    }
+}
+
 impl HandleCall<goal::GroupStatus> for GoalsServer {
     async fn handle_call(
         &mut self,
@@ -3583,10 +3620,38 @@ impl HandleCall<goal::CancelGroup> for GoalsServer {
             },
         };
         // Cancel always goes ahead: its session has ended already. A finish_group still running stops first, so its
-        // tests or review don't run on in a worktree that goes.
-        self.stop_finish(&r.goal).ok();
+        // tests or review don't run on in a worktree that goes. Signal the wait here, and end the review off the loop.
+        let review = self.active_review_for_goal(&r.goal).await.ok().flatten();
+        let wait_active = self.stops.contains_key(&r.goal);
+        if wait_active && let Some(tx) = self.stops.get(&r.goal) {
+            tx.send_replace(true);
+        }
         let (pool, ledger, data) = (self.pool.clone(), self.ledger.clone(), self.data_dir());
-        Reply::off(cancel(r, pool, self.forges.clone(), ledger, data))
+        let (terminals, inbox, pr, checks, forges) = (
+            self.terminals.clone(),
+            self.inbox.clone(),
+            self.pr.clone(),
+            self.local_checks.clone(),
+            self.forges.clone(),
+        );
+        Reply::off(async move {
+            if (review.is_some() || wait_active)
+                && let Err(e) = finish::finish_stop(
+                    &pool,
+                    &terminals,
+                    &inbox,
+                    &pr,
+                    &checks,
+                    review,
+                    wait_active,
+                    false,
+                )
+                .await
+            {
+                eprintln!("anvil: stopping the group's finish/review failed: {e:?}");
+            }
+            cancel(r, pool, forges, ledger, data).await
+        })
     }
 }
 

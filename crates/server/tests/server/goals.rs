@@ -1571,7 +1571,8 @@ async fn finish_group_with_no_commits_pushes_nothing_and_runs_no_review() {
     assert_eq!(a.reviews(), "", "no review started");
 }
 
-/// A review session cancelled from the dock ends finish_group with why, and no other review starts.
+/// A review session cancelled from the dock ends finish_group with the reader's Stop and CI state, and no other
+/// review starts.
 #[tokio::test]
 async fn a_review_session_cancelled_ends_finish_group_and_starts_no_other() {
     let a = setup().await;
@@ -1587,10 +1588,49 @@ async fn a_review_session_cancelled_ends_finish_group_and_starts_no_other() {
         .await
         .expect("the call ends with the review session")
         .unwrap();
-    assert!(r.contains("ended without recording a review"), "{r}");
+    assert!(
+        r.contains("review stopped by the reader") && r.contains("CI at") && r.contains(": none"),
+        "{r}"
+    );
     // Nothing runs after the call: no second review session was started.
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(a.reviews().lines().count(), 1, "{}", a.reviews());
+}
+
+/// Starts finish_group, stops its first review from the goal page, and returns that review's id and CLI conversation id.
+async fn stopped_first_review(a: &Anvil, goal: &str, session: &str) -> (String, String) {
+    let call = a.tool(session, "finish_group", json!({ "notes": "" }));
+    let (review, _) = a.review_session(0).await;
+    a.ok("GoalService/StopFinish", json!({ "goalId": goal }))
+        .await;
+    let r = tokio::time::timeout(Duration::from_secs(15), call)
+        .await
+        .expect("Stop ends the wait")
+        .unwrap();
+    assert!(r.contains("review stopped by the reader"), "{r}");
+    session_until(&a.base, &review, |s| s["state"] == "cancelled").await;
+    let conversation: String =
+        sqlx::query_scalar("SELECT agent_session_id FROM terminals WHERE id = ?")
+            .bind(&review)
+            .fetch_one(&a.pool().await)
+            .await
+            .unwrap();
+    assert!(
+        !conversation.is_empty(),
+        "a review keeps its conversation id"
+    );
+    (review, conversation)
+}
+
+/// A review terminal's `argv` and `agent_session_id`.
+async fn review_terminal(a: &Anvil, session: &str) -> (Vec<String>, String) {
+    let (argv, agent): (String, String) =
+        sqlx::query_as("SELECT argv, agent_session_id FROM terminals WHERE id = ?")
+            .bind(session)
+            .fetch_one(&a.pool().await)
+            .await
+            .unwrap();
+    (serde_json::from_str(&argv).unwrap(), agent)
 }
 
 /// Group `n`'s review stages on the goal: their JSON.
@@ -1825,7 +1865,10 @@ async fn stop_cancels_finish_group() {
         .await
         .expect("Stop ends the call at once")
         .unwrap();
-    assert!(r.contains("Stopped by the reader"), "{r}");
+    assert!(
+        r.contains("review stopped by the reader") && r.contains("CI at") && r.contains(": none"),
+        "{r}"
+    );
     session_until(&a.base, &session, |s| s["finishing"].is_null()).await;
     assert!(review_stages(&get_goal(&a, &goal).await, 1).is_empty());
     assert_eq!(git(&wt, &["branch", "--show-current"]), format!("{slug}-1"));
@@ -1842,7 +1885,7 @@ async fn stop_cancels_finish_group() {
         .await
         .expect("Cancel ends the call at once")
         .unwrap();
-    assert!(r.contains("Stopped by the reader"), "{r}");
+    assert!(r.contains("review stopped by the reader"), "{r}");
     let g1 = group(&get_goal(&a, &goal).await, 1);
     assert!(g1["finishing"].is_null(), "{g1}");
 }
@@ -2247,6 +2290,22 @@ async fn cancel_after_a_refused_close_clears_its_branch_on_origin_and_closes_its
     );
 }
 
+/// The Stop hook's answer for a session, with `stop_hook_active` as the CLI sends it.
+async fn stop_now(a: &Anvil, session: &str, again: bool) -> Value {
+    let input = json!({ "hook_event_name": "Stop", "stop_hook_active": again });
+    support::stop_hook(&a.socket(), Some(&a.token()), session, &input).await
+}
+
+/// The history lines of a goal, oldest first.
+async fn goal_history(a: &Anvil, goal: &str) -> Vec<String> {
+    get_goal(a, goal).await["history"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|h| h["text"].as_str().map(str::to_owned))
+        .collect()
+}
+
 #[tokio::test]
 async fn the_stop_hook_sends_a_group_session_with_open_steps_back_once() {
     let a = setup().await;
@@ -2257,26 +2316,47 @@ async fn the_stop_hook_sends_a_group_session_with_open_steps_back_once() {
     let hook = |session: String, again: bool| {
         let (socket, token) = (socket.clone(), token.clone());
         async move {
-            let input = json!({ "hook_event_name": "Stop", "stop_hook_active": again });
+            let input = json!({"hook_event_name": "Stop", "stop_hook_active": again});
             support::stop_hook(&socket, Some(&token), &session, &input).await
         }
     };
     let r = hook(session.clone(), false).await;
     assert_eq!(r["decision"], "block", "{r}");
-    assert!(r["reason"].as_str().unwrap().contains("1.1, 1.2"), "{r}");
+    assert!(
+        r["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("nudged: owes complete_step 1.1 (1 of 2)"),
+        "{r}"
+    );
+    let r = hook(session.clone(), true).await;
+    assert_eq!(r["decision"], "block", "{r}");
+    assert!(
+        r["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("nudged: owes complete_step 1.1 (2 of 2)"),
+        "the second nudge is not suppressed by stop_hook_active: {r}"
+    );
     assert_eq!(
-        hook(session.clone(), true).await,
+        hook(session.clone(), false).await,
         json!({}),
-        "a second stop in a row passes"
+        "after two nudges the budget is spent"
     );
     assert_eq!(
         hook("other".into(), false).await,
         json!({}),
         "another session passes"
     );
-    // pi's Stop hook asks the same socket, from the extension Anvil installed.
+
+    // pi's Stop hook asks the same socket, from the extension Anvil installed: a fresh group session still owes.
+    let b = setup().await;
+    let (goal, _) = ready_groups(&b).await;
+    let session = start_group(&b, &goal, 1).await;
+    let socket = b.socket();
+    let token = b.token();
     let pi = |hello: Value| {
-        let extension = a.dir.path().join("cli/pi/extensions/anvil-stop.ts");
+        let extension = b.dir.path().join("cli/pi/extensions/anvil-stop.ts");
         let socket = socket.clone();
         async move {
             let out = tokio::process::Command::new("node")
@@ -2310,6 +2390,283 @@ async fn the_stop_hook_sends_a_group_session_with_open_steps_back_once() {
         support::stop_hook(&socket, None, &session, &input).await,
         json!({}),
         "no token, no block"
+    );
+}
+
+#[tokio::test]
+async fn the_stop_hook_nudges_a_review_a_group_and_a_setup_for_what_they_owe() {
+    // A goal setup that has proposed nothing owes its next proposal.
+    let a = setup().await;
+    let issue_id = issue(&a, true).await;
+    let (goal, session) = start_setup(&a, &issue_id).await;
+    let r = stop_now(&a, &session, false).await;
+    assert_eq!(r["decision"], "block", "{r}");
+    assert!(
+        r["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("nudged: owes proposal (1 of 2)"),
+        "{r}"
+    );
+    assert!(r["reason"].as_str().unwrap().contains("proposal"), "{r}");
+    let r = stop_now(&a, &session, true).await;
+    assert_eq!(r["decision"], "block", "{r}");
+    assert!(
+        r["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("nudged: owes proposal (2 of 2)"),
+        "{r}"
+    );
+    assert_eq!(
+        stop_now(&a, &session, false).await,
+        json!({}),
+        "after two nudges the setup session may stop"
+    );
+    let history = goal_history(&a, &goal).await;
+    for line in [
+        "nudged: owes proposal (1 of 2)",
+        "nudged: owes proposal (2 of 2)",
+    ] {
+        assert!(
+            history.iter().any(|h| h == line),
+            "{line:?} missing: {history:?}"
+        );
+    }
+
+    // A group session owes its next open step, then the one after it, then finish_group.
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let r = stop_now(&a, &session, false).await;
+    assert_eq!(r["decision"], "block", "{r}");
+    assert!(
+        r["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("nudged: owes complete_step 1.1 (1 of 2)"),
+        "{r}"
+    );
+    let r = stop_now(&a, &session, true).await;
+    assert!(
+        r["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("nudged: owes complete_step 1.1 (2 of 2)"),
+        "{r}"
+    );
+    assert_eq!(stop_now(&a, &session, false).await, json!({}));
+    let wt = worktree(&a, &goal, 1);
+    std::fs::write(wt.join("a.txt"), "a\n").unwrap();
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &session,
+        "complete_step",
+        json!({ "id": "1.1" }),
+    )
+    .await;
+    assert!(r.starts_with("passed"), "{r}");
+    let r = stop_now(&a, &session, false).await;
+    assert_eq!(r["decision"], "block", "{r}");
+    assert!(
+        r["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("nudged: owes complete_step 1.2 (1 of 2)"),
+        "a new owed step starts a fresh budget: {r}"
+    );
+    a.ok(
+        "GoalService/TickStep",
+        json!({ "goalId": goal, "stepId": "1.2" }),
+    )
+    .await;
+    let r = stop_now(&a, &session, false).await;
+    assert_eq!(r["decision"], "block", "{r}");
+    assert!(
+        r["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("nudged: owes finish_group (1 of 2)"),
+        "{r}"
+    );
+    let history = goal_history(&a, &goal).await;
+    for line in [
+        "nudged: owes complete_step 1.1 (1 of 2)",
+        "nudged: owes complete_step 1.1 (2 of 2)",
+        "nudged: owes complete_step 1.2 (1 of 2)",
+        "nudged: owes finish_group (1 of 2)",
+    ] {
+        assert!(
+            history.iter().any(|h| h == line),
+            "{line:?} missing: {history:?}"
+        );
+    }
+
+    // A review session owes record_review until it records one.
+    let a = setup().await;
+    a.review_reply(SILENT);
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
+    let (review, _) = a.review_session(0).await;
+    let r = stop_now(&a, &review, false).await;
+    assert_eq!(r["decision"], "block", "{r}");
+    assert!(
+        r["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("nudged: owes record_review (1 of 2)"),
+        "{r}"
+    );
+    let r = stop_now(&a, &review, true).await;
+    assert!(
+        r["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("nudged: owes record_review (2 of 2)"),
+        "{r}"
+    );
+    assert_eq!(
+        stop_now(&a, &review, false).await,
+        json!({}),
+        "after two nudges the review session may stop"
+    );
+    let history = goal_history(&a, &goal).await;
+    for line in [
+        "nudged: owes record_review (1 of 2)",
+        "nudged: owes record_review (2 of 2)",
+    ] {
+        assert!(
+            history.iter().any(|h| h == line),
+            "{line:?} missing: {history:?}"
+        );
+    }
+    // The give-up fails the review at once, so finish_group sees it without waiting for the time limit.
+    let r = tokio::time::timeout(Duration::from_secs(10), call)
+        .await
+        .expect("finish_group sees the failed review at once")
+        .unwrap();
+    assert!(r.contains("failed") && r.contains(&review), "{r}");
+}
+
+/// A group session whose finish_group is in flight (all steps done, waiting on a silent review) is waiting on its own
+/// call, not on the reader or on itself: its Stop hook owes nothing.
+#[tokio::test]
+async fn the_stop_hook_does_not_nudge_a_group_session_while_finish_group_runs() {
+    let a = setup().await;
+    a.review_reply(SILENT);
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
+    let (review, _) = a.review_session(0).await;
+    assert_eq!(
+        stop_now(&a, &session, false).await,
+        json!({}),
+        "a group session whose finish_group is running owes nothing"
+    );
+    a.ok("TerminalService/CancelSession", json!({ "id": review }))
+        .await;
+    let r = tokio::time::timeout(Duration::from_secs(10), call)
+        .await
+        .expect("finish_group ends with the cancelled review")
+        .unwrap();
+    assert!(r.contains("review stopped by the reader"), "{r}");
+}
+
+#[tokio::test]
+async fn the_stop_hook_does_not_nudge_a_session_waiting_on_the_reader() {
+    // A proposal awaiting its decision: the setup session owes nothing.
+    let a = setup().await;
+    let issue_id = issue(&a, true).await;
+    let (_goal, session) = start_setup(&a, &issue_id).await;
+    let pending = a.tool(&session, "propose_facts", json!({ "facts": facts() }));
+    waiting(&a, &session, "facts").await;
+    assert_eq!(
+        stop_now(&a, &session, false).await,
+        json!({}),
+        "a pending proposal owes nothing"
+    );
+    pending.abort();
+
+    // A manual step asked with `ask`: the group session waits on the reader's tick.
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    std::fs::write(wt.join("a.txt"), "a\n").unwrap();
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &session,
+        "complete_step",
+        json!({ "id": "1.1" }),
+    )
+    .await;
+    assert!(r.starts_with("passed"), "{r}");
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &session,
+        "complete_step",
+        json!({ "id": "1.2", "ask": "Open **a.txt** and read it." }),
+    )
+    .await;
+    assert!(r.contains("in the reader's inbox"), "{r}");
+    assert_eq!(
+        stop_now(&a, &session, false).await,
+        json!({}),
+        "a manual step asked with `ask` owes nothing"
+    );
+
+    // An unanswered inbox question: the setup session owes nothing.
+    let a = setup().await;
+    repository(&a);
+    let issue_id = issue(&a, true).await;
+    let (_goal, session) = start_setup(&a, &issue_id).await;
+    let sent = mcp(
+        &a.socket(),
+        &a.token(),
+        &session,
+        "inbox_send",
+        json!({
+            "subject": "Which file?",
+            "body": "Which file should I change?",
+            "questions": [{
+                "id": "q1",
+                "prompt": "Which file?",
+                "options": [
+                    { "id": "a", "label": "a.txt" },
+                    { "id": "b", "label": "b.txt" }
+                ]
+            }]
+        }),
+    )
+    .await;
+    assert!(sent.starts_with("Sent:"), "{sent}");
+    let mut rx = stream(&a.base, "InboxService/WatchInbox", json!({})).await;
+    let wait = async {
+        while let Some(m) = rx.recv().await {
+            if m["threads"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|t| t["waiting"] == true)
+            {
+                return;
+            }
+        }
+        panic!("the inbox stream ended");
+    };
+    tokio::time::timeout(Duration::from_secs(10), wait)
+        .await
+        .expect("the inbox never showed the question");
+    assert_eq!(
+        stop_now(&a, &session, false).await,
+        json!({}),
+        "an unanswered inbox question owes nothing"
     );
 }
 
@@ -4166,25 +4523,68 @@ async fn a_malformed_review_is_refused_and_sent_again() {
     assert!(r.contains("a.txt loses its first value."), "{r}");
 }
 
-/// A review session that ended without recording runs again on the next finish_group, as its error says; the
-/// failure isn't handed back again without a new session.
+/// A review that failed (past its deadline here) is not resumed: the next finish_group starts a fresh conversation,
+/// as its error says; the failure isn't handed back again without a new session.
 #[tokio::test]
 async fn finish_group_again_after_a_failed_review_runs_a_new_one() {
-    let a = setup().await;
+    let (a, at) = setup_at(0).await;
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "reviewLimit": { "minutes": 1 } } }),
+    )
+    .await;
     a.review_reply(SILENT);
     let (goal, _) = ready_groups(&a).await;
     let session = start_group(&a, &goal, 1).await;
     group_one_done(&a, &goal, &session, "a\n").await;
     let call = a.tool(&session, "finish_group", json!({ "notes": "Adds a.txt." }));
     let (review, _) = a.review_session(0).await;
-    a.ok("TerminalService/CancelSession", json!({ "id": review }))
-        .await;
-    let r = call.await.unwrap();
-    assert!(r.contains("ended without recording a review"), "{r}");
+    let old_conversation: String =
+        sqlx::query_scalar("SELECT agent_session_id FROM terminals WHERE id = ?")
+            .bind(&review)
+            .fetch_one(&a.pool().await)
+            .await
+            .unwrap();
+    let started_ms: i64 =
+        sqlx::query_scalar("SELECT started_ms FROM review_sessions WHERE session_id = ?")
+            .bind(&review)
+            .fetch_one(&a.pool().await)
+            .await
+            .unwrap();
+    at.store(started_ms + 61_000, std::sync::atomic::Ordering::SeqCst);
+    let r = tokio::time::timeout(Duration::from_secs(15), call)
+        .await
+        .expect("the deadline fails finish_group")
+        .unwrap();
+    assert!(r.contains("failed") && r.contains("time limit"), "{r}");
+    let (failed_ms, failure): (Option<i64>, Option<String>) =
+        sqlx::query_as("SELECT failed_ms, failure FROM review_sessions WHERE session_id = ?")
+            .bind(&review)
+            .fetch_one(&a.pool().await)
+            .await
+            .unwrap();
+    assert!(
+        failed_ms.is_some() && failure.as_deref() == Some("timeout"),
+        "the review is failed, not stopped: {failure:?}"
+    );
+
+    at.store(0, std::sync::atomic::Ordering::SeqCst);
     a.review_reply(FINDING);
     let r = finish(&a, &session, "Adds a.txt.").await;
-    assert!(r.contains("The review found"), "{r}");
-    assert_eq!(a.reviews().lines().count(), 2, "{}", a.reviews());
+    assert!(r.contains("a.txt loses its first value."), "{r}");
+    let (new_review, _) = a.review_session(1).await;
+    assert_ne!(new_review, review);
+    let (argv, agent) = review_terminal(&a, &new_review).await;
+    assert_eq!(
+        agent, new_review,
+        "a failed review starts a fresh conversation id"
+    );
+    assert_ne!(
+        agent, old_conversation,
+        "the failed conversation is not resumed"
+    );
+    assert!(!argv.contains(&"--resume".to_owned()), "{argv:?}");
+    assert!(!argv.contains(&old_conversation), "{argv:?}");
 }
 
 #[tokio::test]
@@ -5885,13 +6285,13 @@ async fn a_corrections_comments_reach_the_page_and_the_brief() {
     );
 }
 
-/// finish_group runs no test here: it opens the goal's PR as `WIP:`, pushes, and answers once CI at the head and the
-/// review are both done, with the red checks and the findings together. CI is still pending when the review starts.
+/// finish_group returns early on red CI with the failing checks, leaving the still-running review in the background;
+/// it opens the goal's PR as `WIP:` and pushes before waiting.
 #[tokio::test]
 async fn finish_group_answers_with_ci_and_the_review_together() {
     let a = setup().await;
     let (goal, slug, shared) = ready_groups_on_forgejo(&a).await;
-    a.review_reply(FINDING);
+    a.review_reply(SILENT);
     let session = start_group(&a, &goal, 1).await;
     let wt = worktree(&a, &goal, 1);
     let ran = a.dir.path().join("ran");
@@ -5920,22 +6320,711 @@ async fn finish_group_answers_with_ci_and_the_review_together() {
         );
     });
     let r = finish(&a, &session, "Adds a.txt.").await;
+    let (review, _) = a.review_session(0).await;
     assert!(
         r.contains(&format!("CI is red at {head}"))
             && r.contains("- checks: ")
-            && r.contains("a.txt loses its first value.")
-            && r.contains("record_verdicts"),
-        "{r}"
+            && r.contains(&review)
+            && r.contains("still runs"),
+        "red CI returns early while the review stays in the background: {r}"
+    );
+    assert!(
+        !r.contains("record_verdicts"),
+        "the early return does not wait for the review: {r}"
     );
     assert!(!ran.exists(), "no test runs on this machine");
     let bare = a.dir.path().join("origin.git");
     assert_eq!(git(&bare, &["rev-parse", &format!("{slug}-1")]), head);
     let opened = pr_written(&shared);
     assert_eq!(opened["title"], "WIP: Speed up reviews", "{opened}");
+    let got = get_goal(&a, &goal).await;
+    assert!(review_stages(&got, 1).is_empty(), "no stage yet: {got}");
+    assert_eq!(group(&got, 1)["state"], "running", "red CI: not closed");
+    a.ok("TerminalService/CancelSession", json!({ "id": review }))
+        .await;
+}
+
+/// Red CI returns early with its failing checks and leaves the review in the background; the next finish_group on the
+/// same head picks up the recorded findings without starting another review.
+#[tokio::test]
+async fn finish_group_returns_early_on_red_ci_with_failing_tests_and_keeps_the_review_running() {
+    let a = setup().await;
+    let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
+    a.review_reply(SILENT);
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    shared.lock().unwrap().statuses.insert(
+        head.clone(),
+        vec![support::status(&head, "checks", "pending")],
+    );
+    let (forge, prompts) = (shared.clone(), a.dir.path().join("reviews.jsonl"));
+    let red = head.clone();
+    tokio::spawn(async move {
+        while std::fs::metadata(&prompts).map_or(true, |m| m.len() == 0) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        forge.lock().unwrap().statuses.insert(
+            red.clone(),
+            vec![support::status(&red, "checks", "failure")],
+        );
+    });
+    let r = finish(&a, &session, "Adds a.txt.").await;
+    let (review, _) = a.review_session(0).await;
+    assert!(
+        r.starts_with("failed:")
+            && r.contains(&format!("CI is red at {head}"))
+            && r.contains("- checks: ")
+            && r.contains(&review)
+            && r.contains("still runs"),
+        "{r}"
+    );
+    session_until(&a.base, &review, |s| s["state"] == "running").await;
+    assert_eq!(a.reviews().lines().count(), 1, "{}", a.reviews());
+
+    let recorded = a.answer_review(0, FINDING).await;
+    assert!(recorded.starts_with("recorded"), "{recorded}");
+    let r = finish(&a, &session, "Adds a.txt.").await;
+    assert!(
+        r.contains(&format!("CI is red at {head}"))
+            && r.contains("a.txt loses its first value.")
+            && r.contains("record_verdicts"),
+        "{r}"
+    );
+    assert_eq!(
+        a.reviews().lines().count(),
+        1,
+        "the next call joined the same review: {}",
+        a.reviews()
+    );
     let stage = &review_stages(&get_goal(&a, &goal).await, 1)[0];
     assert_eq!(stage["ci"], "red", "{stage}");
-    let g1 = group(&get_goal(&a, &goal).await, 1);
-    assert_eq!(g1["state"], "running", "red CI: not closed");
+    assert!(
+        stage["findings"]
+            .as_str()
+            .unwrap()
+            .contains("a.txt loses its first value."),
+        "{stage}"
+    );
+}
+
+/// An inbox message tagged to the group session returns finish_group early with what is done and what still runs,
+/// without consuming the tag or ending the review: the next call joins the same live review.
+#[tokio::test]
+async fn finish_group_returns_early_when_an_inbox_message_tags_the_group_session() {
+    let a = setup().await;
+    a.review_reply(SILENT);
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let call = a.tool(&session, "finish_group", json!({ "notes": "Adds a.txt." }));
+    let (review, _) = a.review_session(0).await;
+    let repo = a.work.path().canonicalize().unwrap().display().to_string();
+    a.ok(
+        "InboxService/StartThread",
+        json!({
+            "repo": repo,
+            "subject": "A note for the group session",
+            "body": "Read this while finish_group waits.",
+            "tags": [session],
+        }),
+    )
+    .await;
+    let r = tokio::time::timeout(Duration::from_secs(15), call)
+        .await
+        .expect("the tag returns finish_group early")
+        .unwrap();
+    assert!(
+        r.contains("returned early")
+            && r.contains("inbox message")
+            && r.contains("CI at")
+            && r.contains("none")
+            && r.contains(&review)
+            && r.contains("still runs"),
+        "{r}"
+    );
+    let delivered: Option<i64> = sqlx::query_scalar(
+        "SELECT delivered_ms FROM inbox_tags WHERE session_id = ? ORDER BY rowid DESC LIMIT 1",
+    )
+    .bind(&session)
+    .fetch_one(&a.pool().await)
+    .await
+    .unwrap();
+    assert!(
+        delivered.is_none(),
+        "finish_group checks pending tags without consuming them"
+    );
+    session_until(&a.base, &review, |s| s["state"] == "running").await;
+    assert_eq!(a.reviews().lines().count(), 1, "{}", a.reviews());
+
+    // The pending tag stays for the session's hook, but it no longer returns a later call early: only tags created
+    // since that call began do.
+    let second = a.tool(&session, "finish_group", json!({ "notes": "" }));
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(
+        !second.is_finished(),
+        "an old pending tag does not return the next finish_group early"
+    );
+    let recorded = a.answer_review(0, FINDING).await;
+    assert!(recorded.starts_with("recorded"), "{recorded}");
+    let r = tokio::time::timeout(Duration::from_secs(10), second)
+        .await
+        .expect("the second call ends with the review's findings")
+        .unwrap();
+    assert!(
+        r.contains("a.txt loses its first value.") && r.contains("record_verdicts"),
+        "{r}"
+    );
+    assert_eq!(
+        a.reviews().lines().count(),
+        1,
+        "the next call joined the same review: {}",
+        a.reviews()
+    );
+}
+
+/// Stop on the goal page ends the review session and finish_group's wait together, tells the group with the CI
+/// state, and leaves the stopped row distinguishable from a failed one.
+#[tokio::test]
+async fn finish_group_stop_from_goal_page_ends_review_and_wait_together_and_tells_the_group() {
+    let a = setup().await;
+    a.review_reply(SILENT);
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
+    let (review, _) = a.review_session(0).await;
+    session_until(&a.base, &session, |s| s["finishing"] == "review_left").await;
+
+    a.ok("GoalService/StopFinish", json!({ "goalId": goal }))
+        .await;
+    let r = tokio::time::timeout(Duration::from_secs(10), call)
+        .await
+        .expect("Stop ends the wait")
+        .unwrap();
+    assert!(
+        r.contains("review stopped by the reader") && r.contains(&format!("CI at {head}: none")),
+        "{r}"
+    );
+    session_until(&a.base, &review, |s| s["state"] == "cancelled").await;
+    session_until(&a.base, &session, |s| s["finishing"].is_null()).await;
+    let (recorded, failed_ms, failure): (Option<i64>, Option<i64>, Option<String>) =
+        sqlx::query_as(
+            "SELECT recorded_ms, failed_ms, failure FROM review_sessions WHERE session_id = ?",
+        )
+        .bind(&review)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    assert!(
+        recorded.is_none() && failed_ms.is_none() && failure.is_none(),
+        "a stopped review is not recorded and not failed"
+    );
+    assert!(review_stages(&get_goal(&a, &goal).await, 1).is_empty());
+}
+
+/// Cancel in the review console tab ends the review and finish_group's wait together, with the CI state.
+#[tokio::test]
+async fn finish_group_cancelling_the_review_from_its_console_tab_ends_both() {
+    let a = setup().await;
+    a.review_reply(SILENT);
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
+    let (review, _) = a.review_session(0).await;
+    session_until(&a.base, &session, |s| s["finishing"] == "review_left").await;
+
+    a.ok("TerminalService/CancelSession", json!({ "id": review }))
+        .await;
+    let r = tokio::time::timeout(Duration::from_secs(10), call)
+        .await
+        .expect("Cancel ends the wait")
+        .unwrap();
+    assert!(
+        r.contains("review stopped by the reader") && r.contains(&format!("CI at {head}: none")),
+        "{r}"
+    );
+    session_until(&a.base, &review, |s| s["state"] == "cancelled").await;
+    let (recorded, failed_ms, failure): (Option<i64>, Option<i64>, Option<String>) =
+        sqlx::query_as(
+            "SELECT recorded_ms, failed_ms, failure FROM review_sessions WHERE session_id = ?",
+        )
+        .bind(&review)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    assert!(
+        recorded.is_none() && failed_ms.is_none() && failure.is_none(),
+        "a stopped review is not recorded and not failed"
+    );
+    session_until(&a.base, &session, |s| s["finishing"].is_null()).await;
+}
+
+/// With no finish_group wait active after an early return, Stop ends the background review and tells the group
+/// session in its inbox, tagged to it, with the CI state.
+#[tokio::test]
+async fn finish_group_after_an_early_return_stops_the_background_review_and_tells_the_group() {
+    let a = setup().await;
+    a.review_reply(SILENT);
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
+    let (review, _) = a.review_session(0).await;
+    let repo = a.work.path().canonicalize().unwrap().display().to_string();
+    a.ok(
+        "InboxService/StartThread",
+        json!({
+            "repo": repo,
+            "subject": "A note for the group session",
+            "body": "Read this while finish_group waits.",
+            "tags": [session],
+        }),
+    )
+    .await;
+    let r = tokio::time::timeout(Duration::from_secs(15), call)
+        .await
+        .expect("the tag returns finish_group early")
+        .unwrap();
+    assert!(r.contains("returned early") && r.contains(&review), "{r}");
+
+    a.ok("GoalService/StopFinish", json!({ "goalId": goal }))
+        .await;
+    session_until(&a.base, &review, |s| s["state"] == "cancelled").await;
+    let want = format!("CI at {head}: none");
+    let inbox = inbox_until(&a, |i| {
+        i["threads"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|t| t["messages"].as_array().into_iter().flatten())
+            .any(|m| {
+                m["body"].as_str().is_some_and(|b| {
+                    b.contains("review stopped by the reader") && b.contains(&want)
+                }) && m["tags"].as_array().is_some_and(|ts| {
+                    ts.iter()
+                        .any(|t| t["sessionId"].as_str() == Some(session.as_str()))
+                })
+            })
+    })
+    .await;
+    let bodies: Vec<&str> = inbox["threads"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|t| t["messages"].as_array().into_iter().flatten())
+        .filter_map(|m| m["body"].as_str())
+        .filter(|b| b.contains("review stopped by the reader"))
+        .collect();
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+}
+
+/// A stopped review on an unchanged head resumes its CLI conversation in a new session: Claude `--resume <id>`, pi
+/// `--session-id <id>`, and the new terminal's `agent_session_id` is the old conversation id.
+#[tokio::test]
+async fn finish_group_resumes_a_stopped_review_conversation_on_the_same_head() {
+    for (name, kind, flag) in [
+        ("claude", "AGENT_KIND_CLAUDE", "--resume"),
+        ("pi", "AGENT_KIND_PI", "--session-id"),
+    ] {
+        let a = setup().await;
+        a.ok(
+            "SettingsService/UpdateSettings",
+            json!({ "settings": { "reviewSession": { "kind": kind } } }),
+        )
+        .await;
+        a.review_reply(SILENT);
+        let (goal, _) = ready_groups(&a).await;
+        let session = start_group(&a, &goal, 1).await;
+        let wt = worktree(&a, &goal, 1);
+        group_one_done(&a, &goal, &session, "a\n").await;
+        let head = git(&wt, &["rev-parse", "HEAD"]);
+        let (old_review, old_conversation) = stopped_first_review(&a, &goal, &session).await;
+        assert_eq!(
+            old_conversation, old_review,
+            "{name}: a fresh review's conversation id is its session id"
+        );
+
+        a.review_reply(FINDING);
+        let r = finish(&a, &session, "").await;
+        assert!(r.contains("a.txt loses its first value."), "{name}: {r}");
+        let (new_review, prompt) = a.review_session(1).await;
+        assert_ne!(new_review, old_review, "{name}: a new review session");
+        assert!(
+            prompt.contains("Use the reviewer skill"),
+            "{name}: the resumed session carries the brief: {prompt}"
+        );
+        let (argv, agent) = review_terminal(&a, &new_review).await;
+        let at = argv
+            .iter()
+            .position(|a| a == flag)
+            .unwrap_or_else(|| panic!("{name}: no {flag} in {argv:?}"));
+        assert_eq!(
+            argv.get(at + 1).map(String::as_str),
+            Some(old_conversation.as_str()),
+            "{name}: {argv:?}"
+        );
+        assert_eq!(
+            agent, old_conversation,
+            "{name}: agent_session_id keeps the resumed conversation"
+        );
+        match name {
+            "claude" => assert!(
+                !argv.contains(&"--session-id".to_owned()),
+                "{name}: Claude resumes with --resume: {argv:?}"
+            ),
+            _ => assert!(
+                !argv.contains(&"--resume".to_owned()),
+                "{name}: pi resumes with --session-id: {argv:?}"
+            ),
+        }
+        let newest_head: String =
+            sqlx::query_scalar("SELECT head FROM review_sessions WHERE session_id = ?")
+                .bind(&new_review)
+                .fetch_one(&a.pool().await)
+                .await
+                .unwrap();
+        assert_eq!(newest_head, head, "{name}: same head");
+        let rows: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM review_sessions WHERE goal_id = ? AND n = 1")
+                .bind(&goal)
+                .fetch_one(&a.pool().await)
+                .await
+                .unwrap();
+        assert_eq!(rows, 2, "{name}: the stopped row plus the resumed one");
+        let (recorded, failed_ms, failure): (Option<i64>, Option<i64>, Option<String>) =
+            sqlx::query_as(
+                "SELECT recorded_ms, failed_ms, failure FROM review_sessions WHERE session_id = ?",
+            )
+            .bind(&old_review)
+            .fetch_one(&a.pool().await)
+            .await
+            .unwrap();
+        assert!(
+            recorded.is_none() && failed_ms.is_none() && failure.is_none(),
+            "{name}: the stopped row stays distinct from failed"
+        );
+    }
+}
+
+/// A new head starts a fresh review id and argv with no resume flag, never the stopped head's conversation.
+#[tokio::test]
+async fn finish_group_starts_a_fresh_review_on_a_new_head() {
+    for (name, kind) in [("claude", "AGENT_KIND_CLAUDE"), ("pi", "AGENT_KIND_PI")] {
+        let a = setup().await;
+        a.ok(
+            "SettingsService/UpdateSettings",
+            json!({ "settings": { "reviewSession": { "kind": kind } } }),
+        )
+        .await;
+        a.review_reply(SILENT);
+        let (goal, _) = ready_groups(&a).await;
+        let session = start_group(&a, &goal, 1).await;
+        let wt = worktree(&a, &goal, 1);
+        group_one_done(&a, &goal, &session, "a\n").await;
+        let old_head = git(&wt, &["rev-parse", "HEAD"]);
+        let (old_review, old_conversation) = stopped_first_review(&a, &goal, &session).await;
+
+        std::fs::write(wt.join("a.txt"), "changed\n").unwrap();
+        git(&wt, &["commit", "-q", "-am", "Change a"]);
+        let new_head = git(&wt, &["rev-parse", "HEAD"]);
+        assert_ne!(new_head, old_head, "{name}");
+        a.review_reply(FINDING);
+        let r = finish(&a, &session, "").await;
+        assert!(r.contains("a.txt loses its first value."), "{name}: {r}");
+        let (new_review, _) = a.review_session(1).await;
+        assert_ne!(new_review, old_review, "{name}: a new review session");
+        let (argv, agent) = review_terminal(&a, &new_review).await;
+        assert_eq!(
+            agent, new_review,
+            "{name}: a fresh review's conversation id is its new session id"
+        );
+        assert_ne!(agent, old_conversation, "{name}");
+        assert!(
+            !argv.contains(&"--resume".to_owned()),
+            "{name}: no resume flag on a new head: {argv:?}"
+        );
+        let at = argv
+            .iter()
+            .position(|a| a == "--session-id")
+            .unwrap_or_else(|| panic!("{name}: no --session-id in {argv:?}"));
+        assert_eq!(
+            argv.get(at + 1).map(String::as_str),
+            Some(new_review.as_str()),
+            "{name}: fresh session id: {argv:?}"
+        );
+        assert!(
+            !argv.contains(&old_conversation),
+            "{name}: the old conversation is not reused: {argv:?}"
+        );
+        let row_head: String =
+            sqlx::query_scalar("SELECT head FROM review_sessions WHERE session_id = ?")
+                .bind(&new_review)
+                .fetch_one(&a.pool().await)
+                .await
+                .unwrap();
+        assert_eq!(row_head, new_head, "{name}: the review is at the new head");
+    }
+}
+
+/// A background review from a red-CI early return is superseded when a new head starts its own review: it is stopped
+/// as a stopped row, not left running beside the fresh review.
+#[tokio::test]
+async fn finish_group_stops_an_old_background_review_when_a_new_head_starts() {
+    let a = setup().await;
+    a.review_reply(SILENT);
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
+    let (old_review, _) = a.review_session(0).await;
+    let repo = a.work.path().canonicalize().unwrap().display().to_string();
+    a.ok(
+        "InboxService/StartThread",
+        json!({
+            "repo": repo,
+            "subject": "A note for the group session",
+            "body": "Read this while finish_group waits.",
+            "tags": [session],
+        }),
+    )
+    .await;
+    let r = tokio::time::timeout(Duration::from_secs(15), call)
+        .await
+        .expect("the tag returns finish_group early")
+        .unwrap();
+    assert!(
+        r.contains("returned early") && r.contains(&old_review),
+        "{r}"
+    );
+    session_until(&a.base, &old_review, |s| s["state"] == "running").await;
+
+    std::fs::write(wt.join("a.txt"), "fixed\n").unwrap();
+    git(&wt, &["commit", "-q", "-am", "Fix a"]);
+    let new_head = git(&wt, &["rev-parse", "HEAD"]);
+    a.review_reply(FINDING);
+    let r = finish(&a, &session, "").await;
+    assert!(r.contains("a.txt loses its first value."), "{r}");
+    session_until(&a.base, &old_review, |s| s["state"] == "cancelled").await;
+    let (new_review, _) = a.review_session(1).await;
+    assert_ne!(new_review, old_review);
+    let (argv, agent) = review_terminal(&a, &new_review).await;
+    assert_eq!(
+        agent, new_review,
+        "a new head starts a fresh conversation, not the old one"
+    );
+    assert!(!argv.contains(&"--resume".to_owned()), "{argv:?}");
+    assert!(!argv.contains(&old_review), "{argv:?}");
+    let (recorded, failed_ms, failure): (Option<i64>, Option<i64>, Option<String>) =
+        sqlx::query_as(
+            "SELECT recorded_ms, failed_ms, failure FROM review_sessions WHERE session_id = ?",
+        )
+        .bind(&old_review)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    assert!(
+        recorded.is_none() && failed_ms.is_none() && failure.is_none(),
+        "the superseded review is stopped, not failed"
+    );
+    let row_head: String =
+        sqlx::query_scalar("SELECT head FROM review_sessions WHERE session_id = ?")
+            .bind(&new_review)
+            .fetch_one(&a.pool().await)
+            .await
+            .unwrap();
+    assert_eq!(row_head, new_head);
+    let rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM review_sessions WHERE goal_id = ? AND n = 1")
+            .bind(&goal)
+            .fetch_one(&a.pool().await)
+            .await
+            .unwrap();
+    assert_eq!(rows, 2, "the old stopped row plus the new-head review");
+}
+
+/// Stop returns the CI state read without blocking: running for a pending Forgejo status, green for a passing one,
+/// and red for a background review left by the red-CI early return (posted to the group session's inbox).
+#[tokio::test]
+async fn finish_group_stop_reports_running_green_and_red_ci_states() {
+    // Pending CI: the wait is stopped while CI still runs.
+    let a = setup().await;
+    let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
+    a.review_reply(SILENT);
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    shared.lock().unwrap().statuses.insert(
+        head.clone(),
+        vec![support::status(&head, "checks", "pending")],
+    );
+    let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
+    let (review, _) = a.review_session(0).await;
+    a.ok("GoalService/StopFinish", json!({ "goalId": goal }))
+        .await;
+    let r = tokio::time::timeout(Duration::from_secs(15), call)
+        .await
+        .expect("Stop ends the pending-CI wait")
+        .unwrap();
+    assert!(r.contains(&format!("CI at {head}: running")), "{r}");
+    session_until(&a.base, &review, |s| s["state"] == "cancelled").await;
+
+    // Green CI: the wait is stopped after CI finished.
+    let a = setup().await;
+    let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
+    a.review_reply(SILENT);
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    shared.lock().unwrap().statuses.insert(
+        head.clone(),
+        vec![support::status(&head, "checks", "success")],
+    );
+    let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
+    let (review, _) = a.review_session(0).await;
+    session_until(&a.base, &session, |s| s["finishing"] == "review_left").await;
+    a.ok("GoalService/StopFinish", json!({ "goalId": goal }))
+        .await;
+    let r = tokio::time::timeout(Duration::from_secs(15), call)
+        .await
+        .expect("Stop ends the green-CI wait")
+        .unwrap();
+    assert!(r.contains(&format!("CI at {head}: green")), "{r}");
+    session_until(&a.base, &review, |s| s["state"] == "cancelled").await;
+
+    // Red CI: finish_group returned early, so Stop ends the background review and posts the red CI state.
+    let a = setup().await;
+    let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
+    a.review_reply(SILENT);
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    shared.lock().unwrap().statuses.insert(
+        head.clone(),
+        vec![support::status(&head, "checks", "failure")],
+    );
+    let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
+    let (review, _) = a.review_session(0).await;
+    let r = tokio::time::timeout(Duration::from_secs(15), call)
+        .await
+        .expect("red CI returns early")
+        .unwrap();
+    assert!(r.contains(&format!("CI is red at {head}")), "{r}");
+    session_until(&a.base, &review, |s| s["state"] == "running").await;
+    a.ok("GoalService/StopFinish", json!({ "goalId": goal }))
+        .await;
+    session_until(&a.base, &review, |s| s["state"] == "cancelled").await;
+    let want = format!("CI at {head}: red");
+    let inbox = inbox_until(&a, |i| {
+        i["threads"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|t| t["messages"].as_array().into_iter().flatten())
+            .any(|m| {
+                m["body"].as_str().is_some_and(|b| {
+                    b.contains("review stopped by the reader") && b.contains(&want)
+                })
+            })
+    })
+    .await;
+    assert!(!inbox["threads"].as_array().unwrap().is_empty());
+}
+
+/// The review deadline lives in the Goals actor's tick from `started_ms`, so a review left running by an early return
+/// is stopped and marked timed out when it passes Settings › AI's limit; a later call starts a fresh review.
+#[tokio::test]
+async fn finish_group_enforces_the_review_deadline_after_an_early_return() {
+    let (a, at) = setup_at(0).await;
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "reviewLimit": { "minutes": 1 } } }),
+    )
+    .await;
+    a.review_reply(SILENT);
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
+    let (review, _) = a.review_session(0).await;
+    let started_ms: i64 =
+        sqlx::query_scalar("SELECT started_ms FROM review_sessions WHERE session_id = ?")
+            .bind(&review)
+            .fetch_one(&a.pool().await)
+            .await
+            .unwrap();
+    let repo = a.work.path().canonicalize().unwrap().display().to_string();
+    a.ok(
+        "InboxService/StartThread",
+        json!({
+            "repo": repo,
+            "subject": "Stop waiting",
+            "body": "A message for the group session.",
+            "tags": [session],
+        }),
+    )
+    .await;
+    let r = tokio::time::timeout(Duration::from_secs(15), call)
+        .await
+        .expect("the tag returns finish_group early")
+        .unwrap();
+    assert!(r.contains("returned early") && r.contains(&review), "{r}");
+
+    // Still before the limit: the actor tick does not time the background review out.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let (failed_ms, failure): (Option<i64>, Option<String>) =
+        sqlx::query_as("SELECT failed_ms, failure FROM review_sessions WHERE session_id = ?")
+            .bind(&review)
+            .fetch_one(&a.pool().await)
+            .await
+            .unwrap();
+    assert!(
+        failed_ms.is_none() && failure.is_none(),
+        "before the deadline the review keeps running: {failure:?}"
+    );
+
+    at.store(started_ms + 61_000, std::sync::atomic::Ordering::SeqCst);
+    let pool = a.pool().await;
+    let mut timed_out = false;
+    for _ in 0..120 {
+        let (failed_ms, failure): (Option<i64>, Option<String>) =
+            sqlx::query_as("SELECT failed_ms, failure FROM review_sessions WHERE session_id = ?")
+                .bind(&review)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        if failed_ms.is_some() && failure.as_deref() == Some("timeout") {
+            timed_out = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        timed_out,
+        "the actor tick enforces the review deadline after an early return"
+    );
+    session_until(&a.base, &review, |s| s["state"] == "cancelled").await;
+
+    // The timed-out row is failed, not silently reused: the next finish_group starts a fresh review.
+    at.store(0, std::sync::atomic::Ordering::SeqCst);
+    a.review_reply(FINDING);
+    let r = finish(&a, &session, "").await;
+    assert!(r.contains("a.txt loses its first value."), "{r}");
+    assert_eq!(a.reviews().lines().count(), 2, "{}", a.reviews());
+    let (next, _) = a.review_session(1).await;
+    assert_ne!(next, review);
 }
 
 /// While finish_group waits, the session page names what is left: the review done first leaves "ci_left".
@@ -5972,7 +7061,7 @@ async fn finish_group_says_ci_is_left_once_the_review_is_done() {
 async fn a_group_closes_itself_when_its_preconditions_hold() {
     let a = setup().await;
     let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
-    a.review_reply(FINDING);
+    a.review_reply(SILENT);
     let session = start_group(&a, &goal, 1).await;
     let wt = worktree(&a, &goal, 1);
     group_one_done(&a, &goal, &session, "a\n").await;
@@ -5986,6 +7075,19 @@ async fn a_group_closes_itself_when_its_preconditions_hold() {
         async move { group(&get_goal(a, &goal).await, n)["state"].clone() }
     };
 
+    let call = a.tool(&session, "finish_group", json!({ "notes": "Adds a.txt." }));
+    let (review, _) = a.review_session(0).await;
+    let r = tokio::time::timeout(Duration::from_secs(15), call)
+        .await
+        .expect("red CI returns early while the review runs")
+        .unwrap();
+    assert!(
+        r.contains("CI is red") && r.contains(&review) && r.contains("still runs"),
+        "{r}"
+    );
+    let recorded = a.answer_review(0, FINDING).await;
+    assert!(recorded.starts_with("recorded"), "{recorded}");
+    // The next finish_group on the same head picks up the still-running review's findings.
     let r = finish(&a, &session, "Adds a.txt.").await;
     assert!(
         r.contains("CI is red") && r.contains("The review found"),

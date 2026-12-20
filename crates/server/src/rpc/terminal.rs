@@ -264,6 +264,12 @@ impl TerminalService for TerminalSvc {
                 "That session has already ended.",
             )
             .await?;
+        if purpose == Purpose::Review {
+            // The review's console tab: one Goals action ends the review session and its finish_group wait together
+            // (or tells the group session's inbox when no wait is active).
+            self.goals.stop_review(&id).await.map_err(app_error)?;
+            return Response::ok(CancelSessionResponse::default());
+        }
         if purpose == Purpose::Repo {
             // Cancel drops the work the repository session drives and the session goes on; with none, it ends.
             match crate::local::goals::driving(&self.pool, &id)

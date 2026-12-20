@@ -1757,11 +1757,6 @@ pub async fn stored_pr(pool: &SqlitePool, url: &str) -> Result<StoredPr, AppErro
 }
 
 impl Db {
-    fn cli_root(&self) -> std::path::PathBuf {
-        let db = self.pool.connect_options().get_filename().to_owned();
-        db.parent().unwrap_or(std::path::Path::new(".")).join("cli")
-    }
-
     async fn repo_of(&self, cwd: &str) -> String {
         repo_of(&self.pool, cwd).await
     }
@@ -2351,31 +2346,6 @@ impl Db {
         Ok(())
     }
 
-    /// The session's transcript file in Anvil's CLI directory, if the CLI wrote one.
-    fn transcript(&self, kind: &str, session: &str) -> Option<String> {
-        let root = self.cli_root();
-        // Claude Code names the file `<session>.jsonl`, pi `<timestamp>_<session>.jsonl`.
-        let dir = match kind {
-            "claude" => root.join("claude/projects"),
-            "pi" => root.join("pi/sessions"),
-            _ => return None,
-        };
-        let name = format!("{session}.jsonl");
-        // One folder per working directory, named after it: search them all rather than re-derive the name.
-        for project in std::fs::read_dir(dir).ok()?.flatten() {
-            for f in std::fs::read_dir(project.path())
-                .into_iter()
-                .flatten()
-                .flatten()
-            {
-                if f.file_name().to_string_lossy().ends_with(&name) {
-                    return std::fs::read_to_string(f.path()).ok();
-                }
-            }
-        }
-        None
-    }
-
     /// Writes the stage; whether it changed (an identical one is left as it is).
     async fn put_stage(
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
@@ -2411,8 +2381,7 @@ impl Db {
         }
         // A transcript with no readable turns (rewritten, or a shape this reader doesn't know) never replaces the
         // conversation already kept.
-        let turns = self
-            .transcript(&r.3, &r.2)
+        let turns = crate::local::session_log::transcript(&self.pool, &r.3, &r.2)
             .map(|t| transcript::turns(&t))
             .filter(|t| !t.is_empty());
         let mut tx = crate::begin(&self.pool).await?;

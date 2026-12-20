@@ -579,12 +579,12 @@ async fn a_stop_continues_with_a_waiting_message() {
         "handed over once"
     );
 
-    // A purpose session's Stop hook is `hook stop`: with no open steps to send it back to, the message goes.
-    let issue = support::goals::issue(&a, true).await;
-    let (_, setup_session) = support::goals::start_setup(&a, &issue).await;
-    tag(setup_session.clone(), "The facts need a badge.").await;
+    // A purpose session's Stop hook is `hook stop`: with nothing owed to send it back to, the message goes. A New
+    // issue session owes no goal work, so the tagged message reaches it.
+    let issue_session = support::goals::start(&a, a.work.path(), "issue").await;
+    tag(issue_session.clone(), "The facts need a badge.").await;
     let input = json!({ "hook_event_name": "Stop", "stop_hook_active": false });
-    let out = support::stop_hook(&a.socket(), Some(&a.token()), &setup_session, &input).await;
+    let out = support::stop_hook(&a.socket(), Some(&a.token()), &issue_session, &input).await;
     assert_eq!(out["decision"], "block", "{out}");
     assert!(
         out["reason"]
@@ -594,7 +594,7 @@ async fn a_stop_continues_with_a_waiting_message() {
         "{out}"
     );
     assert_eq!(
-        support::stop_hook(&a.socket(), Some(&a.token()), &setup_session, &input).await,
+        support::stop_hook(&a.socket(), Some(&a.token()), &issue_session, &input).await,
         json!({})
     );
 
@@ -627,6 +627,124 @@ async fn a_stop_continues_with_a_waiting_message() {
         command(&purpose["hooks"]["Stop"]).contains("hook stop"),
         "{purpose}"
     );
+}
+
+/// After two nudges a review's Stop hook gives up: the third settle passes, an inbox card names the session and what
+/// it owes, the review is failed in `review_sessions`, and the waiting finish_group returns the failure at once.
+#[tokio::test]
+async fn the_stop_hook_gives_up_after_two_nudges_posts_an_inbox_card_and_fails_the_review() {
+    use super::goals::{group_one_done, ready_groups, start_group};
+    let a = setup().await;
+    a.review_reply(support::goals::SILENT);
+    let (goal, _) = ready_groups(&a).await;
+    let group_session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &group_session, "a\n").await;
+    let call = a.tool(&group_session, "finish_group", json!({ "notes": "" }));
+    let (review, _) = a.review_session(0).await;
+
+    // Drive pi's installed Stop extension three times in one process: its own `blocked` flag flips
+    // `stop_hook_active` on the second call, proving the server's budget controls the nudges, not the CLI replay.
+    let extension = a.dir.path().join("cli/pi/extensions/anvil-stop.ts");
+    let script = r#"
+        const { default: install } = await import(process.argv[1]);
+        const on = {};
+        install({ on: (event, handler) => (on[event] = handler) });
+        const event = {
+            entries: [],
+            message: { role: "assistant", content: [{ type: "thinking", thinking: "Still reading." }], stopReason: "stop" },
+        };
+        const one = (await on.agent_before_settle(event)) ?? null;
+        const two = (await on.agent_before_settle(event)) ?? null;
+        const three = (await on.agent_before_settle(event)) ?? null;
+        console.log(JSON.stringify({ one, two, three }));
+    "#;
+    let out = tokio::process::Command::new("node")
+        .args(["--input-type=module", "-e", script])
+        .arg(&extension)
+        .env("ANVIL_MCP_TOKEN", a.token())
+        .env("ANVIL_SESSION", &review)
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let settles: Value = serde_json::from_slice(&out.stdout).unwrap();
+    for (n, key) in [
+        ("one", "nudged: owes record_review (1 of 2)"),
+        ("two", "nudged: owes record_review (2 of 2)"),
+    ] {
+        let answer = &settles[n];
+        assert_eq!(answer["continue"], true, "{key}: {settles}");
+        let content = answer["entries"][0]["content"].as_str().unwrap_or_default();
+        assert!(content.starts_with(key), "{key}: {settles}");
+        assert_eq!(answer["entries"][0]["display"], true, "{settles}");
+    }
+    assert!(
+        settles["three"].is_null(),
+        "the third settle passes: {settles}"
+    );
+
+    // The inbox card names the session and what it owes.
+    let inbox = inbox_until(&a, |i| {
+        i["threads"].as_array().into_iter().flatten().any(|t| {
+            t["messages"].as_array().into_iter().flatten().any(|m| {
+                let body = m["body"].as_str().unwrap_or_default();
+                body.contains(&review) && body.contains("record_review")
+            })
+        })
+    })
+    .await;
+    assert!(
+        inbox["threads"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|t| t["messages"].as_array().into_iter().flatten().any(|m| {
+                let body = m["body"].as_str().unwrap_or_default();
+                body.contains(&review) && body.contains("record_review")
+            })),
+        "{inbox}"
+    );
+
+    // The review row is failed with its cause, and finish_group returns the failure at once (not at the 120-min limit).
+    let pool = a.pool().await;
+    let (failed_ms, failure): (Option<i64>, Option<String>) =
+        sqlx::query_as("SELECT failed_ms, failure FROM review_sessions WHERE session_id = ?")
+            .bind(&review)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(failed_ms.is_some(), "failed_ms is set");
+    assert_eq!(failure.as_deref(), Some("nudges"));
+    let r = tokio::time::timeout(Duration::from_secs(10), call)
+        .await
+        .expect("finish_group returns the review failure within 10s")
+        .unwrap();
+    assert!(
+        r.contains("failed") && r.contains("record_review") && r.contains(&review),
+        "{r}"
+    );
+
+    // Both nudges are in the goal's history.
+    let got = support::goals::get_goal(&a, &goal).await;
+    let history: Vec<String> = got["history"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|h| h["text"].as_str().map(str::to_owned))
+        .collect();
+    for line in [
+        "nudged: owes record_review (1 of 2)",
+        "nudged: owes record_review (2 of 2)",
+    ] {
+        assert!(
+            history.iter().any(|h| h == line),
+            "{line:?} missing: {history:?}"
+        );
+    }
 }
 
 /// What a session prints, for `wait`, through the terminal WebSocket the page uses.

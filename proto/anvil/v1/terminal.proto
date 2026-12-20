@@ -85,6 +85,8 @@ message TerminalSession {
   // The repository the session works for: its goal's folder for a setup or group session (it works in a worktree),
   // its own folder otherwise. The inbox files its rows by it.
   string repo = 23;
+  // A stalled model's first missed log entry, epoch ms; 0 when not stalled.
+  int64 stall_since_ms = 24;
 }
 
 message WatchTerminalsRequest {}

@@ -18,6 +18,7 @@
 	import GroupSteps from '#lib/GroupSteps.svelte';
 	import Stats from '#lib/Stats.svelte';
 	import { STAGE_TONES, STAGE_WORDS } from '#lib/goalStages.ts';
+	import { stallLabel } from '#lib/stall.ts';
 	import { btn, Copyable, EmptyState, fieldLabel, IconButton, PanelSection, pill, PRTabs, SegmentedControl, SplitButton, tag, toneText, toolbar, toolbarSpacer, type Tone } from '@anvil/design-system';
 	import Editor from '#lib/Editor.svelte';
 	import { assistant, mode } from '#lib/mode.svelte.ts';
@@ -109,7 +110,13 @@
 	}
 	/** The reason typed for skipping each red test command, by group and command. */
 	let skipReason = $state<Record<string, string>>({});
-	const finishing: Record<string, string> = { push: "pushing to the goal's PR", ci: 'waiting for CI and the review' };
+	const finishing: Record<string, string> = {
+		push: "pushing to the goal's PR",
+		ci: 'waiting for CI and the review',
+		ci_left: "review done · waiting for the PR's CI",
+		review_left: 'CI done · waiting for the review',
+		tests: 'running tests in the container'
+	};
 
 	async function act(work: () => Promise<unknown>) {
 		busy = true;
@@ -263,7 +270,10 @@
 								{/if}
 								{#if g.sessionId && g.progress === 'setup'}
 									<div class={nextRow}>
-										<div class={nextWords}><span class="text-[12px] text-muted-foreground">Setting up</span><span class="text-[15px]">Its interview, facts and plan.</span></div>
+										<div class={nextWords}>
+											<span class="text-[12px] text-muted-foreground">Setting up</span><span class="text-[15px]">Its interview, facts and plan.</span>
+											{#if g.stallSinceMs}<p class="m-0 text-[13px]" data-testid="goal-stall" role="status">{stallLabel(false, g.stallSinceMs)}</p>{/if}
+										</div>
 										<button type="button" class={btn('primary')} onclick={() => openSession(g.sessionId)}>Open the setup session</button>
 									</div>
 								{/if}
@@ -272,6 +282,7 @@
 										<div class={nextWords}><span class="text-[12px] text-muted-foreground">Ready for review</span>
 											<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the goal's PR on Forgejo -->
 											<p class="m-0 text-[15px]" data-testid="goal-ready">All groups complete: {#if localPr(ready.prUrl)}<a class="text-[var(--ds-brand)] underline" href={prHref(ready.prUrl, resolve('/local/pr'))}>Local PR {prLabel(ready.prUrl)}</a>{:else}<a class="text-[var(--ds-brand)] underline" href={ready.prUrl} target="_blank" rel="noreferrer">PR {prLabel(ready.prUrl)}</a>{/if} is ready for your review.</p>
+											{#if g.stallSinceMs}<p class="m-0 text-[13px]" data-testid="goal-stall" role="status">{stallLabel(false, g.stallSinceMs)}</p>{/if}
 										</div>
 									</div>
 								{/if}
@@ -420,6 +431,9 @@
 															{/if}
 														</span>
 													</div>
+												{#if x.stallSinceMs}
+													<p class="m-0 text-[13px]" data-testid="goal-stall" role="status">{stallLabel(x.stallReview, x.stallSinceMs)}</p>
+												{/if}
 												{#if x.stats?.timeline.length}
 													<div class="flex flex-col gap-1" data-testid="group-stages">
 														<Stats compact stats={x.stats} tones={STAGE_TONES} words={STAGE_WORDS} />
@@ -456,8 +470,15 @@
 														</Copyable>
 													</details>
 												{/each}
-												{#if x.finishing}
-													<p class="m-0 text-[13px]" role="status">finish_group: {finishing[x.finishing] ?? x.finishing}…</p>
+												{#if x.finishing || x.reviewActive}
+													<div class="flex flex-wrap items-center gap-2" data-testid="finish-status">
+														{#if x.finishing}
+															<p class="m-0 text-[13px]" role="status">finish_group: {finishing[x.finishing] ?? x.finishing}…</p>
+														{:else}
+															<p class="m-0 text-[13px]" role="status">review running in the background…</p>
+														{/if}
+														<button type="button" class={btn()} disabled={busy} onclick={() => act(() => goal.stopFinish({ goalId: id }))}>Stop</button>
+													</div>
 												{:else if x.finished && x.state === 'running'}
 													<p class="m-0 text-[13px]" data-testid="finished">finish_group passed, but its close refused (the session says why): fix it, then Close.</p>
 												{/if}

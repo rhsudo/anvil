@@ -162,6 +162,15 @@ impl Inbox {
             .map_err(down)?
     }
 
+    /// Whether a session has an undelivered, non-held tag created at or after `since_ms`, without taking or marking
+    /// it delivered.
+    pub async fn pending_tags(&self, session: &str, since_ms: i64) -> Result<bool, AppError> {
+        self.server
+            .send(msg::PendingTags(session.to_owned(), since_ms))
+            .await
+            .map_err(down)?
+    }
+
     /// The reader lets a held message through.
     pub async fn release(&self, message_id: &str) -> Result<(), AppError> {
         let m = msg::Release(message_id.to_owned());
@@ -197,6 +206,7 @@ pub mod msg {
     pub struct Answer(pub String, pub Vec<(String, Vec<String>)>);
     pub struct Release(pub String);
     pub struct Take(pub String);
+    pub struct PendingTags(pub String, pub i64);
     pub struct RerunCi(pub String);
     pub struct Close(pub String);
     pub struct CiSince(pub i64);
@@ -209,6 +219,7 @@ pub mod msg {
         Answer => Result<Sent, AppError>;
         Release => Result<(), AppError>;
         Take => Result<String, AppError>;
+        PendingTags => Result<bool, AppError>;
         RerunCi => Result<String, AppError>;
     });
     casts!(InboxServer, Cast {});
@@ -1173,6 +1184,20 @@ impl InboxServer {
         Ok(text)
     }
 
+    /// Whether `session` has an undelivered, non-held tag created at or after `since_ms`; never marks one delivered.
+    async fn pending_tags(&self, session: &str, since_ms: i64) -> Result<bool, AppError> {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM inbox_tags g JOIN inbox_messages m ON m.id = g.message_id \
+             WHERE g.session_id = ? AND g.delivered_ms IS NULL AND m.held != ? AND m.at_ms >= ?)",
+        )
+        .bind(session)
+        .bind(HELD)
+        .bind(since_ms)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(waiting)
+    }
+
     async fn publish(&self) -> Result<(), AppError> {
         let threads: Vec<(String, String, String, i64, bool)> = sqlx::query_as(
             "SELECT id, repo, subject, updated_ms, closed_ms IS NOT NULL FROM inbox_threads ORDER BY updated_ms DESC",
@@ -1491,6 +1516,16 @@ impl HandleCall<msg::Take> for InboxServer {
             return Reply::now(r);
         }
         Reply::now(self.done(r).await)
+    }
+}
+
+impl HandleCall<msg::PendingTags> for InboxServer {
+    async fn handle_call(
+        &mut self,
+        msg::PendingTags(session, since_ms): msg::PendingTags,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, msg::PendingTags> {
+        Reply::now(self.pending_tags(&session, since_ms).await)
     }
 }
 

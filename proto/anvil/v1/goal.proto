@@ -67,6 +67,8 @@ message Goal {
   Stats stats = 15;
   // A lane's goal: its lane (issue_id is empty); 0 for an issue's goal.
   int64 lane_id = 16;
+  // A stalled model's first missed log entry in its setup session, epoch ms; 0 when not stalled.
+  int64 stall_since_ms = 17;
 }
 
 message GoalStage {
@@ -136,6 +138,13 @@ message GoalGroup {
   // CI can overlap, so the totals are time per stage; lead and cycle are 0.
   Stats stats = 19;
   GoalGroupCounts counts = 20;
+  // A stalled model's first missed log entry in its session (or active review session), epoch ms; 0 when not stalled.
+  int64 stall_since_ms = 21;
+  // The stalled session is its group's review session: the label reads `review: no output since HH:MM`.
+  bool stall_review = 22;
+  // A review of this group is still running in the background (finish_group returned early or its wait was stopped):
+  // the goal page offers Stop.
+  bool review_active = 23;
 }
 
 // What a group took: its plan's denials, its failed verifies, its corrected verifies, and its review's findings by

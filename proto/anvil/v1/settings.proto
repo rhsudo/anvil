@@ -80,6 +80,8 @@ message Settings {
   Mode mode = 13;
   // The Pair programmer's model, thinking, and per-answer search and fetch budgets. Unset in an update: left as it is.
   PairSettings pair = 14;
+  // How long a model call may go silent before Anvil retries the session. Unset in an update: left as it is.
+  StallLimit stall_limit = 15;
 }
 
 // Pair's own settings. An empty model uses `ai`'s model; an empty thinking uses `ai`'s thinking, else the model's
@@ -93,6 +95,12 @@ message PairSettings {
 // How long one AI review (a PR's, a folder's or a group's at finish) may run before Anvil ends it, in minutes; 0 means
 // the default, 120.
 message ReviewLimit {
+  uint32 minutes = 1;
+}
+
+// How long a model call may go silent before Anvil retries the session, in minutes; 0 means the default, 5, and the
+// most allowed is 1440.
+message StallLimit {
   uint32 minutes = 1;
 }
 

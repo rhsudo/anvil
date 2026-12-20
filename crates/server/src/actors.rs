@@ -16,7 +16,7 @@ use crate::forge::Secret;
 use crate::otp::{Ctx, Flow, GenServer, HandleCall, HandleCast, INFINITY, Reply};
 use crate::proto::anvil::v1::{
     Agent, AgentKind, Agents, Ai, AuthStatus, CodeIntelligence, JobLogs, ModelCalls, PairSettings,
-    QueueSnapshot, ReviewLimit, Settings, Terminals,
+    QueueSnapshot, ReviewLimit, Settings, StallLimit, Terminals,
 };
 use crate::{casts, requests};
 
@@ -30,6 +30,7 @@ const AI: &str = "ai";
 const BRIEFINGS: &str = "briefings";
 const MODEL_CALLS: &str = "model_calls";
 const REVIEW_LIMIT: &str = "review_limit";
+const STALL_LIMIT: &str = "stall_limit";
 const REVIEW_SESSION: &str = "review_session";
 const TERMINALS: &str = "terminals";
 const AGENTS: &str = "agents";
@@ -253,6 +254,11 @@ pub(crate) async fn load(pool: &SqlitePool) -> Result<Settings, sqlx::Error> {
             ..Default::default()
         }
         .into(),
+        stall_limit: StallLimit {
+            minutes: stall_minutes(pool).await?,
+            ..Default::default()
+        }
+        .into(),
         terminals: terminals(pool).await?.into(),
         review_session: {
             let (kind, model) = review_session(pool).await?;
@@ -399,6 +405,22 @@ pub(crate) async fn review_session(pool: &SqlitePool) -> Result<(Kind, String), 
 pub const DEFAULT_REVIEW_MINUTES: u32 = 120;
 /// The longest review time limit Settings allows: a day.
 pub const MAX_REVIEW_MINUTES: u32 = 24 * 60;
+
+/// How long a model call may go silent before Anvil retries the session (Settings › AI › Stall limit), in minutes:
+/// 5 when unset.
+pub(crate) async fn stall_minutes(pool: &SqlitePool) -> Result<u32, sqlx::Error> {
+    Ok(get(pool, STALL_LIMIT)
+        .await?
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|m| *m > 0)
+        .unwrap_or(DEFAULT_STALL_MINUTES)
+        .min(MAX_STALL_MINUTES))
+}
+
+/// A model call's silence limit when Settings sets none: 5 minutes.
+pub const DEFAULT_STALL_MINUTES: u32 = 5;
+/// The longest stall limit Settings allows: a day.
+pub const MAX_STALL_MINUTES: u32 = 24 * 60;
 
 /// Settings › AI (`{"model", "thinking"}`): defaults for a new chat.
 pub(crate) async fn ai(pool: &SqlitePool) -> Result<Ai, sqlx::Error> {
@@ -590,6 +612,19 @@ async fn update(pool: &SqlitePool, s: Settings) -> Result<Settings, AppError> {
             r.minutes
         };
         rows.push((REVIEW_LIMIT, minutes.to_string()));
+    }
+    if let Some(l) = s.stall_limit.as_option() {
+        if l.minutes > MAX_STALL_MINUTES {
+            return Err(AppError::Invalid(format!(
+                "The stall limit must be at most {MAX_STALL_MINUTES} minutes."
+            )));
+        }
+        let minutes = if l.minutes == 0 {
+            DEFAULT_STALL_MINUTES
+        } else {
+            l.minutes
+        };
+        rows.push((STALL_LIMIT, minutes.to_string()));
     }
     if let Some(t) = s.terminals.as_option() {
         for c in [&t.claude_command, &t.pi_command] {

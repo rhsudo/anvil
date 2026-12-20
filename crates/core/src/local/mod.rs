@@ -9,6 +9,7 @@ pub mod plan;
 pub mod pr;
 pub mod remote;
 pub mod secrets;
+pub mod stall;
 pub mod terminal;
 pub mod transcript;
 pub mod work;

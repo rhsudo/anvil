@@ -92,6 +92,18 @@ type Row = (
     String,
 );
 
+/// A stall candidate row: id, kind, purpose, agent session id, stall_since_ms, stall_retries, stall_gave_up.
+type StallCandidateRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<i64>,
+    i64,
+    i64,
+    Option<i64>,
+);
+
 /// An ordinary session's name: its first prompt's first line, cut short.
 fn prompt_title(prompt: &str) -> String {
     let line = prompt
@@ -127,6 +139,50 @@ pub enum Purpose {
     Describe,
     /// A repository's session: one per CLI per repository, started by the reader, driving goals and groups itself.
     Repo,
+}
+
+/// A purpose session's state, kept as its `terminals.state` text: parsed once where a row gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionState {
+    Running,
+    Paused,
+    Crashing,
+    Cancelled,
+    Closed,
+}
+
+impl SessionState {
+    pub const ALL: [SessionState; 5] = [
+        SessionState::Running,
+        SessionState::Paused,
+        SessionState::Crashing,
+        SessionState::Cancelled,
+        SessionState::Closed,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SessionState::Running => "running",
+            SessionState::Paused => "paused",
+            SessionState::Crashing => "crashing",
+            SessionState::Cancelled => "cancelled",
+            SessionState::Closed => "closed",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<SessionState> {
+        SessionState::ALL
+            .into_iter()
+            .find(|state| state.as_str() == s)
+    }
+
+    /// The session is still live (its CLI may be running or restarting).
+    pub fn live(self) -> bool {
+        matches!(
+            self,
+            SessionState::Running | SessionState::Paused | SessionState::Crashing
+        )
+    }
 }
 
 impl Purpose {
@@ -449,6 +505,55 @@ impl Terminals {
         })
     }
 
+    /// A session's purpose and parsed state: `None` when there is no such session.
+    pub async fn purpose_session_state(
+        &self,
+        id: &str,
+    ) -> Result<Option<(Purpose, SessionState)>, AppError> {
+        let row: Option<(String, String)> =
+            sqlx::query_as("SELECT purpose, COALESCE(state, '') FROM terminals WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&self.shared.pool)
+                .await?;
+        row.map(|(purpose, state)| {
+            let purpose = Purpose::parse(&purpose)
+                .ok_or_else(|| AppError::Invalid(format!("Unknown purpose: {purpose}")))?;
+            let state = SessionState::parse(&state)
+                .ok_or_else(|| AppError::Invalid(format!("Unknown session state: {state}")))?;
+            Ok((purpose, state))
+        })
+        .transpose()
+    }
+
+    /// Whether a purpose session exists and is still live (running, paused or crashing).
+    pub async fn purpose_live(&self, id: &str) -> Result<bool, AppError> {
+        Ok(self
+            .purpose_session_state(id)
+            .await?
+            .is_some_and(|(_, state)| state.live()))
+    }
+
+    /// Waits until `id` has shown output and then stayed quiet for `quiet` (or `limit` passed); false when it ended
+    /// before becoming ready.
+    pub async fn wait_ready(&self, id: &str, quiet: Duration, limit: Duration) -> bool {
+        let began = std::time::Instant::now();
+        let mut last = None;
+        let mut changed = std::time::Instant::now();
+        loop {
+            let Some(activity) = self.activity(id).await else {
+                return false;
+            };
+            if activity.last_output != last {
+                last = activity.last_output;
+                changed = std::time::Instant::now();
+            }
+            if (last.is_some() && changed.elapsed() >= quiet) || began.elapsed() >= limit {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
     /// A session's purpose and state: `None` when there is no such session.
     pub async fn purpose_state(&self, id: &str) -> Result<Option<(Purpose, String)>, AppError> {
         let row: Option<(String, String)> =
@@ -481,6 +586,14 @@ impl Terminals {
             start.cwd = crate::local::main_checkout(&start.cwd).await?;
         }
         self.server.send(start).await.map_err(down)?
+    }
+
+    /// The CLI conversation id a session's row holds (`agent_session_id`), empty when none.
+    pub async fn conversation(&self, id: &str) -> Result<String, AppError> {
+        self.server
+            .send(Conversation(id.to_owned()))
+            .await
+            .map_err(down)?
     }
 
     /// Reopens an ended Claude Code or pi session's conversation in a new process, in the same row.
@@ -548,6 +661,31 @@ impl Terminals {
     pub async fn quiet_resume(&self) -> Result<(), AppError> {
         self.server.send(QuietResume).await.map_err(down)?
     }
+
+    /// Running purpose sessions whose model can be checked for a stall (goal setup, plan, group, review, describe).
+    pub async fn stall_candidates(&self) -> Result<Vec<StallCandidate>, AppError> {
+        self.server.send(StallCandidates).await.map_err(down)?
+    }
+
+    /// Saves a session's stall episode (`stall_since_ms`, `stall_retries`, `stall_gave_up`).
+    pub async fn set_stall(&self, id: &str, state: StallState) -> Result<(), AppError> {
+        self.server
+            .send(SetStall {
+                id: id.to_owned(),
+                state,
+            })
+            .await
+            .map_err(down)?
+    }
+
+    /// Stops a live stalled session's pane and reopens its conversation in the same row and id (resume flag), keeping
+    /// it running and supervised.
+    pub async fn restart_stalled(&self, id: &str) -> Result<(), AppError> {
+        self.server
+            .send(RestartStalled(id.to_owned()))
+            .await
+            .map_err(down)?
+    }
 }
 
 async fn command(pool: &SqlitePool, kind: Kind) -> Result<String, sqlx::Error> {
@@ -559,6 +697,36 @@ async fn command(pool: &SqlitePool, kind: Kind) -> Result<String, sqlx::Error> {
     })
 }
 
+/// A running goal-owned session whose model can be checked for a stall.
+#[derive(Clone, Debug)]
+pub struct StallCandidate {
+    pub id: String,
+    pub kind: Kind,
+    pub purpose: Purpose,
+    /// The CLI conversation id whose transcript file is read.
+    pub agent_session: String,
+    pub state: StallState,
+    /// The session's most recent PTY output, epoch ms; recent output means the model may still be streaming.
+    pub last_output: Option<i64>,
+}
+
+/// The stall episode kept on a session's row: when it started, retries and whether Anvil gave up.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StallState {
+    pub since_ms: Option<i64>,
+    pub retries: i64,
+    pub gave_up: bool,
+    /// When Anvil last reopened the session and typed continue, epoch ms.
+    pub retry_ms: Option<i64>,
+}
+
+pub struct StallCandidates;
+pub struct SetStall {
+    pub id: String,
+    pub state: StallState,
+}
+pub struct RestartStalled(pub String);
+
 pub struct StartSession {
     pub kind: String,
     pub cwd: String,
@@ -569,9 +737,12 @@ pub struct StartSession {
     pub size: (u16, u16),
     pub purpose: Purpose,
     pub issue_type: String,
-    /// An ordinary agent session that reopens this conversation of the CLI's, instead of starting one.
+    /// An agent session (ordinary, repository or review) that reopens this conversation of the CLI's, instead of
+    /// starting one.
     pub resume: String,
 }
+/// The CLI conversation id a session's row holds (`agent_session_id`), empty when none.
+pub struct Conversation(pub String);
 pub struct Resume(pub String);
 pub struct ResumePurpose(pub String);
 pub struct End {
@@ -593,6 +764,7 @@ pub struct QuietResume;
 // one that does.
 requests!(TerminalsServer, Call {
     StartSession => Result<TerminalSession, AppError>, timeout = INFINITY;
+    Conversation => Result<String, AppError>, timeout = INFINITY;
     Resume => Result<(), AppError>, timeout = INFINITY;
     ResumePurpose => Result<(), AppError>, timeout = INFINITY;
     End => Result<(), AppError>, timeout = INFINITY;
@@ -605,6 +777,9 @@ requests!(TerminalsServer, Call {
     RestartHelper => (), timeout = INFINITY;
     QuietPause => Result<(), AppError>, timeout = INFINITY;
     QuietResume => Result<(), AppError>, timeout = INFINITY;
+    StallCandidates => Result<Vec<StallCandidate>, AppError>, timeout = INFINITY;
+    SetStall => Result<(), AppError>, timeout = INFINITY;
+    RestartStalled => Result<(), AppError>, timeout = INFINITY;
 });
 
 /// A supervised session's worker asks for its CLI: adopted if it runs, else its conversation is resumed.
@@ -685,6 +860,21 @@ impl HandleCall<StartSession> for TerminalsServer {
     }
 }
 
+impl HandleCall<Conversation> for TerminalsServer {
+    async fn handle_call(
+        &mut self,
+        Conversation(id): Conversation,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, Conversation> {
+        let got: Result<Option<String>, sqlx::Error> =
+            sqlx::query_scalar("SELECT agent_session_id FROM terminals WHERE id = ?")
+                .bind(&id)
+                .fetch_optional(&self.shared.pool)
+                .await;
+        Reply::now(got.map(|id| id.unwrap_or_default()).map_err(Into::into))
+    }
+}
+
 impl HandleCall<Resume> for TerminalsServer {
     async fn handle_call(&mut self, Resume(id): Resume, _: &Ctx<Self>) -> Reply<Self, Resume> {
         let r = self.respawn(&id).await;
@@ -747,6 +937,40 @@ impl HandleCall<Dismiss> for TerminalsServer {
 impl HandleCall<Running> for TerminalsServer {
     async fn handle_call(&mut self, Running(id): Running, _: &Ctx<Self>) -> Reply<Self, Running> {
         Reply::now(self.live.contains_key(&id))
+    }
+}
+
+impl HandleCall<StallCandidates> for TerminalsServer {
+    async fn handle_call(
+        &mut self,
+        _: StallCandidates,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, StallCandidates> {
+        Reply::now(self.stall_candidates().await)
+    }
+}
+
+impl HandleCall<SetStall> for TerminalsServer {
+    async fn handle_call(
+        &mut self,
+        SetStall { id, state }: SetStall,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, SetStall> {
+        let r = self.set_stall(&id, &state).await;
+        self.publish().await;
+        Reply::now(r)
+    }
+}
+
+impl HandleCall<RestartStalled> for TerminalsServer {
+    async fn handle_call(
+        &mut self,
+        RestartStalled(id): RestartStalled,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, RestartStalled> {
+        let r = self.restart_stalled(&id).await;
+        self.publish().await;
+        Reply::now(r)
     }
 }
 
@@ -979,13 +1203,25 @@ impl TerminalsServer {
         self.publish().await;
     }
 
-    /// Sets a purpose session's state (`running`, `paused`, `crashing`, `cancelled`, `closed`).
+    /// Sets a purpose session's state (`running`, `paused`, `crashing`, `cancelled`, `closed`). Leaving running
+    /// clears its stall episode.
     async fn set_state(&self, id: &str, state: &str) -> Result<(), sqlx::Error> {
-        sqlx::query("UPDATE terminals SET state = ? WHERE id = ? AND purpose != ''")
+        if state == "running" {
+            sqlx::query("UPDATE terminals SET state = ? WHERE id = ? AND purpose != ''")
+                .bind(state)
+                .bind(id)
+                .execute(&self.shared.pool)
+                .await?;
+        } else {
+            sqlx::query(
+                "UPDATE terminals SET state = ?, stall_since_ms = NULL, stall_retries = 0, stall_gave_up = 0, \
+                 stall_retry_ms = NULL WHERE id = ? AND purpose != ''",
+            )
             .bind(state)
             .bind(id)
             .execute(&self.shared.pool)
             .await?;
+        }
         Ok(())
     }
 
@@ -1243,6 +1479,22 @@ impl TerminalsServer {
                 return;
             }
         };
+        // Stall timestamps, read beside Row (which is at sqlx's 16-column tuple limit).
+        let stalls: HashMap<String, i64> = match sqlx::query_as::<_, (String, Option<i64>)>(
+            "SELECT id, stall_since_ms FROM terminals",
+        )
+        .fetch_all(&self.shared.pool)
+        .await
+        {
+            Ok(r) => r
+                .into_iter()
+                .map(|(id, since)| (id, since.unwrap_or(0)))
+                .collect(),
+            Err(e) => {
+                eprintln!("anvil: reading terminal stalls failed: {e}");
+                return;
+            }
+        };
         // Each group session's goal and steps, for the aside beside its terminal: its latest group's only, since one
         // session runs every group of a goal.
         let steps: Vec<GroupStepRow> = match sqlx::query_as(
@@ -1290,6 +1542,7 @@ impl TerminalsServer {
                     reviewed,
                 )| {
                     let activity = live.get(&id);
+                    let stall_since_ms = stalls.get(&id).copied().unwrap_or(0);
                     // Ended only once recorded: an open row not listed yet (a just-restarted Anvil, a helper from
                     // another version) is still running, not resumable or dismissible.
                     let running = activity.is_some() || ended.is_none();
@@ -1323,6 +1576,7 @@ impl TerminalsServer {
                     };
                     TerminalSession {
                         title,
+                        stall_since_ms,
                         goal_id,
                         finishing,
                         verifying,
@@ -1467,13 +1721,14 @@ impl TerminalsServer {
         // A conversation reopened: the CLI's own id, the session's from now on (its Resume reopens it again).
         let resume = resume.trim();
         if !resume.is_empty()
-            && (!matches!(purpose, Purpose::Ordinary | Purpose::Repo)
+            && (!matches!(purpose, Purpose::Ordinary | Purpose::Repo | Purpose::Review)
                 || !resume
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
         {
             return Err(AppError::Invalid(
-                "Only an ordinary or repository Claude Code or pi session reopens a conversation, named by its id."
+                "Only an ordinary, repository or review Claude Code or pi session reopens a conversation, named by \
+                 its id."
                     .into(),
             ));
         }
@@ -1641,6 +1896,168 @@ impl TerminalsServer {
                 eprintln!("anvil: stopping session {id} failed: {e:?}");
             }
         }
+    }
+
+    /// Running goal-owned sessions whose last log entry the goal actor checks for a stall; ordinary, New issue and
+    /// repository sessions are never checked.
+    async fn stall_candidates(&self) -> Result<Vec<StallCandidate>, AppError> {
+        let rows: Vec<StallCandidateRow> = sqlx::query_as(
+            "SELECT id, kind, purpose, agent_session_id, stall_since_ms, stall_retries, stall_gave_up, \
+             stall_retry_ms FROM terminals WHERE state = 'running' AND ended_ms IS NULL \
+             AND purpose IN ('setup', 'plan', 'group', 'review', 'describe') ORDER BY started_ms",
+        )
+        .fetch_all(&self.shared.pool)
+        .await?;
+        let mut out = vec![];
+        for (id, kind, purpose, agent_session, since_ms, retries, gave_up, retry_ms) in rows {
+            let (Some(kind), Some(purpose)) = (Kind::parse(&kind), Purpose::parse(&purpose)) else {
+                continue;
+            };
+            let last_output = self.live.get(&id).and_then(|a| a.last_output);
+            out.push(StallCandidate {
+                id,
+                kind,
+                purpose,
+                agent_session,
+                state: StallState {
+                    since_ms,
+                    retries,
+                    gave_up: gave_up != 0,
+                    retry_ms,
+                },
+                last_output,
+            });
+        }
+        Ok(out)
+    }
+
+    async fn set_stall(&self, id: &str, state: &StallState) -> Result<(), AppError> {
+        let done = sqlx::query(
+            "UPDATE terminals SET stall_since_ms = ?, stall_retries = ?, stall_gave_up = ?, \
+             stall_retry_ms = ? WHERE id = ?",
+        )
+        .bind(state.since_ms)
+        .bind(state.retries)
+        .bind(i64::from(state.gave_up))
+        .bind(state.retry_ms)
+        .bind(id)
+        .execute(&self.shared.pool)
+        .await?;
+        if done.rows_affected() == 0 {
+            return Err(AppError::Invalid("No such session.".into()));
+        }
+        Ok(())
+    }
+
+    /// Stops a live stalled session's helper pane, waits until the helper reports it ended (consuming that event so
+    /// the next sync does not mark the reopened row ended), then reopens the same row/id with the CLI's resume flag.
+    /// The row stays `running`, and the session stays supervised under the same id.
+    async fn restart_stalled(&mut self, id: &str) -> Result<(), AppError> {
+        let row: Option<(String, String, String, String, String, Option<String>)> = sqlx::query_as(
+            "SELECT kind, cwd, agent_session_id, purpose, model, state FROM terminals WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.shared.pool)
+        .await?;
+        let Some((kind, cwd, agent_session, purpose, model, state)) = row else {
+            return Err(AppError::Invalid("No such session.".into()));
+        };
+        if state.as_deref() != Some("running") {
+            return Err(AppError::Precondition(
+                "That session is not running.".into(),
+            ));
+        }
+        if !Path::new(&cwd).is_dir() {
+            return Err(AppError::Precondition(format!("Its folder is gone: {cwd}")));
+        }
+        let kind =
+            Kind::parse(&kind).ok_or_else(|| AppError::Invalid("Unknown terminal kind.".into()))?;
+        if kind == Kind::Shell {
+            return Err(AppError::Invalid(
+                "A shell session has no model to restart.".into(),
+            ));
+        }
+        let purpose = Purpose::parse(&purpose)
+            .ok_or_else(|| AppError::Invalid(format!("Unknown purpose: {purpose}")))?;
+        self.shared.refuse_ai_start()?;
+        if !self.live.contains_key(id) {
+            return Err(AppError::Precondition(
+                "That session is not running.".into(),
+            ));
+        }
+        let killed = self
+            .request(&Request::Kill { id: id.to_owned() })
+            .await
+            .map_err(|e| AppError::Precondition(format!("The terminal helper failed: {e}")))?;
+        if let Some(e) = killed.error {
+            return Err(AppError::Precondition(e));
+        }
+        // Wait until the helper has reported the old pane ended; keep any other ended events this list carries.
+        let mut stopped = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(pty::Reply {
+                list: Some(listed), ..
+            }) = self.request(&Request::List).await
+            {
+                for e in &listed.ended {
+                    if e.id == id {
+                        stopped = true;
+                    } else {
+                        sqlx::query(
+                            "UPDATE terminals SET ended_ms = ?, exit_code = ?, last_screen = ? \
+                             WHERE id = ? AND ended_ms IS NULL",
+                        )
+                        .bind(now_ms())
+                        .bind(e.code)
+                        .bind(&e.screen)
+                        .bind(&e.id)
+                        .execute(&self.shared.pool)
+                        .await?;
+                    }
+                }
+                for l in &listed.running {
+                    if let Some(screen) = &l.screen {
+                        sqlx::query("UPDATE terminals SET last_screen = ? WHERE id = ?")
+                            .bind(screen)
+                            .bind(&l.id)
+                            .execute(&self.shared.pool)
+                            .await?;
+                    }
+                }
+                if stopped {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if !stopped {
+            return Err(AppError::Precondition(
+                "The stalled session did not stop in time.".into(),
+            ));
+        }
+        self.live.remove(id);
+        let command = command(&self.shared.pool, kind).await?;
+        let argv = self.with_anvil(
+            kind,
+            purpose,
+            Path::new(&cwd),
+            resume_argv(kind, &command, &model, &agent_session).map_err(AppError::Precondition)?,
+        );
+        let env = self.env(kind, purpose, Path::new(&cwd), id)?;
+        self.spawn(id, &argv, &cwd, (0, 0), env).await?;
+        sqlx::query(
+            "UPDATE terminals SET argv = ?, started_ms = ?, ended_ms = NULL, exit_code = 0 WHERE id = ?",
+        )
+        .bind(serde_json::to_string(&argv).expect("strings serialize"))
+        .bind(now_ms())
+        .bind(id)
+        .execute(&self.shared.pool)
+        .await?;
+        if let Some(s) = self.supervised.get_mut(id) {
+            s.spawned = true;
+        }
+        Ok(())
     }
 
     async fn dismiss(&mut self, id: &str) -> Result<(), AppError> {
