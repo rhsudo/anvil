@@ -158,6 +158,20 @@ pub struct Ask {
     pub path: String,
     pub text: String,
     pub attachments: Vec<Attachment>,
+    /// Empty: Settings › Pair model, else the AI model.
+    pub model: String,
+}
+
+/// Opens the repository's pi chat with a model, so the pane can watch it. Sends nothing to the model.
+pub struct OpenPair {
+    pub path: String,
+    /// Empty: Settings › Pair model, else the AI model.
+    pub model: String,
+}
+
+/// Starts the repository's conversation afresh (pi's `/new`): its turns go, its saved session is moved aside.
+pub struct ClearPair {
+    pub path: String,
 }
 
 pub struct StopPair {
@@ -201,6 +215,9 @@ pub mod messages {
     requests!(PairActor, Call {
         WatchPair => Result<(Snapshot, watch::Receiver<Snapshot>), AppError>;
         Ask => Result<String, AppError>;
+        // Both wait for a chat to start or end its pi.
+        OpenPair => Result<(String, String), AppError>, timeout = INFINITY;
+        ClearPair => Result<(), AppError>, timeout = INFINITY;
         StopPair => Result<(), AppError>;
         StopAll => Result<(), AppError>, timeout = INFINITY;
         SearchArchive => Result<Vec<ArchiveHit>, AppError>;
@@ -244,12 +261,35 @@ impl Pair {
         path: &str,
         text: &str,
         attachments: Vec<Attachment>,
+        model: &str,
     ) -> Result<String, AppError> {
         self.server
             .send(Ask {
                 path: path.to_owned(),
                 text: text.to_owned(),
                 attachments,
+                model: model.to_owned(),
+            })
+            .await
+            .map_err(down)?
+    }
+
+    /// Opens the repository's chat with `model` (empty: the settings' model); returns its chat id and model.
+    pub async fn open(&self, path: &str, model: &str) -> Result<(String, String), AppError> {
+        self.server
+            .send(OpenPair {
+                path: path.to_owned(),
+                model: model.to_owned(),
+            })
+            .await
+            .map_err(down)?
+    }
+
+    /// Clears the repository's conversation: its chat closes, its saved session is moved aside, its turns go.
+    pub async fn clear(&self, path: &str) -> Result<(), AppError> {
+        self.server
+            .send(ClearPair {
+                path: path.to_owned(),
             })
             .await
             .map_err(down)?
@@ -510,8 +550,9 @@ impl PairActor {
         Ok(())
     }
 
-    /// Reads Settings › Pair through SettingsActor (never directly from the table).
-    async fn pair_settings(&self) -> Result<(PairSettings, String, String), AppError> {
+    /// Reads Settings › Pair through SettingsActor (never directly from the table). A non-empty `pick` is the model;
+    /// otherwise Settings › Pair model, else the AI model. No model at all is refused.
+    async fn pair_settings(&self, pick: &str) -> Result<(PairSettings, String, String), AppError> {
         let settings = self
             .settings
             .send(GetSettings)
@@ -524,16 +565,26 @@ impl PairActor {
             ..Default::default()
         });
         let ai = settings.ai.as_option().cloned().unwrap_or_default();
-        let model = if pair.model.trim().is_empty() {
-            ai.model.trim().to_owned()
-        } else {
-            pair.model.trim().to_owned()
-        };
+        let model = [pick, &pair.model, &ai.model]
+            .into_iter()
+            .map(str::trim)
+            .find(|m| !m.is_empty())
+            .ok_or_else(|| AppError::Invalid("Choose a model for Pair.".into()))?
+            .to_owned();
         let thinking = if pair.thinking.trim().is_empty() {
             ai.thinking.trim().to_owned()
         } else {
             pair.thinking.trim().to_owned()
         };
+        // A model picked in the pane may not take the settings' thinking level: it then runs at its lowest.
+        let accepted = match self.agent.models().await {
+            Ok(models) => models
+                .iter()
+                .find(|m| m.id == model)
+                .is_none_or(|m| m.thinking.contains(&thinking)),
+            Err(_) => true,
+        };
+        let thinking = if accepted { thinking } else { String::new() };
         Ok((pair, model, thinking))
     }
 
@@ -562,17 +613,11 @@ impl PairActor {
         max_fetches: u32,
     ) -> (String, Secret, bool) {
         let chat_id = repo_chat_id(repo);
-        let (token, reopen) = match self.repos.get(repo).and_then(|s| s.chat.as_ref()) {
-            Some(c)
-                if c.model == model
-                    && c.thinking == thinking
-                    && c.max_searches == max_searches
-                    && c.max_fetches == max_fetches =>
-            {
-                (c.token.clone(), false)
-            }
-            _ => (Secret(crate::local::terminals::random_hex(32)), true),
-        };
+        let (token, reopen) =
+            match self.current_chat(repo, model, thinking, max_searches, max_fetches) {
+                Some(token) => (token, false),
+                None => (Secret(crate::local::terminals::random_hex(32)), true),
+            };
         if reopen {
             let state = self.repo(repo);
             state.chat = Some(RepoChat {
@@ -585,6 +630,35 @@ impl PairActor {
             });
         }
         (chat_id, token, reopen)
+    }
+
+    /// Closes the chat if it is open, then renames its saved session aside, so the id starts afresh.
+    async fn close_and_set_aside(&self, chat_id: &str) -> Result<(), String> {
+        if self.agent.is_open(chat_id).await? {
+            self.agent.close(chat_id).await?;
+        }
+        self.agent.set_aside_session(chat_id)
+    }
+
+    /// The repository chat's token when it already runs this model, thinking level and budgets (no reopen needed).
+    fn current_chat(
+        &self,
+        repo: &str,
+        model: &str,
+        thinking: &str,
+        max_searches: u32,
+        max_fetches: u32,
+    ) -> Option<Secret> {
+        self.repos
+            .get(repo)
+            .and_then(|s| s.chat.as_ref())
+            .filter(|c| {
+                c.model == model
+                    && c.thinking == thinking
+                    && c.max_searches == max_searches
+                    && c.max_fetches == max_fetches
+            })
+            .map(|c| c.token.clone())
     }
 
     fn record_fetched(&mut self, repo: &str, generation: u64, source: Source) {
@@ -749,6 +823,7 @@ impl HandleCall<Ask> for PairActor {
             path,
             text,
             attachments,
+            model,
         }: Ask,
         me: &Ctx<Self>,
     ) -> Reply<Self, Ask> {
@@ -764,7 +839,7 @@ impl HandleCall<Ask> for PairActor {
         if let Err(e) = self.agent.refuse_pair_start() {
             return Reply::now(Err(AppError::Precondition(e)));
         }
-        let (pair_settings, model, thinking) = match self.pair_settings().await {
+        let (pair_settings, model, thinking) = match self.pair_settings(&model).await {
             Ok(v) => v,
             Err(e) => return Reply::now(Err(e)),
         };
@@ -837,18 +912,20 @@ impl HandleCall<Ask> for PairActor {
         };
         let task = {
             let run = RunAnswer {
-                agent: self.agent.clone(),
-                socket: self.socket.clone(),
+                chat: PairChat {
+                    agent: self.agent.clone(),
+                    socket: self.socket.clone(),
+                    chat_id: chat_id.clone(),
+                    token,
+                    reopen,
+                    model,
+                    thinking,
+                    max_searches: pair_settings.max_searches,
+                    max_fetches: pair_settings.max_fetches,
+                },
                 repo: repo.clone(),
-                chat_id: chat_id.clone(),
-                token,
-                reopen,
-                model,
-                thinking,
                 text,
                 attachments,
-                max_searches: pair_settings.max_searches,
-                max_fetches: pair_settings.max_fetches,
             };
             tokio::spawn(async move { run_answer(run).await })
         };
@@ -866,6 +943,103 @@ impl HandleCall<Ask> for PairActor {
             outcome,
         });
         Reply::now(Ok(answer_id))
+    }
+}
+
+impl HandleCall<OpenPair> for PairActor {
+    async fn handle_call(
+        &mut self,
+        OpenPair { path, model }: OpenPair,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, OpenPair> {
+        let repo = match self.resolve_repo(&path).await {
+            Ok(repo) => repo,
+            Err(e) => return Reply::now(Err(e)),
+        };
+        if let Err(e) = self.agent.refuse_pair_start() {
+            return Reply::now(Err(AppError::Precondition(e)));
+        }
+        // No model asked for: the chat's own, when one is open (a reload keeps the reader's pick, and a pane opened
+        // mid-answer joins the running chat), else the settings'.
+        let model = match (
+            model.trim().is_empty(),
+            self.repos.get(&repo).and_then(|s| s.chat.as_ref()),
+        ) {
+            (true, Some(chat)) => chat.model.clone(),
+            _ => model,
+        };
+        let (pair_settings, model, thinking) = match self.pair_settings(&model).await {
+            Ok(v) => v,
+            Err(e) => return Reply::now(Err(e)),
+        };
+        let (max_searches, max_fetches) = (pair_settings.max_searches, pair_settings.max_fetches);
+        let answering = self.repos.get(&repo).is_some_and(|s| s.active.is_some());
+        if answering
+            && self
+                .current_chat(&repo, &model, &thinking, max_searches, max_fetches)
+                .is_none()
+        {
+            return Reply::now(Err(AppError::Precondition(
+                "Pair is answering in this repository; change the model once it finishes.".into(),
+            )));
+        }
+        let (chat_id, token, reopen) =
+            self.prepare_chat(&repo, &model, &thinking, max_searches, max_fetches);
+        let chat = PairChat {
+            agent: self.agent.clone(),
+            socket: self.socket.clone(),
+            chat_id: chat_id.clone(),
+            token,
+            reopen,
+            model: model.clone(),
+            thinking,
+            max_searches,
+            max_fetches,
+        };
+        // Opened before the reply, in the actor's turn: no Ask can slip in while the chat's state and its pi disagree.
+        // Opening only registers the chat (pi starts on its first watch or message), so the wait is short.
+        Reply::now(match chat.open().await {
+            Ok(()) => Ok((chat_id, model)),
+            Err(e) => Err(AppError::Precondition(e)),
+        })
+    }
+}
+
+impl HandleCall<ClearPair> for PairActor {
+    async fn handle_call(
+        &mut self,
+        ClearPair { path }: ClearPair,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, ClearPair> {
+        let repo = match self.resolve_repo(&path).await {
+            Ok(repo) => repo,
+            Err(e) => return Reply::now(Err(e)),
+        };
+        if self.repos.get(&repo).is_some_and(|s| s.active.is_some()) {
+            return Reply::now(Err(AppError::Precondition(
+                "Pair is answering in this repository; stop it first.".into(),
+            )));
+        }
+        // The chat closes and its saved session moves aside first, in the actor's turn, so no Ask reaches the old pi
+        // or reopens the old session in between; then the turns go.
+        if let Err(e) = self.close_and_set_aside(&repo_chat_id(&repo)).await {
+            return Reply::now(Err(AppError::Precondition(e)));
+        }
+        if let Err(e) = sqlx::query("DELETE FROM pair_turns WHERE repo = ?")
+            .bind(&repo)
+            .execute(&self.pool)
+            .await
+        {
+            return Reply::now(Err(AppError::Db(e)));
+        }
+        let state = self.repo(&repo);
+        state.turns.clear();
+        state.error.clear();
+        // The next open rotates the token and starts pi on a fresh session.
+        state.chat = None;
+        state.generation += 1;
+        state.publish();
+        Reply::now(Ok(()))
     }
 }
 
@@ -1130,20 +1304,52 @@ impl HandleCast<SetAgent> for PairActor {
     }
 }
 
-/// One answer's work, run off the actor's loop as a monitored task.
-struct RunAnswer {
+/// The repository's pi chat as `prepare_chat` decided it, opened off the actor's loop by OpenPair and by each answer.
+struct PairChat {
     agent: Agent,
     socket: PathBuf,
-    repo: String,
     chat_id: String,
     token: Secret,
     reopen: bool,
     model: String,
     thinking: String,
-    text: String,
-    attachments: Vec<Attachment>,
     max_searches: u32,
     max_fetches: u32,
+}
+
+impl PairChat {
+    /// Opens the chat under the Pair profile; on `reopen`, closes an old process first (a stale token must not answer
+    /// any more; its saved session stays on disk). A chat already open keeps running.
+    async fn open(&self) -> Result<(), String> {
+        let agent = &self.agent;
+        if self.reopen && agent.is_open(&self.chat_id).await? {
+            agent.close(&self.chat_id).await?;
+        }
+        agent
+            .open_chat_in(
+                &self.chat_id,
+                &self.model,
+                &self.thinking,
+                Some(core_pair::system_prompt(
+                    self.max_searches,
+                    self.max_fetches,
+                )),
+                Profile::Pair {
+                    socket: self.socket.clone(),
+                    token: self.token.clone(),
+                },
+            )
+            .await?;
+        Ok(())
+    }
+}
+
+/// One answer's work, run off the actor's loop as a monitored task.
+struct RunAnswer {
+    chat: PairChat,
+    repo: String,
+    text: String,
+    attachments: Vec<Attachment>,
 }
 
 /// Drives one Pair answer on the repository's pi chat: opens/reopens the chat, builds the prompt from attachments,
@@ -1151,32 +1357,13 @@ struct RunAnswer {
 /// answer timeout.
 async fn run_answer(run: RunAnswer) -> Result<String, String> {
     let RunAnswer {
-        agent,
-        socket,
+        chat,
         repo,
-        chat_id,
-        token,
-        reopen,
-        model,
-        thinking,
         text,
         attachments,
-        max_searches,
-        max_fetches,
     } = run;
-    if reopen {
-        // Close an old process (a stale token must not answer any more); its saved session stays on disk.
-        let _ = agent.close(&chat_id).await;
-    }
-    agent
-        .open_chat_in(
-            &chat_id,
-            &model,
-            &thinking,
-            Some(core_pair::system_prompt(max_searches, max_fetches)),
-            Profile::Pair { socket, token },
-        )
-        .await?;
+    chat.open().await?;
+    let (agent, chat_id) = (chat.agent, chat.chat_id);
     let label = format!(
         "Pair · {}",
         Path::new(&repo)

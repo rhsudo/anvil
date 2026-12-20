@@ -126,7 +126,7 @@ impl PairService for PairSvc {
             .collect();
         let turn_id = self
             .pair
-            .ask(&msg.path, &msg.text, attachments)
+            .ask(&msg.path, &msg.text, attachments, &msg.model)
             .await
             .map_err(app_error)?;
         Response::ok(AskResponse {
@@ -143,6 +143,34 @@ impl PairService for PairSvc {
         let path = request.to_owned_message().path;
         self.pair.stop(&path).await.map_err(app_error)?;
         Response::ok(StopPairResponse::default())
+    }
+
+    async fn open_pair(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, OpenPairRequest>,
+    ) -> ServiceResult<OpenPairResponse> {
+        let msg = request.to_owned_message();
+        let (chat_id, model) = self
+            .pair
+            .open(&msg.path, &msg.model)
+            .await
+            .map_err(app_error)?;
+        Response::ok(OpenPairResponse {
+            chat_id,
+            model,
+            ..Default::default()
+        })
+    }
+
+    async fn clear_pair(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, ClearPairRequest>,
+    ) -> ServiceResult<ClearPairResponse> {
+        let path = request.to_owned_message().path;
+        self.pair.clear(&path).await.map_err(app_error)?;
+        Response::ok(ClearPairResponse::default())
     }
 
     async fn search_archive(

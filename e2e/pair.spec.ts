@@ -1,46 +1,16 @@
-// Pair's console pane (goal "Pair programmer", group 3): opened from the switcher and split menus, sourced answers
-// with typed links and attachments, History across repositories, running/Stop/error, reload, and Quiet mode. The
-// PairService RPCs are stubbed; no model, search or fetch is reached.
+// Pair's console pane: opened from the switcher and split menus, the repository's pi chat shown live (thinking, tool
+// calls, rendered Markdown) through the fake pi, the model picker, Clear, Stop, the last answer's sources and Unsourced
+// flag, reload, and Quiet mode. Only the sources test stubs PairService's WatchPair; the rest runs on the server and
+// the fake pi (tests/fake-pi), so no model, search or fetch is reached.
 import { expect, test } from './anvil.ts';
+import { choose, combobox } from './combobox.ts';
+import { typeIn } from './editor.ts';
 import { api, repo } from './goal.ts';
 import type { Page, Route } from '@playwright/test';
 
 const dock = (page: Page) => page.getByTestId('repo-side-panel');
 const pane = (page: Page) => page.getByTestId('pair-pane');
-const askInput = (page: Page) => pane(page).getByLabel('Ask Pair');
 const toggle = (page: Page) => page.getByTestId('mode-toggle');
-
-type WireAttachment = { path: string; startLine?: number; endLine?: number; text?: string };
-type WireSource = { url: string; title?: string };
-type WireLink = { url: string; fetched: boolean; sourceIndex: number };
-type WireTurn = {
-	id: string;
-	role: string;
-	text: string;
-	attachments: WireAttachment[];
-	sources: WireSource[];
-	links: WireLink[];
-	unsourced: boolean;
-	state: string;
-	createdMs: string;
-	updatedMs: string;
-};
-type RepoStub = { turns: WireTurn[]; running: boolean; error: string };
-type WireHit = { path: string; turnId: string; snippet: string; createdMs: string };
-
-const turn = (id: string, role: string, text: string, state = 'PAIR_TURN_STATE_DONE', extra: Partial<WireTurn> = {}): WireTurn => ({
-	id,
-	role,
-	text,
-	attachments: [],
-	sources: [],
-	links: [],
-	unsourced: false,
-	state,
-	createdMs: '1',
-	updatedMs: '1',
-	...extra
-});
 
 const envelope = (flag: number, body: object) => {
 	const json = Buffer.from(JSON.stringify(body));
@@ -50,84 +20,36 @@ const envelope = (flag: number, body: object) => {
 	return Buffer.concat([head, json]);
 };
 
-/** The request's message: plain Connect JSON unary, or the first enveloped frame of a server stream. */
-function requestMessage(route: Route): Record<string, any> {
+/** The first enveloped frame of a server stream's request. */
+function streamPath(route: Route): string {
 	const buf = route.request().postDataBuffer();
-	if (!buf || !buf.length) return {};
-	try {
-		return JSON.parse(buf.toString('utf8'));
-	} catch {
-		// A streaming request body is a flag byte, a 4-byte big-endian length, then the JSON.
-	}
-	if (buf.length >= 5) {
-		try {
-			return JSON.parse(buf.subarray(5, 5 + buf.readUInt32BE(1)).toString('utf8'));
-		} catch {
-			// Fall through to an empty message.
-		}
-	}
-	return {};
+	if (!buf || buf.length < 5) return '';
+	return String(JSON.parse(buf.subarray(5, 5 + buf.readUInt32BE(1)).toString('utf8')).path ?? '');
 }
 
-type Stub = {
-	watchPaths: string[];
-	asks: Record<string, any>[];
-	stops: Record<string, any>[];
-	archiveQueries: string[];
-};
-
-async function stubPair(page: Page, repos: Record<string, RepoStub>, hits: WireHit[] = []): Promise<Stub> {
-	const stub: Stub = { watchPaths: [], asks: [], stops: [], archiveQueries: [] };
-	await page.route('**/api/anvil.v1.PairService/**', async (route) => {
-		const req = requestMessage(route);
-		const method = new URL(route.request().url()).pathname.split('/').pop();
-		if (method === 'WatchPair') {
-			const path = String(req.path ?? '');
-			stub.watchPaths.push(path);
-			const st = repos[path] ?? { turns: [], running: false, error: '' };
-			const snap = { turns: st.turns, running: st.running, error: st.error ?? '' };
-			return route.fulfill({
-				status: 200,
-				contentType: 'application/connect+json',
-				body: Buffer.concat([envelope(0, snap), envelope(2, {})])
-			});
-		}
-		if (method === 'Ask') {
-			stub.asks.push(req);
-			const path = String(req.path ?? '');
-			const st = (repos[path] ??= { turns: [], running: false, error: '' });
-			const text = String(req.text ?? '');
-			if (text === 'refuse me') {
-				return route.fulfill({ status: 500, json: { code: 'failed_precondition', message: 'Pair is unavailable' } });
-			}
-			const readerId = `r${st.turns.length + 1}`;
-			st.turns.push(turn(readerId, 'PAIR_ROLE_READER', text, 'PAIR_TURN_STATE_DONE', { attachments: req.attachments ?? [] }));
-			if (text === 'fail answer') {
-				st.turns.push(turn(`a${st.turns.length}`, 'PAIR_ROLE_PAIR', 'The model failed.', 'PAIR_TURN_STATE_ERROR'));
-				st.running = false;
-			} else {
-				st.turns.push(turn(`a${st.turns.length + 1}`, 'PAIR_ROLE_PAIR', '', 'PAIR_TURN_STATE_RUNNING'));
-				st.running = true;
-			}
-			return route.fulfill({ json: {} });
-		}
-		if (method === 'StopPair') {
-			stub.stops.push(req);
-			const st = repos[String(req.path ?? '')];
-			if (st) {
-				const runningTurn = st.turns.findLast((t) => t.state === 'PAIR_TURN_STATE_RUNNING');
-				if (runningTurn) runningTurn.state = 'PAIR_TURN_STATE_STOPPED';
-				st.running = false;
-			}
-			return route.fulfill({ json: {} });
-		}
-		if (method === 'SearchArchive') {
-			stub.archiveQueries.push(String(req.query ?? ''));
-			return route.fulfill({ json: { hits } });
-		}
-		return route.fulfill({ json: {} });
+/** WatchPair answers with `turns` for `path`; every other Pair call reaches the server. */
+async function stubWatch(page: Page, path: string, turns: object[]) {
+	await page.route('**/api/anvil.v1.PairService/WatchPair', async (route) => {
+		if (streamPath(route) !== path) return route.fallback();
+		return route.fulfill({
+			status: 200,
+			contentType: 'application/connect+json',
+			body: Buffer.concat([envelope(0, { turns, running: false, error: '' }), envelope(2, {})])
+		});
 	});
-	return stub;
+}
+
+/** Settings › Pair model, which the pane opens with until the reader picks another. */
+async function pairModel(page: Page, model: string) {
+	const res = await api(page, 'SettingsService/UpdateSettings', {
+		settings: { pair: { model, thinking: 'low', maxSearches: 3, maxFetches: 3 } }
+	});
+	if (!res.ok()) throw new Error(`UpdateSettings failed: ${await res.text()}`);
+}
+
+async function ask(page: Page, text: string) {
+	await typeIn(page, pane(page), 'Message', text);
+	await pane(page).getByRole('button', { name: 'Send', exact: true }).click();
 }
 
 async function addRepo(page: Page, dir: string): Promise<string> {
@@ -165,61 +87,35 @@ async function stopShell(page: Page, shell: string) {
 	await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id: shell })).ok()).toBe(true);
 }
 
-const sourcedHistory = (): WireTurn[] => [
-	turn('r1', 'PAIR_ROLE_READER', 'How do I retry a fetch?', 'PAIR_TURN_STATE_DONE', {
-		attachments: [
-			{
-				path: 'src/retry.ts',
-				startLine: 12,
-				endLine: 18,
-				text: 'export async function fetchWithRetry() {\n  // ...\n}'
-			}
-		]
-	}),
-	turn('a1', 'PAIR_ROLE_PAIR', 'Use backoff, and see [Rust docs](https://doc.rust-lang.org/) and https://unfetched.example/page for details.', 'PAIR_TURN_STATE_DONE', {
-		sources: [{ url: 'https://doc.rust-lang.org/', title: 'Rust documentation' }],
-		links: [
-			{ url: 'https://doc.rust-lang.org/', fetched: true, sourceIndex: 0 },
-			{ url: 'https://unfetched.example/page', fetched: false, sourceIndex: -1 }
-		]
-	}),
-	turn('r2', 'PAIR_ROLE_READER', 'And a link you did not fetch?'),
-	turn('a2', 'PAIR_ROLE_PAIR', 'No fetched page: https://unknown.example/x', 'PAIR_TURN_STATE_DONE', {
-		links: [{ url: 'https://unknown.example/x', fetched: false, sourceIndex: -1 }],
-		unsourced: true
-	})
-];
-
-test('Pair opens from the switcher and split menus beside a real shell, rendering attachments and sourced answers', async ({ page }) => {
+test('Pair opens from the switcher and split menus beside a real shell, with the last answer\'s sources', async ({ page }) => {
 	test.setTimeout(90_000);
 	const dir = repo();
 	const path = await addRepo(page, dir);
 	let shell = '';
-	const repos: Record<string, RepoStub> = { [path]: { turns: sourcedHistory(), running: false, error: '' } };
 	try {
-		await stubPair(page, repos);
+		await pairModel(page, 'local/fast');
+		await stubWatch(page, path, [
+			{ id: 'r1', role: 'PAIR_ROLE_READER', text: 'How do I retry a fetch?', state: 'PAIR_TURN_STATE_DONE' },
+			{
+				id: 'a1',
+				role: 'PAIR_ROLE_PAIR',
+				text: 'Use backoff, see [Rust docs](https://doc.rust-lang.org/).',
+				state: 'PAIR_TURN_STATE_DONE',
+				sources: [{ url: 'https://doc.rust-lang.org/', title: 'Rust documentation' }],
+				links: [{ url: 'https://doc.rust-lang.org/', fetched: true, sourceIndex: 0 }]
+			}
+		]);
 		await openConsole(page, path);
 		await openPairFromSwitcher(page);
 		await expect(pane(page)).toHaveAccessibleName('Pair');
+		await expect(combobox(page, 'Pair model')).toHaveText('local/fast');
+		// No search box: the pane is its conversation.
+		await expect(pane(page).getByRole('searchbox')).toHaveCount(0);
 
-		// The reader turn carries the typed attachment.
-		const attachment = pane(page).getByTestId('pair-attachment');
-		await expect(attachment).toContainText('src/retry.ts');
-		await expect(attachment).toContainText('12–18');
-		await expect(attachment).toContainText('fetchWithRetry');
-
-		// Fetched link, struck-through unfetched link (not an anchor), sources list.
-		await expect(pane(page).getByRole('link', { name: 'Rust docs' })).toHaveAttribute('href', 'https://doc.rust-lang.org/');
-		const unfetched = pane(page).getByText('https://unfetched.example/page', { exact: true });
-		await expect(unfetched).toHaveCSS('text-decoration-line', 'line-through');
-		expect(await unfetched.evaluate((el) => el.tagName)).toBe('SPAN');
-		await expect(pane(page).getByRole('link', { name: 'https://unfetched.example/page' })).toHaveCount(0);
 		const sources = pane(page).getByTestId('pair-sources');
 		await expect(sources).toContainText('Sources');
 		await expect(sources.getByRole('link', { name: 'Rust documentation' })).toHaveAttribute('href', 'https://doc.rust-lang.org/');
-
-		// An answer with no fetched cited page is marked unsourced.
-		await expect(pane(page).getByTestId('pair-unsourced')).toContainText('Unsourced');
+		await expect(pane(page).getByTestId('pair-unsourced')).toHaveCount(0);
 
 		// Start a real shell terminal and split Pair beside it from both split menus.
 		shell = await startShell(page);
@@ -249,146 +145,120 @@ test('Pair opens from the switcher and split menus beside a real shell, renderin
 	}
 });
 
-test('a running Pair answer shows Stop, stops through StopPair, shows inline errors, and reload keeps the conversation', async ({ page }) => {
+test('Pair shows its thinking, tool calls and rendered answer, picks a model, and Clear starts afresh', async ({ page }) => {
 	test.setTimeout(90_000);
 	const dir = repo();
 	const path = await addRepo(page, dir);
-	const repos: Record<string, RepoStub> = {
-		[path]: {
-			turns: [
-				turn('r1', 'PAIR_ROLE_READER', 'First question'),
-				turn('a1', 'PAIR_ROLE_PAIR', 'First answer.'),
-				turn('r2', 'PAIR_ROLE_READER', 'Break it'),
-				turn('a2', 'PAIR_ROLE_PAIR', 'The model failed.', 'PAIR_TURN_STATE_ERROR')
-			],
-			running: false,
-			error: ''
-		}
-	};
 	try {
-		const stub = await stubPair(page, repos);
+		await pairModel(page, 'local/fast');
 		await openConsole(page, path);
 		await openPairFromSwitcher(page);
-		await expect(pane(page).getByText('First answer.')).toBeVisible();
-		await expect(pane(page).getByRole('alert').filter({ hasText: 'The model failed.' })).toBeVisible();
+		await expect(combobox(page, 'Pair model')).toHaveText('local/fast');
 
-		// Ask starts an answer; the snapshot shows it running with a Stop button.
-		await askInput(page).fill('slow question');
-		await askInput(page).press('Enter');
-		await expect(pane(page).getByTestId('pair-stop')).toBeVisible({ timeout: 10_000 });
-		await expect(pane(page).getByRole('status').filter({ hasText: 'Answering…' })).toBeVisible();
-		expect(stub.asks.at(-1)?.path).toBe(path);
-		expect(stub.asks.at(-1)?.text).toBe('slow question');
+		// The fake pi replays a recorded run: a thinking block, a tool call, then "The answer is **42**."
+		await ask(page, 'What is the answer? replay-tool');
+		const transcript = pane(page).getByTestId('transcript');
+		await expect(transcript.getByTestId('answer').locator('strong')).toHaveText('42', { timeout: 20_000 });
+		await expect(transcript.getByTestId('thinking').first()).toBeAttached();
+		await expect(transcript.getByTestId('tool').first()).toContainText('read');
+		// No fetched page backs it.
+		await expect(pane(page).getByTestId('pair-unsourced')).toHaveText('Unsourced');
 
-		// Stop calls StopPair and the answer becomes stopped.
-		await pane(page).getByTestId('pair-stop').click();
-		await expect(pane(page).getByText('Answer stopped.')).toBeVisible({ timeout: 10_000 });
-		await expect(pane(page).getByTestId('pair-stop')).toHaveCount(0);
-		expect(stub.stops.at(-1)?.path).toBe(path);
+		// Another model reopens the same conversation with it; the next answer runs on it.
+		const opens: string[] = [];
+		page.on('request', (r) => {
+			if (r.url().endsWith('PairService/OpenPair')) opens.push(String(JSON.parse(r.postData() ?? '{}').model ?? ''));
+		});
+		await choose(page, 'Pair model', 'local/plain');
+		await expect.poll(() => opens).toContain('local/plain');
+		await expect(combobox(page, 'Pair model')).toHaveText('local/plain');
+		await expect(transcript.getByTestId('answer').locator('strong')).toHaveText('42', { timeout: 15_000 });
+		const asked = page.waitForRequest((r) => r.url().endsWith('PairService/Ask'));
+		await ask(page, 'And again? replay-tool');
+		expect(JSON.parse((await asked).postData() ?? '{}').model).toBe('local/plain');
+		await expect(transcript.getByTestId('answer')).toHaveCount(2, { timeout: 20_000 });
 
-		// An Ask refusal shows inline as an alert.
-		await askInput(page).fill('refuse me');
-		await askInput(page).press('Enter');
-		await expect(pane(page).getByRole('alert').filter({ hasText: 'Pair is unavailable' })).toBeVisible();
-
-		// Reload reopens the same conversation: stopped answer and the earlier error stay, no Stop button.
+		// A reload keeps the picked model (the open chat's), not Settings › Pair model.
 		await page.reload();
 		await expect(pane(page)).toBeVisible({ timeout: 15_000 });
-		await expect(pane(page).getByText('First answer.')).toBeVisible({ timeout: 15_000 });
-		await expect(pane(page).getByText('Answer stopped.')).toBeVisible();
-		await expect(pane(page).getByRole('alert').filter({ hasText: 'The model failed.' })).toBeVisible();
-		await expect(pane(page).getByTestId('pair-stop')).toHaveCount(0);
+		await expect(combobox(page, 'Pair model')).toHaveText('local/plain', { timeout: 15_000 });
+		await expect(transcript.getByTestId('answer')).toHaveCount(2, { timeout: 15_000 });
+
+		// Settings › Pair's budgets change under the open pane: the next answer reopens the chat (a new pi on the same
+		// id), and the pane follows it instead of going quiet.
+		const res = await api(page, 'SettingsService/UpdateSettings', {
+			settings: { pair: { model: 'local/fast', thinking: 'low', maxSearches: 4, maxFetches: 3 } }
+		});
+		expect(res.ok()).toBe(true);
+		await ask(page, 'Once more? replay-tool');
+		await expect(transcript.getByTestId('answer')).toHaveCount(3, { timeout: 20_000 });
+		await expect(combobox(page, 'Pair model')).toHaveText('local/plain');
+
+		// Clear empties the conversation, here and on the server.
+		await pane(page).getByRole('button', { name: 'Clear', exact: true }).click();
+		await expect(transcript.getByTestId('turn')).toHaveCount(0, { timeout: 15_000 });
+		await expect(transcript).toContainText('Ask pi anything');
+		await expect(pane(page).getByTestId('pair-unsourced')).toHaveCount(0);
+		await page.reload();
+		await expect(pane(page)).toBeVisible({ timeout: 15_000 });
+		await expect(pane(page).getByTestId('transcript')).toContainText('Ask pi anything', { timeout: 15_000 });
+		await expect(pane(page).getByTestId('turn')).toHaveCount(0);
 	} finally {
 		await api(page, 'LocalService/RemoveRepo', { path });
 	}
 });
 
-test('History searches across repositories and a hit opens its repository focused on the turn', async ({ page }) => {
-	test.setTimeout(90_000);
-	const dirA = repo();
-	const dirB = repo();
-	const pathA = await addRepo(page, dirA);
-	const pathB = await addRepo(page, dirB);
-	const nameA = pathA.split('/').filter(Boolean).pop()!;
-	const nameB = pathB.split('/').filter(Boolean).pop()!;
-	const bTurns: WireTurn[] = [];
-	for (let i = 0; i < 20; i++) {
-		bTurns.push(turn(`r-${i}`, 'PAIR_ROLE_READER', `Question ${i} in repository B`));
-		bTurns.push(i === 5 ? turn('hit-turn', 'PAIR_ROLE_PAIR', 'Answer from repository B') : turn(`a-${i}`, 'PAIR_ROLE_PAIR', `Answer ${i} in repository B`));
-	}
-	const hits: WireHit[] = [
-		{ path: pathA, turnId: 'a1', snippet: 'How do I [retry] uploads in repo A?', createdMs: '1' },
-		{ path: pathB, turnId: 'hit-turn', snippet: 'How do I [retry] uploads in repo B?', createdMs: '2' }
-	];
-	const repos: Record<string, RepoStub> = {
-		[pathA]: { turns: [turn('r1', 'PAIR_ROLE_READER', 'Question in A'), turn('a1', 'PAIR_ROLE_PAIR', 'Answer in A')], running: false, error: '' },
-		[pathB]: { turns: bTurns, running: false, error: '' }
-	};
-	try {
-		const stub = await stubPair(page, repos, hits);
-		await openConsole(page, pathA);
-		await openPairFromSwitcher(page);
-		await expect.poll(() => stub.watchPaths.includes(pathA)).toBe(true);
-
-		const historyInput = pane(page).getByLabel('Search Pair history');
-		await historyInput.fill('retry');
-		await historyInput.press('Enter');
-		const list = pane(page).getByTestId('pair-history');
-		await expect(list).toBeVisible();
-		await expect(list).toContainText(nameA);
-		await expect(list).toContainText(nameB);
-		await expect(list).toContainText('uploads in repo A');
-		await expect(list).toContainText('uploads in repo B');
-		expect(stub.archiveQueries).toEqual(['retry']);
-
-		// Selecting the other repository's hit opens that repository's Pair pane at the hit turn.
-		await pane(page).getByTestId('pair-history-hit').filter({ hasText: 'repo B' }).click();
-		await expect.poll(() => stub.watchPaths.includes(pathB)).toBe(true);
-		await expect(pane(page)).toBeVisible();
-		const focused = pane(page).locator('[data-turn-id="hit-turn"]');
-		await expect(focused).toHaveAttribute('data-focused', 'true');
-		await expect(focused).toContainText('Answer from repository B');
-		await expect(focused).toBeInViewport();
-	} finally {
-		await api(page, 'LocalService/RemoveRepo', { path: pathA });
-		await api(page, 'LocalService/RemoveRepo', { path: pathB });
-	}
-});
-
-test('Pair is hidden in Quiet, and switching to Quiet stops a running answer that shows stopped on return', async ({ page }) => {
+test('a running Pair answer offers only Stop, stops through StopPair, and reload keeps the conversation', async ({ page }) => {
 	test.setTimeout(90_000);
 	const dir = repo();
 	const path = await addRepo(page, dir);
-	const repos: Record<string, RepoStub> = {
-		[path]: {
-			turns: [turn('r1', 'PAIR_ROLE_READER', 'Why is it slow?'), turn('a1', 'PAIR_ROLE_PAIR', '', 'PAIR_TURN_STATE_RUNNING')],
-			running: true,
-			error: ''
-		}
-	};
+	try {
+		await pairModel(page, 'local/fast');
+		await openConsole(page, path);
+		await openPairFromSwitcher(page);
+		await expect(combobox(page, 'Pair model')).toHaveText('local/fast');
+
+		await ask(page, 'Explain it slow-reply:3000');
+		const stop = pane(page).getByRole('button', { name: 'Stop', exact: true });
+		await expect(stop).toBeVisible({ timeout: 15_000 });
+		await expect(pane(page).getByRole('button', { name: 'Steer' })).toHaveCount(0);
+		await expect(pane(page).getByRole('button', { name: 'Follow up' })).toHaveCount(0);
+		await expect(pane(page).getByRole('button', { name: 'Clear', exact: true })).toBeDisabled();
+		const stopped = page.waitForRequest((r) => r.url().endsWith('PairService/StopPair'));
+		await stop.click();
+		expect(JSON.parse((await stopped).postData() ?? '{}').path).toBe(path);
+		await expect(pane(page).getByText('Answer stopped.')).toBeVisible({ timeout: 15_000 });
+		await expect(pane(page).getByRole('button', { name: 'Clear', exact: true })).toBeEnabled();
+
+		// Reload reopens the same conversation.
+		await page.reload();
+		await expect(pane(page)).toBeVisible({ timeout: 15_000 });
+		await expect(pane(page).getByTestId('turn').filter({ hasText: 'Explain it' })).toHaveCount(1, { timeout: 15_000 });
+	} finally {
+		await api(page, 'LocalService/RemoveRepo', { path });
+	}
+});
+
+test('Pair is hidden in Quiet, with its switcher and split menu entries, and returns in Assistant', async ({ page }) => {
+	test.setTimeout(90_000);
+	const dir = repo();
+	const path = await addRepo(page, dir);
 	let shell = '';
 	try {
-		await stubPair(page, repos);
+		await pairModel(page, 'local/fast');
 		await openConsole(page, path);
 		shell = await startShell(page);
 
-		// Pair splits beside the running shell in one tab.
 		await dock(page).getByRole('button', { name: 'Split right' }).click();
 		await expect(page.getByRole('menuitem', { name: /^Pair\b/ })).toBeVisible();
 		await page.getByRole('menuitem', { name: /^Pair\b/ }).click();
-		const split = dock(page).getByTestId('console-split');
-		await expect(split).toHaveAttribute('data-dir', 'row');
-		await expect(pane(page).getByRole('status').filter({ hasText: 'Answering…' })).toBeVisible();
-		await expect(pane(page).getByTestId('pair-stop')).toBeVisible();
+		await expect(dock(page).getByTestId('console-split')).toHaveAttribute('data-dir', 'row');
+		await expect(pane(page)).toBeVisible();
 
-		// Quiet: the server's StopAll marks the running Pair turn stopped. The hidden Pair pane leaves the
-		// split shell+Pair tab, and the shell stays reachable in that tab.
+		// Quiet: the Pair pane leaves the split tab, and the shell stays reachable in it.
 		await toggle(page).click();
 		await page.getByRole('menuitem', { name: /^✓?\s*Quiet\b/ }).click();
 		await expect(toggle(page)).toHaveText('QUIET MODE');
-		repos[path].running = false;
-		const runningTurn = repos[path].turns.findLast((t) => t.state === 'PAIR_TURN_STATE_RUNNING');
-		if (runningTurn) runningTurn.state = 'PAIR_TURN_STATE_STOPPED';
 		await expect(pane(page)).toHaveCount(0);
 		await expect(dock(page).getByTestId('terminal')).toBeVisible();
 		await expect(dock(page).getByRole('tab', { name: /Shell/ })).toBeVisible();
@@ -403,13 +273,12 @@ test('Pair is hidden in Quiet, and switching to Quiet stops a running answer tha
 		await expect(page.getByRole('menuitem', { name: /^Pair\b/ })).toHaveCount(0);
 		await page.keyboard.press('Escape');
 
-		// Assistant returns the Pair pane with the answer stopped and no Stop button.
+		// Assistant returns the Pair pane on its chat.
 		await toggle(page).click();
 		await page.getByRole('menuitem', { name: /^✓?\s*Assistant\b/ }).click();
 		await expect(toggle(page)).toHaveText('ASSISTANT MODE');
 		await expect(pane(page)).toBeVisible();
-		await expect(pane(page).getByText('Answer stopped.')).toBeVisible({ timeout: 10_000 });
-		await expect(pane(page).getByTestId('pair-stop')).toHaveCount(0);
+		await expect(pane(page).getByTestId('transcript')).toBeVisible({ timeout: 15_000 });
 	} finally {
 		await stopShell(page, shell);
 		await api(page, 'LocalService/RemoveRepo', { path });
