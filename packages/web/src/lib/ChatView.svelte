@@ -3,10 +3,15 @@
 	the left as they stream (rendered once a block finishes), thinking and tool calls folded away. While pi answers, a
 	message steers the reply (pi takes it in before its next step) or follows up once it finishes; both are pi's own.
 -->
+<script lang="ts" module>
+	/** Unsent text per chat, so a remount (the console's layout changes when a session starts) keeps what was typed. */
+	const drafts: Record<string, string> = {};
+</script>
+
 <script lang="ts">
 	import Editor from './Editor.svelte';
 	import { fences } from './diagrams/fences.ts';
-	import { onMount, type Snippet } from 'svelte';
+	import { onMount, untrack, type Snippet } from 'svelte';
 	import { ConnectError } from '@connectrpc/connect';
 	import { agent } from './api.ts';
 	import { apply, fromHistory, type Chat } from './chat.svelte.ts';
@@ -38,7 +43,11 @@
 
 	let chat = $state<Chat | undefined>();
 	let watchError = $state('');
-	let draft = $state('');
+	let draft = $state(untrack(() => drafts[chatId]) ?? '');
+	$effect(() => {
+		if (draft) drafts[chatId] = draft;
+		else delete drafts[chatId];
+	});
 	/** Messages on their way to pi, one request machine each; a failed one shows why, then goes. */
 	let sending = $state<{ id: number; text: string; state: 'pending' | 'failed'; error: string }[]>([]);
 	let stopError = $state('');

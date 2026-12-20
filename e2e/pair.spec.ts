@@ -4,7 +4,7 @@
 // the fake pi (tests/fake-pi), so no model, search or fetch is reached.
 import { expect, test } from './anvil.ts';
 import { choose, combobox } from './combobox.ts';
-import { typeIn } from './editor.ts';
+import { editorText, typeIn } from './editor.ts';
 import { api, repo } from './goal.ts';
 import type { Page, Route } from '@playwright/test';
 
@@ -117,6 +117,9 @@ test('Pair opens from the switcher and split menus beside a real shell, with the
 		await expect(sources.getByRole('link', { name: 'Rust documentation' })).toHaveAttribute('href', 'https://doc.rust-lang.org/');
 		await expect(pane(page).getByTestId('pair-unsourced')).toHaveCount(0);
 
+		// An unsent message survives the console's layout changing (a session starting remounts the pane).
+		await typeIn(page, pane(page), 'Message', 'half a thought');
+
 		// Start a real shell terminal and split Pair beside it from both split menus.
 		shell = await startShell(page);
 		await dock(page).getByRole('button', { name: 'Split right' }).click();
@@ -127,6 +130,7 @@ test('Pair opens from the switcher and split menus beside a real shell, with the
 		await expect(rowSplit.getByTestId('pair-pane')).toBeVisible();
 		await expect(rowSplit.getByTestId('terminal')).toBeVisible();
 		await expect(dock(page).getByTestId('pair-pane')).toHaveCount(1);
+		await expect.poll(() => editorText(pane(page), 'Message')).toBe('half a thought');
 
 		await dock(page).getByRole('button', { name: 'Unsplit the group' }).click();
 		await expect(dock(page).getByTestId('console-split')).toHaveCount(0);
