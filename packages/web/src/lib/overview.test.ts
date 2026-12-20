@@ -32,9 +32,9 @@ void test('a PR row: a forge row by its owner/name, a Local PR by the folder in 
 	assert.equal(prRowInRepo('/a/app', '', 'x', 'local:/a/app#b#12'), false, 'the folder is all before the last #');
 });
 
-void test('throughput: weeks become categories, created and closed bars, merged a line', () => {
+void test('throughput: weeks (or days) become categories, created and closed bars, merged a line', () => {
 	const week = (ms: number, created: number, closed: number, merged: number) => ({
-		weekStartMs: BigInt(ms),
+		startMs: BigInt(ms),
 		created,
 		closed,
 		merged

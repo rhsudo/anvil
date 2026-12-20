@@ -185,6 +185,24 @@ export function heatmapCells(days: number[], firstWeekday: number): { cells: Hea
 	return { cells, weeks: cells.length ? cells[cells.length - 1].col + 1 : 0 };
 }
 
+/**
+ * The month labels above a heatmap's columns, as a contribution graph has them: a column whose first day starts a new
+ * month (by `monthOf`, a day index's month name) gets that month's name; the first column only when its month runs on
+ * for at least two more weeks, so two names never crowd.
+ */
+export function heatmapMonths(cells: HeatCell[], monthOf: (index: number) => string): { col: number; label: string }[] {
+	const out: { col: number; label: string }[] = [];
+	let last = '';
+	for (const c of cells) {
+		if (c.row !== 0 && c.index !== 0) continue;
+		const m = monthOf(c.index);
+		if (m !== last) out.push({ col: c.col, label: m });
+		last = m;
+	}
+	if (out.length > 1 && out[1].col - out[0].col < 3) out.shift();
+	return out;
+}
+
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /** "40 events on 12 active days; busiest Nov 18 with 9". */

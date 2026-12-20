@@ -1,7 +1,7 @@
 <script lang="ts">
 	// A count per day as a week grid (columns are weeks, rows Monday first), with the total, the active days and a
 	// Less–More scale; the summary is its text alternative. The geometry is charts.ts's.
-	import { HEAT_BG, HEAT_CLASS, heatmapCells, heatmapSummary } from '../charts.ts';
+	import { HEAT_BG, HEAT_CLASS, heatmapCells, heatmapMonths, heatmapSummary } from '../charts.ts';
 
 	let {
 		label,
@@ -9,7 +9,8 @@
 		firstWeekday,
 		total,
 		activeDays,
-		dayLabel = (i: number) => `day ${i + 1}`
+		dayLabel = (i: number) => `day ${i + 1}`,
+		monthOf
 	}: {
 		label: string;
 		/** A count per day, oldest first. */
@@ -18,13 +19,26 @@
 		firstWeekday: number;
 		total: number;
 		activeDays: number;
-		/** A day's name for the summary, by its index. */
+		/** A day's name for the summary and its cell's tooltip, by its index. */
 		dayLabel?: (index: number) => string;
+		/** A day's month name, by its index: the column labels; none without it. */
+		monthOf?: (index: number) => string;
 	} = $props();
 
 	const CELL = 10;
 	const STEP = 12;
+	// Room for the weekday names at the left and the month names on top.
+	const LEFT = 24;
+	const TOP = $derived(monthOf ? 12 : 0);
+	const WEEKDAYS = [
+		{ row: 0, label: 'Mon' },
+		{ row: 2, label: 'Wed' },
+		{ row: 4, label: 'Fri' }
+	];
 	const grid = $derived(heatmapCells(days, firstWeekday));
+	const months = $derived(monthOf ? heatmapMonths(grid.cells, monthOf) : []);
+	const tip = (value: number, index: number) =>
+		`${value === 0 ? 'No' : value} ${value === 1 ? 'event' : 'events'} on ${dayLabel(index)}`;
 	const busiest = $derived.by(() => {
 		const max = Math.max(0, ...days);
 		return max > 0 ? { label: dayLabel(days.indexOf(max)), count: max } : undefined;
@@ -34,13 +48,21 @@
 
 <figure class="flex min-w-0 flex-col gap-2">
 	<svg
-		viewBox="0 0 {Math.max(1, grid.weeks) * STEP} {7 * STEP}"
+		viewBox="0 0 {LEFT + Math.max(1, grid.weeks) * STEP} {TOP + 7 * STEP}"
 		class="h-auto w-full"
 		role="img"
 		aria-label="{label}: {summary}"
 	>
+		{#each months as m (m.col)}
+			<text x={LEFT + m.col * STEP} y="8" class="fill-muted-foreground text-[8px]">{m.label}</text>
+		{/each}
+		{#each WEEKDAYS as d (d.row)}
+			<text x="0" y={TOP + d.row * STEP + 8} class="fill-muted-foreground text-[8px]">{d.label}</text>
+		{/each}
 		{#each grid.cells as c (c.index)}
-			<rect x={c.col * STEP} y={c.row * STEP} width={CELL} height={CELL} rx="2" class={HEAT_CLASS[c.level]} />
+			<rect x={LEFT + c.col * STEP} y={TOP + c.row * STEP} width={CELL} height={CELL} rx="2" class={HEAT_CLASS[c.level]}>
+				<title>{tip(c.value, c.index)}</title>
+			</rect>
 		{/each}
 	</svg>
 	<div class="flex flex-wrap items-center justify-between gap-2 text-[12px] text-muted-foreground" aria-hidden="true">

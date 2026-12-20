@@ -602,14 +602,14 @@ async fn dashboard_throughput_weeks_and_pulse_days_from_seeded_events() {
     // NOW is Wednesday 2026-11-18; its week starts Monday 2026-11-16.
     issue(&a, "now", &r, "closed", NOW).await;
     issue(&a, "last", &r, "open", NOW - 7 * DAY).await;
-    issue(&a, "old", &r, "open", NOW - 200 * DAY).await;
+    issue(&a, "old", &r, "open", NOW - 400 * DAY).await;
     let closed = r#"{"state":"closed"}"#;
     event(&a, NOW, "reader", "issue", "now", "state", closed).await;
     event(&a, NOW, "reader", "issue", "last", "comment", "{}").await;
     event(&a, NOW - DAY, "reader", "issue", "last", "comment", "{}").await;
     event(
         &a,
-        NOW - 200 * DAY,
+        NOW - 400 * DAY,
         "reader",
         "issue",
         "old",
@@ -657,10 +657,26 @@ async fn dashboard_throughput_weeks_and_pulse_days_from_seeded_events() {
 
     let pulse = &v["pulse"];
     let days: Vec<i64> = pulse["days"].as_array().unwrap().iter().map(n).collect();
-    assert_eq!(days.len(), 182);
-    assert_eq!((days[181], days[180], days[173]), (2, 1, 1));
+    assert_eq!(days.len(), 371);
+    assert_eq!((days[370], days[369], days[362]), (2, 1, 1));
     assert_eq!((n(&pulse["total"]), n(&pulse["activeDays"])), (4, 3));
-    assert_eq!(n(&pulse["firstDayMs"]), (NOW / DAY - 181) * DAY);
+    assert_eq!(n(&pulse["firstDayMs"]), (NOW / DAY - 370) * DAY);
+
+    // The daily view: the last 28 days, today last. Today: "now" created and closed; 7 days ago: "last" created;
+    // 8 days ago: the PR merged.
+    let tp_days = v["throughputDays"].as_array().unwrap();
+    assert_eq!(tp_days.len(), 28);
+    assert_eq!(n(&tp_days[27]["dayStartMs"]), (NOW / DAY) * DAY);
+    assert_eq!(week(&tp_days[27]), [1, 1, 0]);
+    assert_eq!(week(&tp_days[20]), [1, 0, 0]);
+    assert_eq!(week(&tp_days[19]), [0, 0, 1]);
+    assert_eq!(
+        tp_days
+            .iter()
+            .map(|d| week(d).iter().sum::<i64>())
+            .sum::<i64>(),
+        4
+    );
 }
 
 #[tokio::test]
@@ -800,7 +816,7 @@ async fn dashboard_with_no_forge_and_no_model_has_every_section_and_counts_local
     assert_eq!(n(&v["tiles"]["prsOpen"]), 1, "{}", v["tiles"]);
     assert_eq!(n(&v["tiles"]["sessionLimit"]), 0, "no limit");
     assert_eq!(v["throughput"].as_array().unwrap().len(), 12);
-    assert_eq!(v["pulse"]["days"].as_array().unwrap().len(), 182);
+    assert_eq!(v["pulse"]["days"].as_array().unwrap().len(), 371);
     for s in ["issue", "pr", "goal"] {
         assert_eq!(v["speed"][s]["points"].as_array().unwrap().len(), 30, "{s}");
     }

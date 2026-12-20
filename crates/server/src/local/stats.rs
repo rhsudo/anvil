@@ -32,8 +32,10 @@ use crate::review::queue::{Clock, OpenPr, OpenPrs, QueueActor};
 const DAY: i64 = 24 * 60 * 60 * 1000;
 /// Throughput's weeks.
 const WEEKS: i64 = 12;
-/// Pulse's days: about 26 weeks.
-const PULSE_DAYS: i64 = 182;
+/// Throughput's days, for its daily view.
+const THROUGHPUT_DAYS: i64 = 28;
+/// Pulse's days: 53 weeks, a year as a contribution graph shows it.
+const PULSE_DAYS: i64 = 371;
 /// Speed's window.
 const SPEED_DAYS: i64 = 30;
 /// The burnup's days: 12 weeks; the page shows the last 2, 4 or 12.
@@ -589,17 +591,37 @@ pub fn build(data: &Data, repo: &str, offset_minutes: i32, now: i64) -> pb::Watc
         let d = monday(day_of(ms, off));
         (d >= first_monday && d <= this_monday).then(|| ((d - first_monday) / 7) as usize)
     };
+    let first_tp_day = today - THROUGHPUT_DAYS + 1;
+    let mut daily: Vec<pb::DashboardDay> = (0..THROUGHPUT_DAYS)
+        .map(|d| pb::DashboardDay {
+            day_start_ms: (first_tp_day + d) * DAY - off,
+            ..Default::default()
+        })
+        .collect();
+    let day_in = |ms: i64| {
+        let d = day_of(ms, off);
+        (d >= first_tp_day && d <= today).then(|| (d - first_tp_day) as usize)
+    };
     for i in &issues {
         if let Some(w) = week_of(i.created_ms) {
             weeks[w].created += 1;
         }
+        if let Some(d) = day_in(i.created_ms) {
+            daily[d].created += 1;
+        }
         if let Some(w) = i.closed_ms.and_then(week_of) {
             weeks[w].closed += 1;
+        }
+        if let Some(d) = i.closed_ms.and_then(day_in) {
+            daily[d].closed += 1;
         }
     }
     for (_, at) in merges.values() {
         if let Some(w) = week_of(*at) {
             weeks[w].merged += 1;
+        }
+        if let Some(d) = day_in(*at) {
+            daily[d].merged += 1;
         }
     }
 
@@ -745,6 +767,7 @@ pub fn build(data: &Data, repo: &str, offset_minutes: i32, now: i64) -> pb::Watc
         next,
         priorities: priorities.into_iter().map(|i| issue_of(i)).collect(),
         throughput: weeks,
+        throughput_days: daily,
         breakdown_state,
         breakdown_lane,
         pulse: Some(pulse).into(),
