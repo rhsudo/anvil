@@ -44,14 +44,32 @@
 		return max > 0 ? { label: dayLabel(days.indexOf(max)), count: max } : undefined;
 	});
 	const summary = $derived(heatmapSummary(total, activeDays, busiest));
+
+	// The hovered day's box: WebKit in the app shows no native tooltip, so the figure draws its own.
+	let figure: HTMLElement | undefined = $state();
+	let hover = $state<{ text: string; x: number; y: number } | undefined>();
+	/** The day under the pointer, by its cell's `data-index`; anywhere else hides the box. */
+	function track(e: PointerEvent) {
+		const cell = e.target instanceof Element ? e.target.closest('[data-index]') : null;
+		const index = Number(cell?.getAttribute('data-index'));
+		if (!figure || !cell || !Number.isInteger(index)) {
+			hover = undefined;
+			return;
+		}
+		const r = cell.getBoundingClientRect();
+		const box = figure.getBoundingClientRect();
+		hover = { text: tip(days[index] ?? 0, index), x: r.left + r.width / 2 - box.left, y: r.top - box.top };
+	}
 </script>
 
-<figure class="flex min-w-0 flex-col gap-2">
+<figure class="relative flex min-w-0 flex-col gap-2" bind:this={figure}>
 	<svg
 		viewBox="0 0 {LEFT + Math.max(1, grid.weeks) * STEP} {TOP + 7 * STEP}"
 		class="h-auto w-full"
 		role="img"
 		aria-label="{label}: {summary}"
+		onpointermove={track}
+		onpointerleave={() => (hover = undefined)}
 	>
 		{#each months as m (m.col)}
 			<text x={LEFT + m.col * STEP} y="8" class="fill-muted-foreground text-[8px]">{m.label}</text>
@@ -60,11 +78,28 @@
 			<text x="0" y={TOP + d.row * STEP + 8} class="fill-muted-foreground text-[8px]">{d.label}</text>
 		{/each}
 		{#each grid.cells as c (c.index)}
-			<rect x={LEFT + c.col * STEP} y={TOP + c.row * STEP} width={CELL} height={CELL} rx="2" class={HEAT_CLASS[c.level]}>
-				<title>{tip(c.value, c.index)}</title>
-			</rect>
+			<rect
+				x={LEFT + c.col * STEP}
+				y={TOP + c.row * STEP}
+				width={CELL}
+				height={CELL}
+				rx="2"
+				class={HEAT_CLASS[c.level]}
+				data-testid="heat-cell"
+				data-index={c.index}
+			/>
 		{/each}
 	</svg>
+	{#if hover}
+		<div
+			class="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-full rounded-[var(--ds-radius)] border border-border bg-popover px-2 py-1 font-sans text-[12px] whitespace-nowrap text-foreground"
+			style="left: {hover.x}px; top: {hover.y - 4}px"
+			role="tooltip"
+			data-testid="heat-tip"
+		>
+			{hover.text}
+		</div>
+	{/if}
 	<div class="flex flex-wrap items-center justify-between gap-2 text-[12px] text-muted-foreground" aria-hidden="true">
 		<span class="tabular-nums">{summary}</span>
 		<span class="flex items-center gap-1">

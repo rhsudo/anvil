@@ -289,6 +289,12 @@ test('Throughput shows 12 weeks, or the last 28 days with today last', async ({ 
 	const rows = section(page, 'Throughput').locator('tbody tr');
 	await expect(rows).toHaveCount(12);
 	await section(page, 'Throughput').getByRole('button', { name: 'Daily', exact: true }).click();
+	// Pulse: hovering a day names its count and date (the app's WebKit shows no native tooltip).
+	const today = section(page, 'Pulse').getByTestId('heat-cell').last();
+	await today.hover();
+	await expect(section(page, 'Pulse').getByTestId('heat-tip')).toHaveText(/^\d+ events? on \w{3} \d{1,2}$/);
+	await page.mouse.move(0, 0);
+	await expect(section(page, 'Pulse').getByTestId('heat-tip')).toHaveCount(0);
 	await expect(rows).toHaveCount(28);
 	// Today: two created, none closed or merged.
 	await expect(rows.last().locator('td')).toHaveText(['2', '0', '0']);
