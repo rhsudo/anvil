@@ -18,6 +18,7 @@ export { default as CommandPalette } from './components/CommandPalette.svelte';
 export { default as Donut } from './components/Donut.svelte';
 export { default as EmptyState } from './components/EmptyState.svelte';
 export { default as Field } from './components/Field.svelte';
+export { default as ChartTip } from './components/ChartTip.svelte';
 export { default as Heatmap } from './components/Heatmap.svelte';
 export { default as FilterChips } from './components/FilterChips.svelte';
 export { default as Icon } from './components/Icon.svelte';

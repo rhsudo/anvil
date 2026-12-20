@@ -1,8 +1,9 @@
 <script lang="ts">
 	// Bars per category, with an optional line over them on the same scale (one axis), a legend, and the data as a
 	// table for screen readers. The geometry is charts.ts's.
-	import { LINE_BG, LINE_STROKE, SERIES_BG, SERIES_FILL, barChart, chartTable, foldSeries } from '../charts.ts';
+	import { LINE_BG, LINE_STROKE, SERIES_BG, SERIES_FILL, axisTicks, barChart, chartTable, foldSeries } from '../charts.ts';
 	import type { ChartSeries } from '../types.ts';
+	import ChartTip from './ChartTip.svelte';
 
 	let {
 		label,
@@ -17,25 +18,58 @@
 	const bars = $derived(foldSeries(given));
 	const g = $derived(barChart(categories, bars, line, W, H));
 	const table = $derived(chartTable(categories, line ? [...bars, line] : bars));
+
+	// The hovered category's box: its name and every series' value, the line's included.
+	let figure: HTMLElement | undefined = $state();
+	let figureWidth = $state(0);
+	let hover = $state<{ text: string; x: number; y: number } | undefined>();
+	function track(e: PointerEvent) {
+		const band = e.target instanceof Element ? e.target.closest('[data-index]') : null;
+		const c = Number(band?.getAttribute('data-index'));
+		if (!figure || !band || !Number.isInteger(c)) {
+			hover = undefined;
+			return;
+		}
+		const r = band.getBoundingClientRect();
+		const box = figure.getBoundingClientRect();
+		const values = [...bars, ...(line ? [line] : [])].map((s) => `${s.label} ${s.values[c] ?? 0}`);
+		hover = { text: [categories[c], ...values].join(' · '), x: r.left + r.width / 2 - box.left, y: r.top - box.top };
+	}
 </script>
 
-<figure class="flex min-w-0 flex-col gap-2">
-	<svg viewBox="0 0 {W} {H}" class="h-auto w-full overflow-visible" role="img" aria-label={label}>
+<figure class="relative flex min-w-0 flex-col gap-2" bind:this={figure} bind:clientWidth={figureWidth}>
+	<svg
+		viewBox="0 0 {W} {H}"
+		class="h-auto w-full overflow-visible"
+		role="img"
+		aria-label={label}
+		onpointermove={track}
+		onpointerleave={() => (hover = undefined)}
+	>
 		<line x1="0" y1={H} x2={W} y2={H} class="stroke-border" stroke-width="1" />
 		{#each g.rects as r (`${r.category}:${r.series}`)}
 			{#if r.h > 0}<rect x={r.x} y={r.y} width={r.w} height={r.h} rx="2" class={SERIES_FILL[r.series]} />{/if}
 		{/each}
+		<!-- A transparent band per category, over the bars and under nothing, catches the hover anywhere in its column. -->
+		{#each categories as category, c (c)}
+			<rect x={(c * W) / categories.length} y="0" width={W / categories.length} height={H} class="fill-transparent" data-index={c} data-category={category} data-testid="bar-band" />
+		{/each}
 		{#if line && g.points.length}
-			<polyline points={g.line} fill="none" class={LINE_STROKE} stroke-width="2" stroke-linejoin="round" />
+			<polyline points={g.line} fill="none" class="pointer-events-none {LINE_STROKE}" stroke-width="2" stroke-linejoin="round" />
 			{#each g.points as p, i (i)}
-				<circle cx={p.x} cy={p.y} r="4" class="fill-foreground stroke-card" stroke-width="2" />
+				<circle cx={p.x} cy={p.y} r="4" class="pointer-events-none fill-foreground stroke-card" stroke-width="2" />
 			{/each}
 		{/if}
 	</svg>
+	{#if hover}<ChartTip text={hover.text} x={hover.x} y={hover.y} width={figureWidth} />{/if}
 	{#if categories.length}
-		<div class="flex justify-between text-[11px] text-muted-foreground tabular-nums" aria-hidden="true">
-			<span>{categories[0]}</span>
-			{#if categories.length > 1}<span>{categories[categories.length - 1]}</span>{/if}
+		<!-- The x axis: a tick and its name under every `every`-th category, at most about 7, the last always shown. -->
+		<div class="relative h-5 text-[11px] text-muted-foreground tabular-nums" aria-hidden="true" data-testid="x-axis">
+			{#each axisTicks(categories.length) as c (c)}
+				<span class="absolute top-0 flex -translate-x-1/2 flex-col items-center whitespace-nowrap" style="left: {((c + 0.5) / categories.length) * 100}%">
+					<i class="h-1 w-px bg-border"></i>{categories[c]}
+				</span>
+			{/each}
 		</div>
 	{/if}
 	{#if bars.length + (line ? 1 : 0) > 1}

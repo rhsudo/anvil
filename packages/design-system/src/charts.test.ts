@@ -11,6 +11,7 @@ import {
 	foldSeries,
 	foldSlices,
 	heatLevels,
+	axisTicks,
 	heatmapCells,
 	heatmapMonths,
 	heatmapSummary,
@@ -171,6 +172,13 @@ void test('heatmap cells: a column per week, rows Monday first, the first day on
 	assert.deepEqual([h.cells[1].col, h.cells[1].row], [1, 0]);
 	assert.deepEqual([h.cells[181].col, h.cells[181].row], [26, 5]);
 	assert.equal(h.weeks, 27);
+});
+
+void test('axis ticks: every k-th category back from the last, at most about 7', () => {
+	assert.deepEqual(axisTicks(0), []);
+	assert.deepEqual(axisTicks(3), [0, 1, 2]);
+	assert.deepEqual(axisTicks(12), [1, 3, 5, 7, 9, 11]);
+	assert.deepEqual(axisTicks(28), [3, 7, 11, 15, 19, 23, 27]);
 });
 
 void test('heatmap months: a name where a month starts, the first one only with room for it', () => {

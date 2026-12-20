@@ -12,8 +12,8 @@
 	const total = $derived(shown.reduce((n, s) => n + s.count, 0));
 </script>
 
-<figure class="flex min-w-0 items-center gap-4">
-	<div class="relative size-32 flex-none">
+<figure class="flex min-h-0 min-w-0 flex-1 flex-wrap items-center justify-center gap-x-8 gap-y-4">
+	<div class="relative size-44 flex-none">
 		<svg viewBox="0 0 {2 * R} {2 * R}" class="size-full" role="img" aria-label="{label}: {donutSummary(shown)}">
 			<circle cx={R} cy={R} r={R - 10} class="fill-none stroke-muted" stroke-width="20" />
 			{#each arcs as a (a.slice)}
@@ -21,11 +21,11 @@
 			{/each}
 		</svg>
 		<span
-			class="absolute inset-0 grid place-items-center text-[18px] font-semibold text-foreground tabular-nums"
+			class="absolute inset-0 grid place-items-center text-[24px] font-semibold text-foreground tabular-nums"
 			aria-hidden="true">{total}</span
 		>
 	</div>
-	<ul class="flex min-w-0 flex-col gap-1 text-[12px]" aria-hidden="true">
+	<ul class="flex min-w-40 flex-col gap-1.5 text-[13px]" aria-hidden="true">
 		{#each shown as s, i (i)}
 			<li class="flex items-center gap-1.5">
 				<i class="size-2.5 flex-none rounded-[2px] {SERIES_BG[i]}"></i>

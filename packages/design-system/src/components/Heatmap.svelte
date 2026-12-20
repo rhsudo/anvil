@@ -2,6 +2,7 @@
 	// A count per day as a week grid (columns are weeks, rows Monday first), with the total, the active days and a
 	// Less–More scale; the summary is its text alternative. The geometry is charts.ts's.
 	import { HEAT_BG, HEAT_CLASS, heatmapCells, heatmapMonths, heatmapSummary } from '../charts.ts';
+	import ChartTip from './ChartTip.svelte';
 
 	let {
 		label,
@@ -47,6 +48,7 @@
 
 	// The hovered day's box: WebKit in the app shows no native tooltip, so the figure draws its own.
 	let figure: HTMLElement | undefined = $state();
+	let figureWidth = $state(0);
 	let hover = $state<{ text: string; x: number; y: number } | undefined>();
 	/** The day under the pointer, by its cell's `data-index`; anywhere else hides the box. */
 	function track(e: PointerEvent) {
@@ -62,7 +64,7 @@
 	}
 </script>
 
-<figure class="relative flex min-w-0 flex-col gap-2" bind:this={figure}>
+<figure class="relative flex min-w-0 flex-col gap-2" bind:this={figure} bind:clientWidth={figureWidth}>
 	<svg
 		viewBox="0 0 {LEFT + Math.max(1, grid.weeks) * STEP} {TOP + 7 * STEP}"
 		class="h-auto w-full"
@@ -90,16 +92,7 @@
 			/>
 		{/each}
 	</svg>
-	{#if hover}
-		<div
-			class="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-full rounded-[var(--ds-radius)] border border-border bg-popover px-2 py-1 font-sans text-[12px] whitespace-nowrap text-foreground"
-			style="left: {hover.x}px; top: {hover.y - 4}px"
-			role="tooltip"
-			data-testid="heat-tip"
-		>
-			{hover.text}
-		</div>
-	{/if}
+	{#if hover}<ChartTip text={hover.text} x={hover.x} y={hover.y} width={figureWidth} />{/if}
 	<div class="flex flex-wrap items-center justify-between gap-2 text-[12px] text-muted-foreground" aria-hidden="true">
 		<span class="tabular-nums">{summary}</span>
 		<span class="flex items-center gap-1">
