@@ -176,7 +176,7 @@ void test('heatmap cells: a column per week, rows Monday first, the first day on
 void test('heatmap months: a name where a month starts, the first one only with room for it', () => {
 	// 35 days from Wednesday Jan 28: column 1 starts on Monday Feb 2, column 5 on Monday Mar 2.
 	const month = (i: number) => (i < 4 ? 'Jan' : i < 32 ? 'Feb' : 'Mar');
-	const { cells } = heatmapCells(Array(35).fill(0), 3);
+	const { cells } = heatmapCells(new Array<number>(35).fill(0), 3);
 	// Jan's column 0 is dropped: Feb starts at column 1, too close for both names.
 	assert.deepEqual(heatmapMonths(cells, month), [
 		{ col: 1, label: 'Feb' },
