@@ -1360,11 +1360,35 @@ impl GoalsServer {
                 "[Anvil] Group {n}'s plan is approved. Read {file}, then complete_step each step in order and \
                  finish_group, as before."
             );
-            if !self.terminals.type_line(&driver, &told).await {
-                return Err(AppError::Precondition(
-                    "The session that started this group stopped answering: start the group again."
-                        .into(),
-                ));
+            match self.terminals.type_line(&driver, &told).await {
+                TypeOutcome::Typed => {}
+                TypeOutcome::Gone => {
+                    return Err(AppError::Precondition(
+                        "The session that started this group stopped answering: start the group again."
+                            .into(),
+                    ));
+                }
+                // The reader's prompt has unsent text: retry off the actor loop until it is typed or the session goes.
+                TypeOutcome::Waiting => {
+                    let terminals = self.terminals.clone();
+                    let (driver, told) = (driver.clone(), told);
+                    tokio::spawn(async move {
+                        loop {
+                            match terminals.type_line(&driver, &told).await {
+                                TypeOutcome::Typed => return,
+                                TypeOutcome::Gone => {
+                                    eprintln!(
+                                        "anvil: typing the approved plan into session {driver} failed: the session is gone"
+                                    );
+                                    return;
+                                }
+                                TypeOutcome::Waiting => {
+                                    tokio::time::sleep(Duration::from_millis(500)).await;
+                                }
+                            }
+                        }
+                    });
+                }
             }
             driver
         } else {

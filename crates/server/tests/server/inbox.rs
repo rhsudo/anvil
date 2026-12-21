@@ -874,6 +874,95 @@ async fn the_wake_line_never_lands_in_input_typed_since_the_helpers_last_list() 
 }
 
 #[tokio::test]
+async fn unsent_prompt_holds_the_wake_line_until_the_prompt_is_sent() {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{Message as Ws, client::IntoClientRequest};
+    let a = setup().await;
+    let repo = repo(&a);
+    let s = session(&a, &repo).await;
+    let token = a.ok("TerminalService/GetTerminalToken", json!({})).await["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut req = format!("{}/terminal/{s}", a.base.replace("http://", "ws://"))
+        .into_client_request()
+        .unwrap();
+    req.headers_mut().insert("origin", a.base.parse().unwrap());
+    req.headers_mut()
+        .insert("sec-websocket-protocol", token.parse().unwrap());
+    let mut view = tokio_tungstenite::connect_async(req).await.unwrap().0;
+    // The reader types a draft without sending it; wait for its echo so the helper has seen every byte.
+    view.send(Ws::Binary(b"half a line".to_vec().into()))
+        .await
+        .unwrap();
+    let mut echoed = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !echoed.contains("half a line") {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            panic!("never saw the draft echoed: {echoed:?}");
+        }
+        match tokio::time::timeout(left, view.next()).await {
+            Ok(Some(Ok(Ws::Binary(b)))) => {
+                echoed.push_str(&String::from_utf8_lossy(&b));
+            }
+            Ok(None) | Ok(Some(Err(_))) => panic!("the view closed: {echoed:?}"),
+            _ => {}
+        }
+    }
+    a.ok(
+        "InboxService/StartThread",
+        json!({ "repo": repo, "subject": "Wake me", "body": "x", "tags": [s] }),
+    )
+    .await;
+    // Past the idle window and some: nothing is typed into the prompt holding the reader's draft.
+    let mut quiet = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(left, view.next()).await {
+            Ok(Some(Ok(Ws::Binary(b)))) => {
+                quiet.push_str(&String::from_utf8_lossy(&b));
+            }
+            Ok(None) | Ok(Some(Err(_))) => break,
+            _ => {}
+        }
+    }
+    assert!(
+        !quiet.contains("A message waits"),
+        "typed into the reader's draft: {quiet:?}"
+    );
+    // The reader sends the draft (a bare Enter): the prompt is empty, and the wake line arrives on its own.
+    view.send(Ws::Binary(b"\r".to_vec().into())).await.unwrap();
+    let line = "A message waits for you in Anvil's inbox: thread Wake me";
+    let mut after = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(left, view.next()).await {
+            Ok(Some(Ok(Ws::Binary(b)))) => {
+                after.push_str(&String::from_utf8_lossy(&b));
+                if after.contains(line) {
+                    break;
+                }
+            }
+            Ok(None) | Ok(Some(Err(_))) => break,
+            _ => {}
+        }
+    }
+    assert!(
+        after.contains(line),
+        "the wake line never arrived: {after:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_session_tagged_in_two_threads_gets_one_line_naming_both() {
     let a = setup().await;
     let repo = repo(&a);

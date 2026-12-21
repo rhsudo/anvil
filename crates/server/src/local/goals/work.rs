@@ -1625,6 +1625,15 @@ pub enum Info {
     Recheck,
     /// Check running goal-owned sessions for a stalled model and retry or give up.
     StallTick,
+    /// A stalled session's retry `continue` line was typed (or the session went away while waiting for its prompt).
+    Stalled {
+        session: String,
+        outcome: anvil_core::local::terminal::TypeOutcome,
+        cwd: String,
+        attempt: i64,
+        since: i64,
+        role: String,
+    },
 }
 
 /// How often the goal actor checks running goal-owned sessions' logs for a stall.

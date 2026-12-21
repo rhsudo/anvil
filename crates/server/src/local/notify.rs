@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use anvil_core::local::terminal::TypeOutcome;
 use anvil_core::workbench::{PrState, Role};
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
@@ -784,8 +785,12 @@ impl NotifyServer {
                 left.insert(session, said);
                 continue;
             }
-            if !self.terminals.type_line(&session, &line(&said)).await {
-                eprintln!("anvil: typing into session {session} failed");
+            match self.terminals.type_line(&session, &line(&said)).await {
+                TypeOutcome::Typed | TypeOutcome::Gone => {}
+                // The reader has unsent text in the prompt: keep the line queued for the next flush.
+                TypeOutcome::Waiting => {
+                    left.insert(session, said);
+                }
             }
         }
         if !left.is_empty() {

@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc as std_mpsc};
 use std::time::{Duration, Instant};
 
-use anvil_core::local::terminal::Activity;
+use anvil_core::local::terminal::{Activity, Draft, TypeOutcome};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -25,7 +25,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{broadcast, oneshot};
 
 /// Bumped when a request or reply changes shape; part of the version a helper reports.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 
 /// What this build calls its helper version. A helper reporting another is from another Anvil.
 pub fn version() -> String {
@@ -59,6 +59,11 @@ pub enum Request {
     Seen {
         id: String,
     },
+    /// Type a fixed notice line and press Enter; refused while the reader's prompt has unsent text.
+    TypeLine {
+        id: String,
+        line: String,
+    },
     Attach {
         id: String,
         /// The view's size: the screen takes it before the redraw, so wrapped lines and the cursor land where the view
@@ -78,6 +83,9 @@ pub struct Reply {
     pub hello: Option<Hello>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list: Option<Listed>,
+    /// What happened to a `typeLine` request: typed, waiting for the reader's prompt to empty, or gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed: Option<TypeOutcome>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -145,8 +153,14 @@ enum ScreenMsg {
     Close,
 }
 
+struct InputState {
+    writer: Box<dyn Write + Send>,
+    /// The reader's prompt draft, fed only by reader input from views (`In`), never by Anvil's notices.
+    draft: Draft,
+}
+
 struct Pane {
-    input: Mutex<Box<dyn Write + Send>>,
+    input: Arc<Mutex<InputState>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     pid: Option<u32>,
@@ -166,8 +180,18 @@ impl Pane {
     fn write(&self, bytes: &[u8]) {
         self.activity.lock().unwrap().last_input = Some(now_ms());
         let mut input = self.input.lock().unwrap();
+        input.draft.feed(bytes);
         // A failed write means the child is gone; its exit is reported by the waiter.
-        let _ = input.write_all(bytes).and_then(|()| input.flush());
+        let _ = input
+            .writer
+            .write_all(bytes)
+            .and_then(|()| input.writer.flush());
+    }
+
+    /// Types Anvil's notice line into the session unless the reader's prompt holds unsent text: atomically checked
+    /// under the same lock as the write. The delayed Enter is written without feeding the draft either.
+    fn type_line(self: &Arc<Self>, line: &str) -> TypeOutcome {
+        write_notice(&self.input, &self.activity, line)
     }
 
     fn resize(&self, cols: u16, rows: u16) {
@@ -187,6 +211,44 @@ impl Pane {
         // SIGHUP, as closing a terminal window does.
         let _ = self.killer.lock().unwrap().kill();
     }
+}
+
+/// Writes a notice line into a session and schedules its Enter 300 ms later, unless the reader's prompt holds unsent
+/// text (checked atomically under the same input lock as the write). The notice's own Enter submits the prompt, so it
+/// clears the draft, while neither the line nor the Enter feeds the draft.
+fn write_notice(
+    input: &Arc<Mutex<InputState>>,
+    activity: &Arc<Mutex<Activity>>,
+    line: &str,
+) -> TypeOutcome {
+    {
+        let mut state = input.lock().unwrap();
+        if state.draft.unsent() {
+            return TypeOutcome::Waiting;
+        }
+        activity.lock().unwrap().last_input = Some(now_ms());
+        if state
+            .writer
+            .write_all(line.as_bytes())
+            .and_then(|()| state.writer.flush())
+            .is_err()
+        {
+            return TypeOutcome::Gone;
+        }
+    }
+    let (input, activity) = (input.clone(), activity.clone());
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut state = input.lock().unwrap();
+        activity.lock().unwrap().last_input = Some(now_ms());
+        let _ = state
+            .writer
+            .write_all(b"\r")
+            .and_then(|()| state.writer.flush());
+        // The Enter submits the line, whatever the reader typed in the 300 ms window: the prompt is empty again.
+        state.draft.clear();
+    });
+    TypeOutcome::Typed
 }
 
 /// The thread that owns a session's screen (a libghostty-vt terminal is not `Send`). Every byte the child prints is
@@ -343,7 +405,10 @@ fn spawn(
     let to_screen = screen.clone();
     std::thread::spawn(move || pump(reader, to_screen));
     let pane = Arc::new(Pane {
-        input: Mutex::new(writer),
+        input: Arc::new(Mutex::new(InputState {
+            writer,
+            draft: Draft::default(),
+        })),
         master: Mutex::new(pair.master),
         killer: Mutex::new(child.clone_killer()),
         pid: child.process_id(),
@@ -493,6 +558,16 @@ async fn serve(
             }
             Reply::default()
         }
+        Request::TypeLine { id, line } => match pane(&id) {
+            Some(p) => Reply {
+                typed: Some(p.type_line(&line)),
+                ..Default::default()
+            },
+            None => Reply {
+                typed: Some(TypeOutcome::Gone),
+                ..Default::default()
+            },
+        },
         Request::Shutdown => {
             let panes: Vec<_> = state.lock().unwrap().panes.values().cloned().collect();
             panes.iter().for_each(|p| p.kill());
@@ -637,4 +712,71 @@ pub fn run(socket: PathBuf) -> std::io::Result<()> {
         }
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct SharedWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for SharedWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    type NoticeInput = (
+        Arc<Mutex<InputState>>,
+        Arc<Mutex<Activity>>,
+        Arc<Mutex<Vec<u8>>>,
+    );
+
+    fn notice_input() -> NoticeInput {
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let input = Arc::new(Mutex::new(InputState {
+            writer: Box::new(SharedWriter(written.clone())),
+            draft: Draft::default(),
+        }));
+        (input, Arc::new(Mutex::new(Activity::default())), written)
+    }
+
+    #[tokio::test]
+    async fn a_notice_waits_while_the_draft_is_unsent() {
+        let (input, activity, written) = notice_input();
+        input.lock().unwrap().draft.feed(b"reader");
+        assert_eq!(
+            write_notice(&input, &activity, "notice"),
+            TypeOutcome::Waiting
+        );
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(written.lock().unwrap().is_empty(), "nothing was written");
+    }
+
+    #[tokio::test]
+    async fn a_notices_enter_clears_the_draft_after_reader_input_during_the_delay() {
+        let (input, activity, written) = notice_input();
+        assert_eq!(
+            write_notice(&input, &activity, "notice"),
+            TypeOutcome::Typed
+        );
+        // The reader types during the 300 ms before the notice's Enter.
+        {
+            let mut state = input.lock().unwrap();
+            state.draft.feed(b"x");
+            state.writer.write_all(b"x").unwrap();
+        }
+        assert!(input.lock().unwrap().draft.unsent());
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(&*written.lock().unwrap(), b"noticex\r");
+        assert!(
+            !input.lock().unwrap().draft.unsent(),
+            "the notice's Enter submits the line, so the prompt is empty again"
+        );
+    }
 }

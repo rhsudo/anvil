@@ -13,7 +13,7 @@ use support::*;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
 /// An agent CLI stand-in that prints back each line it is sent.
-const FAKE: &str = r#"sh -c 'stty -echo; printf "ready\n"; while IFS= read -r l; do printf "%s\n" "$l"; done' fake"#;
+const FAKE: &str = r#"sh -c 'trap "" INT; stty -echo; printf "ready\n"; while IFS= read -r l; do printf "%s\n" "$l"; done' fake"#;
 const NOW: i64 = 1_795_000_000_000;
 const HEAD: &str = "headnotify";
 const GOAL: &str = "goal-notify";
@@ -252,6 +252,66 @@ async fn a_busy_session_gets_one_line_once_it_is_idle() {
     assert_eq!(out.matches("[Anvil]").count(), 1, "{out:?}");
     // Each change fires once.
     assert_eq!(t.check().await, 0);
+}
+
+#[tokio::test]
+async fn unsent_prompt_holds_the_notice_until_the_prompt_is_sent() {
+    let t = setup(true).await;
+    let mut s = t.view().await;
+    read_until(&mut s, "ready").await;
+    // The reader types a draft without sending it.
+    s.send(Message::Binary(b"half a message".to_vec().into()))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    t.ci(HEAD, 7, "test", "failure", 1);
+    t.reviewed(NOW, "Looks fine").await;
+    assert_eq!(t.check().await, 2);
+    // Past the idle window and some: nothing is typed into the prompt holding the draft.
+    let quiet = read_for(&mut s, Duration::from_secs(8)).await;
+    assert!(
+        !quiet.contains("[Anvil]"),
+        "typed into the reader's draft: {quiet:?}"
+    );
+    // Sending the draft empties the prompt: the notice arrives on its own after the idle wait.
+    s.send(Message::Binary(b"\r".to_vec().into()))
+        .await
+        .unwrap();
+    let out = read_until(&mut s, "[Anvil]").await;
+    assert!(
+        out.contains(
+            "[Anvil] #1: the AI review finished (review_findings 1); #1: CI failed (ci_status 1)."
+        ),
+        "{out:?}"
+    );
+    assert_eq!(out.matches("[Anvil]").count(), 1, "{out:?}");
+}
+
+#[tokio::test]
+async fn unsent_prompt_cleared_by_ctrl_c_releases_the_notice() {
+    let t = setup(true).await;
+    let mut s = t.view().await;
+    read_until(&mut s, "ready").await;
+    // The reader types a draft without sending it.
+    s.send(Message::Binary(b"half a message".to_vec().into()))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    t.ci(HEAD, 7, "test", "failure", 1);
+    assert_eq!(t.check().await, 1);
+    let quiet = read_for(&mut s, Duration::from_secs(8)).await;
+    assert!(
+        !quiet.contains("[Anvil]"),
+        "typed into the reader's draft: {quiet:?}"
+    );
+    // Ctrl+C clears the tty line; the fake CLI ignores SIGINT, so the session stays alive.
+    s.send(Message::Binary(vec![0x03].into())).await.unwrap();
+    let out = read_until(&mut s, "[Anvil]").await;
+    assert!(
+        out.contains("[Anvil] #1: CI failed (ci_status 1)."),
+        "{out:?}"
+    );
+    assert_eq!(out.matches("[Anvil]").count(), 1, "{out:?}");
 }
 
 #[tokio::test]

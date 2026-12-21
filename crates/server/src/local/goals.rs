@@ -31,7 +31,7 @@ use crate::review::queue::Clock;
 use crate::{casts, requests};
 use anvil_core::local::goal::{LaneMark, Owner, Progress};
 use anvil_core::local::plan::{self, Plan};
-use anvil_core::local::terminal::{Kind, uuid_v4};
+use anvil_core::local::terminal::{Kind, TypeOutcome, uuid_v4};
 use review::ReviewFailure;
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
@@ -449,6 +449,8 @@ pub struct GoalsServer {
     told: HashSet<String>,
     /// Why each started repository's head didn't start in the last pass, by its folder.
     holds: HashMap<String, work::Hold>,
+    /// Sessions whose `continue` retry task is running off the loop, so a stall tick doesn't start another.
+    continuing: HashSet<String>,
 }
 
 /// The work queue's live list, shared by the handle (to watch it) and the server (to publish it).
@@ -1393,7 +1395,7 @@ impl GoalsServer {
     /// an awaiting model up to 2 times (reopening the session and typing continue), posts an inbox card per retry,
     /// then gives up once with a card (and fails a stalled review at once). Also enforces the overall review deadline
     /// from `review_sessions.started_ms` + Settings › AI's review time limit, including reviews left in the background.
-    async fn stall_tick(&mut self) -> Result<(), AppError> {
+    async fn stall_tick(&mut self, me: &Ctx<Self>) -> Result<(), AppError> {
         self.review_timeout_tick().await?;
         let candidates = self.terminals.stall_candidates().await?;
         if candidates.is_empty() {
@@ -1402,7 +1404,10 @@ impl GoalsServer {
         let limit_ms = i64::from(crate::actors::stall_minutes(self.pool()).await?) * 60_000;
         let now = (self.clock)();
         for candidate in candidates {
-            if let Err(e) = self.stall_check(&candidate, now, limit_ms).await {
+            if self.continuing.contains(&candidate.id) {
+                continue;
+            }
+            if let Err(e) = self.stall_check(&candidate, now, limit_ms, me).await {
                 eprintln!(
                     "anvil: checking session {} for a model stall failed: {e:?}",
                     candidate.id
@@ -1417,6 +1422,7 @@ impl GoalsServer {
         candidate: &StallCandidate,
         now: i64,
         limit_ms: i64,
+        me: &Ctx<Self>,
     ) -> Result<(), AppError> {
         use anvil_core::local::transcript::LastEntry;
         if candidate.purpose == Purpose::Review {
@@ -1520,44 +1526,76 @@ impl GoalsServer {
                     );
                     return Ok(());
                 }
-                // Give the resumed TUI a moment to read its input before typing; count and announce only once both
-                // the restart and the typing succeeded.
-                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                let mut typed = self.terminals.type_line(&candidate.id, "continue").await;
-                if !typed {
-                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                    typed = self.terminals.type_line(&candidate.id, "continue").await;
-                }
-                if !typed {
-                    eprintln!(
-                        "anvil: typing continue into stalled session {} failed",
-                        candidate.id
-                    );
-                    return Ok(());
-                }
-                let next = StallState {
-                    since_ms: Some(since),
-                    retries: attempt,
-                    gave_up: false,
-                    retry_ms: Some(now),
-                };
-                self.terminals.set_stall(&candidate.id, next).await?;
+                // Give the resumed TUI a moment to read its input before typing; wait off the loop while the reader's
+                // prompt has unsent text, and count and announce only once the typing succeeds.
                 let role = session_role(candidate.purpose, group_n, &title);
-                let body = format!(
-                    "Session {} ({role}) has been silent since {}; Anvil reopened its conversation and typed \
-                     continue (retry {attempt} of 2).",
-                    candidate.id,
-                    anvil_core::workbench::ms_iso(since)
-                );
-                self.post_stall_card(
-                    &cwd,
-                    &format!("Session {} stalled: retry {attempt} of 2", candidate.id),
-                    body,
-                )
-                .await?;
+                self.continuing.insert(candidate.id.clone());
+                let terminals = self.terminals.clone();
+                let (id, cwd_c, role_c) = (candidate.id.clone(), cwd.clone(), role.clone());
+                let task = tokio::spawn(async move {
+                    tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
+                    loop {
+                        match terminals.type_line(&id, "continue").await {
+                            TypeOutcome::Typed => return TypeOutcome::Typed,
+                            TypeOutcome::Gone => return TypeOutcome::Gone,
+                            TypeOutcome::Waiting => {
+                                tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+                            }
+                        }
+                    }
+                });
+                let session = candidate.id.clone();
+                me.monitor(task, move |got| {
+                    let outcome = match got {
+                        Ok(o) => o,
+                        Err(e) => {
+                            eprintln!("anvil: typing continue into stalled session {session} failed: {e:?}");
+                            TypeOutcome::Gone
+                        }
+                    };
+                    work::Info::Stalled {
+                        session,
+                        outcome,
+                        cwd: cwd_c,
+                        attempt,
+                        since,
+                        role: role_c,
+                    }
+                });
                 Ok(())
             }
         }
+    }
+
+    /// Records a stall retry after its `continue` line was typed, and posts the retry card.
+    async fn stalled_typed(
+        &self,
+        session: &str,
+        cwd: &str,
+        attempt: i64,
+        since: i64,
+        role: &str,
+    ) -> Result<(), AppError> {
+        // Stamped now, when `continue` was typed: the wait for an empty prompt may have outlasted the stall limit, and
+        // the tick's time would read as a retry long past.
+        let next = StallState {
+            since_ms: Some(since),
+            retries: attempt,
+            gave_up: false,
+            retry_ms: Some((self.clock)()),
+        };
+        self.terminals.set_stall(session, next).await?;
+        let body = format!(
+            "Session {session} ({role}) has been silent since {}; Anvil reopened its conversation and typed \
+             continue (retry {attempt} of 2).",
+            anvil_core::workbench::ms_iso(since)
+        );
+        self.post_stall_card(
+            cwd,
+            &format!("Session {session} stalled: retry {attempt} of 2"),
+            body,
+        )
+        .await
     }
 
     async fn post_stall_card(
@@ -2190,6 +2228,7 @@ impl GenServer for GoalsServer {
             passed: HashSet::new(),
             told: HashSet::new(),
             holds: HashMap::new(),
+            continuing: HashSet::new(),
         };
         let mut server = server;
         server.run_queue(ctx).await;
@@ -2219,8 +2258,35 @@ impl GenServer for GoalsServer {
             },
             work::Info::Probed { key, can } => self.probed(key, can, me),
             work::Info::Recheck => {}
+            work::Info::Stalled {
+                session,
+                outcome,
+                cwd,
+                attempt,
+                since,
+                role,
+            } => {
+                self.continuing.remove(&session);
+                match outcome {
+                    TypeOutcome::Typed => {
+                        if let Err(e) = self
+                            .stalled_typed(&session, &cwd, attempt, since, &role)
+                            .await
+                        {
+                            eprintln!(
+                                "anvil: recording stalled session {session} retry failed: {e:?}"
+                            );
+                        }
+                    }
+                    TypeOutcome::Waiting | TypeOutcome::Gone => {
+                        eprintln!(
+                            "anvil: typing continue into stalled session {session} failed: the session is gone"
+                        );
+                    }
+                }
+            }
             work::Info::StallTick => {
-                if let Err(e) = self.stall_tick().await {
+                if let Err(e) = self.stall_tick(me).await {
                     eprintln!("anvil: checking sessions for a model stall failed: {e:?}");
                 }
                 me.send_after(work::STALL_TICK, work::Info::StallTick);
@@ -4951,6 +5017,7 @@ mod tests {
             passed: HashSet::new(),
             told: HashSet::new(),
             holds: HashMap::new(),
+            continuing: HashSet::new(),
         }
     }
 

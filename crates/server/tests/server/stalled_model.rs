@@ -2,6 +2,7 @@
 //! stale log tail, retries twice, posts inbox cards and gives up (failing a review at once).
 
 use super::goals::{group_one_done, ready_groups, repository, start_group};
+use anvil_core::local::terminal::TypeOutcome;
 
 use crate::support::goals::*;
 use crate::support::stream;
@@ -192,7 +193,10 @@ async fn restarting_a_stalled_session_reuses_its_id_keeps_it_running_and_leaves_
     );
 
     // A line typed after the restart reaches the reopened CLI.
-    assert!(a.terminals.type_line(&session, "continue").await);
+    assert_eq!(
+        a.terminals.type_line(&session, "continue").await,
+        TypeOutcome::Typed
+    );
     let mut saw = false;
     for _ in 0..100 {
         if std::fs::read_to_string(&typed)
@@ -625,7 +629,10 @@ async fn streaming_output_keeps_a_slow_model_alive_until_it_goes_silent() {
     wait_session_running(&a, &session).await;
 
     // A line typed into the PTY produces output activity at the current wall time.
-    assert!(a.terminals.type_line(&session, "thinking").await);
+    assert_eq!(
+        a.terminals.type_line(&session, "thinking").await,
+        TypeOutcome::Typed
+    );
     tokio::time::sleep(Duration::from_millis(400)).await;
     let activity = a.terminals.activity(&session).await.unwrap_or_default();
     assert!(

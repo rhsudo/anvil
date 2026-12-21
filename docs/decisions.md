@@ -525,8 +525,12 @@ recorded as before; only "an agent per step" goes. Anvil issue `ae34ec31`, plan 
     then Enter, only when it's a live repository session with its toggle on (`terminals.notify`, default on; "PR
     updates" in the panel and on the terminal page), and only once it has neither printed nor been typed into for
     5 s; a burst becomes one line. Nothing from a log, a review or a check's name is typed: a repository's CI output
-    must not become instructions to the agent. Typing goes through a server-side view (`Terminals::type_line`), so
-    the pty helper's protocol is unchanged.
+    must not become instructions to the agent. The pty helper refuses to type into a prompt holding the reader's
+    unsent text: its `Draft` tracker (fed from the reader's keys, cleared only by a bare Enter or Ctrl-C) is checked
+    atomically under the same input lock as the write, in `Request::TypeLine`, answered with `TypeOutcome` (`typed`,
+    `waiting` or `gone`); a `waiting` line stays queued and is typed once the prompt is empty. This bumps the helper
+    protocol to 3 (an old helper reports a mismatch; the reader clicks Restart helper to update, which stops its
+    running sessions).
   - **History.** GetGoal's `history` renders those events, one sentence each with the failing check's name, under
     each group on the goal page, whether or not the toggle is on.
 
@@ -763,7 +767,8 @@ workspace is `vscode-remote`.
 - **The idle wake line.** A tagged session idle at its prompt (5 s without output or input, as Notify) gets one fixed
   line naming its threads: "A message waits for you in Anvil's inbox: thread <subject>" (one line for several, so
   typed lines never run into each other). Its hook then hands the message over.
-  Queued in memory, so after a restart no one is woken: at most once per tag.
+  Queued in memory, so after a restart no one is woken: at most once per tag. Typed through the helper's
+  `Request::TypeLine` like Notify, so it waits while the reader's prompt holds unsent text.
 - **Plannotator off in the reader's sessions.** Ordinary and repository Claude sessions load
   `claude-repo-settings.json` (Plannotator's plugin off, the inbox hooks, the draft gate). Purpose sessions run Anvil's
   own CLI directory, unchanged. pi can't turn a plugin off from outside, so its prompt asks the reader to.

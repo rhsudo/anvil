@@ -103,6 +103,196 @@ pub fn resume_argv(
 /// How long an agent CLI prints nothing after the reader typed before it counts as waiting for them.
 pub const IDLE_MS: i64 = 10_000;
 
+/// What happened to a notice typed into a session: typed into an empty prompt, waiting while the prompt holds the
+/// reader's unsent text, or gone because the session is not running.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TypeOutcome {
+    Typed,
+    Waiting,
+    Gone,
+}
+
+impl TypeOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Typed => "typed",
+            Self::Waiting => "waiting",
+            Self::Gone => "gone",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "typed" => Some(Self::Typed),
+            "waiting" => Some(Self::Waiting),
+            "gone" => Some(Self::Gone),
+            _ => None,
+        }
+    }
+}
+
+/// The reader's prompt draft, guessed from the keys they typed into the PTY.
+///
+/// Conservative: any typed text or bracketed paste makes it unsent; only a bare Enter or Ctrl-C clears it. Unknown
+/// escape and control sequences leave the flag unchanged, and nothing proves the prompt is empty. Backspace never
+/// decrements: if the reader deletes everything the prompt stays unsent until they submit or clear it.
+#[derive(Clone, Debug, Default)]
+pub struct Draft {
+    unsent: bool,
+    state: DraftState,
+}
+
+#[derive(Clone, Debug, Default)]
+enum DraftState {
+    #[default]
+    Normal,
+    /// An ESC was seen; the next byte decides what sequence it is.
+    Escape,
+    /// A CSI sequence after `ESC [` is being collected.
+    Csi(Vec<u8>),
+    /// An SS3 sequence after `ESC O`: one more byte ends it.
+    Ss3,
+    /// Inside a bracketed paste, with how much of `ESC[201~` has matched so far.
+    Paste(usize),
+    /// Inside a terminal's string reply (OSC, DCS, APC, PM, SOS: a colour query's answer), up to BEL or `ESC \`:
+    /// whether the last byte was ESC, and how many bytes so far.
+    Str { esc: bool, len: usize },
+}
+
+const PASTE_END: &[u8] = b"\x1b[201~";
+const CSI_MAX: usize = 32;
+/// A string reply longer than this was never one: what follows counts as typed again.
+const STR_MAX: usize = 4096;
+
+impl Draft {
+    /// Whether the prompt holds unsent reader text.
+    pub fn unsent(&self) -> bool {
+        self.unsent
+    }
+
+    /// The prompt is empty again (its line was submitted or cleared), with no partial escape pending.
+    pub fn clear(&mut self) {
+        self.unsent = false;
+        self.state = DraftState::Normal;
+    }
+
+    /// Feeds the bytes of reader input (keys or paste), as the PTY receives them.
+    pub fn feed(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            let state = std::mem::take(&mut self.state);
+            self.state = match state {
+                DraftState::Normal => self.feed_normal(byte),
+                DraftState::Escape => self.feed_escape(byte),
+                DraftState::Csi(mut params) => {
+                    if byte == 0x03 {
+                        self.unsent = false;
+                        DraftState::Normal
+                    } else if (0x40..=0x7e).contains(&byte) {
+                        if params == b"200" && byte == b'~' {
+                            self.unsent = true;
+                            DraftState::Paste(0)
+                        } else {
+                            DraftState::Normal
+                        }
+                    } else if (0x20..=0x3f).contains(&byte) && params.len() < CSI_MAX {
+                        params.push(byte);
+                        DraftState::Csi(params)
+                    } else {
+                        // Malformed or interrupted: drop the sequence, never clear.
+                        DraftState::Normal
+                    }
+                }
+                DraftState::Ss3 => {
+                    if byte == 0x1b {
+                        DraftState::Escape
+                    } else {
+                        DraftState::Normal
+                    }
+                }
+                DraftState::Paste(matched) => self.feed_paste(matched, byte),
+                DraftState::Str { esc, len } => match byte {
+                    0x07 => DraftState::Normal,
+                    b'\\' if esc => DraftState::Normal,
+                    _ if len >= STR_MAX => {
+                        // Unterminated: never let it hide typing, so the prompt counts as holding text.
+                        self.unsent = true;
+                        DraftState::Normal
+                    }
+                    _ => DraftState::Str {
+                        esc: byte == 0x1b,
+                        len: len + 1,
+                    },
+                },
+            };
+        }
+    }
+
+    fn feed_normal(&mut self, byte: u8) -> DraftState {
+        match byte {
+            0x03 => {
+                self.unsent = false;
+                DraftState::Normal
+            }
+            b'\r' => {
+                self.unsent = false;
+                DraftState::Normal
+            }
+            b'\n' => {
+                // Ctrl+J inserts a newline in pi's prompt.
+                self.unsent = true;
+                DraftState::Normal
+            }
+            0x1b => DraftState::Escape,
+            0x20..=0x7e => {
+                self.unsent = true;
+                DraftState::Normal
+            }
+            0x80..=0xff => {
+                self.unsent = true;
+                DraftState::Normal
+            }
+            // Other control bytes (Ctrl-U, Backspace, Tab, ...) are ignored; they never prove the prompt is empty.
+            _ => DraftState::Normal,
+        }
+    }
+
+    fn feed_escape(&mut self, byte: u8) -> DraftState {
+        match byte {
+            b'[' => DraftState::Csi(Vec::new()),
+            b'O' => DraftState::Ss3,
+            // A terminal's reply to a query (pi and Claude Code ask for its colours): not the reader's typing.
+            b']' | b'P' | b'_' | b'^' | b'X' => DraftState::Str { esc: false, len: 0 },
+            b'\r' | b'\n' => {
+                // ESC CR (Shift+Enter) is a newline in the prompt: still unsent text.
+                self.unsent = true;
+                DraftState::Normal
+            }
+            0x03 => {
+                self.unsent = false;
+                DraftState::Normal
+            }
+            0x1b => DraftState::Escape,
+            _ => DraftState::Normal,
+        }
+    }
+
+    fn feed_paste(&mut self, mut matched: usize, byte: u8) -> DraftState {
+        self.unsent = true;
+        if byte == PASTE_END[matched] {
+            matched += 1;
+            if matched == PASTE_END.len() {
+                return DraftState::Normal;
+            }
+            DraftState::Paste(matched)
+        } else if byte == PASTE_END[0] {
+            DraftState::Paste(1)
+        } else {
+            DraftState::Paste(0)
+        }
+    }
+}
+
 /// A session's activity, in epoch milliseconds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
