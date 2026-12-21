@@ -502,3 +502,135 @@ async fn a_failing_forgejo_leaves_local_prs_listed_with_its_failure_as_a_warning
     let message = s["sync"]["message"].as_str().unwrap();
     assert!(message.starts_with("Forgejo: "), "{message}");
 }
+
+/// The work queue's open PRs as its list shows them for `cwd`, once they equal `want` under `control`.
+async fn work_open_prs(a: &Anvil, cwd: &str, control: &str, want: i64) {
+    let mut rx = stream(&a.base, "WorkService/WatchWork", json!({})).await;
+    let mut last = Value::Null;
+    let wait = async {
+        while let Some(v) = rx.recv().await {
+            if let Some(r) = v["repositories"]
+                .as_array()
+                .and_then(|rs| rs.iter().find(|r| r["cwd"] == cwd))
+            {
+                last = r.clone();
+                if r["control"] == control && r["openPrs"].as_i64().unwrap_or_default() == want {
+                    return;
+                }
+            }
+        }
+    };
+    if tokio::time::timeout(std::time::Duration::from_secs(5), wait)
+        .await
+        .is_err()
+    {
+        panic!("the work queue never showed {want} open PRs; last {last}");
+    }
+}
+
+/// A PR the reader snoozed or muted in this queue holds no slot of the work queue's PR limit: they set it aside.
+#[tokio::test]
+async fn a_snoozed_or_muted_pr_holds_no_work_queue_slot() {
+    let (forge_url, forge) = forge_with_two().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (now, _) = clock(NOW);
+    let a = anvil(&dir.path().join("a.db"), now).await;
+    a.sign_in(&forge_url).await;
+    let (u1, u2) = (
+        format!("{forge_url}/o/r/pulls/1"),
+        format!("{forge_url}/o/r/pulls/2"),
+    );
+    a.snapshot(|s| has(&u1)(s) && has(&u2)(s)).await;
+
+    // Three items of a repository's work queue, each done with its PR open: two in this queue, one elsewhere.
+    let repo = tempfile::tempdir().unwrap();
+    let cwd = repo.path().to_string_lossy().into_owned();
+    let pool = &a.actors.pool;
+    for (n, url) in [
+        (1, u1.clone()),
+        (2, u2.clone()),
+        (3, format!("{forge_url}/o/x/pulls/3")),
+    ] {
+        let (issue, goal) = (format!("i{n}"), format!("g{n}"));
+        sqlx::query(
+            "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, state, created_ms, updated_ms, ready) \
+             VALUES (?, ?, 'n', 'claude', 'T', 'B', 'saved', 'open', 0, 0, 1)",
+        )
+        .bind(&issue)
+        .bind(&cwd)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO goals (id, issue_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
+             VALUES (?, ?, ?, 'Open', ?, 'claude', 'ready', 0, 0)",
+        )
+        .bind(&goal)
+        .bind(&issue)
+        .bind(&goal)
+        .bind(&cwd)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO goal_groups (goal_id, n, title, state, pr_url, pr_number) VALUES (?, 1, 'One', 'closed', ?, ?)",
+        )
+        .bind(&goal)
+        .bind(&url)
+        .bind(n)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO work_queue (issue_id, cwd, position, state, goal_id, added_ms) VALUES (?, ?, -1, 'done', ?, 0)",
+        )
+        .bind(&issue)
+        .bind(&cwd)
+        .bind(&goal)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    let look = || async {
+        a.call(
+            "WorkService/SetWorkControl",
+            json!({"cwd": cwd, "control": "WORK_CONTROL_STOPPED"}),
+        )
+        .await;
+    };
+    look().await;
+    work_open_prs(&a, &cwd, "WORK_CONTROL_STOPPED", 3).await;
+
+    a.call(
+        "QueueService/Snooze",
+        json!({"urls": [u1], "on": ["activity"]}),
+    )
+    .await;
+    a.call(
+        "QueueService/SetMuted",
+        json!({"urls": [u2], "muted": true}),
+    )
+    .await;
+    a.call(
+        "WorkService/SetWorkControl",
+        json!({"cwd": cwd, "control": "WORK_CONTROL_STARTED"}),
+    )
+    .await;
+    work_open_prs(&a, &cwd, "WORK_CONTROL_STARTED", 1).await;
+
+    // PR 1 leaves discovery while snoozed (no longer requested): its snooze stays, and so does its free slot.
+    forge
+        .lock()
+        .unwrap()
+        .search
+        .insert("review_requested", vec![key("o/r", 2)]);
+    a.call("QueueService/Refresh", json!({})).await;
+    a.snapshot(|s| {
+        idle(s)
+            && s["sync"]["checkedAt"].as_str().is_some()
+            && s["snoozed"].as_array().is_some_and(|x| x.len() == 1)
+    })
+    .await;
+    look().await;
+    work_open_prs(&a, &cwd, "WORK_CONTROL_STOPPED", 1).await;
+}
