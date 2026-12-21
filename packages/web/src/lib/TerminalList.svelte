@@ -8,7 +8,7 @@
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
 	import { terminal } from './api.ts';
-	import { dismissable, sessionName, sessionPlace, sessions, showInDock } from './terminals.svelte.ts';
+	import { dismissable, sessionName, sessionPlace, showInDock } from './terminals.svelte.ts';
 	import { waiting } from './issues.svelte.ts';
 	import { btn, PaneTitle } from '@anvil/design-system';
 
@@ -37,12 +37,6 @@
 	</PaneTitle>
 	<div>
 		{#if error}<p role="alert" class="m-0 px-3 py-2 font-sans text-[12px] text-[var(--ds-danger)]">{error}</p>{/if}
-		{#if sessions.problem}
-			<div role="alert" class="flex items-center gap-2 border-b border-[var(--ds-line)] px-3 py-2 font-sans text-[12px] text-[var(--ds-warning)]">
-				<span class="mr-auto">{sessions.problem}</span>
-				<button type="button" class={btn()} onclick={() => act(() => terminal.restartTerminalHelper({}))}>Restart helper</button>
-			</div>
-		{/if}
 	</div>
 	<div class="min-h-0 overflow-y-auto">
 		{#if !list.length}

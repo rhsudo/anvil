@@ -494,6 +494,13 @@
 		{/if}
 	{/snippet}
 	<div class="flex min-h-0 flex-1 flex-col" data-testid="repo-panel">
+		<!-- Over every view: while the helper is another Anvil's, every tab's session looks ended. -->
+		{#if sessions.problem}
+			<div role="alert" class="flex flex-none items-center gap-2 border-b border-[var(--ds-line)] px-3 py-2 font-sans text-[12px] text-[var(--ds-warning)]">
+				<span class="mr-auto">{sessions.problem}</span>
+				<button type="button" class={btn()} disabled={busy} onclick={() => act(() => terminal.restartTerminalHelper({}))}>Restart helper</button>
+			</div>
+		{/if}
 		{#if dock.all && !dock.adding}
 			<TerminalList list={visible} />
 		{:else if !dock.open && (dock.adding || !shownTabs.length)}
