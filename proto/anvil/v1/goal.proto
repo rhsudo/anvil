@@ -20,7 +20,8 @@ service GoalService {
   // Every goal, newest first.
   rpc ListGoals(ListGoalsRequest) returns (ListGoalsResponse);
   rpc GetGoal(GetGoalRequest) returns (GetGoalResponse);
-  // Ends a ready goal between groups (the groups not done are carried forward), or one whose setup was cancelled.
+  // Ends any unfinished goal: a live setup is stopped and cleaned up, running groups are cancelled, and a ready
+  // goal's groups not done are carried forward.
   rpc EndGoal(EndGoalRequest) returns (EndGoalResponse);
   // Starts setup of a new goal seeded with an ended or done one.
   rpc ContinueGoal(ContinueGoalRequest) returns (ContinueGoalResponse);

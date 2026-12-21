@@ -274,6 +274,43 @@ async fn goals_dashboard_running_goals_show_n_of_m_steps_and_pr_ci() {
 }
 
 #[tokio::test]
+async fn closed_issue_goal_leaves_dashboard_and_now() {
+    let (a, _dir) = setup().await;
+    issue(&a, "i", "/r", "open", NOW).await;
+    goal(&a, "g", "ready", NOW).await;
+    group(&a, "g", 1, "not_started", "", "").await;
+    let before = a.actors.goals.dashboard(0).await.unwrap();
+    assert_eq!(before.running.len(), 1, "the ready goal is running");
+    let cards = |v: &Value| v["now"].as_array().map_or(0, Vec::len);
+    let before = stats(&a, "").await;
+    assert_eq!(cards(&before), 1, "{before}");
+
+    a.call(
+        "IssueService/SetIssueState",
+        json!({ "id": "i", "state": "closed", "evidenceKind": "note", "evidence": "Done." }),
+    )
+    .await;
+    // The goals actor reconciles from the ledger watch: wait for the goal to be ended.
+    let mut progress = String::new();
+    for _ in 0..300 {
+        progress = sqlx::query_scalar("SELECT progress FROM goals WHERE id = 'g'")
+            .fetch_one(&a.actors.pool)
+            .await
+            .unwrap();
+        if progress == "ended" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(progress, "ended");
+
+    let d = a.actors.goals.dashboard(0).await.unwrap();
+    assert!(d.running.is_empty(), "{:?}", d.running);
+    let after = stats(&a, "").await;
+    assert_eq!(cards(&after), 0, "{after}");
+}
+
+#[tokio::test]
 async fn goals_dashboard_pairs_setup_with_pr_and_pr_with_merge() {
     use anvil_server::local::goals::dashboard::Merged;
     let (a, _dir) = setup().await;

@@ -1977,7 +1977,7 @@ async fn ahead_at_its_turn_an_issue_closed_meanwhile_cancels_its_goal_and_leaves
     )
     .await;
     assert_eq!(item_until(&a, &later, |i| i.0 == "done").await.1, goal);
-    assert_eq!(progress(&a, &goal).await, "setup_cancelled");
+    assert_eq!(progress(&a, &goal).await, "ended");
     let titles: Vec<String> = sqlx::query_scalar("SELECT subject FROM inbox_threads")
         .fetch_all(&a.pool().await)
         .await

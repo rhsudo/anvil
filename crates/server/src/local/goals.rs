@@ -14,6 +14,7 @@ pub use group::finish::finish_group;
 pub(crate) use work::OPEN_PR_LIMIT;
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use crate::actors::AppError;
 use crate::forge::{Forge, Forges, forge_for};
@@ -24,12 +25,13 @@ use crate::local::terminals::{Purpose, StartSession, Terminals};
 use crate::local::terminals::{StallCandidate, StallState};
 use crate::otp::{CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, INFINITY, Reply};
 use crate::proto::anvil::v1::{
-    Decision, GetGoalResponse, GetLaneGoalResponse, Goal, GoalCorrection, GoalDeviation, GoalGroup,
-    GoalHistoryLine, GoalStage, GoalStep, LaneIssueMark, Proposal,
+    Decision, GetGoalResponse, GetIssueResponse, GetLaneGoalResponse, Goal, GoalCorrection,
+    GoalDeviation, GoalGroup, GoalHistoryLine, GoalStage, GoalStep, LaneIssueMark, Proposal,
 };
 use crate::review::queue::Clock;
 use crate::{casts, requests};
 use anvil_core::local::goal::{LaneMark, Owner, Progress};
+use anvil_core::local::issue::State as IssueState;
 use anvil_core::local::plan::{self, Plan};
 use anvil_core::local::terminal::{Kind, TypeOutcome, uuid_v4};
 use review::ReviewFailure;
@@ -43,6 +45,70 @@ fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// Setup-cancel cleanup: an issue the setup moved to in progress is open again (unless it has moved on, as a closed
+/// issue has). The caller holds the transaction.
+async fn reopen_setup_issue(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    goal: &str,
+    issue_id: &str,
+) -> Result<(), AppError> {
+    let started: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM events WHERE subject = 'issue' AND subject_id = ? AND action = 'state' \
+         AND json_extract(to_json, '$.state') = 'in_progress' AND json_extract(to_json, '$.goal') = ?)",
+    )
+    .bind(issue_id)
+    .bind(goal)
+    .fetch_one(&mut **tx)
+    .await?;
+    if started
+        && sqlx::query(
+            "UPDATE issues SET state = 'open', updated_ms = ? WHERE id = ? AND state = 'in_progress'",
+        )
+        .bind(now_ms())
+        .bind(issue_id)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected()
+            > 0
+    {
+        ledger::record(
+            tx,
+            &Actor::Reader,
+            issue_state(issue_id, "in_progress", "open", goal),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Why a closed issue ended its goal: "Its issue was closed", plus its close reason or evidence when it has one.
+fn closed_issue_reason(got: &GetIssueResponse) -> String {
+    let detail = got
+        .events
+        .iter()
+        .rev()
+        .filter(|e| e.action == "state")
+        .filter_map(|e| serde_json::from_str::<Value>(&e.to_json).ok())
+        .find(|to| to["state"].as_str() == Some("closed"))
+        .and_then(|to| {
+            to["reason"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    to["evidence"]["text"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
+                .map(str::to_owned)
+        });
+    match detail {
+        Some(d) => format!("Its issue was closed: {d}"),
+        None => "Its issue was closed".into(),
+    }
 }
 
 /// An issue's state change made with its goal: the event, naming the goal.
@@ -449,6 +515,9 @@ pub struct GoalsServer {
     told: HashSet<String>,
     /// Why each started repository's head didn't start in the last pass, by its folder.
     holds: HashMap<String, work::Hold>,
+    /// Goals being ended off the loop (End goal, or their issue closed): each is ended once, and none takes new work
+    /// (a start, a verify, a finish, a close) until its ending is over.
+    ending: HashSet<String>,
     /// Sessions whose `continue` retry task is running off the loop, so a stall tick doesn't start another.
     continuing: HashSet<String>,
 }
@@ -2228,6 +2297,7 @@ impl GenServer for GoalsServer {
             passed: HashSet::new(),
             told: HashSet::new(),
             holds: HashMap::new(),
+            ending: HashSet::new(),
             continuing: HashSet::new(),
         };
         let mut server = server;
@@ -2290,6 +2360,12 @@ impl GenServer for GoalsServer {
                     eprintln!("anvil: checking sessions for a model stall failed: {e:?}");
                 }
                 me.send_after(work::STALL_TICK, work::Info::StallTick);
+            }
+            work::Info::ClosedGoal { goal, error } => {
+                self.ending.remove(&goal);
+                if !error.is_empty() {
+                    eprintln!("anvil: ending goal {goal} whose issue closed failed: {error}");
+                }
             }
         }
         self.run_queue(me).await;
@@ -2471,7 +2547,27 @@ impl HandleCall<goal::CancelSetup> for GoalsServer {
 impl HandleCall<goal::End> for GoalsServer {
     async fn handle_call(&mut self, m: goal::End, _: &Ctx<Self>) -> Reply<Self, goal::End> {
         let actor = m.session.map_or(Actor::Reader, Actor::Session);
-        Reply::now(self.end(&m.id, &m.reason, &actor).await)
+        if self.ending.contains(&m.id) {
+            return Reply::now(Err(AppError::Precondition(
+                "This goal is being ended already.".into(),
+            )));
+        }
+        // A finish_group or run_tests is stopped by the end; a start, verify or close can't be: it ends first.
+        if self.busy_unstoppable(&m.id) {
+            return Reply::now(Err(AppError::Precondition(
+                "This goal's group is starting, closing or verifying a step: End goal once that is over.".into(),
+            )));
+        }
+        self.ending.insert(m.id.clone());
+        let job = run_end_job(self.end_job(&m.id, &m.reason, &actor));
+        let id = m.id;
+        Reply::then(async move {
+            let ended = job.await;
+            move |s: &mut GoalsServer| {
+                s.ending.remove(&id);
+                ended
+            }
+        })
     }
 }
 
@@ -2574,55 +2670,68 @@ type StepRow = (
 const COLUMNS: &str = "id, issue_id, lane_id, continues_id, session_id, slug, title, cwd, kind, progress, ended_reason, \
                        created_ms, updated_ms";
 
+/// A goal's row by id, read through the pool (used off the actor loop too).
+async fn row_by_id(pool: &SqlitePool, id: &str) -> Result<Row, AppError> {
+    sqlx::query_as(&format!("SELECT {COLUMNS} FROM goals WHERE id = ?"))
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AppError::Invalid("No such goal.".into()))
+}
+
+/// A goal's proto from its row: its issue's title and the goal that continues it.
+async fn goal_of_row(pool: &SqlitePool, r: Row) -> Result<Goal, AppError> {
+    let issue_title: Option<String> = sqlx::query_scalar("SELECT title FROM issues WHERE id = ?")
+        .bind(r.owner.issue())
+        .fetch_optional(pool)
+        .await?;
+    let continued_by: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM goals WHERE continues_id = ? AND progress != 'setup_failed' \
+         ORDER BY created_ms DESC LIMIT 1",
+    )
+    .bind(&r.id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(Goal {
+        id: r.id,
+        issue_id: r.owner.issue().unwrap_or_default().to_owned(),
+        lane_id: r.owner.lane().unwrap_or_default(),
+        issue_title: issue_title.unwrap_or_default(),
+        continues_id: r.continues_id.unwrap_or_default(),
+        continued_by_id: continued_by.unwrap_or_default(),
+        session_id: r.session_id,
+        slug: r.slug,
+        title: r.title,
+        cwd: r.cwd,
+        kind: r.kind,
+        progress: r.progress,
+        ended_reason: r.ended_reason,
+        created_ms: r.created_ms,
+        updated_ms: r.updated_ms,
+        ..Default::default()
+    })
+}
+
+async fn goal_by_id(pool: &SqlitePool, id: &str) -> Result<Goal, AppError> {
+    let r = row_by_id(pool, id).await?;
+    goal_of_row(pool, r).await
+}
+
 impl GoalsServer {
     fn pool(&self) -> &SqlitePool {
         &self.pool
     }
 
     async fn row(&self, id: &str) -> Result<Row, AppError> {
-        sqlx::query_as(&format!("SELECT {COLUMNS} FROM goals WHERE id = ?"))
-            .bind(id)
-            .fetch_optional(self.pool())
-            .await?
-            .ok_or_else(|| AppError::Invalid("No such goal.".into()))
+        row_by_id(self.pool(), id).await
     }
 
     async fn goal_of(&self, r: Row) -> Result<Goal, AppError> {
-        let issue_title: Option<String> =
-            sqlx::query_scalar("SELECT title FROM issues WHERE id = ?")
-                .bind(r.owner.issue())
-                .fetch_optional(self.pool())
-                .await?;
-        let continued_by: Option<String> = sqlx::query_scalar(
-            "SELECT id FROM goals WHERE continues_id = ? AND progress != 'setup_failed' \
-             ORDER BY created_ms DESC LIMIT 1",
-        )
-        .bind(&r.id)
-        .fetch_optional(self.pool())
-        .await?;
-        Ok(Goal {
-            id: r.id,
-            issue_id: r.owner.issue().unwrap_or_default().to_owned(),
-            lane_id: r.owner.lane().unwrap_or_default(),
-            issue_title: issue_title.unwrap_or_default(),
-            continues_id: r.continues_id.unwrap_or_default(),
-            continued_by_id: continued_by.unwrap_or_default(),
-            session_id: r.session_id,
-            slug: r.slug,
-            title: r.title,
-            cwd: r.cwd,
-            kind: r.kind,
-            progress: r.progress,
-            ended_reason: r.ended_reason,
-            created_ms: r.created_ms,
-            updated_ms: r.updated_ms,
-            ..Default::default()
-        })
+        goal_of_row(self.pool(), r).await
     }
 
     async fn goal(&self, id: &str) -> Result<Goal, AppError> {
-        let r = self.row(id).await?;
-        self.goal_of(r).await
+        goal_by_id(self.pool(), id).await
     }
 
     /// A slug no other goal in `cwd` has: `base`, then `base-2`, `base-3`…
@@ -4163,32 +4272,7 @@ impl GoalsServer {
         for (id, issue_id, from) in &ids {
             // A lane's goal moved no issue.
             if let Some(issue_id) = issue_id {
-                let started: bool = sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM events WHERE subject = 'issue' AND subject_id = ? AND action = 'state' \
-                     AND json_extract(to_json, '$.state') = 'in_progress' AND json_extract(to_json, '$.goal') = ?)",
-                )
-                .bind(issue_id)
-                .bind(id)
-                .fetch_one(&mut *tx)
-                .await?;
-                if started
-                    && sqlx::query(
-                        "UPDATE issues SET state = 'open', updated_ms = ? WHERE id = ? AND state = 'in_progress'",
-                    )
-                    .bind(now_ms())
-                    .bind(issue_id)
-                    .execute(&mut *tx)
-                    .await?
-                    .rows_affected()
-                        > 0
-                {
-                    ledger::record(
-                        &mut tx,
-                        &Actor::Reader,
-                        issue_state(issue_id, "in_progress", "open", id),
-                    )
-                    .await?;
-                }
+                reopen_setup_issue(&mut tx, id, issue_id).await?;
             }
             sqlx::query(
                 "UPDATE goals SET progress = 'setup_cancelled', updated_ms = ? WHERE id = ?",
@@ -4211,87 +4295,114 @@ impl GoalsServer {
         Ok(())
     }
 
-    /// End goal here: between groups only, or after its setup was cancelled. The groups not done are carried forward; a
-    /// closed group's kept worktree goes.
-    async fn end(&self, id: &str, reason: &str, actor: &Actor) -> Result<Goal, AppError> {
-        let r = self.row(id).await?;
-        let progress = Progress::parse(&r.progress);
-        if !matches!(progress, Some(Progress::Ready | Progress::SetupCancelled)) {
-            return Err(AppError::Precondition(
-                "Only a goal that is set up and not finished can be ended.".into(),
-            ));
-        }
-        let reason = reason.trim();
-        if reason.is_empty() {
-            return Err(AppError::Invalid("Say why the goal ends here.".into()));
-        }
-        let running: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM goal_groups WHERE goal_id = ? AND state = 'running'",
+    /// Ends every unfinished goal whose issue was closed: a goal never outlives its issue's close. Nothing is carried
+    /// forward and no goal itsaplan writes are queued (the close already owns the itsaplan move). The ending task runs
+    /// off the actor loop (a cancelled group's finish wait must not hold it) and reports back once done.
+    async fn end_closed_issue_goals(&mut self, me: &Ctx<Self>) -> Result<(), AppError> {
+        let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT id, issue_id, COALESCE(session_id, ''), progress FROM goals \
+             WHERE issue_id IS NOT NULL AND progress IN (?, ?, ?, ?, ?)",
         )
-        .bind(id)
-        .fetch_one(self.pool())
-        .await?;
-        if running > 0 {
-            return Err(AppError::Precondition(
-                "A group is running: close or cancel it first. A goal ends between groups.".into(),
-            ));
-        }
-        // Read before they are carried: nothing removes a carried group's worktree later.
-        let kept: Vec<(i64, String, String)> = sqlx::query_as(
-            "SELECT gg.n, gg.worktree, g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
-             WHERE gg.goal_id = ? AND gg.state = 'closed' AND gg.worktree != ''",
-        )
-        .bind(id)
+        .bind(Progress::Setup.as_str())
+        .bind(Progress::SetupFailed.as_str())
+        .bind(Progress::SetupCancelled.as_str())
+        .bind(Progress::FactsAccepted.as_str())
+        .bind(Progress::Ready.as_str())
         .fetch_all(self.pool())
         .await?;
-        let mut tx = crate::begin(self.pool()).await?;
-        // A cancelled setup reopened its issue and mirrored nothing: completing its itsaplan issue would be wrong.
-        if progress == Some(Progress::Ready) {
-            let open: Vec<i64> = sqlx::query_scalar(
-                "SELECT n FROM goal_groups WHERE goal_id = ? AND state != 'done'",
-            )
-            .bind(id)
-            .fetch_all(&mut *tx)
-            .await?;
-            for n in open {
-                crate::itsaplan::mirror::enqueue(
-                    &mut tx,
-                    id,
-                    "subtask_canceled",
-                    json!({ "n": n }),
-                )
-                .await?;
+        for (id, issue_id, session, from) in rows {
+            // An issue that can't be read is tried again on the next pass.
+            let Ok(got) = self.issues.get(&issue_id).await else {
+                continue;
+            };
+            if got
+                .issue
+                .as_option()
+                .map(|i| i.state.as_str())
+                .and_then(IssueState::parse)
+                != Some(IssueState::Closed)
+            {
+                continue;
             }
-            crate::itsaplan::mirror::enqueue(&mut tx, id, "goal_done", json!({})).await?;
+            let Some(from) = Progress::parse(&from) else {
+                continue;
+            };
+            // A start, verify or close under way is waited out: the next pass ends the goal.
+            if self.ending.contains(&id) || self.busy_unstoppable(&id) {
+                continue;
+            }
+            self.ending.insert(id.clone());
+            let reason = closed_issue_reason(&got);
+            let stop = self.stops.get(&id).cloned();
+            let job = ClosedEndJob {
+                id: id.clone(),
+                issue_id,
+                session,
+                from,
+                reason,
+                pool: self.pool.clone(),
+                forges: self.forges.clone(),
+                ledger: self.ledger.clone(),
+                board: self.board.clone(),
+                terminals: self.terminals.clone(),
+                issues: self.issues.clone(),
+                inbox: self.inbox.clone(),
+                pr: self.pr.clone(),
+                local_checks: self.local_checks.clone(),
+                data: self.data_dir(),
+                wait_active: stop.is_some(),
+                stop,
+            };
+            let task = tokio::spawn(run_closed_issue_goal_job(job));
+            let goal = id.clone();
+            me.monitor(task, move |got| {
+                let error = match got {
+                    Ok(Ok(())) => String::new(),
+                    Ok(Err(e)) => format!("{e:?}"),
+                    Err(e) => format!("{e}"),
+                };
+                work::Info::ClosedGoal {
+                    goal: goal.clone(),
+                    error,
+                }
+            });
         }
-        sqlx::query(
-            "UPDATE goal_groups SET state = 'carried' WHERE goal_id = ? AND state != 'done'",
-        )
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query(
-            "UPDATE goals SET progress = 'ended', ended_reason = ?, updated_ms = ? WHERE id = ?",
-        )
-        .bind(reason)
-        .bind(now_ms())
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-        let change = Change {
-            subject: Subject::Goal,
-            id,
-            action: "progress",
-            from: json!({ "progress": r.progress }),
-            to: json!({ "progress": "ended", "reason": reason }),
-        };
-        ledger::record(&mut tx, actor, change).await?;
-        self.ledger.commit(tx).await?;
-        for (n, worktree, cwd) in kept {
-            let place = (cwd.as_str(), worktree.as_str(), self.data_dir());
-            group::remove_worktree(self.pool(), &self.ledger, actor, (id, n), place).await;
+        Ok(())
+    }
+
+    /// `goal` is busy with work its ending can't stop: a start, a verify or a close (only finish_group and run_tests
+    /// have a Stop).
+    fn busy_unstoppable(&self, goal: &str) -> bool {
+        self.busy.contains(goal) && !self.stops.contains_key(goal)
+    }
+
+    /// A goal being ended takes no new work: what started now would outlive the end (a running group, a PR).
+    fn refuse_ending(&self, goal: &str) -> Result<(), AppError> {
+        if self.ending.contains(goal) {
+            return Err(AppError::Precondition("This goal is being ended.".into()));
         }
-        self.goal(id).await
+        Ok(())
+    }
+
+    /// The job that ends `id` (any unfinished goal), gathered here so its slow cancellation runs off the actor loop.
+    fn end_job(&self, id: &str, reason: &str, actor: &Actor) -> EndJob {
+        let stop = self.stops.get(id).cloned();
+        EndJob {
+            id: id.to_owned(),
+            reason: reason.to_owned(),
+            actor: actor.clone(),
+            pool: self.pool.clone(),
+            forges: self.forges.clone(),
+            ledger: self.ledger.clone(),
+            board: self.board.clone(),
+            terminals: self.terminals.clone(),
+            inbox: self.inbox.clone(),
+            pr: self.pr.clone(),
+            local_checks: self.local_checks.clone(),
+            data: self.data_dir(),
+            wait_active: stop.is_some(),
+            stop,
+        }
     }
 
     /// Continue as new goal: setup seeded with the issue, what the old goal finished and carried, its deviations,
@@ -4978,6 +5089,258 @@ fn interview_answers(result: &Value) -> String {
     out
 }
 
+/// The handles ending a goal uses: gathered off the GoalsServer so the slow cancellation (which may wait for a
+/// stopped finish_group to let go) runs off its loop.
+struct EndJob {
+    id: String,
+    reason: String,
+    actor: Actor,
+    pool: SqlitePool,
+    forges: Handle<Forges>,
+    ledger: Ledger,
+    board: Board,
+    terminals: Terminals,
+    inbox: crate::local::inbox::Inbox,
+    pr: Handle<crate::review::pr::PrActor>,
+    local_checks: Handle<crate::local::checks::LocalChecks>,
+    data: PathBuf,
+    wait_active: bool,
+    stop: Option<tokio::sync::watch::Sender<bool>>,
+}
+
+/// A goal whose issue closed, to end off the actor loop.
+struct ClosedEndJob {
+    id: String,
+    issue_id: String,
+    session: String,
+    from: Progress,
+    reason: String,
+    pool: SqlitePool,
+    forges: Handle<Forges>,
+    ledger: Ledger,
+    board: Board,
+    terminals: Terminals,
+    issues: Issues,
+    inbox: crate::local::inbox::Inbox,
+    pr: Handle<crate::review::pr::PrActor>,
+    local_checks: Handle<crate::local::checks::LocalChecks>,
+    data: PathBuf,
+    wait_active: bool,
+    stop: Option<tokio::sync::watch::Sender<bool>>,
+}
+
+/// Ends a live setup session (never a repository's own session): its goal is over.
+async fn end_live_setup_session(terminals: &Terminals, session: &str) -> Result<(), AppError> {
+    if session.is_empty() {
+        return Ok(());
+    }
+    if let Some((purpose, state)) = terminals.purpose_session_state(session).await?
+        && purpose == Purpose::Setup
+        && state.live()
+    {
+        terminals.end(session, "cancelled").await?;
+    }
+    Ok(())
+}
+
+/// Ends any unfinished goal off the actor loop: a live setup is stopped and cleaned up as Cancel setup; running
+/// groups are cancelled (their problems logged, never failing the end); a ready goal's groups not done are carried
+/// forward and its itsaplan subtasks are cancelled; a closed group's kept worktree goes.
+async fn run_end_job(j: EndJob) -> Result<Goal, AppError> {
+    let r = row_by_id(&j.pool, &j.id).await?;
+    let Some(progress) = Progress::parse(&r.progress).filter(|p| p.unfinished()) else {
+        return Err(AppError::Precondition(
+            "Only a goal that is set up and not finished can be ended.".into(),
+        ));
+    };
+    let reason = j.reason.trim();
+    if reason.is_empty() {
+        return Err(AppError::Invalid("Say why the goal ends here.".into()));
+    }
+    if let Some(tx) = &j.stop {
+        tx.send_replace(true);
+    }
+    // A setup still live ends, and its waiting proposal goes: its issue can be set up again.
+    if matches!(progress, Progress::Setup | Progress::FactsAccepted) {
+        end_live_setup_session(&j.terminals, &r.session_id).await?;
+        if !r.session_id.is_empty() {
+            j.board.withdraw(&r.session_id).await;
+        }
+    }
+    group::cancel_goal_groups(
+        &j.pool,
+        &j.terminals,
+        &j.inbox,
+        &j.pr,
+        &j.local_checks,
+        &j.forges,
+        &j.ledger,
+        j.data.clone(),
+        &j.id,
+        j.wait_active,
+    )
+    .await;
+    // Read before they are carried: nothing removes a carried group's worktree later.
+    let kept: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT gg.n, gg.worktree, g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
+         WHERE gg.goal_id = ? AND gg.state = 'closed' AND gg.worktree != ''",
+    )
+    .bind(&j.id)
+    .fetch_all(&j.pool)
+    .await?;
+    let mut tx = crate::begin(&j.pool).await?;
+    if matches!(progress, Progress::Setup | Progress::FactsAccepted)
+        && let Owner::Issue(issue_id) = &r.owner
+    {
+        reopen_setup_issue(&mut tx, &j.id, issue_id).await?;
+    }
+    // A cancelled setup reopened its issue and mirrored nothing: completing its itsaplan issue would be wrong.
+    if progress == Progress::Ready {
+        let open: Vec<i64> =
+            sqlx::query_scalar("SELECT n FROM goal_groups WHERE goal_id = ? AND state != 'done'")
+                .bind(&j.id)
+                .fetch_all(&mut *tx)
+                .await?;
+        for n in open {
+            crate::itsaplan::mirror::enqueue(&mut tx, &j.id, "subtask_canceled", json!({ "n": n }))
+                .await?;
+        }
+        crate::itsaplan::mirror::enqueue(&mut tx, &j.id, "goal_done", json!({})).await?;
+    }
+    sqlx::query("UPDATE goal_groups SET state = 'carried' WHERE goal_id = ? AND state != 'done'")
+        .bind(&j.id)
+        .execute(&mut *tx)
+        .await?;
+    // Only from the progress read above: a merge may have made the goal done during the cancel.
+    let ended = sqlx::query(
+        "UPDATE goals SET progress = 'ended', ended_reason = ?, updated_ms = ? WHERE id = ? AND progress = ?",
+    )
+    .bind(reason)
+    .bind(now_ms())
+    .bind(&j.id)
+    .bind(progress.as_str())
+    .execute(&mut *tx)
+    .await?;
+    if ended.rows_affected() == 0 {
+        return Err(AppError::Precondition(
+            "The goal finished while it was being ended.".into(),
+        ));
+    }
+    let change = Change {
+        subject: Subject::Goal,
+        id: &j.id,
+        action: "progress",
+        from: json!({ "progress": r.progress }),
+        to: json!({ "progress": "ended", "reason": reason }),
+    };
+    ledger::record(&mut tx, &j.actor, change).await?;
+    j.ledger.commit(tx).await?;
+    for (n, worktree, cwd) in kept {
+        let place = (cwd.as_str(), worktree.as_str(), j.data.clone());
+        group::remove_worktree(&j.pool, &j.ledger, &j.actor, (&j.id, n), place).await;
+    }
+    goal_by_id(&j.pool, &j.id).await
+}
+
+/// Ends one goal whose issue closed off the actor loop: a goal whose last group's PR merged is done, not ended.
+/// Setup cleanup runs for a setup, running groups are cancelled (their problems logged), the issue is reopened if
+/// its setup started it, and nothing is carried forward or mirrored to itsaplan.
+async fn run_closed_issue_goal_job(j: ClosedEndJob) -> Result<(), AppError> {
+    // A goal waiting only on its closed groups' PR merges becomes done when they have merged, not ended. A goal with
+    // other groups still remaining is unfinished and ends below, leaving its groups as they are (the PR watcher still
+    // records its closed groups' merges).
+    let only_merges_pending: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT 1 FROM goal_groups WHERE goal_id = ? AND state NOT IN ('done', 'closed')) \
+         AND EXISTS (SELECT 1 FROM goal_groups WHERE goal_id = ? AND state = 'closed')",
+    )
+    .bind(&j.id)
+    .bind(&j.id)
+    .fetch_one(&j.pool)
+    .await?;
+    if only_merges_pending {
+        let unread = group::check_goal_merged(
+            j.pool.clone(),
+            j.forges.clone(),
+            j.ledger.clone(),
+            j.id.clone(),
+            j.data.clone(),
+        )
+        .await?;
+        // A PR that couldn't be read may have merged: ended now, the goal could never be done. The next pass checks
+        // again.
+        if unread > 0 {
+            return Ok(());
+        }
+        let now: String = sqlx::query_scalar("SELECT progress FROM goals WHERE id = ?")
+            .bind(&j.id)
+            .fetch_one(&j.pool)
+            .await?;
+        if Progress::parse(&now).is_none_or(|p| p.finished()) {
+            return Ok(());
+        }
+    }
+    // The issue may have been reopened since the pass read it.
+    let got = j.issues.get(&j.issue_id).await?;
+    if got
+        .issue
+        .as_option()
+        .map(|i| i.state.as_str())
+        .and_then(IssueState::parse)
+        != Some(IssueState::Closed)
+    {
+        return Ok(());
+    }
+    if let Some(tx) = &j.stop {
+        tx.send_replace(true);
+    }
+    if matches!(j.from, Progress::Setup | Progress::FactsAccepted) {
+        end_live_setup_session(&j.terminals, &j.session).await?;
+        if !j.session.is_empty() {
+            j.board.withdraw(&j.session).await;
+        }
+    }
+    group::cancel_goal_groups(
+        &j.pool,
+        &j.terminals,
+        &j.inbox,
+        &j.pr,
+        &j.local_checks,
+        &j.forges,
+        &j.ledger,
+        j.data.clone(),
+        &j.id,
+        j.wait_active,
+    )
+    .await;
+    let mut tx = crate::begin(&j.pool).await?;
+    if matches!(j.from, Progress::Setup | Progress::FactsAccepted) {
+        reopen_setup_issue(&mut tx, &j.id, &j.issue_id).await?;
+    }
+    // Only from the progress the pass read: a merge may have made the goal done since (its done closes the issue).
+    let ended = sqlx::query(
+        "UPDATE goals SET progress = 'ended', ended_reason = ?, updated_ms = ? WHERE id = ? AND progress = ?",
+    )
+    .bind(&j.reason)
+    .bind(now_ms())
+    .bind(&j.id)
+    .bind(j.from.as_str())
+    .execute(&mut *tx)
+    .await?;
+    if ended.rows_affected() == 0 {
+        return Ok(());
+    }
+    let change = Change {
+        subject: Subject::Goal,
+        id: &j.id,
+        action: "progress",
+        from: json!({ "progress": j.from.as_str() }),
+        to: json!({ "progress": "ended", "reason": j.reason }),
+    };
+    ledger::record(&mut tx, &Actor::System("anvil"), change).await?;
+    j.ledger.commit(tx).await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5017,6 +5380,7 @@ mod tests {
             passed: HashSet::new(),
             told: HashSet::new(),
             holds: HashMap::new(),
+            ending: HashSet::new(),
             continuing: HashSet::new(),
         }
     }
@@ -5036,9 +5400,11 @@ mod tests {
             sqlx::query(q).execute(&pool).await.unwrap();
         }
         let server = server(&pool).await;
-        let refused = server.end("g", "  ", &Actor::Reader).await;
+        let refused = run_end_job(server.end_job("g", "  ", &Actor::Reader)).await;
         assert!(matches!(refused, Err(AppError::Invalid(_))), "{refused:?}");
-        let goal = server.end("g", "Not needed", &Actor::Reader).await.unwrap();
+        let goal = run_end_job(server.end_job("g", "Not needed", &Actor::Reader))
+            .await
+            .unwrap();
         assert_eq!(goal.progress, "ended");
         assert_eq!(goal.ended_reason, "Not needed");
         let state: String = sqlx::query_scalar("SELECT state FROM issues WHERE id = 'i'")
@@ -5058,6 +5424,50 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(from, r#"{"progress":"setup_cancelled"}"#);
+    }
+
+    /// A goal being ended takes no new work, and its ending waits out a start, verify or close (they have no Stop):
+    /// what began during the end would outlive it.
+    #[tokio::test]
+    async fn an_ending_goal_takes_no_new_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::open_db(&dir.path().join("anvil.db")).await.unwrap();
+        for q in [
+            "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, state, created_ms, updated_ms) \
+             VALUES ('i', '/w', 'n', 'claude', 'T', 'B', 'saved', 'in_progress', 0, 0)",
+            "INSERT INTO goals (id, issue_id, session_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
+             VALUES ('g', 'i', 's', 't', 'T', '/w', 'claude', 'ready', 0, 0)",
+            "INSERT INTO goal_groups (goal_id, n, title) VALUES ('g', 1, 'One')",
+        ] {
+            sqlx::query(q).execute(&pool).await.unwrap();
+        }
+        let mut server = server(&pool).await;
+        server.ending.insert("g".into());
+        let done = server.group_done("g", 1).await;
+        assert!(
+            matches!(&done, Err(AppError::Precondition(m)) if m.contains("being ended")),
+            "{done:?}"
+        );
+        let state: String =
+            sqlx::query_scalar("SELECT state FROM goal_groups WHERE goal_id = 'g' AND n = 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(state, "not_started");
+
+        server.ending.clear();
+        server.busy.insert("g".into());
+        assert!(
+            server.busy_unstoppable("g"),
+            "a start has no Stop: the end waits"
+        );
+        server
+            .stops
+            .insert("g".into(), tokio::sync::watch::channel(false).0);
+        assert!(
+            !server.busy_unstoppable("g"),
+            "a finish_group is stopped by the end"
+        );
     }
 
     #[tokio::test]

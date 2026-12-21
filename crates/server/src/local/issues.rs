@@ -2169,6 +2169,16 @@ impl Db {
         if !matches!(state.flatten().as_deref(), Some("open" | "in_progress")) {
             return Ok(());
         }
+        // A goal's issue closes with its goal (`goal_done`): a merge of one of its groups' PRs leaves it open.
+        let by_goal: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM issue_links WHERE issue_id = ? AND by_goal = 1)",
+        )
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await?;
+        if by_goal {
+            return Ok(());
+        }
         let links = self.links(id).await?;
         let Some(last) = links.last() else {
             return Ok(());

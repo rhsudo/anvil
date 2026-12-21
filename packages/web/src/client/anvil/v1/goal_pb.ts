@@ -1571,7 +1571,8 @@ export const GoalService: GenService<{
     output: typeof GetGoalResponseSchema;
   },
   /**
-   * Ends a ready goal between groups (the groups not done are carried forward), or one whose setup was cancelled.
+   * Ends any unfinished goal: a live setup is stopped and cleaned up, running groups are cancelled, and a ready
+   * goal's groups not done are carried forward.
    *
    * @generated from rpc anvil.v1.GoalService.EndGoal
    */

@@ -803,11 +803,39 @@ const REVIEW_POLL: Duration = Duration::from_millis(500);
 const TAG_POLL: Duration = Duration::from_millis(500);
 
 /// An unrecorded, unfailed review session still live for a goal, for the one Stop action.
+#[derive(Clone)]
 pub(in crate::local::goals) struct ActiveReview {
     pub(in crate::local::goals) session: String,
     pub(in crate::local::goals) goal: String,
     pub(in crate::local::goals) n: i64,
     pub(in crate::local::goals) head: String,
+}
+
+/// One unrecorded, unfailed review session still live for `goal` (if any), read off the actor loop.
+pub(in crate::local::goals) async fn review_for_goal(
+    pool: &SqlitePool,
+    terminals: &Terminals,
+    goal: &str,
+) -> Result<Option<ActiveReview>, AppError> {
+    let rows: Vec<(String, String, i64, String)> = sqlx::query_as(
+        "SELECT session_id, goal_id, n, head FROM review_sessions \
+         WHERE goal_id = ? AND recorded_ms IS NULL AND failed_ms IS NULL AND failure IS NULL \
+         ORDER BY started_ms DESC",
+    )
+    .bind(goal)
+    .fetch_all(pool)
+    .await?;
+    for (session, goal, n, head) in rows {
+        if terminals.purpose_live(&session).await? {
+            return Ok(Some(ActiveReview {
+                session,
+                goal,
+                n,
+                head,
+            }));
+        }
+    }
+    Ok(None)
 }
 
 /// The slow half of the one Stop action, run off the Goals actor loop: ends the active review through Terminals, and
@@ -1016,6 +1044,7 @@ impl GoalsServer {
             }
             Some(_) => Round::Retest,
         };
+        self.refuse_ending(&r.goal)?;
         if !self.busy.insert(r.goal.clone()) {
             return Err(AppError::Precondition(
                 "This goal's group is busy (a verify, a start or a finish_group): wait for it."
@@ -1227,25 +1256,7 @@ impl GoalsServer {
         &self,
         goal: &str,
     ) -> Result<Option<ActiveReview>, AppError> {
-        let rows: Vec<(String, String, i64, String)> = sqlx::query_as(
-            "SELECT session_id, goal_id, n, head FROM review_sessions \
-             WHERE goal_id = ? AND recorded_ms IS NULL AND failed_ms IS NULL AND failure IS NULL \
-             ORDER BY started_ms DESC",
-        )
-        .bind(goal)
-        .fetch_all(self.pool())
-        .await?;
-        for (session, goal, n, head) in rows {
-            if self.terminals.purpose_live(&session).await? {
-                return Ok(Some(ActiveReview {
-                    session,
-                    goal,
-                    n,
-                    head,
-                }));
-            }
-        }
-        Ok(None)
+        review_for_goal(self.pool(), &self.terminals, goal).await
     }
 
     /// One unrecorded, unfailed review session still live for `session` (if any).

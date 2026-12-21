@@ -1625,6 +1625,8 @@ pub enum Info {
     Recheck,
     /// Check running goal-owned sessions for a stalled model and retry or give up.
     StallTick,
+    /// A goal whose issue closed finished ending (or failed to).
+    ClosedGoal { goal: String, error: String },
     /// A stalled session's retry `continue` line was typed (or the session went away while waiting for its prompt).
     Stalled {
         session: String,
@@ -1759,6 +1761,7 @@ impl GoalsServer {
 
     async fn run_queue_once(&mut self, me: &Ctx<Self>) -> Result<(), AppError> {
         self.holds.clear();
+        self.end_closed_issue_goals(me).await?;
         self.drop_closed().await?;
         self.queue_follow_ups().await?;
         // Pair and Quiet: nothing starts and nothing is finished as "couldn't start"; Assistant's next run goes on.
