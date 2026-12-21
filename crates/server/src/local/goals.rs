@@ -419,6 +419,8 @@ pub struct GoalsServer {
     pr: Handle<crate::review::pr::PrActor>,
     /// Local checks, for finish_group's Stop: its CI state is read once without blocking.
     local_checks: Handle<crate::local::checks::LocalChecks>,
+    /// The review queue: a PR the reader snoozed or muted holds no slot of the work queue's PR limit.
+    queue: Handle<crate::review::queue::QueueActor>,
     /// Goals whose group is being started, closed or verified off the loop: one at a time per goal.
     busy: HashSet<String>,
     /// Each running finish_group's or run_tests' Stop, by goal.
@@ -763,6 +765,7 @@ impl Goals {
         forges: Handle<Forges>,
         pr: Handle<crate::review::pr::PrActor>,
         local_checks: Handle<crate::local::checks::LocalChecks>,
+        queue: Handle<crate::review::queue::QueueActor>,
         clock: Clock,
     ) -> ChildSpec {
         ChildSpec::worker(
@@ -779,6 +782,7 @@ impl Goals {
                 inbox,
                 pr,
                 local_checks,
+                queue,
                 clock,
             ),
         )
@@ -2106,6 +2110,7 @@ impl GenServer for GoalsServer {
         crate::local::inbox::Inbox,
         Handle<crate::review::pr::PrActor>,
         Handle<crate::local::checks::LocalChecks>,
+        Handle<crate::review::queue::QueueActor>,
         Clock,
     );
     type Call = goal::Call;
@@ -2113,7 +2118,20 @@ impl GenServer for GoalsServer {
     type Info = work::Info;
 
     async fn init(
-        (pool, forges, ledger, board, terminals, issues, work, inbox, pr, local_checks, clock): Self::Args,
+        (
+            pool,
+            forges,
+            ledger,
+            board,
+            terminals,
+            issues,
+            work,
+            inbox,
+            pr,
+            local_checks,
+            queue,
+            clock,
+        ): Self::Args,
         ctx: &Ctx<Self>,
     ) -> Result<Self, String> {
         work::watch_ledger(ledger.watch(), ctx);
@@ -2158,6 +2176,7 @@ impl GenServer for GoalsServer {
             issues,
             pr,
             local_checks,
+            queue,
             busy: HashSet::new(),
             no_container: HashSet::new(),
             stops: HashMap::new(),
@@ -4917,6 +4936,7 @@ mod tests {
             issues: Issues::new(board.clone(), Ledger::default()),
             pr: Handle::new(),
             local_checks: Handle::new(),
+            queue: Handle::new(),
             board,
             busy: HashSet::new(),
             no_container: HashSet::new(),

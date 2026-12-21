@@ -1229,6 +1229,21 @@ pub struct OpenPr {
     pub hidden: bool,
 }
 
+/// The PRs the reader set aside, snoozed or muted, by url: every snooze the queue holds, discovered now or not.
+pub struct SetAside;
+
+impl HandleCall<SetAside> for QueueActor {
+    async fn handle_call(&mut self, _: SetAside, _: &Ctx<Self>) -> Reply<Self, SetAside> {
+        Reply::now(
+            self.snoozes
+                .keys()
+                .cloned()
+                .chain(self.muted.iter().map(|(m, _)| m.url.clone()))
+                .collect(),
+        )
+    }
+}
+
 impl HandleCall<OpenPrs> for QueueActor {
     async fn handle_call(&mut self, _: OpenPrs, _: &Ctx<Self>) -> Reply<Self, OpenPrs> {
         Reply::now(self.open_prs())
@@ -1253,6 +1268,7 @@ requests!(QueueActor, Call {
     ViewMembers => Vec<ReviewMember>;
     MemberOf => Option<ReviewMember>;
     OpenPrs => Vec<OpenPr>;
+    SetAside => HashSet<String>;
 });
 
 casts!(QueueActor, Cast { Resync, MarkRead });

@@ -2321,9 +2321,10 @@ impl GoalsServer {
         Ok(row.unwrap_or_default())
     }
 
-    /// The urls of the repository's open PRs from queued work, `open_prs`' done items, in queue order.
+    /// The urls of the repository's open PRs from queued work, `open_prs`' done items, in queue order. A PR the
+    /// reader snoozed or muted is left out: it holds no slot.
     async fn open_pr_urls(&self, cwd: &str) -> Result<Vec<String>, sqlx::Error> {
-        sqlx::query_scalar(
+        let urls: Vec<String> = sqlx::query_scalar(
             "SELECT gg.pr_url FROM work_queue w JOIN goal_groups gg ON gg.goal_id = w.goal_id \
              WHERE w.cwd = ? AND gg.pr_number IS NOT NULL AND COALESCE(gg.pr_url, '') != '' \
              AND NOT EXISTS (SELECT 1 FROM events e WHERE e.subject = 'goal' AND e.subject_id = w.goal_id \
@@ -2332,7 +2333,22 @@ impl GoalsServer {
         )
         .bind(cwd)
         .fetch_all(&self.pool)
-        .await
+        .await?;
+        let aside = self.set_aside().await;
+        Ok(urls.into_iter().filter(|u| !aside.contains(u)).collect())
+    }
+
+    /// The PRs the reader snoozed or muted in the review queue. With the queue down, none: every PR then counts.
+    /// shortcut: a snooze or mute alone doesn't run the queue; its next pass (any goal or issue change) sees it. Make
+    /// the review queue's changes run it if that wait shows.
+    async fn set_aside(&self) -> HashSet<String> {
+        match self.queue.send(crate::review::queue::SetAside).await {
+            Ok(urls) => urls,
+            Err(e) => {
+                eprintln!("anvil: the review queue is unavailable, so snoozed PRs count: {e}");
+                HashSet::new()
+            }
+        }
     }
 
     /// Whether main's CI holds a repository's queue: its last `base_ci` (the watcher's, at the default branch's head)
@@ -2372,18 +2388,28 @@ impl GoalsServer {
         .await
     }
 
-    /// The repository's items holding a slot of `OPEN_PR_LIMIT`: running, or with a PR not yet merged or closed.
+    /// The repository's items holding a slot of `OPEN_PR_LIMIT`: running, or with a PR not yet merged or closed that
+    /// the reader hasn't snoozed or muted.
     async fn open_prs(&self, cwd: &str) -> Result<i64, sqlx::Error> {
-        sqlx::query_scalar(
-            "SELECT COUNT(*) FROM work_queue w WHERE w.cwd = ? AND (w.state = ? OR (EXISTS (SELECT 1 FROM goal_groups gg \
-               WHERE gg.goal_id = w.goal_id AND gg.pr_number IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM events e \
+        let rows: Vec<(i64, String, String)> = sqlx::query_as(
+            "SELECT w.rowid, w.state, COALESCE(gg.pr_url, '') FROM work_queue w LEFT JOIN goal_groups gg \
+               ON gg.goal_id = w.goal_id AND gg.pr_number IS NOT NULL \
+             WHERE w.cwd = ? AND (w.state = ? OR (gg.pr_number IS NOT NULL AND NOT EXISTS (SELECT 1 FROM events e \
                WHERE e.subject = 'goal' AND e.subject_id = w.goal_id AND e.action = 'pr_event' \
                AND json_extract(e.to_json, '$.kind') IN ('merged', 'closed'))))",
         )
         .bind(cwd)
         .bind(Stage::Running.as_str())
-        .fetch_one(&self.pool)
-        .await
+        .fetch_all(&self.pool)
+        .await?;
+        let aside = self.set_aside().await;
+        let running = Stage::Running.as_str();
+        let holding: HashSet<i64> = rows
+            .into_iter()
+            .filter(|(_, state, url)| state == running || !aside.contains(url))
+            .map(|(row, _, _)| row)
+            .collect();
+        Ok(i64::try_from(holding.len()).unwrap_or(i64::MAX))
     }
 
     /// The repository's first queued fix for a red main (the watcher's `base_fix`).

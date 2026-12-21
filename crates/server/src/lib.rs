@@ -328,6 +328,7 @@ pub async fn start_actors_with_search(
                 forges.clone(),
                 pr.clone(),
                 local_checks.clone(),
+                queue.clone(),
                 now.clone(),
             ),
             session_tools.child_spec(pool.clone(), terminals.cli().clone()),
