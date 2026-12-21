@@ -346,6 +346,8 @@ struct State {
     ended: Vec<Ended>,
     /// When the last session ended, so the helper can leave once it has nothing left.
     idle_since: Option<Instant>,
+    /// `Shutdown` is stopping the panes: the helper leaves when it says so, not when it sees its socket gone.
+    shutting_down: bool,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -439,6 +441,24 @@ async fn kill_if_deaf(state: Shared, id: String, pane: Arc<Pane>) {
     {
         // SAFETY: kill(2) on our own unreaped child's pid.
         unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    }
+}
+
+/// Hangs up every pane and waits out the grace, then kills each CLI still listed (one that ignores SIGHUP), so none
+/// outlives the helper: a resumed session would otherwise run beside its orphan.
+async fn stop_panes(state: &Shared) {
+    let panes: Vec<_> = state.lock().unwrap().panes.values().cloned().collect();
+    panes.iter().for_each(|p| p.kill());
+    let deadline = Instant::now() + HANG_UP_GRACE;
+    while Instant::now() < deadline && !state.lock().unwrap().panes.is_empty() {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // Read under the lock: a listed pane is not reaped yet, so its pid is still its own.
+    for p in state.lock().unwrap().panes.values() {
+        if let Some(pid) = p.pid {
+            // SAFETY: kill(2) on our own unreaped child's pid.
+            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        }
     }
 }
 
@@ -569,10 +589,10 @@ async fn serve(
             },
         },
         Request::Shutdown => {
-            let panes: Vec<_> = state.lock().unwrap().panes.values().cloned().collect();
-            panes.iter().for_each(|p| p.kill());
+            state.lock().unwrap().shutting_down = true;
             // Gone before the reply, so the helper Anvil starts next binds a fresh socket.
             let _ = std::fs::remove_file(&*socket);
+            stop_panes(&state).await;
             write_line(&mut write, &Reply::default()).await;
             let _ = exit.send(()).await;
             return;
@@ -688,10 +708,10 @@ pub fn run(socket: PathBuf) -> std::io::Result<()> {
                 }
                 _ = exiting.recv() => break,
                 _ = every.tick() => {
-                    if !socket.exists() {
+                    let s = state.lock().unwrap();
+                    if !socket.exists() && !s.shutting_down {
                         break;
                     }
-                    let s = state.lock().unwrap();
                     // Nothing runs: leave once Anvil has collected how sessions ended, or after a minute regardless.
                     if let Some(since) = s.idle_since.filter(|_| s.panes.is_empty()) {
                         let waited = since.elapsed();
@@ -705,8 +725,10 @@ pub fn run(socket: PathBuf) -> std::io::Result<()> {
                 }
             }
         }
-        let panes: Vec<_> = state.lock().unwrap().panes.values().cloned().collect();
-        panes.iter().for_each(|p| p.kill());
+        // After `Shutdown`, its own pass has stopped them: a second would signal panes it just killed.
+        if !state.lock().unwrap().shutting_down {
+            stop_panes(&state).await;
+        }
         if idle {
             let _ = std::fs::remove_file(&socket);
         }

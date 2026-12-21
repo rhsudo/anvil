@@ -637,6 +637,65 @@ async fn a_helper_from_another_version_waits_for_the_reader_to_restart_it() {
     read_until(&mut s, "ready").await;
 }
 
+/// Restart helper ends the old helper's CLIs, even one that ignores the hang-up, so a resumed session never runs
+/// beside its orphan (two reviewers on one worktree).
+#[tokio::test]
+async fn a_helper_restart_ends_a_cli_that_ignores_the_hang_up() {
+    pty_or_skip!();
+    anvil_server::local::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("pty.sock");
+    let mut old = std::process::Command::new(env!("CARGO_BIN_EXE_anvil"))
+        .arg("pty")
+        .arg(&socket)
+        .env("ANVIL_PTY_VERSION", "0.0.0+old")
+        .spawn()
+        .unwrap();
+    until("the old helper listens", || socket.exists()).await;
+    let pid_file = dir.path().join("deaf.pid");
+    let r = anvil_server::local::terminals::request_at(
+        &socket,
+        &anvil_server::local::pty::Request::Spawn {
+            id: "deaf".into(),
+            argv: vec![
+                "sh".into(),
+                "-c".into(),
+                format!(
+                    "trap '' HUP; echo $$ > '{}'; while :; do sleep 1; done",
+                    pid_file.display()
+                ),
+            ],
+            cwd: dir.path().to_str().unwrap().into(),
+            cols: 80,
+            rows: 24,
+            env: vec![],
+        },
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{r:?}");
+    let read_pid = || {
+        std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+    };
+    until("the deaf CLI runs", || read_pid().is_some_and(alive)).await;
+    let pid = read_pid().unwrap();
+
+    let base = serve(&dir.path().join("anvil.db")).await;
+    let mut rx = stream(&base, "TerminalService/WatchTerminals", json!({})).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while rx.recv().await.unwrap()["helperProblem"].as_str().is_none() {}
+    })
+    .await
+    .unwrap();
+    let (status, _) = call(&base, "TerminalService/RestartTerminalHelper", json!({})).await;
+    assert_eq!(status, 200);
+    assert!(old.wait().unwrap().success(), "the old helper leaves");
+    // Past the hang-up's 3 s grace, inside until's 10 s.
+    until("the deaf CLI is gone", || !alive(pid)).await;
+}
+
 #[tokio::test]
 async fn a_garbled_answer_from_the_helper_ends_nothing_and_an_unlisted_open_row_stays_running() {
     let dir = tempfile::tempdir().unwrap();
