@@ -78,8 +78,8 @@ pub(super) fn locked(progress: Option<Progress>, groups: &[(i64, String)], n: i6
     String::new()
 }
 
-/// A step for `group_status`: id, text, verify, done, output.
-type StatusRow = (String, String, Option<String>, Option<i64>, String);
+/// A step for `group_status`: id, text, verify, done, output, condition.
+type StatusRow = (String, String, Option<String>, Option<i64>, String, i64);
 
 /// The running group a session works on.
 #[derive(Clone)]
@@ -1379,6 +1379,7 @@ impl GoalsServer {
         goal: &str,
         n: i64,
         markdown: &str,
+        conditions: &[String],
     ) -> Result<(), AppError> {
         let (slug, worktree, driver): (String, String, String) = sqlx::query_as(
             "SELECT g.slug, gg.worktree, gg.driver FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
@@ -1392,10 +1393,33 @@ impl GoalsServer {
         .ok_or_else(|| AppError::Precondition("This plan's group is no longer planning.".into()))?;
         let dir = Path::new(&worktree).join(BRIEFS).join(&slug);
         let file = format!("{BRIEFS}/{slug}/group-plan.md");
+        let after: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM goal_steps WHERE goal_id = ? AND group_n = ? AND replaced_ms IS NULL \
+             AND condition = 0",
+        )
+        .bind(goal)
+        .bind(n)
+        .fetch_one(self.pool())
+        .await?;
+        let plan_md = plan::with_conditions(markdown, n as u32, after as u32, conditions);
         tokio::fs::create_dir_all(&dir)
             .await
-            .and(tokio::fs::write(dir.join("group-plan.md"), markdown).await)
+            .and(tokio::fs::write(dir.join("group-plan.md"), plan_md).await)
             .map_err(|e| AppError::Precondition(format!("Cannot write {file}: {e}")))?;
+        if !conditions.is_empty() {
+            let brief_path = dir.join("brief.md");
+            if let Ok(brief) = tokio::fs::read_to_string(&brief_path).await
+                && let Err(e) = tokio::fs::write(
+                    &brief_path,
+                    plan::with_conditions(&brief, n as u32, after as u32, conditions),
+                )
+                .await
+            {
+                return Err(AppError::Precondition(format!(
+                    "Cannot write {BRIEFS}/{slug}/brief.md: {e}"
+                )));
+            }
+        }
         let mut alive = None;
         for purpose in [Purpose::Repo, Purpose::Group] {
             if alive.is_none() && !driver.is_empty() {
@@ -1404,8 +1428,8 @@ impl GoalsServer {
         }
         let act = if alive.is_some() {
             let told = format!(
-                "[Anvil] Group {n}'s plan is approved. Read {file}, then complete_step each step in order and \
-                 finish_group, as before."
+                "[Anvil] Group {n}'s plan is approved. Read {file}, which includes its conditions, then \
+                 complete_step each step in order and finish_group, as before."
             );
             match self.terminals.type_line(&driver, &told).await {
                 TypeOutcome::Typed => {}
@@ -1451,7 +1475,7 @@ impl GoalsServer {
                     cwd: worktree.clone(),
                     prompt: format!(
                         "Use the group-session skill. You're on group {n} of {slug}. Read .anvil-goals/{slug}/brief.md \
-                         and {file} first."
+                         and {file} first; group-plan.md includes its approval conditions."
                     ),
                     command: match command.trim() {
                         "" => kind.default_command().to_owned(),
@@ -1579,7 +1603,7 @@ impl GoalsServer {
         let r = self.running(session).await?;
         let draft = self.draft_decision(&r.goal, r.n).await?;
         let steps: Vec<StatusRow> = sqlx::query_as(
-            "SELECT id, text, verify, done_ms, output FROM goal_steps WHERE goal_id = ? AND group_n = ? \
+            "SELECT id, text, verify, done_ms, output, condition FROM goal_steps WHERE goal_id = ? AND group_n = ? \
              AND replaced_ms IS NULL \
              ORDER BY CAST(substr(id, instr(id, '.') + 1) AS INTEGER)",
         )
@@ -1594,12 +1618,13 @@ impl GoalsServer {
             "state": "running",
             "worktree": r.worktree,
             "branch": r.branch,
-            "steps": steps.iter().map(|(id, text, verify, done, output)| json!({
+            "steps": steps.iter().map(|(id, text, verify, done, output, condition)| json!({
                 "id": id,
                 "text": text,
                 "verify": verify.clone().unwrap_or_else(|| "manual".into()),
                 "done": done.is_some(),
                 "output": output,
+                "condition": *condition != 0,
             })).collect::<Vec<_>>(),
             "next": next,
             // The plan-mode plan's decision in Anvil, with the reader's feedback to work in.
@@ -1607,7 +1632,12 @@ impl GoalsServer {
         }))
     }
 
-    async fn record_deviation(&self, session: &str, text: &str) -> Result<(), AppError> {
+    async fn record_deviation(
+        &self,
+        session: &str,
+        text: &str,
+        condition: Option<&str>,
+    ) -> Result<(), AppError> {
         let r = self.running(session).await?;
         let text = text.trim();
         if text.is_empty() {
@@ -1615,7 +1645,44 @@ impl GoalsServer {
                 "Say how the work departs from the plan.".into(),
             ));
         }
+        let condition = condition.map(str::trim).filter(|c| !c.is_empty());
         let mut tx = crate::begin(self.pool()).await?;
+        if let Some(id) = condition {
+            let row: Option<(i64, Option<i64>)> = sqlx::query_as(
+                "SELECT condition, done_ms FROM goal_steps WHERE goal_id = ? AND group_n = ? AND id = ? \
+                 AND replaced_ms IS NULL",
+            )
+            .bind(&r.goal)
+            .bind(r.n)
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            match row {
+                None => {
+                    return Err(AppError::Precondition(format!(
+                        "Step {id} is not a step of group {}.",
+                        r.n
+                    )));
+                }
+                Some((0, _)) => {
+                    return Err(AppError::Precondition(format!(
+                        "Step {id} is not an approval condition: call record_deviation without `condition` for a \
+                         planned step."
+                    )));
+                }
+                Some((1, Some(_))) => {
+                    return Err(AppError::Precondition(format!(
+                        "Condition {id} is already done."
+                    )));
+                }
+                Some((1, None)) => {}
+                Some(_) => {
+                    return Err(AppError::Precondition(format!(
+                        "Step {id} is not an approval condition."
+                    )));
+                }
+            }
+        }
         sqlx::query(
             "INSERT INTO goal_deviations (goal_id, group_n, text, created_ms) VALUES (?, ?, ?, ?)",
         )
@@ -1625,12 +1692,26 @@ impl GoalsServer {
         .bind(now_ms())
         .execute(&mut *tx)
         .await?;
+        if let Some(id) = condition {
+            let output = format!("Deviation: {text}");
+            sqlx::query(
+                "UPDATE goal_steps SET done_ms = ?, output = ? WHERE goal_id = ? AND group_n = ? AND id = ? \
+                 AND replaced_ms IS NULL AND condition = 1 AND done_ms IS NULL",
+            )
+            .bind(now_ms())
+            .bind(&output)
+            .bind(&r.goal)
+            .bind(r.n)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        }
         let change = group_change(
             &r.goal,
             r.n,
             "deviation",
             Value::Null,
-            json!({ "text": text }),
+            json!({ "text": text, "condition": condition }),
         );
         ledger::record(&mut tx, &Actor::Session(session.to_owned()), change).await?;
         self.ledger.commit(tx).await
@@ -3686,7 +3767,10 @@ impl HandleCall<goal::RecordDeviation> for GoalsServer {
         m: goal::RecordDeviation,
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::RecordDeviation> {
-        Reply::now(self.record_deviation(&m.session, &m.text).await)
+        Reply::now(
+            self.record_deviation(&m.session, &m.text, m.condition.as_deref())
+                .await,
+        )
     }
 }
 

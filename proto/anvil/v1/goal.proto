@@ -251,6 +251,8 @@ message DecideGoalProposalRequest {
   string feedback = 3;
   // interview: {"answers": [...]}; facts: {"facts": [...]}; empty for a plan.
   string json = 4;
+  // Conditions the builder must meet, for an approved group plan (draft) only; reasons and comments stay in feedback.
+  repeated string conditions = 5;
 }
 
 message DecideGoalProposalResponse {}

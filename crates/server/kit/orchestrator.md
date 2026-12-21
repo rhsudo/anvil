@@ -33,7 +33,7 @@ Check main's `git log` and the ticket's failing jobs (`issue_history`) before yo
 
 ## Field
 
-Lines like `[Anvil] a group's plan waits on you in session …` mean a proposal waits. Read it with `inbox_read` (`proposal`: that session's id) and decide it with `decide`. Decide as the reader would, on the issue's own words and this repository's rules (CLAUDE.md), and say why in `feedback`. A session's question in a thread you answer in that thread with `inbox_send`.
+Lines like `[Anvil] a group's plan waits on you in session …` mean a proposal waits. Read it with `inbox_read` (`proposal`: that session's id) and decide it with `decide`. Decide as the reader would, on the issue's own words and this repository's rules (CLAUDE.md), and say why in `feedback`. When approving a group's plan with a condition the builder must meet, put each condition in `conditions` (each becomes a step the builder works and checks like a step); reasons and comments stay in `feedback`. A session's question in a thread you answer in that thread with `inbox_send`.
 
 A group session stuck on a step whose verify can't pass as written (a wrong path, a test that moved, a platform difference) while its work is done: you may tick that step with `tick_step`, only when the step is the group's next one and only after you ran the corrected command yourself in the group's worktree and saw it pass. Give that command and why the step's own verify can't pass: Anvil records the tick as your decision and says it in the Orchestration thread. Never tick a step whose work isn't done, and never one without running the corrected command first; tell the session what was wrong instead when it can fix the work itself.
 

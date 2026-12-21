@@ -75,7 +75,8 @@ pub(super) fn parse_failure(raw: Option<&str>) -> Result<Option<ReviewFailure>, 
     }
 }
 
-/// The review session's first words: its skill, the range, the group's facts and its steps with their checks' output.
+/// The review session's first words: its skill, the range, the group's facts, its steps with their checks' output and
+/// its approval conditions in the same id, text, check and output form.
 fn brief(
     goal: &str,
     n: i64,
@@ -83,6 +84,7 @@ fn brief(
     (base, head): (&str, &str),
     facts: &[(String, String)],
     steps: &[GoalStep],
+    conditions: &[GoalStep],
 ) -> String {
     let mut out = format!(
         "Use the reviewer skill. You review group {n} of the goal \"{goal}\" in its worktree {worktree}: its own \
@@ -97,16 +99,29 @@ fn brief(
     }
     out += "\n## Its steps, the check Anvil ran for each and that check's output\n";
     for s in steps {
-        out += &format!("\n### {} {}\n\n", s.id, s.text);
-        out += &match (s.manual, s.verify.as_str()) {
-            (true, _) => "Checked by hand".to_owned(),
-            (false, v) => format!("Check: `{v}`"),
-        };
-        out += &match s.output.trim() {
-            "" => "\n".to_owned(),
-            o => format!("\n\n```\n{o}\n```\n"),
-        };
+        out += &check(s);
     }
+    if !conditions.is_empty() {
+        out += "\n## Approval conditions\n";
+        for s in conditions {
+            out += &check(s);
+        }
+    }
+    out
+}
+
+/// One step or approval condition in the review session's prompt: its id and text, its check or hand check, and its
+/// output (a failed check's output, a hand check's evidence, or `Deviation: ...`).
+fn check(s: &GoalStep) -> String {
+    let mut out = format!("\n### {} {}\n\n", s.id, s.text);
+    out += &match (s.manual, s.verify.as_str()) {
+        (true, _) => "Checked by hand".to_owned(),
+        (false, v) => format!("Check: `{v}`"),
+    };
+    out += &match s.output.trim() {
+        "" => "\n".to_owned(),
+        o => format!("\n\n```\n{o}\n```\n"),
+    };
     out
 }
 
@@ -279,8 +294,27 @@ impl HandleCall<goal::StartReview> for GoalsServer {
                 .find(|g| i64::from(g.n) == m.n)
                 .map(|g| g.steps.clone())
                 .unwrap_or_default();
+            let condition_ids: Vec<String> = sqlx::query_scalar(
+                "SELECT id FROM goal_steps WHERE goal_id = ? AND group_n = ? AND replaced_ms IS NULL \
+                 AND condition = 1 ORDER BY CAST(substr(id, instr(id, '.') + 1) AS INTEGER)",
+            )
+            .bind(&m.goal)
+            .bind(m.n)
+            .fetch_all(self.pool())
+            .await?;
+            let (conditions, steps): (Vec<GoalStep>, Vec<GoalStep>) = steps
+                .into_iter()
+                .partition(|s| condition_ids.contains(&s.id));
             let facts = self.group_facts(&m.goal, m.n).await?;
-            let prompt = brief(&title, m.n, &m.worktree, (&m.base, &m.head), &facts, &steps);
+            let prompt = brief(
+                &title,
+                m.n,
+                &m.worktree,
+                (&m.base, &m.head),
+                &facts,
+                &steps,
+                &conditions,
+            );
             let (kind, mut model) = crate::actors::review_session(self.pool()).await?;
             if model.is_empty() && kind == Kind::Pi {
                 model = crate::actors::ai(self.pool()).await?.model;

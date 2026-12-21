@@ -69,6 +69,7 @@ impl GoalService for GoalSvc {
                 decision,
                 &r.feedback,
                 &r.json,
+                &r.conditions,
                 crate::local::ledger::Actor::Reader,
             )
             .await

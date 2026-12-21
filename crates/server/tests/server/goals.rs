@@ -9944,3 +9944,555 @@ async fn lane_page_goal_refuses_an_unknown_lane() {
         .await;
     assert!(r.contains("No lane 999"), "{r}");
 }
+
+/// Explicit approval conditions become steps after the group's planned steps (`condition = 1`, `verify NULL`), reach
+/// group-plan.md, brief.md, group_status and the draft stage, and the point of contact approves a draft with them
+/// through its `decide` tool.
+#[tokio::test]
+async fn conditions_become_steps_and_reach_the_builder() {
+    let a = setup().await;
+    let (goal, slug) = ready_groups(&a).await;
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "agents": { "contact": "AGENT_KIND_CLAUDE", "contactDecides": true } } }),
+    )
+    .await;
+    let contact = start_repo(&a, "claude", a.work.path()).await;
+    let plan = start_group_planning(&a, &goal, 1).await;
+    let markdown = outline_plan(&a, &goal, 1, &plan).await;
+    let call = a.tool(&plan, "propose_steps", json!({ "markdown": markdown }));
+    waiting(&a, &plan, "draft").await;
+    let got = mcp(
+        &a.socket(),
+        &a.token(),
+        &contact,
+        "decide",
+        json!({
+            "session": &plan,
+            "decision": "approve",
+            "feedback": "Approved with two conditions.",
+            "conditions": ["  Keep the proto names.  ", "Add an Unreachable bench reason."],
+        }),
+    )
+    .await;
+    assert!(got.starts_with("decided"), "{got}");
+    let reply = call.await.unwrap();
+    assert!(reply.starts_with("approved"), "{reply}");
+    session_until(&a.base, &plan, |s| s["state"] == "closed").await;
+    let got = get_goal(&a, &goal).await;
+    let act = group(&got, 1)["sessionId"].as_str().unwrap().to_owned();
+    assert_ne!(act, plan, "{got}");
+
+    let rows: Vec<(String, String, Option<String>, i64)> = sqlx::query_as(
+        "SELECT id, text, verify, condition FROM goal_steps WHERE goal_id = ? AND group_n = 1 \
+         AND replaced_ms IS NULL ORDER BY CAST(substr(id, instr(id, '.') + 1) AS INTEGER)",
+    )
+    .bind(&goal)
+    .fetch_all(&a.pool().await)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        [
+            (
+                "1.1".into(),
+                "Write a.txt".into(),
+                Some("test -f a.txt".into()),
+                0
+            ),
+            ("1.2".into(), "Look at it".into(), None, 0),
+            ("1.3".into(), "Keep the proto names.".into(), None, 1),
+            (
+                "1.4".into(),
+                "Add an Unreachable bench reason.".into(),
+                None,
+                1
+            ),
+        ]
+    );
+
+    let wt = worktree(&a, &goal, 1);
+    let dir = wt.join(".anvil-goals").join(&slug);
+    let plan_md = std::fs::read_to_string(dir.join("group-plan.md")).unwrap();
+    assert!(plan_md.contains("## Approval conditions\n"), "{plan_md}");
+    assert!(
+        plan_md.contains("- [ ] 1.3 Keep the proto names. — verify: evidence"),
+        "{plan_md}"
+    );
+    assert!(
+        plan_md.contains("- [ ] 1.4 Add an Unreachable bench reason. — verify: evidence"),
+        "{plan_md}"
+    );
+    let brief = std::fs::read_to_string(dir.join("brief.md")).unwrap();
+    assert!(brief.contains("## Approval conditions\n"), "{brief}");
+    assert!(
+        brief.contains("- [ ] 1.3 Keep the proto names. — verify: evidence")
+            && brief.contains("- [ ] 1.4 Add an Unreachable bench reason. — verify: evidence"),
+        "{brief}"
+    );
+
+    let status: Value =
+        serde_json::from_str(&mcp(&a.socket(), &a.token(), &act, "group_status", json!({})).await)
+            .unwrap();
+    let step = |id: &str| {
+        status["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        (
+            step("1.1")["condition"].as_bool(),
+            step("1.2")["condition"].as_bool()
+        ),
+        (Some(false), Some(false)),
+        "{status}"
+    );
+    assert_eq!(
+        (
+            step("1.3")["condition"].as_bool(),
+            step("1.4")["condition"].as_bool()
+        ),
+        (Some(true), Some(true)),
+        "{status}"
+    );
+    assert_eq!(step("1.3")["verify"], "manual", "{status}");
+
+    let draft = got["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rfind(|s| s["stage"] == "draft")
+        .cloned()
+        .unwrap_or_else(|| panic!("{got}"));
+    let md = draft["markdown"].as_str().unwrap();
+    assert!(md.contains("## Approval conditions"), "{md}");
+    assert!(md.contains("1.3 Keep the proto names."), "{md}");
+    let json: Value = serde_json::from_str(draft["json"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        json["conditions"],
+        json!(["Keep the proto names.", "Add an Unreachable bench reason."]),
+        "{json}"
+    );
+
+    let s = session_until(&a.base, &act, |s| s["prompt"].as_str().is_some()).await;
+    let prompt = s["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains("group-plan.md includes its approval conditions"),
+        "{prompt}"
+    );
+}
+
+/// Explicit conditions are refused except on an approved group plan (draft): blanks, revise and other proposal kinds
+/// (interview, facts, setup plan, verify correction) are refused with why, through both the RPC and the contact's
+/// `decide` tool; an approved draft through the RPC stores them as steps.
+#[tokio::test]
+async fn conditions_are_only_accepted_on_approved_group_drafts() {
+    let a = setup().await;
+    repository(&a);
+    let contact = start_repo(&a, "claude", a.work.path()).await;
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "agents": { "contact": "AGENT_KIND_CLAUDE", "contactDecides": true } } }),
+    )
+    .await;
+    let issue = issue(&a, true).await;
+    let (goal, session) = start_setup(&a, &issue).await;
+
+    // Interview: conditions refused by RPC; the answer is applied without them.
+    let q = a.tool(
+        &session,
+        "propose_interview",
+        json!({ "questions": [{ "id": "q1", "prompt": "Which tab?", "options": [{ "id": "c", "label": "Changes" }],
+                                "recommended": ["c"] }] }),
+    );
+    waiting(&a, &session, "interview").await;
+    let answer = json!({ "answers": [{ "questionId": "q1", "prompt": "Which tab?", "answer": "Changes", "note": "" }] });
+    let r = a
+        .refused(
+            "GoalService/DecideGoalProposal",
+            json!({ "sessionId": session, "decision": "DECISION_APPROVE",
+                    "feedback": "The issue says Changes.", "json": answer.to_string(),
+                    "conditions": ["Use proto enums."] }),
+        )
+        .await;
+    assert!(
+        r.contains("Conditions apply only to an approved group plan"),
+        "{r}"
+    );
+    a.ok(
+        "GoalService/DecideGoalProposal",
+        json!({ "sessionId": session, "decision": "DECISION_APPROVE", "feedback": "",
+                "json": answer.to_string() }),
+    )
+    .await;
+    assert!(q.await.unwrap().contains("Changes"));
+
+    // Facts: conditions refused through the contact's decide tool too.
+    let f = a.tool(&session, "propose_facts", json!({ "facts": facts() }));
+    waiting(&a, &session, "facts").await;
+    let got = mcp(
+        &a.socket(),
+        &a.token(),
+        &contact,
+        "decide",
+        json!({ "session": &session, "decision": "approve", "feedback": "",
+                "conditions": ["Use proto enums."] }),
+    )
+    .await;
+    assert!(
+        got.contains("Conditions apply only to an approved group plan"),
+        "{got}"
+    );
+    // Not a list of strings: refused, never dropped.
+    for conditions in [json!("Use proto enums."), json!([1])] {
+        let got = mcp(
+            &a.socket(),
+            &a.token(),
+            &contact,
+            "decide",
+            json!({ "session": &session, "decision": "approve", "feedback": "",
+                    "conditions": conditions }),
+        )
+        .await;
+        assert!(got.contains("`conditions` is a list of strings."), "{got}");
+    }
+    a.ok(
+        "GoalService/DecideGoalProposal",
+        json!({ "sessionId": session, "decision": "DECISION_APPROVE", "feedback": "",
+                "json": accepted().to_string() }),
+    )
+    .await;
+    assert!(f.await.unwrap().starts_with("accepted"));
+
+    // Setup plan: conditions refused, approved without them.
+    let p = a.tool(&session, "propose_plan", json!({ "markdown": GROUPS }));
+    waiting(&a, &session, "plan").await;
+    let r = a
+        .refused(
+            "GoalService/DecideGoalProposal",
+            json!({ "sessionId": session, "decision": "DECISION_APPROVE", "feedback": "",
+                    "json": "", "conditions": ["Keep it."] }),
+        )
+        .await;
+    assert!(
+        r.contains("Conditions apply only to an approved group plan"),
+        "{r}"
+    );
+    a.ok(
+        "GoalService/DecideGoalProposal",
+        json!({ "sessionId": session, "decision": "DECISION_APPROVE", "feedback": "", "json": "" }),
+    )
+    .await;
+    assert!(p.await.unwrap().starts_with("approved"));
+    session_until(&a.base, &session, |s| s["state"] == "closed").await;
+
+    // Group plan: revise, a blank condition and a blank among conditions are refused.
+    let plan = start_group_planning(&a, &goal, 1).await;
+    let markdown = outline_plan(&a, &goal, 1, &plan).await;
+    let call = a.tool(&plan, "propose_steps", json!({ "markdown": markdown }));
+    waiting(&a, &plan, "draft").await;
+    let r = a
+        .refused(
+            "GoalService/DecideGoalProposal",
+            json!({ "sessionId": plan, "decision": "DECISION_DENY", "feedback": "Revise it.",
+                    "json": "", "conditions": ["Keep it."] }),
+        )
+        .await;
+    assert!(
+        r.contains("Conditions apply only to an approved group plan"),
+        "{r}"
+    );
+    let r = a
+        .refused(
+            "GoalService/DecideGoalProposal",
+            json!({ "sessionId": plan, "decision": "DECISION_APPROVE", "feedback": "",
+                    "json": "", "conditions": ["  "] }),
+        )
+        .await;
+    assert!(r.contains("blank"), "{r}");
+    let r = a
+        .refused(
+            "GoalService/DecideGoalProposal",
+            json!({ "sessionId": plan, "decision": "DECISION_APPROVE", "feedback": "",
+                    "json": "", "conditions": ["Keep it.", "   "] }),
+        )
+        .await;
+    assert!(r.contains("blank"), "{r}");
+    let got = mcp(
+        &a.socket(),
+        &a.token(),
+        &contact,
+        "decide",
+        json!({ "session": &plan, "decision": "revise", "feedback": "Revise it.",
+                "conditions": ["Keep it."] }),
+    )
+    .await;
+    assert!(
+        got.contains("Conditions apply only to an approved group plan"),
+        "{got}"
+    );
+
+    // Approved through the RPC with a condition: it becomes the next step after the planned ones.
+    a.ok(
+        "GoalService/DecideGoalProposal",
+        json!({ "sessionId": plan, "decision": "DECISION_APPROVE", "feedback": "Approved.",
+                "json": "", "conditions": ["  Use proto enums.  "] }),
+    )
+    .await;
+    assert!(call.await.unwrap().starts_with("approved"));
+    session_until(&a.base, &plan, |s| s["state"] == "closed").await;
+    let got = get_goal(&a, &goal).await;
+    let act = group(&got, 1)["sessionId"].as_str().unwrap().to_owned();
+    let rows: Vec<(String, String, Option<String>, i64)> = sqlx::query_as(
+        "SELECT id, text, verify, condition FROM goal_steps WHERE goal_id = ? AND group_n = 1 \
+         AND replaced_ms IS NULL ORDER BY CAST(substr(id, instr(id, '.') + 1) AS INTEGER)",
+    )
+    .bind(&goal)
+    .fetch_all(&a.pool().await)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        [
+            (
+                "1.1".into(),
+                "Write a.txt".into(),
+                Some("test -f a.txt".into()),
+                0
+            ),
+            ("1.2".into(), "Look at it".into(), None, 0),
+            ("1.3".into(), "Use proto enums.".into(), None, 1),
+        ]
+    );
+
+    // A verify correction's proposal refuses conditions too, and is approved without them.
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &act,
+        "complete_step",
+        json!({ "id": "1.1" }),
+    )
+    .await;
+    assert!(r.starts_with("failed"), "{r}");
+    let (socket, token, ses) = (a.socket(), a.token(), act.clone());
+    let correcting = tokio::spawn(async move {
+        mcp(
+            &socket,
+            &token,
+            &ses,
+            "correct_verify",
+            json!({ "step": "1.1", "verify": "test -s a.txt", "reason": "Not empty." }),
+        )
+        .await
+    });
+    waiting(&a, &act, "verify").await;
+    let r = a
+        .refused(
+            "GoalService/DecideGoalProposal",
+            json!({ "sessionId": act, "decision": "DECISION_APPROVE", "feedback": "",
+                    "json": "", "conditions": ["No."] }),
+        )
+        .await;
+    assert!(
+        r.contains("Conditions apply only to an approved group plan"),
+        "{r}"
+    );
+    a.ok(
+        "GoalService/DecideGoalProposal",
+        json!({ "sessionId": act, "decision": "DECISION_APPROVE", "feedback": "", "json": "" }),
+    )
+    .await;
+    let got = correcting.await.unwrap();
+    assert!(got.starts_with("approved"), "{got}");
+}
+
+/// Approval conditions block finish_group until each is resolved: one by complete_step with evidence, the other by
+/// record_deviation with its step id, which also marks it done with `Deviation:` output and records the deviation;
+/// non-condition and already-done ids are refused.
+#[tokio::test]
+async fn open_condition_blocks_finish_until_done_or_deviated() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let plan = start_group_planning(&a, &goal, 1).await;
+    let markdown = outline_plan(&a, &goal, 1, &plan).await;
+    let call = a.tool(&plan, "propose_steps", json!({ "markdown": markdown }));
+    waiting(&a, &plan, "draft").await;
+    a.ok(
+        "GoalService/DecideGoalProposal",
+        json!({ "sessionId": plan, "decision": "DECISION_APPROVE", "feedback": "",
+                "json": "", "conditions": ["Keep the proto names.", "Add an Unreachable bench reason."] }),
+    )
+    .await;
+    assert!(call.await.unwrap().starts_with("approved"));
+    session_until(&a.base, &plan, |s| s["state"] == "closed").await;
+    let got = get_goal(&a, &goal).await;
+    let act = group(&got, 1)["sessionId"].as_str().unwrap().to_owned();
+    let wt = worktree(&a, &goal, 1);
+    let tool = |name: &'static str, args: Value| {
+        let (socket, token, session) = (a.socket(), a.token(), act.clone());
+        async move { mcp(&socket, &token, &session, name, args).await }
+    };
+
+    std::fs::write(wt.join("a.txt"), "a\n").unwrap();
+    let r = tool("complete_step", json!({ "id": "1.1" })).await;
+    assert!(r.starts_with("passed"), "{r}");
+    let r = tool(
+        "complete_step",
+        json!({ "id": "1.2", "evidence": "Looked at a.txt." }),
+    )
+    .await;
+    assert!(r.starts_with("passed"), "{r}");
+    git(&wt, &["add", "a.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Add a"]);
+
+    let r = tool("finish_group", json!({ "notes": "Adds a.txt." })).await;
+    assert!(r.contains("1.3"), "{r}");
+    assert!(r.contains("complete_step") && r.contains("evidence"), "{r}");
+    assert!(
+        r.contains("record_deviation") && r.contains("condition"),
+        "{r}"
+    );
+
+    // A planned step is not an approval condition.
+    let r = tool(
+        "record_deviation",
+        json!({ "text": "a.txt holds a line.", "condition": "1.1" }),
+    )
+    .await;
+    assert!(r.contains("not an approval condition"), "{r}");
+
+    // One condition passes by evidence.
+    let r = tool(
+        "complete_step",
+        json!({ "id": "1.3", "evidence": "Both use the proto enums." }),
+    )
+    .await;
+    assert!(r.starts_with("passed"), "{r}");
+
+    // An already-done condition is refused by record_deviation.
+    let r = tool(
+        "record_deviation",
+        json!({ "text": "Already done.", "condition": "1.3" }),
+    )
+    .await;
+    assert!(r.contains("already done"), "{r}");
+
+    // The other resolves through record_deviation with its id.
+    let r = tool(
+        "record_deviation",
+        json!({ "text": "Transport errors map to Unreachable already.", "condition": "1.4" }),
+    )
+    .await;
+    assert_eq!(r, "recorded.");
+    let pool = a.pool().await;
+    let row: (Option<i64>, String, i64) = sqlx::query_as(
+        "SELECT done_ms, output, condition FROM goal_steps WHERE goal_id = ? AND group_n = 1 AND id = '1.4' \
+         AND replaced_ms IS NULL",
+    )
+    .bind(&goal)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(row.0.is_some(), "{row:?}");
+    assert!(row.1.starts_with("Deviation:"), "{row:?}");
+    assert!(
+        row.1
+            .contains("Transport errors map to Unreachable already."),
+        "{row:?}"
+    );
+    assert_eq!(row.2, 1);
+    let deviations: Vec<String> = sqlx::query_scalar(
+        "SELECT text FROM goal_deviations WHERE goal_id = ? AND group_n = 1 ORDER BY created_ms",
+    )
+    .bind(&goal)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(deviations, ["Transport errors map to Unreachable already."]);
+
+    let r = tool("finish_group", json!({ "notes": "Adds a.txt." })).await;
+    assert!(r.starts_with("finished"), "{r}");
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(group(&got, 1)["state"], "closed", "{got}");
+}
+
+/// The review session's brief lists live `condition = 1` steps under `## Approval conditions`, in the same id, text,
+/// check and output form as steps, including a condition's evidence and a `Deviation:` output, so approval conditions
+/// are checked like steps.
+#[tokio::test]
+async fn review_session_checks_approval_conditions_like_steps() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let plan = start_group_planning(&a, &goal, 1).await;
+    let markdown = outline_plan(&a, &goal, 1, &plan).await;
+    let call = a.tool(&plan, "propose_steps", json!({ "markdown": markdown }));
+    waiting(&a, &plan, "draft").await;
+    a.ok(
+        "GoalService/DecideGoalProposal",
+        json!({ "sessionId": plan, "decision": "DECISION_APPROVE", "feedback": "",
+                "json": "", "conditions": ["Keep the proto names.", "Add an Unreachable bench reason."] }),
+    )
+    .await;
+    assert!(call.await.unwrap().starts_with("approved"));
+    session_until(&a.base, &plan, |s| s["state"] == "closed").await;
+    let got = get_goal(&a, &goal).await;
+    let act = group(&got, 1)["sessionId"].as_str().unwrap().to_owned();
+    let wt = worktree(&a, &goal, 1);
+    let tool = |name: &'static str, args: Value| {
+        let (socket, token, session) = (a.socket(), a.token(), act.clone());
+        async move { mcp(&socket, &token, &session, name, args).await }
+    };
+
+    std::fs::write(wt.join("a.txt"), "a\n").unwrap();
+    let r = tool("complete_step", json!({ "id": "1.1" })).await;
+    assert!(r.starts_with("passed"), "{r}");
+    let r = tool(
+        "complete_step",
+        json!({ "id": "1.2", "evidence": "Looked at a.txt." }),
+    )
+    .await;
+    assert!(r.starts_with("passed"), "{r}");
+    let r = tool(
+        "complete_step",
+        json!({ "id": "1.3", "evidence": "Both use the proto enums." }),
+    )
+    .await;
+    assert!(r.starts_with("passed"), "{r}");
+    let r = tool(
+        "record_deviation",
+        json!({ "text": "Transport errors already map to Unreachable.", "condition": "1.4" }),
+    )
+    .await;
+    assert_eq!(r, "recorded.");
+    git(&wt, &["add", "a.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Add a"]);
+
+    let call = a.tool(&act, "finish_group", json!({ "notes": "Adds a.txt." }));
+    let (_, prompt) = a.review_session(0).await;
+    let steps_section = prompt
+        .split("## Approval conditions")
+        .next()
+        .unwrap_or_default();
+    assert!(
+        !steps_section.contains("Keep the proto names."),
+        "conditions are split from the regular steps: {prompt}"
+    );
+    assert!(prompt.contains("## Approval conditions"), "{prompt}");
+    assert!(prompt.contains("### 1.3 Keep the proto names."), "{prompt}");
+    assert!(prompt.contains("Both use the proto enums."), "{prompt}");
+    assert!(
+        prompt.contains("### 1.4 Add an Unreachable bench reason."),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("Deviation: Transport errors already map to Unreachable."),
+        "{prompt}"
+    );
+    let r = call.await.unwrap();
+    assert!(r.starts_with("finished"), "{r}");
+}

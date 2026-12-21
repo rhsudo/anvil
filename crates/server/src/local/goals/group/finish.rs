@@ -1006,6 +1006,22 @@ impl GoalsServer {
             ));
         }
         if let Some((id, _)) = self.next_step(&r.goal, r.n).await? {
+            let step: Option<(i64, String)> = sqlx::query_as(
+                "SELECT condition, text FROM goal_steps WHERE goal_id = ? AND group_n = ? AND id = ? \
+                 AND replaced_ms IS NULL",
+            )
+            .bind(&r.goal)
+            .bind(r.n)
+            .bind(&id)
+            .fetch_optional(self.pool())
+            .await?;
+            if let Some((1, text)) = step {
+                return Err(AppError::Precondition(format!(
+                    "Approval condition {id} ({text:?}) is still open: every condition must be resolved before \
+                     finish_group. Call complete_step with `evidence` for {id}, or record_deviation with `condition` \
+                     set to {id:?} and why the condition is not met."
+                )));
+            }
             return Err(AppError::Precondition(format!(
                 "Step {id} is still open: every step must pass before finish_group."
             )));
