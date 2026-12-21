@@ -7913,6 +7913,91 @@ async fn covered_issues_close_on_merge() {
     assert_eq!(moved, 1, "the covered issue moves on itsaplan");
 }
 
+/// ANVI-388: `contact_status` reads Settings › Agents' switches now, for the calling session.
+#[tokio::test]
+async fn the_point_of_contact_reads_its_switches() {
+    let a = setup().await;
+    let git = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(a.work.path())
+        .status()
+        .unwrap();
+    assert!(git.success());
+    let claude = start_repo(&a, "claude", a.work.path()).await;
+    let pi = start_repo(&a, "pi", a.work.path()).await;
+    let status = |who: String| {
+        let (socket, token) = (a.socket(), a.token());
+        async move { mcp(&socket, &token, &who, "contact_status", json!({})).await }
+    };
+    let set = |decides: bool, merges: bool| {
+        a.ok(
+            "SettingsService/UpdateSettings",
+            json!({ "settings": { "agents": { "contact": "AGENT_KIND_CLAUDE", "contactDecides": decides,
+                                              "contactMerges": merges } } }),
+        )
+    };
+    let has = |got: &str, lines: [&str; 3]| {
+        for l in lines {
+            assert!(got.lines().any(|g| g.starts_with(l)), "{l} in {got}");
+        }
+    };
+
+    let got = status(claude.clone()).await;
+    has(
+        &got,
+        [
+            "point of contact: no",
+            "answers everything: off",
+            "merges PRs: off",
+        ],
+    );
+    assert!(got.contains("none set"), "{got}");
+
+    set(false, false).await;
+    let got = status(claude.clone()).await;
+    has(
+        &got,
+        [
+            "point of contact: yes",
+            "answers everything: off",
+            "merges PRs: off",
+        ],
+    );
+
+    set(true, false).await;
+    let got = status(claude.clone()).await;
+    has(
+        &got,
+        [
+            "point of contact: yes",
+            "answers everything: on",
+            "merges PRs: off",
+        ],
+    );
+
+    set(true, true).await;
+    let got = status(claude.clone()).await;
+    has(
+        &got,
+        [
+            "point of contact: yes",
+            "answers everything: on",
+            "merges PRs: on",
+        ],
+    );
+
+    let got = status(pi).await;
+    has(
+        &got,
+        [
+            "point of contact: no",
+            "answers everything: on",
+            "merges PRs: on",
+        ],
+    );
+    assert!(got.contains("the claude repository session"), "{got}");
+}
+
 /// 28e7c740: the point of contact that answers everything decides a waiting proposal in the reader's place, recorded
 /// as its own decision. With the toggle off, or from another session, it's refused.
 #[tokio::test]

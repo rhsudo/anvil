@@ -62,6 +62,8 @@ pub struct Mcp {
     session: String,
     /// Pair programmer: verifies its per-chat token and answers its two web tools.
     pair: crate::ai::pair::Pair,
+    /// Settings › Agents' contact switches, for contact_status.
+    settings: Handle<crate::actors::SettingsActor>,
 }
 
 /// The hello's limits: it comes before the token is checked.
@@ -118,6 +120,7 @@ pub fn serve(path: &Path, actors: &crate::Actors) -> std::io::Result<()> {
         local_prs: actors.local_prs.clone(),
         session: String::new(),
         pair: actors.pair.clone(),
+        settings: actors.settings.clone(),
     };
     tokio::spawn(async move {
         loop {
@@ -908,6 +911,12 @@ fn ledger_tools() -> Vec<Tool> {
             json!({ "type": "object", "properties": {} }),
         ),
         tool(
+            "contact_status",
+            "Read-only: whether this session is its repository's point of contact, and whether \"answers \
+             everything\" and \"merges PRs\" are on in Settings › Agents, read now. Call it instead of recalling them.",
+            json!({ "type": "object", "properties": {} }),
+        ),
+        tool(
             "inbox_read",
             "Read Anvil's inbox: everything waiting for the reader, and the threads where the reader and Anvil's \
              agent sessions write to each other. Without `thread`: this session's repository's inbox (or \
@@ -1401,6 +1410,7 @@ impl Mcp {
                 | "review_findings"
                 | "goal_status"
                 | "work_queue"
+                | "contact_status"
                 | "code_search"
                 | "inbox_read"
                 | "inbox_send"
@@ -2429,6 +2439,30 @@ impl Mcp {
                     .map(|h| format!("{}:{}: {}", h.path, h.line, h.snippet))
                     .collect::<Vec<_>>()
                     .join("\n"))
+            }
+            "contact_status" => {
+                let c = self
+                    .settings
+                    .send(crate::actors::GetContact)
+                    .await
+                    .map_err(|e| {
+                        AppError::Precondition(format!("Anvil's settings server: {e:?}"))
+                    })??;
+                // The contact is the Repo session of its kind; "answers everything" is its own line (decide needs it).
+                let me = c.is_some_and(|c| {
+                    purpose == crate::local::terminals::Purpose::Repo && kind == c.kind
+                });
+                let who = match c {
+                    _ if me => "yes".to_owned(),
+                    Some(c) => format!("no (the {} repository session is)", c.kind.as_str()),
+                    None => "no (none set: the reader answers)".to_owned(),
+                };
+                let on = |b: bool| if b { "on" } else { "off" };
+                Ok(format!(
+                    "point of contact: {who}\nanswers everything: {}\nmerges PRs: {}",
+                    on(c.is_some_and(|c| c.decides)),
+                    on(c.is_some_and(|c| c.merges)),
+                ))
             }
             "work_queue" => {
                 let keys = self.issues.keys().await?;

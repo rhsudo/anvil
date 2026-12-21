@@ -161,6 +161,9 @@ pub struct ForgejoAccess;
 /// Boxed: `Settings` is large, and a message is as large as its server's largest.
 pub struct UpdateSettings(pub Box<Settings>);
 
+/// Settings › Agents' point of contact and its switches, read now (`contact_status`).
+pub struct GetContact;
+
 pub mod settings {
     use super::*;
     requests!(SettingsActor, Call {
@@ -168,6 +171,7 @@ pub mod settings {
         ForgejoAccess => Result<Option<(String, Secret)>, sqlx::Error>;
         UpdateSettings => Result<Settings, AppError>;
         SetMode => Result<(Settings, Mode), AppError>;
+        GetContact => Result<Option<Contact>, sqlx::Error>;
     });
     casts!(SettingsActor, Cast {});
 }
@@ -197,6 +201,12 @@ impl HandleCall<SetMode> for SettingsActor {
 impl HandleCall<GetSettings> for SettingsActor {
     async fn handle_call(&mut self, _: GetSettings, _: &Ctx<Self>) -> Reply<Self, GetSettings> {
         Reply::now(load(&self.pool).await)
+    }
+}
+
+impl HandleCall<GetContact> for SettingsActor {
+    async fn handle_call(&mut self, _: GetContact, _: &Ctx<Self>) -> Reply<Self, GetContact> {
+        Reply::now(contact(&self.pool).await)
     }
 }
 
