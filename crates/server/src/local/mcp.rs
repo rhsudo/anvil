@@ -606,7 +606,9 @@ fn repo_tools() -> Vec<Tool> {
             "For the point of contact that answers everything (Settings › Terminals): decide a proposal that waits on \
              the reader, in their place. inbox_read lists what waits (an interview, facts, a plan, a group's plan, an \
              issue), each by the session that proposed it. Read it, decide as the reader would, and say why in \
-             `feedback`: the reader reads every decision in the goal's history. Merging and itsaplan writes stay the \
+             `feedback`: the reader reads every decision in the goal's history. A condition the builder must meet on \
+             an approved group plan goes in `conditions`: each becomes a step the builder works and checks like a \
+             step, while reasons and comments stay in `feedback`. Merging and itsaplan writes stay the \
              reader's. Stop for the reader only when something needs a person to fix it (a credential, a host down), \
              never to pick an option. To accept a correction of a goal's fact instead, give `goal` and `correction` \
              (its issue id): its wording then replaces the fact's for the review sessions.",
@@ -618,6 +620,7 @@ fn repo_tools() -> Vec<Tool> {
                     "correction": { "type": "string", "description": "The correction's issue id, to accept it." },
                     "decision": { "type": "string", "enum": ["approve", "revise"] },
                     "feedback": { "type": "string", "description": "Markdown: why, and for revise what to change." },
+                    "conditions": { "type": "array", "description": "An approved group plan (draft): conditions the builder must meet, each becoming a step; reasons and comments stay in feedback.", "items": { "type": "string" } },
                     "answers": { "type": "array", "description": "An interview: one answer per question.", "items": {
                         "type": "object",
                         "properties": { "question": { "type": "string", "description": "The question's id." },
@@ -773,7 +776,7 @@ fn group_tools() -> Vec<Tool> {
         ),
         tool(
             "group_status",
-            "This group's steps (id, text, verify command, done, the last verify output) and the next open step.",
+            "This group's steps (id, text, verify command, done, the last verify output, condition) and the next open step.",
             none,
         ),
         tool(
@@ -809,10 +812,16 @@ fn group_tools() -> Vec<Tool> {
         ),
         tool(
             "record_deviation",
-            "Record where the work departs from the plan, and why. Kept with the goal and shown to later groups.",
+            "Record where the work departs from the plan, and why. Kept with the goal and shown to later groups. To \
+             resolve an approval condition (a step with `condition: true` in group_status, or under `## Approval \
+             conditions`), give its step id in `condition`: Anvil records the deviation and marks that condition done \
+             with `Deviation:` output.",
             json!({
                 "type": "object",
-                "properties": { "text": { "type": "string" } },
+                "properties": {
+                    "text": { "type": "string" },
+                    "condition": { "type": "string", "description": "A live open approval condition step id, N.M." }
+                },
                 "required": ["text"]
             }),
         ),
@@ -1838,11 +1847,18 @@ impl Mcp {
                 }
                 Err(e) => Err(e),
             },
-            "record_deviation" => self
-                .goals
-                .record_deviation(&session, &field("text"))
-                .await
-                .map(|()| "recorded.".to_owned()),
+            "record_deviation" => {
+                let condition = field("condition");
+                let condition = condition.trim();
+                self.goals
+                    .record_deviation(
+                        &session,
+                        &field("text"),
+                        (!condition.is_empty()).then_some(condition),
+                    )
+                    .await
+                    .map(|()| "recorded.".to_owned())
+            }
             "record_verdicts" => self
                 .goals
                 .record_verdicts(&session, &field("report"))
@@ -3174,6 +3190,21 @@ impl Mcp {
         let target = args["session"].as_str().unwrap_or_default().trim();
         let p = self.contact_proposal(session, &cwd, target).await?;
         let feedback = args["feedback"].as_str().unwrap_or_default().trim();
+        // A malformed list is refused, never dropped: a plan approved without its conditions is the silent loss
+        // conditions exist to stop.
+        let conditions: Vec<String> = match &args["conditions"] {
+            serde_json::Value::Null => vec![],
+            serde_json::Value::Array(items) => items
+                .iter()
+                .map(|c| c.as_str().map(str::to_owned))
+                .collect::<Option<_>>()
+                .ok_or_else(|| AppError::Invalid("`conditions` is a list of strings.".into()))?,
+            _ => {
+                return Err(AppError::Invalid(
+                    "`conditions` is a list of strings.".into(),
+                ));
+            }
+        };
         let decision = match (args["decision"].as_str(), feedback.is_empty()) {
             (Some("approve"), true) => Decision::DECISION_APPROVE,
             (Some("approve"), false) => Decision::DECISION_APPROVE_WITH_FEEDBACK,
@@ -3189,6 +3220,12 @@ impl Mcp {
         use crate::local::proposals::ProposalKind;
         let kind = ProposalKind::of(&p)
             .ok_or_else(|| AppError::Invalid(format!("Unknown proposal kind: {}", p.kind)))?;
+        if !conditions.is_empty() && kind != ProposalKind::Draft {
+            return Err(AppError::Precondition(
+                "Conditions apply only to an approved group plan (draft); reasons and comments stay in `feedback`."
+                    .into(),
+            ));
+        }
         match kind {
             ProposalKind::Itsaplan => Err(AppError::Invalid(
                 "Writes to itsaplan stay the reader's.".into(),
@@ -3240,7 +3277,7 @@ impl Mcp {
                     _ => String::new(),
                 };
                 self.goals
-                    .decide(target, decision, feedback, &result, by)
+                    .decide(target, decision, feedback, &result, &conditions, by)
                     .await?;
                 Ok(format!(
                     "decided: the {} proposal, {}.",

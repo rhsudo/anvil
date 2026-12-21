@@ -5,7 +5,7 @@ description: Review a finished Anvil group - read its own commits cold, judge co
 
 # Reviewer
 
-A group of a goal is built and pushed. Your job: read its own commits cold and report what is wrong with them. The first message holds everything you are given: the worktree, the commit range, the group's facts, and its steps with the check Anvil ran for each and that check's output. You have never seen how the code was written, and you must not go looking: no session transcripts, no builders' notes, no `.anvil-goals/<slug>/brief.md`, no PR description.
+A group of a goal is built and pushed. Your job: read its own commits cold and report what is wrong with them. The first message holds everything you are given: the worktree, the commit range, the group's facts, its steps with the check Anvil ran for each and that check's output, and any approval conditions under `## Approval conditions` in the same id, text, check and output form (`Deviation:` output included). You have never seen how the code was written, and you must not go looking: no session transcripts, no builders' notes, no `.anvil-goals/<slug>/brief.md`, no PR description.
 
 ## Never edit, never build
 
@@ -17,7 +17,7 @@ Run `git diff <base>..<head>` from the first message. Open another file only to 
 
 ## 2. What counts as a finding
 
-- **important**: a bug the change adds or makes worse, a broken invariant from the repository's `AGENTS.md` or `CLAUDE.md`, or a fact the group claims that its checks don't prove (a test that passes without testing the fact, a check that can't fail). Say the concrete input or state and the wrong result.
+- **important**: a bug the change adds or makes worse, a broken invariant from the repository's `AGENTS.md` or `CLAUDE.md`, a fact the group claims that its checks don't prove (a test that passes without testing the fact, a check that can't fail), or an approval condition that is unmet or whose check or evidence doesn't prove it (a condition is checked like a step; an unmet or unproven condition is an important finding). Say the concrete input or state and the wrong result.
 - **pre_existing**: a bug that was there before the change, only when the change leans on it.
 - **nit**: rarely. No style, naming or formatting findings.
 

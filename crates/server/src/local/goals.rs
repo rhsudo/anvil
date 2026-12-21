@@ -365,6 +365,7 @@ async fn approve_steps(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     goal: &str,
     draft: &Value,
+    conditions: &[String],
 ) -> Result<(), AppError> {
     let Ok(steps) = serde_json::from_value::<Vec<plan::Step>>(draft["steps"].clone()) else {
         return Ok(());
@@ -390,24 +391,36 @@ async fn approve_steps(
     .bind(n)
     .execute(&mut **tx)
     .await?;
-    for s in &steps {
+    let conditioned = plan::condition_steps(n as u32, steps.len() as u32, conditions);
+    for (s, condition) in steps
+        .iter()
+        .map(|s| (s, false))
+        .chain(conditioned.iter().map(|s| (s, true)))
+    {
         sqlx::query(
-            "INSERT INTO goal_steps (goal_id, group_n, id, text, verify) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO goal_steps (goal_id, group_n, id, text, verify, condition) \
+             VALUES (?, ?, ?, ?, ?, ?)",
         )
         .bind(goal)
         .bind(n)
         .bind(&s.id)
         .bind(&s.text)
         .bind(&s.verify)
+        .bind(i64::from(condition))
         .execute(&mut **tx)
         .await?;
     }
+    let ids: Vec<&String> = steps
+        .iter()
+        .chain(conditioned.iter())
+        .map(|s| &s.id)
+        .collect();
     let change = Change {
         subject: Subject::Goal,
         id: goal,
         action: "steps",
         from: json!({ "group": n, "steps": outline }),
-        to: json!({ "group": n, "steps": steps.iter().map(|s| &s.id).collect::<Vec<_>>() }),
+        to: json!({ "group": n, "steps": ids }),
     };
     ledger::record(tx, &Actor::Reader, change).await
 }
@@ -1036,6 +1049,7 @@ impl Goals {
         decision: Decision,
         feedback: &str,
         result: &str,
+        conditions: &[String],
         by: Actor,
     ) -> Result<(), AppError> {
         self.server
@@ -1044,6 +1058,7 @@ impl Goals {
                 decision,
                 feedback: feedback.to_owned(),
                 result: result.to_owned(),
+                conditions: conditions.to_vec(),
                 by,
             })
             .await
@@ -1343,10 +1358,16 @@ impl Goals {
         self.server.send(msg).await.map_err(down)?
     }
 
-    pub async fn record_deviation(&self, session: &str, text: &str) -> Result<(), AppError> {
+    pub async fn record_deviation(
+        &self,
+        session: &str,
+        text: &str,
+        condition: Option<&str>,
+    ) -> Result<(), AppError> {
         let msg = goal::RecordDeviation {
             session: session.to_owned(),
             text: text.to_owned(),
+            condition: condition.map(str::to_owned),
         };
         self.server.send(msg).await.map_err(down)?
     }
@@ -1890,6 +1911,7 @@ pub mod goal {
         pub decision: Decision,
         pub feedback: String,
         pub result: String,
+        pub conditions: Vec<String>,
         pub by: Actor,
     }
     /// A stored proposal's decision, if it has one: `(goal, stage, n)`.
@@ -1960,6 +1982,8 @@ pub mod goal {
     pub struct RecordDeviation {
         pub session: String,
         pub text: String,
+        /// A live open approval condition step id to resolve with this deviation.
+        pub condition: Option<String>,
     }
     pub struct AddSteps {
         pub session: String,
@@ -2484,7 +2508,14 @@ impl HandleCall<goal::AcceptCorrection> for GoalsServer {
 impl HandleCall<goal::Decide> for GoalsServer {
     async fn handle_call(&mut self, m: goal::Decide, _: &Ctx<Self>) -> Reply<Self, goal::Decide> {
         let decided = self
-            .decide(&m.session, m.decision, &m.feedback, &m.result, &m.by)
+            .decide(
+                &m.session,
+                m.decision,
+                &m.feedback,
+                &m.result,
+                &m.conditions,
+                &m.by,
+            )
             .await;
         if decided.is_ok() {
             self.nudges.remove(&m.session);
@@ -4029,6 +4060,7 @@ impl GoalsServer {
         decision: Decision,
         feedback: &str,
         result: &str,
+        conditions: &[String],
         by: &Actor,
     ) -> Result<(), AppError> {
         let w = word(decision).ok_or_else(|| AppError::Invalid("Choose a decision.".into()))?;
@@ -4042,6 +4074,21 @@ impl GoalsServer {
                 "No goal proposal is waiting in that session.".into(),
             ));
         };
+        let kind = ProposalKind::of(&p);
+        let approved = w.starts_with("approved");
+        let conditions: Vec<String> = conditions.iter().map(|c| c.trim().to_owned()).collect();
+        if conditions.iter().any(|c| c.is_empty()) {
+            return Err(AppError::Invalid(
+                "A condition is blank: write what the builder must meet, or leave it out.".into(),
+            ));
+        }
+        if !conditions.is_empty() && (kind != Some(ProposalKind::Draft) || !approved) {
+            return Err(AppError::Precondition(
+                "Conditions apply only to an approved group plan (draft); reasons and comments stay in \
+                 `feedback`."
+                    .into(),
+            ));
+        }
         let result: Value = if result.trim().is_empty() {
             Value::Null
         } else {
@@ -4063,23 +4110,56 @@ impl GoalsServer {
         record["decision"] = json!(w);
         record["feedback"] = json!(feedback.trim());
         record["result"] = result;
-        sqlx::query("UPDATE goal_stages SET json = ? WHERE goal_id = ? AND stage = ? AND n = ?")
-            .bind(record.to_string())
-            .bind(&p.goal_id)
-            .bind(&p.kind)
-            .bind(p.n)
-            .execute(&mut *tx)
-            .await?;
+        let mut draft_markdown = None;
+        if kind == Some(ProposalKind::Draft) {
+            record["conditions"] = json!(conditions);
+            if approved {
+                let n = record["proposal"]["group"].as_i64().unwrap_or_default();
+                let raw = record["proposal"]["markdown"].as_str().unwrap_or_default();
+                let after = record["proposal"]["steps"]
+                    .as_array()
+                    .map_or(0, |a| a.len()) as u32;
+                draft_markdown = Some(format!(
+                    "# Draft: group {n}\n\n{}",
+                    plan::with_conditions(raw, n as u32, after, &conditions)
+                ));
+            }
+        }
+        match &draft_markdown {
+            Some(md) => {
+                sqlx::query(
+                    "UPDATE goal_stages SET json = ?, markdown = ? WHERE goal_id = ? AND stage = ? AND n = ?",
+                )
+                .bind(record.to_string())
+                .bind(md)
+                .bind(&p.goal_id)
+                .bind(&p.kind)
+                .bind(p.n)
+                .execute(&mut *tx)
+                .await?;
+            }
+            None => {
+                sqlx::query(
+                    "UPDATE goal_stages SET json = ? WHERE goal_id = ? AND stage = ? AND n = ?",
+                )
+                .bind(record.to_string())
+                .bind(&p.goal_id)
+                .bind(&p.kind)
+                .bind(p.n)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
         let change = Change {
             subject: Subject::Goal,
             id: &p.goal_id,
             action: "decided",
             from: json!({ "stage": p.kind, "n": p.n }),
-            to: json!({ "decision": w, "feedback": feedback.trim() }),
+            to: json!({ "decision": w, "feedback": feedback.trim(), "conditions": conditions }),
         };
         ledger::record(&mut tx, by, change).await?;
-        if ProposalKind::of(&p) == Some(ProposalKind::Draft) && w.starts_with("approved") {
-            approve_steps(&mut tx, &p.goal_id, &record["proposal"]).await?;
+        if kind == Some(ProposalKind::Draft) && approved {
+            approve_steps(&mut tx, &p.goal_id, &record["proposal"], &conditions).await?;
         }
         if ProposalKind::of(&p) == Some(ProposalKind::Verify) && w.starts_with("approved") {
             approve_verify(&mut tx, &p.goal_id, &record["proposal"], by).await?;
@@ -4099,10 +4179,11 @@ impl GoalsServer {
             self.accept_ahead(session, &p.goal_id, by).await?;
         }
         // A group's approved plan goes to the session that builds it.
-        if ProposalKind::of(&p) == Some(ProposalKind::Draft) && w.starts_with("approved") {
+        if kind == Some(ProposalKind::Draft) && approved {
             let group = record["proposal"]["group"].as_i64().unwrap_or_default();
             let markdown = record["proposal"]["markdown"].as_str().unwrap_or_default();
-            self.start_act(session, &p.goal_id, group, markdown).await?;
+            self.start_act(session, &p.goal_id, group, markdown, &conditions)
+                .await?;
         }
         // The reader decides the plan and the pull request, nothing in between: a setup is done once its plan is
         // approved, with no Close. A repository session goes on; a setup session has nothing left to do, so it ends.

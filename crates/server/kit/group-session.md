@@ -49,6 +49,8 @@ Each group is planned first, in its own read-only plan session, and the reader a
 
 When the work has to depart from the plan (a step is wrong, something is missing, the order must change), call **record_deviation** with what and why, then go on. Later groups see it. Don't skip a step or work around its verify to make it pass. When the approved verify itself is wrong (it names a file the repository doesn't track, a test line that moved), call **correct_verify** with the step, the corrected command and why: it waits for a decision like a plan; approved, complete_step runs the new command.
 
+An approval condition (a step with `condition: true` in `group_status`, or under `## Approval conditions` in group-plan.md) is resolved like a step: meet it and call **complete_step** with `evidence`, or if the work departs from it, call **record_deviation** with `text` and `condition` set to its step id. `finish_group` refuses while any condition is open.
+
 ## 4. Issues and CI
 
 - Something worth keeping that isn't this group's work (a bug you found, an idea, a correction to the plan or a fact): call **issue_create** with its type. Never write it to a file. A correction names the wording it replaces in `replaces`; the plan itself is never edited. A correction that adds work names the group that does it (`group`, not started or running) and its `steps` (text, and verify unless it's checked with evidence): they join that group's steps, so its finish waits for them.

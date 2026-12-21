@@ -784,6 +784,38 @@ pub fn verify_issues(
     issues
 }
 
+/// The reader's explicit approval conditions, as appended steps of group `group` numbered after its `after` planned
+/// steps: each is checked as evidence (`verify: None`). Never parsed out of prose: the caller passes them explicitly.
+pub fn condition_steps(group: u32, after: u32, conditions: &[String]) -> Vec<Step> {
+    conditions
+        .iter()
+        .enumerate()
+        .map(|(i, text)| Step {
+            id: format!("{group}.{}", after + 1 + i as u32),
+            text: text.trim().to_owned(),
+            verify: None,
+        })
+        .collect()
+}
+
+/// `markdown` with an `## Approval conditions` section appended for a non-empty explicit condition list: each
+/// condition's step id and `verify: evidence`. Empty: `markdown` unchanged.
+pub fn with_conditions(markdown: &str, group: u32, after: u32, conditions: &[String]) -> String {
+    if conditions.is_empty() {
+        return markdown.to_owned();
+    }
+    let steps = condition_steps(group, after, conditions);
+    let list: String = steps
+        .iter()
+        .map(|s| format!("- [ ] {} {} — verify: evidence\n", s.id, s.text))
+        .collect();
+    format!(
+        "{}\n\n## Approval conditions\n\nThe reader approved this plan with these conditions. Each is a step of the \
+         group, numbered after its steps:\n\n{list}",
+        markdown.trim_end()
+    )
+}
+
 /// The issues as the agent reads them: one per line, with where it is.
 pub fn issues_text(issues: &[Issue]) -> String {
     issues

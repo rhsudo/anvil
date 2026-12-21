@@ -932,10 +932,13 @@ requests pages' AI review, and running it by tool or code, are unchanged.
   visible and stoppable, fenced read-only (file-editing tools denied, a sandbox that writes neither the checkout nor
   `.git`) and given no build folders. pi by default (Settings › AI
   model), or the CLI and model Settings › AI › Review sessions names. The review time limit (Settings › AI) stops it.
-- *What it sees:* the group's commit range, its facts and its steps with the check Anvil ran for each and its output.
-  Never the plan's prose, the PR description, the brief or a builder's notes: it reads cold.
+- *What it sees:* the group's commit range, its facts, its steps with the check Anvil ran for each and its output, and
+  its live approval conditions under `## Approval conditions` in the same id, text, check and output form
+  (`Deviation:` output included). Never the plan's prose, the PR description, the brief or a builder's notes: it reads
+  cold.
 - *Review reads, Anvil runs:* it runs no build or test; the step checks and CI are Anvil's. It judges whether those
-  checks prove the group's facts.
+  checks prove the group's facts, and checks approval conditions like steps: an unmet or unproven condition is an
+  important finding.
 - *One report:* `record_review` takes the pi review's JSON (validated the same way) and a verdict per group fact; a
   rejected fact becomes an important finding. The findings take the pi review's place in the group's checkpoint, so
   `record_verdicts`, the merge gates and the PR's text read them unchanged. Anvil ends the session once it records.
@@ -970,6 +973,14 @@ in three stages, plan, act and review, a one-shot the same as any group (.ai/pla
   restarted group's earlier plan): the replaced rows are kept with `goal_steps.replaced_ms` and every read skips them,
   so nothing is deleted (migration 0051 rebuilds the table: a step id is unique only among live steps). Anvil writes the
   plan to `.anvil-goals/<slug>/group-plan.md`, ends the plan session, and hands the plan to the session that builds it.
+- *Approval conditions:* an approval takes explicit `conditions` (the decide RPC and the contact's `decide` tool; the
+  goal page's prose feedback stays `feedback` and creates no steps): allowed only for an approved `draft`, trimmed and
+  with no blanks, and stored on the draft stage. Each becomes a `goal_steps` row after the planned steps with
+  `condition = 1` and `verify NULL` (checked as evidence; migration 0075), is appended under `## Approval conditions` in
+  the stage markdown, `group-plan.md` and `brief.md`, and shows as `condition: true` in `group_status`. Conditions block
+  `finish_group` until resolved like steps: `complete_step` with `evidence`, or `record_deviation` with its `condition`
+  step id (which marks it done with `Deviation:` output and records the deviation). Cancel resets live condition state
+  as for any step. The review session checks them like steps: an unmet or unproven condition is an important finding.
 - *Act:* the session that started the group (`goal_groups.driver`: a repository session, or the group session whose
   close started the next group) gets the plan typed in; with none, Anvil starts a group session on it. The builder
   works the steps with `complete_step` and ends with `finish_group`, as before. `record_plan` is gone: the approved

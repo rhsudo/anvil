@@ -170,6 +170,52 @@ fn a_one_shot_plan_gives_its_step_lines_in_order_and_refuses_unclear_ones() {
     assert!(none[0].message.contains("no steps"));
 }
 
+#[test]
+fn condition_steps_number_after_the_planned_steps_with_evidence() {
+    use anvil_core::local::plan::condition_steps;
+
+    let conditions = vec![
+        "Use proto enums for Engine and BenchReason.".to_owned(),
+        "Add an Unreachable bench reason for transport errors.".to_owned(),
+    ];
+    assert_eq!(
+        condition_steps(2, 3, &conditions),
+        [
+            Step {
+                id: "2.4".into(),
+                text: "Use proto enums for Engine and BenchReason.".into(),
+                verify: None,
+            },
+            Step {
+                id: "2.5".into(),
+                text: "Add an Unreachable bench reason for transport errors.".into(),
+                verify: None,
+            },
+        ]
+    );
+    assert!(condition_steps(2, 3, &[]).is_empty());
+}
+
+#[test]
+fn condition_steps_with_conditions_appends_an_approval_conditions_section() {
+    use anvil_core::local::plan::with_conditions;
+
+    let md =
+        "## Context\n\nWhat the code does.\n\n## Steps\n\n- [ ] Add the route — verify: `true`\n";
+    assert_eq!(
+        with_conditions(md, 1, 1, &[]),
+        md,
+        "empty leaves markdown unchanged"
+    );
+    let out = with_conditions(md, 1, 1, &["Use proto enums.".to_owned()]);
+    assert!(out.starts_with(md.trim_end()), "{out}");
+    assert!(out.contains("\n## Approval conditions\n"), "{out}");
+    assert!(
+        out.contains("- [ ] 1.2 Use proto enums. — verify: evidence"),
+        "{out}"
+    );
+}
+
 /// No step waits on the reader: `verify: manual` is refused with the fix, in a goal's plan and a one-shot's.
 #[test]
 fn a_manual_step_is_refused_and_evidence_is_its_replacement() {
