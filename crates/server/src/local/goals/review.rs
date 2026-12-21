@@ -386,13 +386,20 @@ impl HandleCall<goal::StartReview> for GoalsServer {
                 {
                     return;
                 }
-                let mut typed = terminals.type_line(&session, told).await;
-                if !typed {
-                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                    typed = terminals.type_line(&session, told).await;
-                }
-                if !typed {
-                    eprintln!("anvil: typing the resume line into review session {session} failed");
+                loop {
+                    match terminals.type_line(&session, told).await {
+                        TypeOutcome::Typed => break,
+                        TypeOutcome::Gone => {
+                            eprintln!(
+                                "anvil: typing the resume line into review session {session} failed: the session is gone"
+                            );
+                            break;
+                        }
+                        // The reader's prompt has unsent text: retry off the actor loop until it is typed.
+                        TypeOutcome::Waiting => {
+                            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                        }
+                    }
                 }
             });
         }

@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use anvil_core::local::terminal::{Activity, Kind, argv, attention, resume_argv, uuid_v4};
+use anvil_core::local::terminal::{
+    Activity, Kind, TypeOutcome, argv, attention, resume_argv, uuid_v4,
+};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -435,27 +437,17 @@ impl Terminals {
         Ok(())
     }
 
-    /// Types `line` into a running session and presses Enter, as a view would: the line first (so the view keeps the
-    /// session's size), Enter a moment later (a CLI reads a fast burst ending in Enter as a paste with a newline).
-    pub async fn type_line(&self, id: &str, line: &str) -> bool {
-        let (keys, typed) = tokio::sync::mpsc::unbounded_channel();
-        if keys.send(Input::Bytes(line.as_bytes().to_vec())).is_err() {
-            return false;
-        }
-        let Some(mut output) = self.attach(id, typed).await else {
-            return false;
+    /// Types `line` into a running session and presses Enter a moment later, unless the reader's prompt holds
+    /// unsent text: the helper checks that atomically under its input lock and answers `Typed`, `Waiting` or `Gone`.
+    pub async fn type_line(&self, id: &str, line: &str) -> TypeOutcome {
+        let request = Request::TypeLine {
+            id: id.to_owned(),
+            line: line.to_owned(),
         };
-        tokio::spawn(async move {
-            let drain = async { while output.recv().await.is_some() {} };
-            let enter = async {
-                tokio::time::sleep(Duration::from_millis(300)).await;
-                keys.send(Input::Bytes(b"\r".to_vec())).ok();
-                tokio::time::sleep(Duration::from_millis(300)).await;
-                drop(keys);
-            };
-            tokio::join!(drain, enter);
-        });
-        true
+        match request_at(&self.shared.socket, &request).await {
+            Ok(reply) => reply.typed.unwrap_or(TypeOutcome::Gone),
+            Err(_) => TypeOutcome::Gone,
+        }
     }
 
     /// Asks the helper now instead of at the next list.

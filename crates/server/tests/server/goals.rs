@@ -3493,6 +3493,111 @@ async fn a_group_is_planned_in_its_own_session_and_built_from_the_approved_plan(
     assert_eq!(group(&get_goal(&a, &goal).await, 1)["state"], "not_started");
 }
 
+type ViewSocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn view_for(view: &mut ViewSocket, wait: Duration) -> String {
+    use futures::StreamExt;
+    use tokio_tungstenite::tungstenite::Message as Ws;
+    let mut seen = String::new();
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(left, view.next()).await {
+            Ok(Some(Ok(Ws::Binary(b)))) => seen.push_str(&String::from_utf8_lossy(&b)),
+            Ok(None) | Ok(Some(Err(_))) => break,
+            _ => {}
+        }
+    }
+    seen
+}
+
+async fn view_until(view: &mut ViewSocket, want: &str, wait: Duration) -> String {
+    use futures::StreamExt;
+    use tokio_tungstenite::tungstenite::Message as Ws;
+    let mut seen = String::new();
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        if seen.contains(want) {
+            return seen;
+        }
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(left, view.next()).await {
+            Ok(Some(Ok(Ws::Binary(b)))) => seen.push_str(&String::from_utf8_lossy(&b)),
+            Ok(None) | Ok(Some(Err(_))) => break,
+            _ => {}
+        }
+    }
+    seen
+}
+
+/// The approved-plan line waits while the driver session's prompt holds the reader's unsent draft, then arrives on its
+/// own once the draft is sent.
+#[tokio::test]
+async fn an_unsent_prompt_holds_the_approved_plan_note_until_it_is_sent() {
+    use futures::SinkExt;
+    use tokio_tungstenite::tungstenite::{Message as Ws, client::IntoClientRequest};
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let repo = start(&a, a.work.path(), "repo").await;
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &repo,
+        "group_start",
+        json!({ "goal": goal, "n": 1 }),
+    )
+    .await;
+    assert!(r.starts_with("started group 1"), "{r}");
+    let plan = group(&get_goal(&a, &goal).await, 1)["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let token = a.ok("TerminalService/GetTerminalToken", json!({})).await["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut req = format!("{}/terminal/{repo}", a.base.replace("http://", "ws://"))
+        .into_client_request()
+        .unwrap();
+    req.headers_mut().insert("origin", a.base.parse().unwrap());
+    req.headers_mut()
+        .insert("sec-websocket-protocol", token.parse().unwrap());
+    let mut view = tokio_tungstenite::connect_async(req).await.unwrap().0;
+    // The reader has a draft in the driver session's prompt.
+    view.send(Ws::Binary(b"half a message".to_vec().into()))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The plan is approved while the draft is unsent.
+    let markdown = outline_plan(&a, &goal, 1, &plan).await;
+    let mut call = a.tool(&plan, "propose_steps", json!({ "markdown": markdown }));
+    tokio::select! {
+        _ = waiting(&a, &plan, "draft") => {}
+        reply = &mut call => panic!("propose_steps answered at once: {}", reply.unwrap()),
+    }
+    decide(&a, &plan, "DECISION_APPROVE", "", Value::Null).await;
+    let reply = call.await.unwrap();
+    assert!(reply.starts_with("approved"), "{reply}");
+    // Nothing is typed while the draft is unsent.
+    let line = "[Anvil] Group 1's plan is approved";
+    let quiet = view_for(&mut view, Duration::from_secs(2)).await;
+    assert!(
+        !quiet.contains(line),
+        "typed into the driver's draft: {quiet:?}"
+    );
+    // Sending the draft lets the retry type the plan line on its own.
+    view.send(Ws::Binary(b"\r".to_vec().into())).await.unwrap();
+    let out = view_until(&mut view, line, Duration::from_secs(8)).await;
+    assert!(out.contains(line), "the plan line never arrived: {out:?}");
+}
+
 /// A new group worktree starts with the main checkout's installed packages and debug build, as a branch there would:
 /// nothing to install, download or rebuild. Nothing else ignored comes along, nor the release build.
 #[tokio::test]

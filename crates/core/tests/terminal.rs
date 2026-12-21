@@ -1,6 +1,8 @@
 //! Terminal sessions (new: no donor module): the argv a session starts with, and when it wants the reader.
 
-use anvil_core::local::terminal::{Activity, IDLE_MS, Kind, argv, attention, resume_argv, uuid_v4};
+use anvil_core::local::terminal::{
+    Activity, Draft, IDLE_MS, Kind, TypeOutcome, argv, attention, resume_argv, uuid_v4,
+};
 
 #[test]
 fn an_agent_cli_gets_its_session_id_and_the_prompt_after_a_double_dash() {
@@ -113,4 +115,114 @@ fn a_resume_reopens_the_conversation_by_its_id() {
     );
     assert!(resume_argv(Kind::Shell, "", "", "id-3").is_err());
     assert!(resume_argv(Kind::Claude, "", "", "").is_err());
+}
+
+#[test]
+fn typed_text_makes_the_prompt_unsent_and_a_bare_enter_clears_it() {
+    let mut draft = Draft::default();
+    assert!(!draft.unsent());
+    draft.feed(b"half a message");
+    assert!(draft.unsent());
+    draft.feed(b"\r");
+    assert!(!draft.unsent());
+}
+
+#[test]
+fn ctrl_c_clears_and_esc_enter_is_a_newline() {
+    let mut draft = Draft::default();
+    draft.feed(b"draft");
+    draft.feed(b"\x1b\r");
+    assert!(draft.unsent(), "ESC CR is a newline, not a submit");
+    draft.feed(b"more");
+    draft.feed(b"\r");
+    assert!(!draft.unsent());
+    draft.feed(b"x");
+    draft.feed(&[0x03]);
+    assert!(!draft.unsent(), "Ctrl-C clears the prompt");
+    // ESC and CR split across feeds still read as ESC CR.
+    draft.feed(b"a\x1b");
+    draft.feed(b"\r");
+    assert!(draft.unsent());
+}
+
+#[test]
+fn bracketed_paste_is_unsent_and_an_enter_inside_does_not_submit() {
+    let mut draft = Draft::default();
+    draft.feed(b"\x1b[200~one\r\ntwo\x1b[201~");
+    assert!(draft.unsent());
+    draft.feed(b"\r");
+    assert!(!draft.unsent());
+    // The paste start and end markers may be split across feeds.
+    draft.feed(b"\x1b[20");
+    draft.feed(b"0~hello\rworld");
+    assert!(
+        draft.unsent(),
+        "paste content, including a CR, is unsent text"
+    );
+    draft.feed(b"\x1b[2");
+    draft.feed(b"01~");
+    assert!(
+        draft.unsent(),
+        "closing the paste leaves the text in the prompt"
+    );
+    draft.feed(b"\r");
+    assert!(!draft.unsent());
+}
+
+#[test]
+fn unknown_escape_and_control_sequences_keep_an_unsent_draft_unsent() {
+    let mut draft = Draft::default();
+    draft.feed(b"abc");
+    draft.feed(b"\x1b[A\x1b[1;5C\x1bOP");
+    assert!(
+        draft.unsent(),
+        "cursor keys never prove the prompt is empty"
+    );
+    draft.feed(&[0x15, 0x7f]);
+    assert!(
+        draft.unsent(),
+        "Ctrl-U and Backspace never prove the prompt is empty"
+    );
+    draft.feed(b"\r");
+    assert!(!draft.unsent());
+}
+
+#[test]
+fn type_outcome_is_serialized_by_name() {
+    for (outcome, name) in [
+        (TypeOutcome::Typed, "typed"),
+        (TypeOutcome::Waiting, "waiting"),
+        (TypeOutcome::Gone, "gone"),
+    ] {
+        assert_eq!(
+            serde_json::to_string(&outcome).unwrap(),
+            format!("\"{name}\"")
+        );
+        assert_eq!(TypeOutcome::parse(name), Some(outcome));
+        assert_eq!(outcome.as_str(), name);
+    }
+    assert_eq!(TypeOutcome::parse("other"), None);
+}
+
+#[test]
+fn a_terminals_colour_replies_leave_the_prompt_empty() {
+    let mut d = Draft::default();
+    // pi's startup queries answered by the view: OSC 10/11 with BEL, OSC 4 with ST, a DCS reply, then a CSI one.
+    d.feed(b"\x1b]10;rgb:ffff/ffff/ffff\x07\x1b]11;rgb:1e1e/1e1e/1e1e\x07");
+    d.feed(b"\x1b]4;1;rgb:cdcd/0000/0000\x1b\\\x1bP1$r0m\x1b\\\x1b[?1;2c");
+    assert!(!d.unsent(), "replies are not typing");
+    // A reply split across two writes still ends where it should, and typing after it counts.
+    d.feed(b"\x1b]11;rgb:1e1e");
+    d.feed(b"/1e1e/1e1e\x07");
+    assert!(!d.unsent());
+    d.feed(b"hi");
+    assert!(d.unsent());
+}
+
+#[test]
+fn an_unterminated_string_reply_never_hides_typing() {
+    let mut d = Draft::default();
+    d.feed(b"\x1b]");
+    d.feed(&vec![b'a'; 5000]);
+    assert!(d.unsent(), "past its limit the bytes count as typed");
 }

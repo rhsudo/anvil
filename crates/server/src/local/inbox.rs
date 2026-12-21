@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use anvil_core::local::terminal::uuid_v4;
+use anvil_core::local::terminal::{TypeOutcome, uuid_v4};
 use anvil_core::workbench::ms_iso;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1362,16 +1362,16 @@ impl InboxServer {
                 continue;
             }
             let mut subjects: Vec<String> = vec![];
-            for (message, subject) in tags {
+            for (message, subject) in &tags {
                 let waiting: Result<Option<i64>, sqlx::Error> = sqlx::query_scalar(
                     "SELECT 1 FROM inbox_tags WHERE message_id = ? AND session_id = ? AND delivered_ms IS NULL",
                 )
-                .bind(&message)
+                .bind(message)
                 .bind(&session)
                 .fetch_optional(&self.pool)
                 .await;
-                if matches!(waiting, Ok(Some(_))) && !subjects.contains(&subject) {
-                    subjects.push(subject);
+                if matches!(waiting, Ok(Some(_))) && !subjects.contains(subject) {
+                    subjects.push(subject.clone());
                 }
             }
             if subjects.is_empty() {
@@ -1386,8 +1386,12 @@ impl InboxServer {
                 "A message waits for you in Anvil's inbox: {}",
                 threads.join("; ")
             );
-            if !self.terminals.type_line(&session, &line).await {
-                eprintln!("anvil: waking session {session} failed");
+            match self.terminals.type_line(&session, &line).await {
+                TypeOutcome::Typed | TypeOutcome::Gone => {}
+                // The reader has unsent text in the prompt: keep the tags queued for the next wake.
+                TypeOutcome::Waiting => {
+                    left.insert(session, tags);
+                }
             }
         }
         if !left.is_empty() {
