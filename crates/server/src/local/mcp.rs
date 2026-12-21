@@ -696,8 +696,8 @@ fn repo_tools() -> Vec<Tool> {
         ),
         tool(
             "goal_end",
-            "End a goal here, as the goal page's End goal: between groups only; the groups not done are carried \
-             forward, for goal_continue.",
+            "End any unfinished goal here, as the goal page's End goal: a live setup is stopped and cleaned up, \
+             running groups are cancelled, and a ready goal's groups not done are carried forward, for goal_continue.",
             json!({
                 "type": "object",
                 "properties": {

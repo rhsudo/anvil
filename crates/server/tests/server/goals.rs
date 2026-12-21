@@ -466,26 +466,21 @@ async fn end_waits_for_groups_to_stop_and_continue_links_the_goals_and_seeds_the
     let (old, issue) = ready_goal(&a).await;
     let pool = a.pool().await;
 
-    // Not while a group runs, and only with a reason.
+    // Only with a reason, even while a group runs.
     sqlx::query("UPDATE goal_groups SET state = 'running' WHERE goal_id = ? AND n = 1")
         .bind(&old)
         .execute(&pool)
         .await
         .unwrap();
     let r = a
-        .refused(
-            "GoalService/EndGoal",
-            json!({ "id": old, "reason": "scope changed" }),
-        )
+        .refused("GoalService/EndGoal", json!({ "id": old, "reason": " " }))
         .await;
-    assert!(r.contains("A group is running"), "{r}");
+    assert!(r.contains("Say why"), "{r}");
     sqlx::query("UPDATE goal_groups SET state = 'done' WHERE goal_id = ? AND n = 1")
         .bind(&old)
         .execute(&pool)
         .await
         .unwrap();
-    a.refused("GoalService/EndGoal", json!({ "id": old, "reason": " " }))
-        .await;
     a.refused(
         "GoalService/ContinueGoal",
         json!({ "id": old, "kind": "claude" }),
@@ -558,6 +553,444 @@ async fn end_waits_for_groups_to_stop_and_continue_links_the_goals_and_seeds_the
         )
         .await;
     assert_eq!(r["goal"]["continuesId"], new.as_str());
+}
+
+#[tokio::test]
+async fn closing_an_issue_ends_its_unfinished_goals() {
+    let a = setup().await;
+    repository(&a);
+    let issue = issue(&a, true).await;
+    // A one-shot goal whose plan session was cancelled: ready, group 1 not_started with its session and branch kept.
+    let (goal, session) = one_shot(&a, &issue, false).await;
+    session_until(&a.base, &session, |s| s["purpose"] == "plan").await;
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+    let mut g1 = group(&get_goal(&a, &goal).await, 1);
+    for _ in 0..300 {
+        if g1["state"] == "not_started" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        g1 = group(&get_goal(&a, &goal).await, 1);
+    }
+    assert_eq!(g1["state"], "not_started", "{g1}");
+    assert_eq!(g1["sessionId"], session.as_str(), "{g1}");
+    assert!(!g1["branch"].as_str().unwrap_or("").is_empty(), "{g1}");
+
+    // Closing the issue ends the goal at once, with the close's evidence as the reason, nothing carried forward.
+    a.ok(
+        "IssueService/SetIssueState",
+        json!({
+            "id": issue, "state": "closed",
+            "evidenceKind": "note", "evidence": "Duplicate of ANVIL-236."
+        }),
+    )
+    .await;
+    let mut got = get_goal(&a, &goal).await;
+    for _ in 0..100 {
+        if got["goal"]["progress"] == "ended" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        got = get_goal(&a, &goal).await;
+    }
+    assert_eq!(got["goal"]["progress"], "ended", "{got}");
+    let reason = got["goal"]["endedReason"].as_str().unwrap_or_default();
+    assert!(
+        reason.starts_with("Its issue was closed") && reason.contains("Duplicate of ANVIL-236."),
+        "{reason}"
+    );
+    for group in got["groups"].as_array().cloned().unwrap_or_default() {
+        assert_ne!(group["state"], "carried", "{group}");
+    }
+}
+
+#[tokio::test]
+async fn closing_an_issue_stops_its_running_group() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let issue = get_goal(&a, &goal).await["goal"]["issueId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let session = start_group(&a, &goal, 1).await;
+    let g = group(&get_goal(&a, &goal).await, 1);
+    assert_eq!(
+        (g["state"].as_str(), g["sessionId"].as_str()),
+        (Some("running"), Some(session.as_str())),
+        "{g}"
+    );
+
+    // Closing the issue ends the goal and cancels its running group, which is not carried forward.
+    a.ok(
+        "IssueService/SetIssueState",
+        json!({
+            "id": issue, "state": "closed",
+            "evidenceKind": "note", "evidence": "Duplicate of another issue."
+        }),
+    )
+    .await;
+    let mut got = get_goal(&a, &goal).await;
+    for _ in 0..200 {
+        if got["goal"]["progress"] == "ended" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        got = get_goal(&a, &goal).await;
+    }
+    assert_eq!(got["goal"]["progress"], "ended", "{got}");
+    let g = group(&got, 1);
+    assert_ne!(g["state"], "running", "{g}");
+    assert_ne!(g["state"], "carried", "{g}");
+    let s = session_until(&a.base, &session, |s| {
+        matches!(s["state"].as_str(), Some("cancelled" | "closed"))
+    })
+    .await;
+    assert!(
+        matches!(s["state"].as_str(), Some("cancelled" | "closed")),
+        "{s}"
+    );
+}
+
+#[tokio::test]
+async fn end_goal_accepts_every_unfinished_goal_and_both_entries_share_the_check() {
+    let a = setup().await;
+    repository(&a);
+    let repo = start_repo(&a, "claude", a.work.path()).await;
+
+    // A half-started ready goal (session and branch recorded, group not_started) ends through MCP goal_end from a
+    // repository session.
+    let issue1 = issue(&a, true).await;
+    let (goal, session) = one_shot(&a, &issue1, false).await;
+    session_until(&a.base, &session, |s| s["purpose"] == "plan").await;
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+    let mut g1 = group(&get_goal(&a, &goal).await, 1);
+    for _ in 0..300 {
+        if g1["state"] == "not_started" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        g1 = group(&get_goal(&a, &goal).await, 1);
+    }
+    assert_eq!(g1["state"], "not_started", "{g1}");
+    assert!(!g1["branch"].as_str().unwrap_or("").is_empty(), "{g1}");
+    let said = mcp(
+        &a.socket(),
+        &a.token(),
+        &repo,
+        "goal_end",
+        json!({ "goal": goal, "reason": "Not needed." }),
+    )
+    .await;
+    assert!(said.starts_with("ended"), "{said}");
+    assert_eq!(goal_progress(&a, &goal).await, "ended");
+    assert_eq!(
+        get_goal(&a, &goal).await["goal"]["endedReason"],
+        "Not needed."
+    );
+
+    // A facts_accepted goal ends through GoalService/EndGoal: its live setup session stops, its waiting proposal goes,
+    // and its issue is open again.
+    let issue2 = issue(&a, true).await;
+    let (goal2, session2) = start_setup(&a, &issue2).await;
+    sqlx::query("UPDATE goals SET progress = 'facts_accepted' WHERE id = ?")
+        .bind(&goal2)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    let r = a
+        .ok(
+            "GoalService/EndGoal",
+            json!({ "id": goal2, "reason": "Superseded." }),
+        )
+        .await;
+    assert_eq!(r["goal"]["progress"], "ended", "{r}");
+    assert_eq!(r["goal"]["endedReason"], "Superseded.");
+    assert_eq!(issue_state(&a, &issue2).await, "open");
+    let s = session_until(&a.base, &session2, |s| s["state"] == "cancelled").await;
+    assert_eq!(s["state"], "cancelled", "{s}");
+
+    // A ready goal with a running group ends through GoalService/EndGoal: its group is cancelled and carried, its
+    // session ended.
+    let (goal3, _) = ready_goal(&a).await;
+    let act = start_group(&a, &goal3, 1).await;
+    assert_eq!(group(&get_goal(&a, &goal3).await, 1)["state"], "running");
+    let r = a
+        .ok(
+            "GoalService/EndGoal",
+            json!({ "id": goal3, "reason": "Scope changed." }),
+        )
+        .await;
+    assert_eq!(r["goal"]["progress"], "ended", "{r}");
+    let got3 = get_goal(&a, &goal3).await;
+    let g1 = group(&got3, 1);
+    assert_ne!(g1["state"], "running", "{g1}");
+    assert_eq!(g1["state"], "carried", "{g1}");
+    let s = session_until(&a.base, &act, |s| {
+        matches!(s["state"].as_str(), Some("cancelled" | "closed"))
+    })
+    .await;
+    assert!(
+        matches!(s["state"].as_str(), Some("cancelled" | "closed")),
+        "{s}"
+    );
+
+    // Done and ended goals are refused through both entries.
+    sqlx::query("UPDATE goals SET progress = 'done' WHERE id = ?")
+        .bind(&goal3)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    for id in [&goal3, &goal] {
+        let r = a
+            .refused(
+                "GoalService/EndGoal",
+                json!({ "id": id, "reason": "Again." }),
+            )
+            .await;
+        assert!(r.contains("not finished"), "{r}");
+        let said = mcp(
+            &a.socket(),
+            &a.token(),
+            &repo,
+            "goal_end",
+            json!({ "goal": id, "reason": "Again." }),
+        )
+        .await;
+        assert!(said.contains("not finished"), "{said}");
+    }
+}
+
+/// Ending a goal while its finish_group waits on a review does not block the goals actor: the stop reaches the
+/// finish's FinishEnd, the group is cancelled, and the goal ends promptly.
+#[tokio::test]
+async fn ending_a_goal_while_its_finish_group_waits_stops_it_without_blocking_the_actor() {
+    let a = setup().await;
+    a.review_reply(SILENT);
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
+    session_until(&a.base, &session, |s| s["finishing"] == "review_left").await;
+
+    let r = tokio::time::timeout(
+        Duration::from_secs(15),
+        a.ok(
+            "GoalService/EndGoal",
+            json!({ "id": goal, "reason": "Scope changed." }),
+        ),
+    )
+    .await
+    .expect("EndGoal was held by the goals actor's loop");
+    assert_eq!(r["goal"]["progress"], "ended", "{r}");
+    let got = get_goal(&a, &goal).await;
+    assert_ne!(group(&got, 1)["state"], "running", "{got}");
+    tokio::time::timeout(Duration::from_secs(15), call)
+        .await
+        .expect("finish_group did not stop")
+        .unwrap();
+}
+
+/// Closing an issue while its finish_group waits on a review ends the goal without blocking the goals actor.
+#[tokio::test]
+async fn closing_an_issue_while_a_finish_group_waits_ends_its_goal_without_blocking_the_actor() {
+    let a = setup().await;
+    a.review_reply(SILENT);
+    let (goal, _) = ready_groups(&a).await;
+    let issue = get_goal(&a, &goal).await["goal"]["issueId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
+    session_until(&a.base, &session, |s| s["finishing"] == "review_left").await;
+
+    a.ok(
+        "IssueService/SetIssueState",
+        json!({
+            "id": issue, "state": "closed",
+            "evidenceKind": "note", "evidence": "Duplicate."
+        }),
+    )
+    .await;
+    let wait = async {
+        loop {
+            let got = get_goal(&a, &goal).await;
+            if got["goal"]["progress"] == "ended" {
+                return got;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let got = tokio::time::timeout(Duration::from_secs(15), wait)
+        .await
+        .expect("the goal did not end promptly");
+    let g = group(&got, 1);
+    assert_ne!(g["state"], "running", "{g}");
+    assert_ne!(g["state"], "carried", "{g}");
+    tokio::time::timeout(Duration::from_secs(15), call)
+        .await
+        .expect("finish_group did not stop")
+        .unwrap();
+}
+
+/// A group's cancel problems (here a PR that can't be closed signed out) are logged and the goal still ends, through
+/// EndGoal and through its issue's close.
+#[tokio::test]
+async fn cancel_problems_do_not_stop_ending_a_goal() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    start_group(&a, &goal, 1).await;
+    let pool = a.pool().await;
+    sqlx::query(
+        "UPDATE goal_groups SET pr_number = 1, pr_url = 'http://forge.test/rh/anvil/pulls/1' \
+         WHERE goal_id = ? AND n = 1",
+    )
+    .bind(&goal)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let r = a
+        .ok(
+            "GoalService/EndGoal",
+            json!({ "id": goal, "reason": "Scope changed." }),
+        )
+        .await;
+    assert_eq!(r["goal"]["progress"], "ended", "{r}");
+    let got = get_goal(&a, &goal).await;
+    assert_ne!(group(&got, 1)["state"], "running", "{got}");
+
+    // The same on a closed issue: the ending is not aborted, and nothing is carried.
+    let (goal2, issue2) = ready_goal(&a).await;
+    start_group(&a, &goal2, 1).await;
+    sqlx::query(
+        "UPDATE goal_groups SET pr_number = 1, pr_url = 'http://forge.test/rh/anvil/pulls/1' \
+         WHERE goal_id = ? AND n = 1",
+    )
+    .bind(&goal2)
+    .execute(&pool)
+    .await
+    .unwrap();
+    a.ok(
+        "IssueService/SetIssueState",
+        json!({
+            "id": issue2, "state": "closed",
+            "evidenceKind": "note", "evidence": "Duplicate."
+        }),
+    )
+    .await;
+    let wait = async {
+        loop {
+            let got = get_goal(&a, &goal2).await;
+            if got["goal"]["progress"] == "ended" {
+                return got;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let got = tokio::time::timeout(Duration::from_secs(15), wait)
+        .await
+        .expect("the closed issue's goal did not end");
+    let g = group(&got, 1);
+    assert_ne!(g["state"], "running", "{g}");
+    assert_ne!(g["state"], "carried", "{g}");
+}
+
+/// A closed issue's goal waiting only on its closed groups' PRs is not ended while a PR can't be read (here signed
+/// out): it may have merged, and an ended goal could never be done.
+#[tokio::test]
+async fn a_closed_issue_leaves_its_goal_while_a_pr_cant_be_read() {
+    let a = setup().await;
+    let (goal, issue) = ready_goal(&a).await;
+    let pool = a.pool().await;
+    sqlx::query(
+        "UPDATE goal_groups SET state = 'closed', pr_number = 1, pr_url = 'http://forge.test/rh/anvil/pulls/1' \
+         WHERE goal_id = ?",
+    )
+    .bind(&goal)
+    .execute(&pool)
+    .await
+    .unwrap();
+    a.ok(
+        "IssueService/SetIssueState",
+        json!({
+            "id": issue, "state": "closed",
+            "evidenceKind": "note", "evidence": "Merged."
+        }),
+    )
+    .await;
+    // An ending takes well under a second here: wait past it, then look.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(got["goal"]["progress"], "ready", "{got}");
+}
+
+/// A goal ended by its issue's close has no group still to do: a closed group's PR merging later removes its
+/// worktree, though group 2 never started.
+#[tokio::test]
+async fn a_closed_issue_goals_merged_group_removes_its_worktree() {
+    let a = setup().await;
+    let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
+    let issue = get_goal(&a, &goal).await["goal"]["issueId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    assert!(wt.is_dir());
+    let url = "http://forge.test/rh/anvil/pulls/5";
+    shared.lock().unwrap().prs.push(support::pr(
+        "http://forge.test",
+        "rh/anvil",
+        5,
+        "me",
+        "2026-12-08T00:00:00Z",
+        "abc",
+    ));
+    // Group 1 closed with its PR open; group 2 not started.
+    let pool = a.pool().await;
+    sqlx::query(
+        "UPDATE goal_groups SET state = 'closed', pr_number = 5, pr_url = ? WHERE goal_id = ? AND n = 1",
+    )
+    .bind(url)
+    .bind(&goal)
+    .execute(&pool)
+    .await
+    .unwrap();
+    a.ok(
+        "IssueService/SetIssueState",
+        json!({
+            "id": issue, "state": "closed",
+            "evidenceKind": "note", "evidence": "Not needed."
+        }),
+    )
+    .await;
+    let wait = async {
+        loop {
+            if get_goal(&a, &goal).await["goal"]["progress"] == "ended" {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(15), wait)
+        .await
+        .expect("the closed issue's goal did not end");
+    assert!(wt.is_dir(), "kept while its PR is open");
+
+    for pr in &mut shared.lock().unwrap().prs {
+        if pr["number"] == 5 {
+            pr["merged"] = json!(true);
+        }
+    }
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(group(&got, 1)["state"], "done", "{got}");
+    assert!(
+        !wt.exists(),
+        "merged, and no group of the ended goal needs it"
+    );
 }
 
 /// The issue's comments carry decisions: the setup prompt names the issue's id and lists them after the body, oldest

@@ -8,8 +8,11 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use super::*;
+use crate::local::checks::LocalChecks;
+use crate::local::inbox::Inbox;
 use crate::local::issues::{PrHome, StoredPr};
 use crate::local::terminals::{Purpose, StartSession};
+use crate::review::pr::PrActor;
 
 pub(super) mod finish;
 
@@ -478,13 +481,16 @@ pub(super) async fn pr_target(
     }
 }
 
-/// Another group of the goal is still to do: the goal's worktree and branch stay for it.
+/// Another group of the goal is still to do: the goal's worktree and branch stay for it. An ended goal (its issue closed
+/// with groups left) has none still to do.
 async fn goal_continues(pool: &SqlitePool, goal: &str, n: i64) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM goal_groups WHERE goal_id = ? AND n != ? AND state NOT IN ('done', 'carried'))",
+        "SELECT EXISTS (SELECT 1 FROM goal_groups WHERE goal_id = ? AND n != ? AND state NOT IN ('done', 'carried')) \
+         AND EXISTS (SELECT 1 FROM goals WHERE id = ? AND progress = 'ready')",
     )
     .bind(goal)
     .bind(n)
+    .bind(goal)
     .fetch_one(pool)
     .await
 }
@@ -1100,6 +1106,46 @@ impl GoalsServer {
         }))
     }
 
+    /// The cancelling of one running group: signal a finish_group to stop now, then off the loop stop its review,
+    /// end its plan and group sessions (never a repository's own session), and reset the group to not_started.
+    async fn cancel_group_off_loop(
+        &mut self,
+        r: Running,
+    ) -> impl std::future::Future<Output = Result<(), AppError>> + Send + 'static {
+        let review = finish::review_for_goal(&self.pool, &self.terminals, &r.goal)
+            .await
+            .ok()
+            .flatten();
+        let wait_active = self.stops.contains_key(&r.goal);
+        if wait_active && let Some(tx) = self.stops.get(&r.goal) {
+            tx.send_replace(true);
+        }
+        let (pool, ledger, data) = (self.pool.clone(), self.ledger.clone(), self.data_dir());
+        let (terminals, inbox, pr, checks, forges) = (
+            self.terminals.clone(),
+            self.inbox.clone(),
+            self.pr.clone(),
+            self.local_checks.clone(),
+            self.forges.clone(),
+        );
+        async move {
+            cancel_group_now(
+                &pool,
+                &terminals,
+                &inbox,
+                &pr,
+                &checks,
+                &forges,
+                &ledger,
+                data,
+                r,
+                review,
+                wait_active,
+            )
+            .await
+        }
+    }
+
     pub(super) async fn pr_text(&self, goal: &str) -> Result<Pr, AppError> {
         let got = self.get(goal).await?;
         let g = got.goal.as_option().cloned().unwrap_or_default();
@@ -1177,6 +1223,7 @@ impl GoalsServer {
             .ok_or_else(|| {
                 AppError::Invalid(format!("Start with claude or pi, not {:?}.", m.kind))
             })?;
+        self.refuse_ending(&m.goal_id)?;
         if self.busy.contains(&m.goal_id) {
             return Err(AppError::Precondition(
                 "This goal's group is starting, closing or verifying a step: try again in a moment.".into(),
@@ -1811,7 +1858,8 @@ impl GoalsServer {
     /// Group done: a closed group counts as done without a merge, and the next group starts from its branch.
     /// The reader's way past any group, in any state but done: its work landed elsewhere, or it isn't needed. A running
     /// group's own session ends; a repository session working on it carries on.
-    async fn group_done(&self, goal: &str, n: i64) -> Result<(), AppError> {
+    pub(super) async fn group_done(&self, goal: &str, n: i64) -> Result<(), AppError> {
+        self.refuse_ending(goal)?;
         // A finish_group or a verify still works in the worktree, which Group done may remove.
         if self.busy.contains(goal) {
             return Err(AppError::Precondition(
@@ -2118,6 +2166,30 @@ struct Waiting {
     cwd: String,
 }
 
+/// Checks `goal`'s closed groups' PRs for merges: a merged PR marks its group done, and the goal done once its last
+/// group is. GetGoal and a closed issue's goal ending both run it. The PRs it could not read (signed out, unreachable),
+/// by count: those groups are neither merged nor known unmerged.
+pub(super) async fn check_goal_merged(
+    pool: SqlitePool,
+    forges: Handle<Forges>,
+    ledger: Ledger,
+    goal: String,
+    data: PathBuf,
+) -> Result<usize, AppError> {
+    let rows: Vec<Waiting> = sqlx::query_as(
+        "SELECT gg.n, gg.pr_number, gg.pr_url, gg.branch, gg.worktree, g.cwd FROM goal_groups gg \
+         JOIN goals g ON g.id = gg.goal_id \
+         WHERE gg.goal_id = ? AND gg.state = 'closed' AND gg.pr_number IS NOT NULL",
+    )
+    .bind(&goal)
+    .fetch_all(&pool)
+    .await?;
+    let Some(cwd) = rows.first().map(|w| w.cwd.clone()) else {
+        return Ok(0);
+    };
+    check_merged(pool, forges, ledger, goal, cwd, rows, data).await
+}
+
 /// The merged check off the loop: each closed group whose PR merged is done (`done_by = merge`) and its branch
 /// deleted in the main checkout. Each row's PR is read where its url says (one goal may hold PRs of both homes); a
 /// Forgejo PR is skipped quietly while signed out.
@@ -2129,7 +2201,8 @@ async fn check_merged(
     cwd: String,
     waiting: Vec<Waiting>,
     data: PathBuf,
-) -> Result<(), AppError> {
+) -> Result<usize, AppError> {
+    let mut unread = 0;
     for Waiting {
         n,
         pr_number: number,
@@ -2141,9 +2214,13 @@ async fn check_merged(
     {
         let (home, at) = match crate::local::issues::stored_pr(&pool, &pr_url).await {
             Ok(StoredPr::Found(home, at)) => (home, at),
-            Ok(StoredPr::SignedOut) => continue,
+            Ok(StoredPr::SignedOut) => {
+                unread += 1;
+                continue;
+            }
             Err(e) => {
                 eprintln!("anvil: reading the PR {pr_url} failed: {e:?}");
+                unread += 1;
                 continue;
             }
         };
@@ -2156,6 +2233,7 @@ async fn check_merged(
             }
             Err(e) => {
                 eprintln!("anvil: no forge for {pr_url}: {e:?}");
+                unread += 1;
                 continue;
             }
         };
@@ -2164,6 +2242,7 @@ async fn check_merged(
             Ok(pr) => pr,
             Err(e) => {
                 eprintln!("anvil: reading {pr_url} failed: {e:?}");
+                unread += 1;
                 continue;
             }
         };
@@ -2254,11 +2333,11 @@ async fn check_merged(
             eprintln!("anvil: deleting merged branch {branch} failed: {e:?}");
         }
     }
-    Ok(())
+    Ok(unread)
 }
 
-/// A group's PR, opened: kept on the group, and linked to the goal's issue (never its text), so its merge closes the
-/// issue with the goal.
+/// A group's PR, opened: kept on the group, and linked to the goal's issue (never its text). The goal's done closes
+/// the issue: an earlier group's merge must not.
 /// `pr`: its repository, number and url.
 async fn store_pr(
     pool: &SqlitePool,
@@ -2284,7 +2363,7 @@ async fn store_pr(
         json!({ "pr": number, "url": url }),
     );
     ledger::record(&mut tx, actor, change).await?;
-    // The goal's issue keeps the link (never the PR's text): its merge closes the issue with the goal.
+    // The goal's issue keeps the link (never the PR's text); the goal's done closes the issue, not the PR's merge.
     let issue: Option<String> = sqlx::query_scalar("SELECT issue_id FROM goals WHERE id = ?")
         .bind(goal)
         .fetch_one(&mut *tx)
@@ -2292,7 +2371,8 @@ async fn store_pr(
     // A lane's goal has no issue of its own: its groups' issues close with their PRs.
     if let Some(issue) = issue {
         sqlx::query(
-            "INSERT OR IGNORE INTO issue_links (issue_id, repo, number, url, added_ms) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO issue_links (issue_id, repo, number, url, added_ms, by_goal) VALUES (?, ?, ?, ?, ?, 1) \
+             ON CONFLICT DO UPDATE SET by_goal = 1",
         )
         .bind(&issue)
         .bind(repo)
@@ -2539,6 +2619,123 @@ async fn rewind_remote(
             .await
             .map_err(crate::review::pr::host_error(&repo)),
         _ => crate::forge::push_lease(cwd, branch, to, theirs).await,
+    }
+}
+
+/// Cancels one running group off the actor loop: stops its review/finish wait, ends its plan and group sessions
+/// (never a repository's own session), then runs the existing cancel reset. A problem after the reset comes back
+/// as an error; the group is reset either way.
+#[allow(clippy::too_many_arguments)]
+async fn cancel_group_now(
+    pool: &SqlitePool,
+    terminals: &Terminals,
+    inbox: &Inbox,
+    pr: &Handle<PrActor>,
+    checks: &Handle<LocalChecks>,
+    forges: &Handle<Forges>,
+    ledger: &Ledger,
+    data: PathBuf,
+    r: Running,
+    review: Option<finish::ActiveReview>,
+    wait_active: bool,
+) -> Result<(), AppError> {
+    let sessions: Vec<String> = sqlx::query_scalar(
+        "SELECT session_id FROM goal_groups WHERE goal_id = ? AND n = ? AND session_id != '' \
+         UNION SELECT driver FROM goal_groups WHERE goal_id = ? AND n = ? AND driver != ''",
+    )
+    .bind(&r.goal)
+    .bind(r.n)
+    .bind(&r.goal)
+    .bind(r.n)
+    .fetch_all(pool)
+    .await?;
+    if (review.is_some() || wait_active)
+        && let Err(e) = finish::finish_stop(
+            pool,
+            terminals,
+            inbox,
+            pr,
+            checks,
+            review,
+            wait_active,
+            false,
+        )
+        .await
+    {
+        eprintln!("anvil: stopping the group's finish/review failed: {e:?}");
+    }
+    for session in sessions {
+        if let Some((purpose, state)) = terminals.purpose_session_state(&session).await?
+            && matches!(purpose, Purpose::Plan | Purpose::Group)
+            && state.live()
+        {
+            terminals.end(&session, "cancelled").await?;
+        }
+    }
+    cancel(r, pool.clone(), forges.clone(), ledger.clone(), data).await
+}
+
+/// Cancels every running group of `goal` off the actor loop. A group's cancel problems are logged and the next
+/// group still goes; ending the goal never waits on them.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(super) async fn cancel_goal_groups(
+    pool: &SqlitePool,
+    terminals: &Terminals,
+    inbox: &Inbox,
+    pr: &Handle<PrActor>,
+    checks: &Handle<LocalChecks>,
+    forges: &Handle<Forges>,
+    ledger: &Ledger,
+    data: PathBuf,
+    goal: &str,
+    wait_active: bool,
+) {
+    let rows: Result<Vec<(String, i64, String, String, String, String)>, sqlx::Error> =
+        sqlx::query_as(
+            "SELECT gg.goal_id, gg.n, gg.worktree, gg.base, gg.branch, g.cwd FROM goal_groups gg \
+             JOIN goals g ON g.id = gg.goal_id WHERE gg.goal_id = ? AND gg.state = 'running' ORDER BY gg.n",
+        )
+        .bind(goal)
+        .fetch_all(pool)
+        .await;
+    let rows = match rows {
+        Ok(rows) => rows,
+        Err(e) => {
+            eprintln!("anvil: reading goal {goal}'s running groups to cancel failed: {e:?}");
+            return;
+        }
+    };
+    let review = finish::review_for_goal(pool, terminals, goal)
+        .await
+        .ok()
+        .flatten();
+    for (goal, n, worktree, base, branch, cwd) in rows {
+        let r = Running {
+            goal,
+            n,
+            worktree,
+            base,
+            branch,
+            cwd,
+        };
+        let goal_id = r.goal.clone();
+        if let Err(e) = cancel_group_now(
+            pool,
+            terminals,
+            inbox,
+            pr,
+            checks,
+            forges,
+            ledger,
+            data.clone(),
+            r,
+            review.clone(),
+            wait_active,
+        )
+        .await
+        {
+            eprintln!("anvil: cancelling goal {goal_id}'s running group {n} failed: {e:?}");
+        }
     }
 }
 
@@ -3306,6 +3503,9 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
             }
             Ok(Some((_, Some(v)))) => v,
         };
+        if let Err(e) = self.refuse_ending(&r.goal) {
+            return Reply::now(Err(e));
+        }
         if !self.busy.insert(r.goal.clone()) {
             return Reply::now(Err(AppError::Precondition(
                 "A verify is running already: wait for its result.".into(),
@@ -3429,6 +3629,9 @@ impl HandleCall<goal::RunTests> for GoalsServer {
                 "This repository has no {CONTAINER}: run_tests runs only in its container."
             ))));
         }
+        if let Err(e) = self.refuse_ending(&r.goal) {
+            return Reply::now(Err(e));
+        }
         if !self.busy.insert(r.goal.clone()) {
             return Reply::now(Err(AppError::Precondition(
                 "This goal's group is busy (a verify, a finish_group or run_tests): wait for it."
@@ -3526,30 +3729,15 @@ impl HandleCall<goal::CheckMerged> for GoalsServer {
         m: goal::CheckMerged,
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::CheckMerged> {
-        let rows: Result<Vec<Waiting>, sqlx::Error> = sqlx::query_as(
-            "SELECT gg.n, gg.pr_number, gg.pr_url, gg.branch, gg.worktree, g.cwd FROM goal_groups gg \
-             JOIN goals g ON g.id = gg.goal_id \
-             WHERE gg.goal_id = ? AND gg.state = 'closed' AND gg.pr_number IS NOT NULL",
-        )
-        .bind(&m.id)
-        .fetch_all(self.pool())
-        .await;
-        let rows = match rows {
-            Ok(r) if r.is_empty() => return Reply::now(Ok(())),
-            Ok(r) => r,
-            Err(e) => return Reply::now(Err(e.into())),
-        };
-        let cwd = rows[0].cwd.clone();
-        let waiting = rows;
-        Reply::off(check_merged(
+        let check = check_goal_merged(
             self.pool.clone(),
             self.forges.clone(),
             self.ledger.clone(),
             m.id,
-            cwd,
-            waiting,
             self.data_dir(),
-        ))
+        );
+        // The page shows the groups as they are: a PR it couldn't read is checked on the next GetGoal.
+        Reply::off(async move { check.await.map(drop) })
     }
 }
 
@@ -3603,6 +3791,9 @@ impl HandleCall<goal::CloseGroup> for GoalsServer {
             Ok(pr) => pr,
             Err(e) => return Reply::now(Err(e)),
         };
+        if let Err(e) = self.refuse_ending(&r.goal) {
+            return Reply::now(Err(e));
+        }
         if !self.busy.insert(r.goal.clone()) {
             return Reply::now(Err(AppError::Precondition(
                 "This goal's group is busy (a verify or a start): try again in a moment.".into(),
@@ -3633,49 +3824,12 @@ impl HandleCall<goal::CancelGroup> for GoalsServer {
             Ok(r) => r,
             // A session waiting for the plan of a group it drives cancels that group, and its plan session ends.
             Err(e) => match self.planned_by(&m.session).await {
-                Ok(Some((plan, r))) => {
-                    if let Err(e) = self.terminals.end(&plan, "cancelled").await {
-                        return Reply::now(Err(e));
-                    }
-                    r
-                }
+                Ok(Some((_, r))) => r,
                 Ok(None) => return Reply::now(Err(e)),
                 Err(e) => return Reply::now(Err(e)),
             },
         };
-        // Cancel always goes ahead: its session has ended already. A finish_group still running stops first, so its
-        // tests or review don't run on in a worktree that goes. Signal the wait here, and end the review off the loop.
-        let review = self.active_review_for_goal(&r.goal).await.ok().flatten();
-        let wait_active = self.stops.contains_key(&r.goal);
-        if wait_active && let Some(tx) = self.stops.get(&r.goal) {
-            tx.send_replace(true);
-        }
-        let (pool, ledger, data) = (self.pool.clone(), self.ledger.clone(), self.data_dir());
-        let (terminals, inbox, pr, checks, forges) = (
-            self.terminals.clone(),
-            self.inbox.clone(),
-            self.pr.clone(),
-            self.local_checks.clone(),
-            self.forges.clone(),
-        );
-        Reply::off(async move {
-            if (review.is_some() || wait_active)
-                && let Err(e) = finish::finish_stop(
-                    &pool,
-                    &terminals,
-                    &inbox,
-                    &pr,
-                    &checks,
-                    review,
-                    wait_active,
-                    false,
-                )
-                .await
-            {
-                eprintln!("anvil: stopping the group's finish/review failed: {e:?}");
-            }
-            cancel(r, pool, forges, ledger, data).await
-        })
+        Reply::off(self.cancel_group_off_loop(r).await)
     }
 }
 

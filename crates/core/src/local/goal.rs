@@ -40,6 +40,16 @@ impl Progress {
         Progress::ALL.into_iter().find(|p| p.as_str() == s)
     }
 
+    /// Where the goal is over: done or ended.
+    pub fn finished(self) -> bool {
+        matches!(self, Progress::Done | Progress::Ended)
+    }
+
+    /// Where the goal still waits, or runs: every progress but the finished ones.
+    pub fn unfinished(self) -> bool {
+        !self.finished()
+    }
+
     /// The words for a message: "facts accepted", not "facts_accepted".
     pub fn words(self) -> &'static str {
         match self {
