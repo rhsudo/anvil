@@ -3764,6 +3764,17 @@ impl GoalsServer {
         self.ledger.commit(tx).await
     }
 
+    /// Whether the reader ever accepted `goal`'s facts, an empty list too: false for a one-shot, which has no setup.
+    async fn facts_accepted(&self, goal: &str) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM goal_stages WHERE goal_id = ? AND stage = 'facts' \
+             AND json_extract(json, '$.decision') IN ('approved', 'approved_with_feedback'))",
+        )
+        .bind(goal)
+        .fetch_one(self.pool())
+        .await
+    }
+
     /// The facts the reader last accepted for `goal`: `[{id, text, automated}]`, each worded as its accepted
     /// correction says when one replaces its text.
     async fn accepted_facts(&self, goal: &str) -> Result<Vec<Value>, AppError> {
