@@ -11641,6 +11641,46 @@ async fn the_plan_council_reviews_before_the_reader() {
     );
 }
 
+/// While the plan council reads, the open propose_plan call is what the setup session owed: it may stop, and no nudge is
+/// counted. A call that dropped leaves it owing the proposal, though the council still reads.
+#[tokio::test]
+async fn a_setup_session_owes_nothing_while_its_council_reads() {
+    let a = setup().await;
+    a.council_reply(SILENT);
+    let (goal, session) = at_plan(&a).await;
+    let open = a.tool(&session, "propose_plan", json!({ "markdown": PLAN }));
+    let id = council(&a).await["id"].as_str().unwrap().to_owned();
+    // Three: two nudges, then the inbox card.
+    for _ in 0..3 {
+        assert_eq!(stop_now(&a, &session, false).await, json!({}));
+    }
+    let history = goal_history(&a, &goal).await;
+    assert!(
+        history.iter().all(|h| !h.starts_with("nudged")),
+        "{history:?}"
+    );
+
+    open.abort();
+    // The MCP server gives a closed connection's calls 5 s to answer before it cancels them.
+    let mut r = json!({});
+    for _ in 0..60 {
+        r = stop_now(&a, &session, false).await;
+        if r["decision"] == "block" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(
+        r["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("nudged: owes proposal (1 of 2)"),
+        "{r}"
+    );
+    let s = session_until(&a.base, &id, |_| true).await;
+    assert_eq!(s["state"], "running", "the council still reads: {s}");
+}
+
 /// ANVIL-365 fact 5: the council never stands between the reader and the plan. However it ends without a report, the
 /// same plan goes to the reader, marked so.
 #[tokio::test]

@@ -1555,6 +1555,7 @@ impl Mcp {
         session: &str,
         args: &serde_json::Value,
         context: &RequestContext<RoleServer>,
+        call: &std::sync::Arc<()>,
     ) -> Result<Option<crate::proto::anvil::v1::Proposal>, AppError> {
         let md = args["markdown"].as_str().unwrap_or_default();
         let resolutions: Vec<crate::local::goals::Resolution> = match &args["resolutions"] {
@@ -1566,7 +1567,12 @@ impl Mcp {
             })?,
         };
         loop {
-            let proposed = self.goals.propose_plan(session, md, resolutions.clone());
+            let proposed = self.goals.propose_plan(
+                session,
+                md,
+                resolutions.clone(),
+                std::sync::Arc::downgrade(call),
+            );
             if let Some(proposal) = proposed.await? {
                 return Ok(Some(proposal));
             }
@@ -1630,6 +1636,8 @@ impl Mcp {
             ));
         }
         let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
+        // Dropped with this call, however it ends: the goals actor sees by it whether propose_plan is still open.
+        let call = std::sync::Arc::new(());
         let proposed = match kind {
             ProposalKind::Interview => {
                 self.goals
@@ -1653,11 +1661,13 @@ impl Mcp {
                     .propose_verify(&session, &arg("step"), &arg("verify"), &arg("reason"))
                     .await
             }
-            ProposalKind::Plan => match self.councilled_plan(&session, &args, &context).await {
-                Ok(Some(p)) => Ok(p),
-                Ok(None) => return text(crate::local::goals::reply(kind, &Answer::Cancelled)),
-                Err(e) => Err(e),
-            },
+            ProposalKind::Plan => {
+                match self.councilled_plan(&session, &args, &context, &call).await {
+                    Ok(Some(p)) => Ok(p),
+                    Ok(None) => return text(crate::local::goals::reply(kind, &Answer::Cancelled)),
+                    Err(e) => Err(e),
+                }
+            }
             ProposalKind::Issue | ProposalKind::Itsaplan => {
                 Err(AppError::Invalid(format!("No tool named {name}")))
             }
