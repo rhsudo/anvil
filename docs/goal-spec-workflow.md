@@ -95,7 +95,8 @@ stateDiagram-v2
    - **a fact added, dropped or changed:** that changes the goal's design, so it waits for the reader, even in an
      automated run.
 
-   A one-shot has no goal plan, so its group plan always waits.
+   A one-shot has no goal plan, so its group plan always waits. It has no accepted facts either: facts its plan names
+   are its own words, and the reader or the contact decides it.
 3. **Build.** Each step through `complete_step`: Anvil runs its verify. A departure is recorded with
    `record_deviation`.
 4. **Finish.** `finish_group` (below), until clean. Then the next group's plan, in the same session and worktree.

@@ -1691,7 +1691,12 @@ impl GoalsServer {
             )));
         }
         let proposed = parsed.unwrap_or_default();
-        let departure = plan::departure(&self.approved_group(&r.goal, r.n).await?, &proposed);
+        let departure = match plan::departure(&self.approved_group(&r.goal, r.n).await?, &proposed)
+        {
+            // No accepted fact to change (a one-shot has no setup): its plan's facts are its own words.
+            Departure::Facts if !self.facts_accepted(&r.goal).await? => Departure::Steps,
+            d => d,
+        };
         let md = format!("# Draft: group {}\n\n{markdown}", r.n);
         let n = self
             .put_stage(

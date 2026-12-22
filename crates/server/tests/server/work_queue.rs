@@ -3066,6 +3066,59 @@ async fn a_one_shot_starts_its_work_session_at_the_group_plan() {
     plans_and_builds_in_one_session(&a, &goal).await;
 }
 
+/// A one-shot has no accepted facts, so a plan that names some of its own changes none: the point of contact decides it.
+/// It was kept for the reader and the contact never told, so the queue stood still (ANVIL-313, 2026-12-22).
+#[tokio::test]
+async fn the_contact_decides_a_one_shots_plan_that_names_facts() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    contact_with(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    let first = issue(&a, true).await;
+    ready(&a, &first).await;
+    a.ok(
+        "WorkService/AddWork",
+        json!({ "issueId": first, "oneShot": true }),
+    )
+    .await;
+    let contact = a
+        .ok(
+            "WorkService/SetOrchestration",
+            json!({ "cwd": cwd_of(&a, &first).await, "on": true }),
+        )
+        .await["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, goal, _) = item_until(&a, &first, |i| i.0 == "running").await;
+    let mut session = String::new();
+    for _ in 0..300 {
+        let (state, s) = group_one(&a, &goal).await;
+        if state == "running" && !s.is_empty() {
+            session = s;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(!session.is_empty(), "group 1 never started");
+    let named = ONE_SHOT_PLAN.replace(
+        "- The issue says",
+        "- Fact fix: the buttons stay in the pane — proved by: 1.1\n- The issue says",
+    );
+    let call = a.tool(&session, "propose_steps", json!({ "markdown": named }));
+    waiting(&a, &session, "draft").await;
+    let said = mcp(
+        &a.socket(),
+        &a.token(),
+        &contact,
+        "decide",
+        json!({ "session": session, "decision": "approve", "feedback": "Fixes the cause." }),
+    )
+    .await;
+    assert!(said.starts_with("decided"), "{said}");
+    let reply = call.await.unwrap();
+    assert!(reply.starts_with("approved"), "{reply}");
+}
+
 /// Who drives a session, as its row says.
 async fn driver(a: &Anvil, session: &str) -> String {
     sqlx::query_scalar("SELECT driver FROM terminals WHERE id = ?")
