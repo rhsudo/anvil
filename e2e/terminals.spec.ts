@@ -633,6 +633,17 @@ Facts: 1, 2
     await goalSay(page, "make made.txt");
     await goalSay(page, "commit Add made.txt");
     await expect(goalScreen(page)).toContainText("committed");
+    // What the CLI copies reaches the clipboard, UTF-8 too.
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await goalSay(page, "copy déjà vu");
+    await expect
+      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+      .toBe("déjà vu");
+    // A full-screen CLI, as Claude Code is: it clears its screen as it exits.
+    await goalSay(page, "alt");
+    await expect(goalScreen(page)).toContainText("ALT SCREEN");
+    // The screen is read with the session list, every few seconds.
+    await page.waitForTimeout(5_000);
 
     await page.goto("/overview");
     const ai = page.getByTestId("ai-sessions");
@@ -654,6 +665,22 @@ Facts: 1, 2
     await expect(
       page.getByRole("menuitem", { name: `Stop ${name}`, exact: true }),
     ).toBeHidden();
+    // The console keeps showing its last screen, and says why it is still.
+    await page.goto("/local");
+    const dock = page.getByTestId("repo-side-panel");
+    const opener = page.getByRole("button", { name: "Open the console" });
+    await expect(dock.filter({ visible: true }).or(opener)).toBeVisible();
+    if (await opener.isVisible()) await opener.click();
+    await expect(dock.getByTestId("last-screen")).toContainText("ALT SCREEN");
+    await expect(
+      dock.getByRole("status").filter({ hasText: "Paused." }),
+    ).toBeVisible();
+    // Resume brings the terminal back in the same tab, with no reload.
+    await dock.getByRole("button", { name: "Resume", exact: true }).click();
+    await expect(dock.getByTestId("last-screen")).toBeHidden();
+    await expect(goalScreen(page)).toContainText("--resume|");
+    await goalSay(page, "still here");
+    await expect(goalScreen(page)).toContainText("you said: still here");
   } finally {
     for (const id of sessions)
       await api(page, "TerminalService/CancelSession", { id });

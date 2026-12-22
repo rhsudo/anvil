@@ -2094,12 +2094,13 @@ impl GoalsServer {
         row.map_or(Ok(None), |(k, m)| named(&k, m))
     }
 
-    /// The first goal a repository runs outside its queue: any goal in setup or ready not [`FINISHED`] for the queue,
-    /// its id and title. A goal the reader set up for an issue or lane still queued runs nothing
-    /// yet. A running queued item is `runs_item`'s.
+    /// The first goal a repository runs outside its queue: any goal in setup, or ready with a group started and not
+    /// [`FINISHED`] for the queue, its id and title. An approved goal with no group started runs nothing yet, queued or
+    /// not. A running queued item is `runs_item`'s.
     async fn busy_goal(&self, cwd: &str) -> Result<Option<(String, String)>, sqlx::Error> {
         let sql = format!(
-            "SELECT g.id, g.title FROM goals g WHERE g.cwd = ?1 AND g.progress IN (?3, ?4) AND NOT {FINISHED} \
+            "SELECT g.id, g.title FROM goals g WHERE g.cwd = ?1 AND (g.progress = ?3 OR (g.progress = ?4 AND EXISTS \
+               (SELECT 1 FROM goal_groups x WHERE x.goal_id = g.id AND x.state != 'not_started'))) AND NOT {FINISHED} \
              AND NOT EXISTS (SELECT 1 FROM work_queue x WHERE x.goal_id = g.id AND x.state = ?2) \
              AND NOT EXISTS (SELECT 1 FROM work_queue x WHERE x.issue_id = g.issue_id AND x.state = ?2) \
              AND NOT EXISTS (SELECT 1 FROM work_queue x WHERE x.lane_id = g.lane_id AND x.state = ?2) \

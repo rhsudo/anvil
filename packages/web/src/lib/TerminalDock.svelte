@@ -314,7 +314,17 @@
 							{kindLabel(s.kind)} keeps exiting{s.exitCode ? ` (exit ${s.exitCode})` : ''}; Anvil keeps restarting it. Check its command in Settings › Terminals, or Cancel it.
 						</p>
 					{/if}
-					<Terminal id={s.id} flush {shown} />
+					{#if s.running}
+						<Terminal id={s.id} flush {shown} />
+					{:else}
+						<!-- No process to attach to: its last screen. A Resume draws a new terminal, which connects; the old one had given up. -->
+						<p class="flex-none border-b border-[var(--ds-line)] px-3 py-2 text-[length:var(--type-control)] text-muted-foreground" role="status">
+							{s.state === 'paused' ? 'Paused.' : s.state === 'awaiting' ? (s.waking ? 'Waiting to wake.' : 'Done for now: waiting on its pull request. Anvil wakes it when the pull request needs a fix.') : 'Not running.'}
+							{#if s.goalId}<a class="underline underline-offset-2 hover:text-foreground" href="{resolve('/local/goal')}?id={encodeURIComponent(s.goalId)}">Open the goal and its pull request</a>.{/if}
+							Its last screen:
+						</p>
+						<pre class="min-h-0 flex-1 overflow-auto bg-black p-2 font-code text-[13px] text-white" data-testid="last-screen">{s.lastScreen}</pre>
+					{/if}
 					<SessionPanels id={s.id} {s} below />
 				{:else}
 					<p class="p-4 text-[length:var(--type-control)] text-muted-foreground">Starting…</p>

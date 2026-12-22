@@ -1995,7 +1995,7 @@ impl Mcp {
         let title = args["title"].as_str().unwrap_or_default();
         let body = args["body"].as_str().unwrap_or_default();
         self.goals.write_description(session, title, body).await?;
-        Ok("written: the pull request has its title and description and is out of WIP. Stop here: the reader reviews and merges it.".into())
+        Ok("written: the pull request has its title and description and is out of WIP, which started its CI. End your turn in one or two lines: the work is done and its pull request waits on CI. Ask the reader for nothing and suggest no next step: Anvil wakes you if CI fails or the pull request needs a fix.".into())
     }
 
     /// Ends `session` (closed) a moment from now, so the tool's answer reaches it first.

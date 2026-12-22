@@ -165,6 +165,12 @@ impl Driver {
     }
 }
 
+/// A session's process ended: when, its exit code and its last screen. One Anvil paused or put to rest keeps the screen
+/// it had while it ran: Claude Code clears its own as it exits.
+const ENDED_ROW: &str = "UPDATE terminals SET ended_ms = ?, exit_code = ?, \
+     last_screen = CASE WHEN state IN ('paused', 'awaiting') AND last_screen != '' THEN last_screen ELSE ? END \
+     WHERE id = ? AND ended_ms IS NULL";
+
 /// A purpose session's state, kept as its `terminals.state` text: parsed once where a row gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionState {
@@ -1641,15 +1647,13 @@ impl TerminalsServer {
             }
         };
         for e in &listed.ended {
-            sqlx::query(
-                "UPDATE terminals SET ended_ms = ?, exit_code = ?, last_screen = ? WHERE id = ? AND ended_ms IS NULL",
-            )
-            .bind(now_ms())
-            .bind(e.code)
-            .bind(&e.screen)
-            .bind(&e.id)
-            .execute(pool)
-            .await?;
+            sqlx::query(ENDED_ROW)
+                .bind(now_ms())
+                .bind(e.code)
+                .bind(&e.screen)
+                .bind(&e.id)
+                .execute(pool)
+                .await?;
         }
         for l in &listed.running {
             if let Some(screen) = &l.screen {
@@ -2295,16 +2299,13 @@ impl TerminalsServer {
                     if e.id == id {
                         stopped = true;
                     } else {
-                        sqlx::query(
-                            "UPDATE terminals SET ended_ms = ?, exit_code = ?, last_screen = ? \
-                             WHERE id = ? AND ended_ms IS NULL",
-                        )
-                        .bind(now_ms())
-                        .bind(e.code)
-                        .bind(&e.screen)
-                        .bind(&e.id)
-                        .execute(&self.shared.pool)
-                        .await?;
+                        sqlx::query(ENDED_ROW)
+                            .bind(now_ms())
+                            .bind(e.code)
+                            .bind(&e.screen)
+                            .bind(&e.id)
+                            .execute(&self.shared.pool)
+                            .await?;
                     }
                 }
                 for l in &listed.running {

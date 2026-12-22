@@ -400,6 +400,29 @@ async fn one_per_repository_the_next_starts_when_the_last_group_closes_and_repos
     );
 }
 
+/// A goal the reader set up and approved, then left out of the queue, runs nothing: the queue's head starts (it waited
+/// for good, as ANVIL-316's goal held it on 2026-12-22).
+#[tokio::test]
+async fn an_approved_goal_left_out_of_the_queue_doesnt_hold_it() {
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
+    crate::goals::repository(&a);
+    let [bug, deferred] = [issue(&a, true).await, issue(&a, true).await];
+    let (_, session) = start_setup(&a, &deferred).await;
+    through_plan_with(&a, &session, "DECISION_APPROVE", crate::goals::GROUPS).await;
+    ready(&a, &bug).await;
+    a.ok(
+        "WorkService/AddWork",
+        json!({ "issueId": bug, "oneShot": true }),
+    )
+    .await;
+    control(&a, &bug, "WORK_CONTROL_STARTED").await;
+    assert_eq!(
+        item_until(&a, &bug, |i| i.0 == "running").await.0,
+        "running"
+    );
+}
+
 /// A goal the reader set up for an issue queued further down doesn't hold the head: the head starts (it waited for
 /// good, as the queue did on 2026-12-18).
 #[tokio::test]
