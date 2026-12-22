@@ -1,7 +1,7 @@
 //! A group's review session (.ai/review-session.md): finish_group starts it at the group's head instead of the pi
 //! review in the model queue. A fresh session in the group's worktree, fenced read-only like setup (cli_dirs.rs),
-//! briefed with the group's commit range, its facts and its steps' checks with their output, never a builder's notes,
-//! brief, plan prose or PR description. It reports once with `record_review`; its findings take the pi review's place
+//! briefed with the group's commit range, its facts, its steps' checks with their output, its approved plan and its
+//! deviations, never a builder's notes, brief or PR description. It reports once with `record_review`; its findings take the pi review's place
 //! in the group's checkpoint, so `record_verdicts`, the merge gates and the PR's text read them unchanged.
 
 use super::*;
@@ -15,6 +15,15 @@ type ReviewHeadRow = (String, bool, bool, Option<String>);
 type ReviewRecordRow = (String, i64, String, bool, bool, Option<String>);
 /// A review row for [`goal::ReviewResult`]: recorded_ms, findings, failed_ms, failure.
 type ReviewResultRow = (Option<i64>, String, Option<i64>, Option<String>);
+
+/// A group's approved plan, as stored.
+pub(super) struct ApprovedDraft {
+    /// As the builder got it: with its approval conditions.
+    markdown: String,
+    /// As it was proposed.
+    proposed: String,
+    pub(super) departure: Option<Departure>,
+}
 
 /// A fact's verdict, as a review session records it.
 const VERDICTS: [&str; 2] = ["APPROVE", "REJECT"];
@@ -75,17 +84,36 @@ pub(super) fn parse_failure(raw: Option<&str>) -> Result<Option<ReviewFailure>, 
     }
 }
 
-/// The review session's first words: its skill, the range, the group's facts, its steps with their checks' output and
-/// its approval conditions in the same id, text, check and output form.
-fn brief(
-    goal: &str,
+/// What a review session's first words are made of (`brief`).
+struct Brief<'a> {
+    goal: &'a str,
     n: i64,
-    worktree: &str,
-    (base, head): (&str, &str),
-    facts: &[(String, String)],
-    steps: &[GoalStep],
-    conditions: &[GoalStep],
-) -> String {
+    worktree: &'a str,
+    base: &'a str,
+    head: &'a str,
+    facts: &'a [(String, String)],
+    steps: &'a [GoalStep],
+    conditions: &'a [GoalStep],
+    /// The approved group plan's markdown; empty when none is stored.
+    plan: &'a str,
+    deviations: &'a [&'a str],
+}
+
+/// The review session's first words: its skill, the range, the group's facts, its steps with their checks' output, its
+/// approval conditions in the same id, text, check and output form, then the approved plan and the group's deviations.
+fn brief(b: &Brief) -> String {
+    let Brief {
+        goal,
+        n,
+        worktree,
+        base,
+        head,
+        facts,
+        steps,
+        conditions,
+        plan,
+        deviations,
+    } = b;
     let mut out = format!(
         "Use the reviewer skill. You review group {n} of the goal \"{goal}\" in its worktree {worktree}: its own \
          commits, `git diff {base}..{head}`. Report once with record_review. You change nothing and run no build or \
@@ -94,17 +122,30 @@ fn brief(
     if facts.is_empty() {
         out += "None: review the code only, and record_review with an empty `facts` list.\n";
     }
-    for (id, text) in facts {
+    for (id, text) in *facts {
         out += &format!("- {id}: {text}\n");
     }
     out += "\n## Its steps, the check Anvil ran for each and that check's output\n";
-    for s in steps {
+    for s in *steps {
         out += &check(s);
     }
     if !conditions.is_empty() {
         out += "\n## Approval conditions\n";
-        for s in conditions {
+        for s in *conditions {
             out += &check(s);
+        }
+    }
+    // Tagged: the plan has headings of its own.
+    if !plan.trim().is_empty() {
+        out += &format!(
+            "\n## The approved group plan\n\n<group_plan>\n{}\n</group_plan>\n",
+            plan.trim()
+        );
+    }
+    if !deviations.is_empty() {
+        out += "\n## Deviations recorded for the group\n\n";
+        for d in *deviations {
+            out += &format!("- {}\n", d.trim().replace('\n', "\n  "));
         }
     }
     out
@@ -188,18 +229,69 @@ pub(super) fn report(
 
 impl GoalsServer {
     /// Group `n`'s facts as the approved plan names them, with their accepted text.
-    async fn group_facts(&self, goal: &str, n: i64) -> Result<Vec<(String, String)>, AppError> {
+    pub(super) async fn group_facts(
+        &self,
+        goal: &str,
+        n: i64,
+    ) -> Result<Vec<(String, String)>, AppError> {
+        // A group plan the reader approved with changed facts: those are the facts the group makes true.
+        if let Some(draft) = self.approved_draft(goal, n).await?
+            && draft.departure == Some(Departure::Facts)
+            && let Ok(approved) = plan::group_plan(&draft.proposed, n as u32)
+        {
+            return Ok(approved.facts);
+        }
+        self.plan_facts(goal, n).await
+    }
+
+    /// Group `n`'s latest approved plan. Only the latest counts: a restarted group's may be back on the goal plan's
+    /// facts.
+    pub(super) async fn approved_draft(
+        &self,
+        goal: &str,
+        n: i64,
+    ) -> Result<Option<ApprovedDraft>, AppError> {
+        let row: Option<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT markdown, json_extract(json, '$.proposal.markdown'), json_extract(json, '$.departure') \
+             FROM goal_stages WHERE goal_id = ? AND stage = 'draft' AND json_extract(json, '$.proposal.group') = ? \
+             AND json_extract(json, '$.decision') IN ('approved', 'approved_with_feedback') ORDER BY n DESC LIMIT 1",
+        )
+        .bind(goal)
+        .bind(n)
+        .fetch_optional(self.pool())
+        .await?;
+        Ok(row.map(|(markdown, proposed, departure)| ApprovedDraft {
+            markdown,
+            proposed,
+            departure: departure.as_deref().and_then(Departure::parse),
+        }))
+    }
+
+    /// Group `n` as the approved goal plan has it.
+    pub(super) async fn planned_group(
+        &self,
+        goal: &str,
+        n: i64,
+    ) -> Result<Option<plan::Group>, AppError> {
         let plan: Plan = self
             .latest(goal, "groups")
             .await?
             .and_then(|(_, j)| serde_json::from_value(j).ok())
             .unwrap_or_default();
+        Ok(plan.groups.into_iter().find(|g| i64::from(g.n) == n))
+    }
+
+    /// Group `n`'s accepted facts as the goal plan gives them: `(id, text)`.
+    pub(super) async fn plan_facts(
+        &self,
+        goal: &str,
+        n: i64,
+    ) -> Result<Vec<(String, String)>, AppError> {
         let facts = self.accepted_facts(goal).await?;
-        let ids = plan
-            .groups
-            .iter()
-            .find(|g| i64::from(g.n) == n)
-            .map(|g| g.facts.clone())
+        let ids = self
+            .planned_group(goal, n)
+            .await?
+            .map(|g| g.facts)
             .unwrap_or_default();
         Ok(ids
             .into_iter()
@@ -306,15 +398,29 @@ impl HandleCall<goal::StartReview> for GoalsServer {
                 .into_iter()
                 .partition(|s| condition_ids.contains(&s.id));
             let facts = self.group_facts(&m.goal, m.n).await?;
-            let prompt = brief(
-                &title,
-                m.n,
-                &m.worktree,
-                (&m.base, &m.head),
-                &facts,
-                &steps,
-                &conditions,
-            );
+            let plan = self
+                .approved_draft(&m.goal, m.n)
+                .await?
+                .map(|d| d.markdown)
+                .unwrap_or_default();
+            let deviations: Vec<&str> = got
+                .deviations
+                .iter()
+                .filter(|d| i64::from(d.group_n) == m.n)
+                .map(|d| d.text.as_str())
+                .collect();
+            let prompt = brief(&Brief {
+                goal: &title,
+                n: m.n,
+                worktree: &m.worktree,
+                base: &m.base,
+                head: &m.head,
+                facts: &facts,
+                steps: &steps,
+                conditions: &conditions,
+                plan: &plan,
+                deviations: &deviations,
+            });
             let (kind, mut model) = crate::actors::review_session(self.pool()).await?;
             if model.is_empty() && kind == Kind::Pi {
                 model = crate::actors::ai(self.pool()).await?.model;
@@ -328,6 +434,7 @@ impl HandleCall<goal::StartReview> for GoalsServer {
                 model,
                 size: (0, 0),
                 purpose: Purpose::Review,
+                driver: crate::local::terminals::Driver::Unattended,
                 issue_type: String::new(),
                 resume,
             }))
@@ -578,19 +685,12 @@ impl HandleCall<goal::StopReview> for GoalsServer {
                 move |_: &mut GoalsServer| ended
             });
         };
-        let (pool, inbox, pr, checks) = (
-            self.pool.clone(),
-            self.inbox.clone(),
-            self.pr.clone(),
-            self.local_checks.clone(),
-        );
+        let (pool, inbox) = (self.pool.clone(), self.inbox.clone());
         Reply::then(async move {
             let result = super::group::finish::finish_stop(
                 &pool,
                 &terminals,
                 &inbox,
-                &pr,
-                &checks,
                 Some(review),
                 wait_active,
                 true,
@@ -598,5 +698,60 @@ impl HandleCall<goal::StopReview> for GoalsServer {
             .await;
             move |_: &mut GoalsServer| result
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ANVIL-365 fact 11.
+    #[test]
+    fn the_review_brief_holds_the_plan_and_deviations() {
+        let facts = [("1".to_owned(), "a.txt is there".to_owned())];
+        let steps = [GoalStep {
+            id: "1.1".into(),
+            text: "Write a.txt".into(),
+            verify: "test -f a.txt".into(),
+            ..Default::default()
+        }];
+        let of = |plan: &str, deviations: &[&str]| {
+            brief(&Brief {
+                goal: "Two files",
+                n: 1,
+                worktree: "/w",
+                base: "b0",
+                head: "h1",
+                facts: &facts,
+                steps: &steps,
+                conditions: &[],
+                plan,
+                deviations,
+            })
+        };
+        let plan = "# Draft: group 1\n\n## Context\n\nOut of scope: b.txt.\n\n## Risks\n\n- **Decided:** plain text.\n";
+        let whole = of(
+            plan,
+            &["Wrote a.md too.", "Skipped the look.\nIt was seen."],
+        );
+        let bare = of("", &[]);
+        assert!(bare.contains("- 1: a.txt is there") && bare.contains("### 1.1 Write a.txt"));
+        assert!(
+            !bare.contains("group plan") && !bare.contains("Deviations"),
+            "no empty section: {bare}"
+        );
+        // At the end, after everything the brief held before.
+        assert_eq!(
+            whole.strip_prefix(&bare),
+            Some(
+                format!(
+                    "\n## The approved group plan\n\n<group_plan>\n{}\n</group_plan>\n\n\
+                     ## Deviations recorded for the group\n\n- Wrote a.md too.\n- Skipped the look.\n  It was seen.\n",
+                    plan.trim()
+                )
+                .as_str()
+            ),
+            "{whole}"
+        );
     }
 }

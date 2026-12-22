@@ -326,8 +326,6 @@ pub async fn start_actors_with_search(
                 issues.clone(),
                 inbox.clone(),
                 forges.clone(),
-                pr.clone(),
-                local_checks.clone(),
                 queue.clone(),
                 now.clone(),
             ),

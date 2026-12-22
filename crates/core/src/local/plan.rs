@@ -461,10 +461,18 @@ static SOURCED: LazyLock<Regex> = LazyLock::new(|| {
 static SOURCE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"https?://\S+|[\w./@+\[\]-]+:\d+").expect("valid"));
 
-/// Reads a group's plan (`group_plan` template above) for group `n`, whose accepted fact ids are `accepted`: its steps
-/// from `## Steps`, numbered `n.1`, `n.2`…, once every section is there, every claim has a source, and every accepted
-/// fact names the steps that prove it. Every issue comes back at once.
-pub fn group_plan(md: &str, n: u32, accepted: &[String]) -> Result<Vec<Step>, Vec<Issue>> {
+/// A group's plan as read: its steps, and its accepted-fact lines (`id`, `text`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GroupPlan {
+    pub steps: Vec<Step>,
+    pub facts: Vec<(String, String)>,
+}
+
+/// Reads a group's plan (`group_plan` template above) for group `n`: its steps from `## Steps`, numbered `n.1`, `n.2`…,
+/// and its accepted-fact lines, once every section is there, every claim has a source, and every fact names steps the
+/// plan has. A fact the goal plan doesn't give the group, or one left out, is a departure (`departure`), not an issue.
+/// Every issue comes back at once.
+pub fn group_plan(md: &str, n: u32) -> Result<GroupPlan, Vec<Issue>> {
     let lines: Vec<&str> = md.lines().map(|l| l.trim_end_matches('\r')).collect();
     let mask = fenced(&lines);
     let path = format!("Group {n}");
@@ -522,7 +530,7 @@ pub fn group_plan(md: &str, n: u32, accepted: &[String]) -> Result<Vec<Step>, Ve
             vec![]
         }
     };
-    let mut proved: Vec<&str> = vec![];
+    let mut facts: Vec<(String, String)> = vec![];
     let mut unresolved = false;
     for (i, l) in section("Facts") {
         if let Some(heading) = l.strip_prefix("### ") {
@@ -534,12 +542,6 @@ pub fn group_plan(md: &str, n: u32, accepted: &[String]) -> Result<Vec<Step>, Ve
         }
         if let Some(c) = ACCEPTED.captures(l) {
             let id = c.get(1).map_or("", |m| m.as_str());
-            if !accepted.iter().any(|a| a == id) {
-                issues.push(issue(
-                    i + 1,
-                    format!("Fact {id} is not an accepted fact of this group: write it as `{SOURCED_LINE}`."),
-                ));
-            }
             for step in c[3].split([',', ' ']).filter(|s| !s.is_empty()) {
                 if !steps.iter().any(|s| s.id == step) {
                     issues.push(issue(
@@ -550,7 +552,7 @@ pub fn group_plan(md: &str, n: u32, accepted: &[String]) -> Result<Vec<Step>, Ve
                     ));
                 }
             }
-            proved.push(c.get(1).map_or("", |m| m.as_str()));
+            facts.push((id.to_owned(), c[2].to_owned()));
         } else if let Some(c) = SOURCED.captures(l) {
             if !SOURCE.is_match(&c[2]) {
                 issues.push(issue(
@@ -571,21 +573,86 @@ pub fn group_plan(md: &str, n: u32, accepted: &[String]) -> Result<Vec<Step>, Ve
             ));
         }
     }
-    for id in accepted {
-        if !proved.contains(&id.as_str()) {
-            issues.push(issue(
-                0,
-                format!(
-                    "Accepted fact {id} is missing from `## Facts`: add it as `{ACCEPTED_LINE}`."
-                ),
-            ));
-        }
-    }
     if issues.is_empty() {
-        Ok(steps)
+        Ok(GroupPlan { steps, facts })
     } else {
         issues.sort_by_key(|i| i.line);
         Err(issues)
+    }
+}
+
+/// How a proposed group plan differs from the one the goal plan approved for its group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Departure {
+    /// Its steps and facts, word for word: approved at once.
+    Same,
+    /// A step changed, was added, dropped or moved: the reader or the point of contact decides.
+    Steps,
+    /// A fact changed, was added or dropped: the reader's alone.
+    Facts,
+}
+
+impl Departure {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Departure::Same => "same",
+            Departure::Steps => "steps",
+            Departure::Facts => "facts",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "same" => Some(Departure::Same),
+            "steps" => Some(Departure::Steps),
+            "facts" => Some(Departure::Facts),
+            _ => None,
+        }
+    }
+}
+
+/// A fact's words, and the test named after them as `(test: …)` (the brief writes it so). A test's name may hold brackets.
+pub fn fact_test(text: &str) -> (String, Option<String>) {
+    static TEST: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\s*\(test: (.*)\)\s*$").expect("valid"));
+    match TEST.captures(text) {
+        Some(c) => (TEST.replace(text, "").into_owned(), Some(c[1].to_owned())),
+        None => (text.to_owned(), None),
+    }
+}
+
+/// Compares a proposed group plan with the approved one. Steps compare in order by text and verify, ignoring extra
+/// whitespace and a leading `N.M` (the brief numbers them); facts by id and text, ignoring whitespace and a trailing
+/// `(test: …)` (the brief names each fact's test). A changed fact wins over a changed step; with no approved steps (a
+/// one-shot) every plan departs.
+pub fn departure(approved: &GroupPlan, proposed: &GroupPlan) -> Departure {
+    static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+\.\d+\s+").expect("valid"));
+    let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let fact = |(id, text): &(String, String)| (id.trim().to_owned(), words(&fact_test(text).0));
+    let step = |s: &Step| {
+        let text = words(&s.text);
+        (
+            NUMBER.replace(&text, "").into_owned(),
+            s.verify.as_deref().map(words),
+        )
+    };
+    let mut want: Vec<_> = approved.facts.iter().map(fact).collect();
+    let mut got: Vec<_> = proposed.facts.iter().map(fact).collect();
+    want.sort();
+    got.sort();
+    if want != got {
+        return Departure::Facts;
+    }
+    let same = !approved.steps.is_empty()
+        && approved
+            .steps
+            .iter()
+            .map(step)
+            .eq(proposed.steps.iter().map(step));
+    if same {
+        Departure::Same
+    } else {
+        Departure::Steps
     }
 }
 

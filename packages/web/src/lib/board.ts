@@ -33,7 +33,7 @@ export const laneLine = (goal: string) =>
 		.find((l) => l) ?? '';
 
 /** A goal still running (being set up or built), as Anvil's progress names it. */
-const RUNNING = ['setup', 'facts_accepted', 'ready'];
+const RUNNING = ['setup', 'ready'];
 
 /** The issue's running goals, from every goal listed. */
 export const runningGoals = <G extends GoalLike>(goals: G[], issueId: string) => goals.filter((g) => g.issueId === issueId && RUNNING.includes(g.progress));
@@ -65,7 +65,7 @@ export function goalOf<G extends GoalLike>(issue: IssueLike, goals: G[]): G | un
 export function laneOf(issue: IssueLike, goal: GoalLike | undefined, groups: GroupLike[]): Lane {
 	if (issue.state === 'closed' || goal?.progress === 'done' || goal?.progress === 'ended') return 'done';
 	if (issue.state === 'parked') return 'parked';
-	if (goal?.progress === 'setup' || goal?.progress === 'facts_accepted') return 'shaping';
+	if (goal?.progress === 'setup') return 'shaping';
 	if (goal?.progress === 'ready') {
 		// A group whose session closed has its pull request open: that waits on review, unless another is being built.
 		if (groups.some((g) => g.state === 'running')) return 'building';

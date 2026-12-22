@@ -101,7 +101,8 @@ pub async fn check(
     if checks.attention > 0 {
         return refuse("CI is red at its head");
     }
-    if checks.running > 0 || checks.checks.is_empty() {
+    // A skipped run (a `WIP:` title's) is not a pass.
+    if checks.running > 0 || !checks.checks.iter().any(|c| c.group == "passed") {
         return refuse("CI hasn't passed at its head yet");
     }
     if target.reviewed != now.head_sha {

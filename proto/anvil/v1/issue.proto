@@ -495,7 +495,8 @@ message Proposal {
   // The goal of an interview, facts or plan proposal.
   string goal_id = 8;
   // interview: {"questions": [...]}; facts: {"facts": [...], "previous": [...]} (the facts of the goal it continues);
-  // plan: the parsed plan, {"groups": [...]}. Empty for an issue.
+  // plan: the parsed plan and its council's word, {"groups": [...], "council": {"reported": bool, "challenges":
+  // [{"id", "text", "resolution"}]}}. Empty for an issue.
   string json = 9;
   // When it was put up for the reader (ISO-8601).
   string at = 10;

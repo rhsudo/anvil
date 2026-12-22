@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# CI entry point, also runnable locally. `light` runs on pull requests ready for review; `changed` on a draft PR
-# (`WIP:`, scripts/ci-mode.sh): the same checks, then only the Rust tests the change touches against $BASE_REF (main
-# by default); `full` on main and manual runs; `release` before a release. Playwright runs only in `full` (quarantined
-# specs skipped) and `release` (none may be quarantined): a PR never waits on it (docs/continuous-integration.md).
+# CI entry point, also runnable locally. `light` runs on pull requests ready for review (a `WIP:` one runs nothing:
+# .forgejo/workflows/pr.yml); `full` on main and manual runs; `release` before a release. Playwright runs only in
+# `full` (quarantined specs skipped) and `release` (none may be quarantined): a PR never waits on it
+# (docs/continuous-integration.md).
 set -euo pipefail
 mode="${1:-light}"
 cd "$(dirname "$0")/.."
@@ -43,25 +43,6 @@ fi
 scripts/forge-guard.sh
 # The guard's own test: a probe outside forge/ must make it fail, so it can't quietly stop catching anything.
 bash scripts/forge-guard.test.sh
-if [ "$mode" = changed ]; then
-  base="origin/${BASE_REF:-main}"
-  # The UI's own checks when it or its client changed; the specs build the UI themselves (playwright.config.ts).
-  if git diff --name-only "$(git merge-base HEAD "$base")" | grep -qE '^(packages/web/|proto/)'; then
-    (cd packages/web && npm run check && npm run lint)
-  fi
-  # The Playwright specs the draft touches run too: its checks are the verifier's evidence, and a sandboxed verifier
-  # can't start a browser. The whole suite still runs on main after merge.
-  if scripts/test-changed.sh -n "$base" | grep -q 'npx playwright test'; then
-    npx playwright install --with-deps chromium webkit
-  fi
-  scripts/test-changed.sh "$base" || {
-    for f in test-results/*/error-context.md test-results/*/server.log; do
-      [ -f "$f" ] && { echo "::group::$f"; cat "$f"; echo "::endgroup::"; }
-    done
-    exit 1
-  }
-  exit 0
-fi
 
 cargo test -p anvil-core -p anvil-server
 

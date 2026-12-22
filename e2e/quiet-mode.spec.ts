@@ -259,7 +259,7 @@ test("in Quiet mode a lane's goal and Orchestrate leave the lane page and the bo
 		await expect(screen(page)).toContainText('answer: accepted');
 		await say(page, 'plan plan.md');
 		await page.getByRole('region', { name: 'Proposed plan' }).getByRole('button', { name: 'Approve', exact: true }).click();
-		await expect(page.getByRole('status').filter({ hasText: /^Closed/ })).toBeVisible();
+		await expect(screen(page)).toContainText('the goal is ready');
 		await page.goto(`/lane?id=${lane}`);
 		await expect(page.getByTestId('lane-goal-panel')).toBeVisible();
 

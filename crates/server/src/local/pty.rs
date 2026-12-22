@@ -178,9 +178,15 @@ impl Pane {
     }
 
     fn write(&self, bytes: &[u8]) {
-        self.activity.lock().unwrap().last_input = Some(now_ms());
         let mut input = self.input.lock().unwrap();
         input.draft.feed(bytes);
+        {
+            // Noted here, before the write: a child that stops reading blocks it with `input` locked, and `list`
+            // must not wait on that.
+            let mut activity = self.activity.lock().unwrap();
+            activity.last_input = Some(now_ms());
+            activity.unsent = input.draft.unsent();
+        }
         // A failed write means the child is gone; its exit is reported by the waiter.
         let _ = input
             .writer
@@ -247,6 +253,7 @@ fn write_notice(
             .and_then(|()| state.writer.flush());
         // The Enter submits the line, whatever the reader typed in the 300 ms window: the prompt is empty again.
         state.draft.clear();
+        activity.lock().unwrap().unsent = false;
     });
     TypeOutcome::Typed
 }

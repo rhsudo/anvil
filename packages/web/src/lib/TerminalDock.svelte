@@ -19,7 +19,7 @@
 	import PairPane from './PairPane.svelte';
 	import SidePanel from './SidePanel.svelte';
 	import { dismissable, dismissEnded, dock, folderName, joinPair, joinSearch, joinShown, joinTab, kindLabel, openPair, openSearch, saveConsole, separate, sessionName, sessions, setExpanded, showAllSessions, showInDock, unsplit } from './terminals.svelte.ts';
-	import { isPane, isPairPane, isSearchPane, paneId, paneIdsOf, panesOf, sessionsOf, type Node, type Pane, type Side, type Split, type Tab } from './consoleLayout.ts';
+	import { isLive, isPane, isPairPane, isSearchPane, paneId, paneIdsOf, panesOf, sessionsOf, stateLabel, type Node, type Pane, type Side, type Split, type Tab } from './consoleLayout.ts';
 	import TerminalList from './TerminalList.svelte';
 	import { short } from './duration.ts';
 	import { assistant, pairAvailable } from './mode.svelte.ts';
@@ -49,7 +49,6 @@
 	];
 	// Quiet mode leaves Claude Code and pi sessions out of the console (kept, and back with Assistant mode).
 	const visible = $derived(assistant() ? sessions.list : sessions.list.filter((s) => s.kind === 'shell'));
-	const isLive = (s: { state: string }) => s.state === 'running' || s.state === 'paused' || s.state === 'crashing';
 	// The repository's sessions, newest first. Each CLI's: its live one, else its newest ended one (Resume reopens it).
 	const mine = $derived(visible.filter((s) => s.purpose === 'repo' && s.cwd === path));
 	const perKind = $derived(
@@ -120,7 +119,7 @@
 
 	// The switcher: this page's running sessions first, then the rest.
 	const here = (s: TerminalSession) => [path, folder].some((f) => f && (s.cwd === f || s.worktree === f));
-	const PURPOSE: Record<string, string> = { repo: 'repository', issue: 'new issue', setup: 'goal setup', group: 'group' };
+	const PURPOSE: Record<string, string> = { repo: 'repository', issue: 'new issue', work: 'goal work', council: 'plan council' };
 	const purposeOf = (s: TerminalSession) => PURPOSE[s.purpose] ?? kindLabel(s.kind);
 	const running = $derived(visible.filter((s) => s.running));
 	const row = (s: TerminalSession): MenuItemData => ({
@@ -238,12 +237,12 @@
 <!-- A session's own actions, in its pane's header. -->
 {#snippet actions(s: TerminalSession)}
 	{#if s.state}
-		<span class="mr-auto text-muted-foreground">{s.state}</span>
-		{#if s.purpose === 'review'}
+		<span class="mr-auto text-muted-foreground">{stateLabel(s)}</span>
+		{#if s.purpose === 'review' || s.purpose === 'council'}
 			{#if isLive(s)}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.cancelSession({ id: s.id }))}>Stop</button>{/if}
 		{:else}
 			{#if s.state === 'running'}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.pauseSession({ id: s.id }))}>Pause</button>{/if}
-			{#if s.state === 'paused'}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.resumeSession({ id: s.id }))}>Resume</button>{/if}
+			{#if s.state === 'paused' || s.state === 'awaiting' || s.resumable}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.resumeSession({ id: s.id }))}>Resume</button>{/if}
 			{#if s.purpose === 'repo'}<Checkbox class="gap-1.5" title="Anvil types one line into the session when its group's CI, AI review or PR changes" checked={s.notify} disabled={busy} onchange={(on: boolean) => act(() => terminal.setSessionNotify({ id: s.id, on }))}>PR updates</Checkbox>{/if}
 			{#if isLive(s)}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.cancelSession({ id: s.id }))}>Cancel</button>{/if}
 		{/if}
@@ -383,7 +382,7 @@
 						<span class="size-[7px] flex-none rounded-full {s?.state === 'crashing' ? 'bg-[var(--ds-warning)]' : s && isLive(s) ? 'bg-[var(--ds-success)]' : s ? 'border border-[var(--ds-meta)]' : 'bg-[var(--ds-line)]'}"></span>
 						<span class="font-medium">{k.label}</span>
 						<span class="mr-auto text-muted-foreground"
-							>{#if s && isLive(s)}{s.state || 'running'}{:else if s}ended{#if s.endedAt}&nbsp;{short(Date.now() - Date.parse(s.endedAt))} ago{/if}{:else}not started{/if}</span
+							>{#if s && isLive(s)}{stateLabel(s)}{:else if s}ended{#if s.endedAt}&nbsp;{short(Date.now() - Date.parse(s.endedAt))} ago{/if}{:else}not started{/if}</span
 						>
 						{#if s && isLive(s)}
 							<button type="button" class={btn('ghost')} aria-label="Show the {k.label} session" onclick={() => showInDock(s.id)}>Show</button>

@@ -118,36 +118,6 @@ pub enum HeadChecks {
     Empty,
 }
 
-/// What a group's finish does with the checks at its Local PR's head.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FinishCi {
-    /// Not picked up yet, or still running: wait.
-    Wait,
-    /// No workflow runs for the PR: nothing to wait for.
-    NoChecks,
-    Green,
-    Red,
-    /// The checks can't pass here; the words say why and who decides.
-    Held(String),
-}
-
-/// What finish does at a head's checks.
-pub fn finish_ci(checks: &HeadChecks) -> FinishCi {
-    match checks {
-        HeadChecks::NotRun | HeadChecks::Running => FinishCi::Wait,
-        HeadChecks::NoWorkflows => FinishCi::NoChecks,
-        HeadChecks::Passed => FinishCi::Green,
-        HeadChecks::Failed | HeadChecks::Stopped => FinishCi::Red,
-        HeadChecks::Unsupported(label) => FinishCi::Held(format!(
-            "a job needs runs-on {label}, which has no image here: the point of contact decides; don't edit workflows for it"
-        )),
-        HeadChecks::Empty => FinishCi::Held(
-            "the checks ran no job: the point of contact decides; don't edit workflows for it"
-                .into(),
-        ),
-    }
-}
-
 /// The head's checks from whether it has workflow files and its newest run (its state and jobs).
 pub fn head_checks(has_workflows: bool, run: Option<(RunState, &[JobSummary])>) -> HeadChecks {
     let Some((state, jobs)) = run.filter(|_| has_workflows) else {
@@ -275,30 +245,4 @@ pub fn act_args(workflows_dir: &str, event_path: &str, repo_name: &str) -> Vec<S
         a.extend(["-P".into(), format!("{label}={image}")]);
     }
     a
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn finish_ci_maps_each_head_state() {
-        assert_eq!(finish_ci(&HeadChecks::NotRun), FinishCi::Wait);
-        assert_eq!(finish_ci(&HeadChecks::Running), FinishCi::Wait);
-        assert_eq!(finish_ci(&HeadChecks::NoWorkflows), FinishCi::NoChecks);
-        assert_eq!(finish_ci(&HeadChecks::Passed), FinishCi::Green);
-        assert_eq!(finish_ci(&HeadChecks::Failed), FinishCi::Red);
-        assert_eq!(finish_ci(&HeadChecks::Stopped), FinishCi::Red);
-        let FinishCi::Held(w) = finish_ci(&HeadChecks::Unsupported("gpu".into())) else {
-            panic!()
-        };
-        assert!(
-            w.contains("runs-on gpu") && w.contains("point of contact decides"),
-            "{w}"
-        );
-        let FinishCi::Held(w) = finish_ci(&HeadChecks::Empty) else {
-            panic!()
-        };
-        assert!(w.contains("don't edit workflows"), "{w}");
-    }
 }

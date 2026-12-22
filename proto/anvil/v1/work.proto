@@ -125,9 +125,9 @@ message WorkItem {
   bool one_shot = 6;
   // "I merge this one": the reader merges its PR, never the point of contact.
   bool reader_merges = 7;
-  // A queued item's goal set up ahead of its turn: its progress (setup | facts_accepted | setup_cancelled), as
-  // Goal.progress; empty with no goal.
-  string goal_progress = 8;
+  // Was a queued item's goal set up ahead of its turn: the queue takes only goals the reader approved.
+  reserved 8;
+  reserved "goal_progress";
   // Its named agent, as picked (a copy: later pool edits don't change it); unset: the pool's turn picks.
   Agent agent = 9;
   // A lane's item (its goal, set up on the lane page; `issue_id` is empty, `title` is its goal's); 0 for an issue's.
@@ -171,8 +171,9 @@ enum WorkStatusKind {
   WORK_STATUS_KIND_ANOTHER_GOAL = 8;
   // No agent is free to run the head (or Quiet mode pauses the queue).
   WORK_STATUS_KIND_NO_AGENT = 9;
-  // The head's goal is being set up ahead.
-  WORK_STATUS_KIND_SETUP_AHEAD = 10;
+  // Was the head's goal being set up ahead: the queue takes only goals the reader approved.
+  reserved 10;
+  reserved "WORK_STATUS_KIND_SETUP_AHEAD";
 }
 
 message WorkStatus {

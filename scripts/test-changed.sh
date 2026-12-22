@@ -23,6 +23,8 @@ while [ $# -gt 0 ]; do
 done
 # On the Mac, a run goes through CI's container (scripts/in-container.sh); a plan runs nothing and stays here.
 [ -n "$dry${ANVIL_IN_CONTAINER:-}${CI:-}" ] || exec scripts/in-container.sh scripts/test-changed.sh ${args[@]+"${args[@]}"}
+# Linking every test binary at once runs the container out of memory (rustc killed by SIGKILL), as in scripts/ci.sh.
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 base=$(git merge-base HEAD "${1:-main}")
 changed=$({ git diff --name-only "$base"; git ls-files --others --exclude-standard; } | sort -u)
 

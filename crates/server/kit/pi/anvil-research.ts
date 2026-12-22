@@ -1,5 +1,5 @@
-// The reader's research MCP servers for a pi plan session (.ai/plan-stage.md): Anvil passes their entries from the
-// reader's own mcp.json in ANVIL_RESEARCH_MCP, and only to a plan session, which reads the web with its edits denied.
+// The reader's research MCP servers for a pi work session the reader steers: Anvil passes their entries from the
+// reader's own mcp.json in ANVIL_RESEARCH_MCP, and only to that session; an unattended one reads no web pages.
 // Without it this does nothing. Installed by Anvil; edits are overwritten.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 

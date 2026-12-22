@@ -15,9 +15,11 @@
 	import ItsaplanProposal from './ItsaplanProposal.svelte';
 	import GroupSteps from './GroupSteps.svelte';
 	import IssueActions from './IssueActions.svelte';
+	import { isLive } from './consoleLayout.ts';
 	import { proposals } from './issues.svelte.ts';
 	import { assistant } from './mode.svelte.ts';
 	import { stallLabel } from './stall.ts';
+	import { FINISHING, ranBy } from '#lib/finishing.ts';
 	import type { Issue } from '../client/anvil/v1/issue_pb.ts';
 	import type { TerminalSession } from '../client/anvil/v1/terminal_pb.ts';
 
@@ -34,8 +36,8 @@
 	} = $props();
 
 	const proposal = $derived(proposals.list.find((p) => p.sessionId === id));
-	const live = $derived(s?.state === 'running' || s?.state === 'paused' || s?.state === 'crashing');
-	const steps = $derived((s?.purpose === 'group' || s?.purpose === 'repo') && !!s.steps.length);
+	const live = $derived(!!s && isLive(s));
+	const steps = $derived(s?.purpose === 'work' && !!s.steps.length);
 	const stalled = $derived(!!s?.stallSinceMs);
 
 	// After an approval the proposal leaves the list; its issue stays beside the terminal for Save or File.
@@ -56,12 +58,6 @@
 			error = ConnectError.from(e).rawMessage;
 		}
 	}
-	const finishing: Record<string, string> = { push: "Pushing to the goal's PR", ci: 'Waiting for CI and the review',
-		ci_left: "Review done · waiting for the PR's CI (other runs may be ahead of it)",
-		review_left: 'CI done · waiting for the review',
-		tests: 'Running tests in the container'
-	};
-
 	// Below the terminal: its height, dragged on the divider and kept in the browser; the terminal keeps the rest.
 	const KEY = 'anvil.dock.panelHeight';
 	let height = $state(Number(globalThis.localStorage?.getItem(KEY)) || 280);
@@ -164,7 +160,7 @@
 				<GroupSteps goalId={s.goalId} steps={s.steps} running={live} verifying={s.verifying} />
 				{#if s.finishing}
 					<div class="flex items-center gap-2" data-testid="finishing">
-						<span class="text-[length:var(--type-control)]" role="status">{s.finishing === 'tests' ? 'run_tests' : 'finish_group'}: {finishing[s.finishing] ?? s.finishing}…</span>
+						<span class="text-[length:var(--type-control)]" role="status">{ranBy(s.finishing)}: {FINISHING[s.finishing] ?? s.finishing}…</span>
 						<button type="button" class={btn()} onclick={() => act(() => goal.stopFinish({ goalId: s.goalId }))}>Stop</button>
 					</div>
 				{/if}

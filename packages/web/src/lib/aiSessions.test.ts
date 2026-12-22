@@ -9,11 +9,11 @@ void test('every running AI session, with how long it ran and how it is stopped;
 	const got = aiSessions(
 		[
 			s('r', 'pi', 'review', 'running'),
-			s('g', 'pi', 'group', 'running'),
-			s('c', 'claude', 'group', 'crashing'),
+			s('g', 'pi', 'work', 'running'),
+			s('c', 'claude', 'work', 'crashing'),
 			s('o', 'claude', '', ''),
 			s('sh', 'shell', '', ''),
-			s('e', 'claude', 'setup', 'closed', false)
+			s('e', 'claude', 'work', 'closed', false)
 		],
 		now
 	).map(({ s, elapsed, stop }) => [s.id, elapsed, stop]);

@@ -11,24 +11,25 @@ void test('an @ at the end of the text, at the start or after a space, with what
 	assert.equal(mentionAt('no tag'), null);
 });
 
-void test('the running repository and goal sessions of the repository, filtered by the query, the repository first', () => {
-	const s = (id: string, purpose: string, repo = '/r', running = true, kind = 'claude') => ({ id, purpose, repo, running, kind, title: id });
+void test('the repository and goal sessions of the repository a message reaches, filtered by the query, the repository first', () => {
+	const s = (id: string, purpose: string, repo = '/r', running = true, kind = 'claude', state = running ? 'running' : 'closed') => ({ id, purpose, repo, running, kind, state, title: id });
 	const sessions = [
-		s('Group 1: Inbox', 'group'),
+		s('Work: Inbox', 'work'),
 		s('Repository: r', 'repo'),
-		s('Setup: Stats', 'setup'),
+		s('Work: Stats', 'work'),
 		s('Review: Inbox', 'review'),
-		s('Plan: Stats · group 2', 'plan'),
 		s('New issue', 'issue'),
 		s('Ordinary', ''),
 		s('Shell', 'repo', '/r', true, 'shell'),
-		s('Ended group', 'group', '/r', false),
+		s('Ended work', 'work', '/r', false),
+		s('Work: At rest', 'work', '/r', false, 'claude', 'awaiting'),
+		s('Work: Paused', 'work', '/r', false, 'claude', 'paused'),
 		s('Repository: other', 'repo', '/other')
 	];
 	const name = (x: { title: string }) => x.title;
 	const ids = (q: string, repo = '/r') => mentionCandidates(sessions, repo, q, name).map((x) => x.id);
-	assert.deepEqual(ids(''), ['Repository: r', 'Group 1: Inbox', 'Plan: Stats · group 2', 'Review: Inbox', 'Setup: Stats']);
-	assert.deepEqual(ids('inbox'), ['Group 1: Inbox', 'Review: Inbox']);
+	assert.deepEqual(ids(''), ['Repository: r', 'Review: Inbox', 'Work: At rest', 'Work: Inbox', 'Work: Paused', 'Work: Stats']);
+	assert.deepEqual(ids('inbox'), ['Review: Inbox', 'Work: Inbox']);
 	assert.deepEqual(ids('REPO'), ['Repository: r']);
 	assert.deepEqual(ids('', '/other'), ['Repository: other']);
 	assert.deepEqual(ids('nothing'), []);

@@ -6,7 +6,6 @@ import { chmodSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { basename, join } from "node:path";
 import { scratch } from "./scratch.ts";
-import { toSessionPage } from "./dock.ts";
 import {
   api,
   buildApprovedPlan,
@@ -15,6 +14,7 @@ import {
   screen as goalScreen,
   setCommands as goalSetCommands,
   setUpGoal,
+  startGoal,
 } from "./goal.ts";
 
 // Agent terminals: a session started from the Local tab runs the agent CLI (the fake, set in Settings as a reader
@@ -609,8 +609,8 @@ test("Settings keeps the point of contact, and it answers everything only once o
 });
 
 // Rule one (invariant 6): every running AI session shows in the status bar on any page, with what it is, its goal and
-// how long it has run, and a Stop. A goal's group session, running, is seen and paused from Overview, not its page.
-test("a running group session shows in the status bar on another page, and pauses from there", async ({
+// how long it has run, and a Stop. A goal's work session, building a group, is seen and paused from Overview, not its page.
+test("a goal's running work session shows in the status bar on another page, and pauses from there", async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -626,16 +626,10 @@ Facts: 1, 2
   const sessions: string[] = [];
   try {
     await setUpGoal(page, dir, sessions);
-    await page
-      .getByRole("button", { name: "Start goal with Claude Code" })
-      .click();
-    sessions.push(await toSessionPage(page));
-    sessions.push(
-      await buildApprovedPlan(page, 1, ["1", "2"], [
-        "- [ ] Make made.txt — verify: `test -f made.txt`",
-      ]),
-    );
-    await expect(goalScreen(page)).toContainText("Use the group-session skill");
+    await startGoal(page, sessions);
+    await buildApprovedPlan(page, 1, ["1", "2"], [
+      "- [ ] Make made.txt — verify: `test -f made.txt`",
+    ]);
     await goalSay(page, "make made.txt");
     await goalSay(page, "commit Add made.txt");
     await expect(goalScreen(page)).toContainText("committed");
@@ -645,7 +639,7 @@ Facts: 1, 2
     await expect(ai).toHaveText(/AI \d+/);
     await ai.click();
     const group = page.getByRole("menuitem", {
-      name: / · group 1: .+ · \d+[smhd]$/,
+      name: /^Work: .+ · \d+[smhd]$/,
     });
     await expect(group).toBeVisible();
     const name = (await group.textContent())!

@@ -204,7 +204,7 @@ client sent a `progressToken` gets a `notifications/progress` at once and then e
 - *The tools.* `propose_interview(questions)`, `propose_facts(facts)` and `propose_plan(markdown)` block like `propose_issue`, but only in a setup session. Each is refused from any other purpose, and `propose_issue` is refused from a setup session.
 - *One board for every waiting proposal* (`proposals::Board`, the `board` gen_server). Issues and goals share it, so `WatchTerminals` carries all of them, and a `Proposal` says its `kind`. A waiting agent's `Put` is held (`Reply::hold`) until the reader answers that proposal's number, a newer one replaces it, or the session withdraws it; each ends the agent's wait with its answer or `Cancelled`. A board restart drops every held call, so every waiting agent hears `Cancelled` and the page's list empties. Recording a proposal (the `issues` and `goals` servers) and waiting for it are two steps: the MCP tool records, then waits on the board, so neither server's loop waits on the reader. Both servers handle their calls one at a time, so a check and its write never interleave with another call's (two Set ups of one issue at once make one goal).
 - *Deciding.* Goal proposals are decided by `GoalService.DecideGoalProposal`, which carries the reader's answers or edited facts as JSON. The interview and facts panels are Anvil's own (after Plannotator's setup-goal screens); the plan reuses the issue's annotate view, with the parsed groups beside it.
-- *The record.* Every proposal and decision is a row in `goal_stages` (markdown and JSON, as issues' stages). Approving the plan writes `goal_groups` and `goal_steps` and sets the goal `ready`, and ends a setup session (no Close: the reader decides the plan, nothing after it); Cancel leaves it `setup_cancelled`, and the issue offers setup again.
+- *The record.* Every proposal and decision is a row in `goal_stages` (markdown and JSON, as issues' stages). Approving the plan writes `goal_groups` and `goal_steps` and sets the goal `ready`; the work session stays and builds the groups (see "Setup in the goal's worktree" below); Cancel leaves it `setup_cancelled`, and the issue offers setup again.
 - *The setup prompt* is the issue's id, title, body, approval feedback and comments (oldest first, with date and author: decisions made after the issue was written), not its conversation: argv is stored and shows in `ps`, and the issue already distills the conversation. `issue_history` reads the rest.
 - *The interview's contract* (2026-12-13). Every question carries `recommended`, naming its options, so the reader can accept it as is; three questions is the limit, and each later one carries a `reason` (why the code can't answer it), shown with the question. `propose_interview` refuses a question missing either, naming it, so it never reaches the reader.
 - *Ending and continuing.* End goal here is allowed only on a ready goal with no group running, or on one whose setup was cancelled; groups not done become `carried`. Ending a cancelled setup leaves its itsaplan issue alone (no `goal_done`): the cancel reopened the issue. Continue as new goal (from an ended or done goal) starts setup with a prompt holding the issue, the finished and carried groups, deviations, corrections, the reason and the old facts with their ids; the facts panel marks each fact new, changed or kept against the old goal's, and kept ones arrive accepted. Corrections are the reader's alone, dated, with the wording they replace. A correction that adds work carries steps for a group not started or running (`issue_create`'s `group` and `steps`): they join the group's steps after its own (`N.M`, numbered on), so its finish refuses until they pass; a group already closed or done takes none, and the correction is kept anyway. Without them a group closed without a correction's work (group 5 of goal a3dacb4d).
@@ -214,7 +214,7 @@ client sent a `progressToken` gets a `notifications/progress` at once and then e
 **Group sessions (goals/group-sessions PR 3a).** A ready goal's groups run one at a time, each in a `group` terminal session in its own worktree. Group calls are messages on the `goals` server; the slow ones (git, a verify) run off its loop (`Reply::then`), and a goal busy with one refuses a second Start, Close or verify.
 - *The gate* (`goals::group::locked`), decided in Rust and pushed with each group as `locked` (empty: it can start). Group 1 waits for the goal to be ready. Group n waits for group n-1 to be done (in 3a by Group done; in 3b also by its PR merging). No group starts while another runs or is closed.
 - *The worktree* is `<data>/worktrees/<goal>/<n>/<repo>` on branch `<slug>-<n>`. It starts from `origin`'s default branch after a fetch, or from the previous group's branch after a Group done without a merge. An existing worktree is reused, with `origin`'s default branch merged in; when that leaves the branch's tree equal to the default branch's (its work landed as a squash), the branch restarts at the default branch, here and on `origin` (a force-push with a lease), so the goal's PR lists only new commits. `.anvil-goals/<slug>/` in it holds `brief.md` (the group's steps and facts, the other facts as titles, earlier groups' outcomes and deviations, corrections, how to finish) and the latest stage of each kind. It stays out of Git through the repository's `info/exclude`. Anvil keeps `/.anvil-goals/` out of Git through the repository's `.git/info/exclude`, never a global rule: a global `goals` once hid the source folder `crates/server/src/local/goals/` from `git add -A` (2026-12-13).
-- *Plan mode first.* Claude Code starts with `--permission-mode plan`, pi with `--plan`, on the first start only, so a restart resumes without it. pi has no plan mode of its own: `--plan` is a flag from an extension (Plannotator's, which the reader's own pi has). Anvil installs its own small one (`kit/pi/anvil-plan.ts` → `cli/pi/extensions/`): no edit or write, read-only bash, until the agent calls `exit_plan_mode` and the reader approves in the terminal (pi 1.8's `registerFlag`, `tool_call` block, `ctx.ui.confirm`). *Since goals/workflow-in-app group 3, both CLIs' plans wait for the reader in Anvil (below, "the draft gate"). Since 2026-12-16 a group starts in neither: its plan session plans it ("A group is planned in its own session").*
+- *Plan mode first.* Claude Code starts with `--permission-mode plan`, pi with `--plan`, on the first start only, so a restart resumes without it. pi has no plan mode of its own: `--plan` is a flag from an extension (Plannotator's, which the reader's own pi has). Anvil installs its own small one (`kit/pi/anvil-plan.ts` → `cli/pi/extensions/`): no edit or write, read-only bash, until the agent calls `exit_plan_mode` and the reader approves in the terminal (pi 1.8's `registerFlag`, `tool_call` block, `ctx.ui.confirm`). *Since goals/workflow-in-app group 3, both CLIs' plans wait for the reader in Anvil (below, "the draft gate"). Since 2026-12-21 a group is planned and built in the goal's work session ("One session plans and builds").*
 - *Steps are proved by Anvil, not claimed.* `complete_step(id)` accepts only the next open step. It runs the step's verify command with the reader's login shell in the worktree, up to an hour, keeps the last 200 lines of output, and ticks the step only on exit 0. A failing verify is the agent's tool result, with the output. A `verify: manual` step is ticked by the reader (`TickStep`, on the goal page or beside the terminal), and only when it is next. `group_status`, `record_deviation` and `finish_group(notes)` complete the tools, for group sessions only.
 - *The steps ride `WatchTerminals`* (`TerminalSession.steps`, `goal_id`), so the aside beside the terminal is live with no new stream. `can_close` is true once every step of the session's group is done.
 - *Close* refuses a dirty tree, listing the files, and any commit since the base by another author than `git config user.email` or with a Co-Authored-By trailer, listing each. The group is then `closed` and keeps its worktree, on its branch and with its build, so a fix for a red CI is made and tested there (issue 8ef0803e; it used to go at Close). It goes, forced, when the group is done (*Group done*, or its PR merged, before the merged branch is deleted, as git won't delete a branch a worktree has checked out), its PR is closed without a merge (the branch stays then) or its goal ends. Uncommitted work there is a slip in the workflow, not lost: it is saved first as a patch, as Cancel's is, shown on the goal page and commented on the goal's issue; a patch that can't be saved keeps the worktree. Failing to remove it is logged and changes nothing else. *Group done* takes a closed group to `done` (`done_by = reader`), with a warning that nothing is merged.
@@ -257,7 +257,7 @@ mentions it outside Anvil unless the reader files it.
   PRs and branches), and the `timings` tool answers them as JSON for evals. They stay in Anvil's database.
 - **Spans** (issue 65c23407, phase 1b): a goal's work is timed as it runs, in `spans` (`local/spans.rs`, migration
   0037): each group's run (start to close or cancel), each step's verify (with passed or failed), each finish round,
-  and its push, CI wait and review. A goal's stats are setup, each `group N`, `waiting` between them, then
+  and its review, and the push at its close (until 2026-12-22 also its CI wait). A goal's stats are setup, each `group N`, `waiting` between them, then
   done, from the ledger's progress and the spans (*changed 2026-12-15:* no `verify` phase; an old goal's verifier time
   reads as waiting); the goal page shows them, and `timings` answers
   an issue's goals with every span. A failed span write is logged, never fails the work it times.
@@ -285,7 +285,8 @@ the reader's approval of their plan in Anvil. Context comes from Anvil, so any a
   `issue_history` is the issue's export markdown: its conversation, proposals, evidence and history.
 - **Corrections are issues** of type `correction`, never edits of the plan. An agent's names the wording it replaces
   (`issues.replaces`) and needs a goal (its session's, or `goal`); the goal page's Add correction writes one as the
-  reader. The goal page, the brief and the PR body read these and the older `goal_corrections` rows, which stay.
+  reader. The goal page, the brief and the PR body read these and the older `goal_corrections` rows, which stay. Only the
+  reader accepts one that rewords a fact, on the goal page: the point of contact has no tool for it (2026-12-22).
 - **CI through the PR page's code.** `ci_status` and `job_log` send `PrActor`'s `GetChecks` and `GetJobLog` with a
   `sha`: the session's branch head (`git rev-parse HEAD` in its folder) or, with `pr`, that PR's head. The repository
   is origin's on the configured Forgejo (`Issues::repo`); a job not on that head is refused, as on the Checks tab.
@@ -421,13 +422,16 @@ the review itself while it still has its context, and the reader decides at the 
   base or review) and the goal page, and Stop there (`StopFinish`) ends them: the test command's whole process group
   is killed (each verify and test command runs in its own group), or the review is cancelled. Each phase is a ledger
   event.
-- *Skip.* A red command that also failed on the base can be skipped by the reader on the goal page, with a reason
+- *Skip.* *Removed 2026-12-22 (ANVIL-365 group 7):* nothing runs on the base here any more. A red command that also failed on the base can be skipped by the reader on the goal page, with a reason
   (`SkipTest`, a ledger event); later runs count it as passed and say so. A skip is per command, not per test inside
   it.
 - *Open files.* Anvil raises its open-file soft limit to the hard limit at start: as a Mac app it starts at 256, and
   every verify and test command inherits it.
 
 ## finish_group goes through the PR's CI; a group closes itself (decided 2026-12-12)
+
+*Superseded 2026-12-22:* finish_group never touches CI (finish_group runs the touched tests, below); a group still
+closes itself.
 
 Supersedes the local tests, the base run and Skip above (goal anvil-does-the-upkeep-the-repository-ses, group 4).
 - *No test runs on this machine.* `finish_group` writes the goal PR's text (opening it as `WIP: <goal title>` when the
@@ -454,6 +458,8 @@ Supersedes the local tests, the base run and Skip above (goal anvil-does-the-upk
   last close as before. *Known limits:* the kept findings are read from free markdown by their verdict words (the
   lasting fix is `record_verdicts` storing each verdict as an enum); a describe session that crashes and is never
   cancelled sends no "ended without writing" notice, it only shows `crashing` in the dock.
+  *Superseded 2026-12-22 (ANVIL-365 group 7):* the describe session is gone; the work session writes the title and
+  description after the final gate (The final gate, below).
 - *Checkpoints.* Each group's review stage is its checkpoint: commits (`base..head`, no merges), CI at its head, the
   findings, the verdicts and the fixes. The goal page shows it as `checkpoint N`; the PR's description lists every
   group's under `## Checkpoints`. *Superseded 2026-12-16 (ANVI-245):* checkpoints stay on the goal page only.
@@ -488,23 +494,22 @@ recorded as before; only "an agent per step" goes. Anvil issue `ae34ec31`, plan 
   session's context carries into it. The tools' replies name Anvil's skill files (goal-setup, group-session), which
   its own setup doesn't load. pi gets the long timeout through its launch extension, but no draft gate yet, so
   `group_start` refuses a pi repository session: a step needs the group's plan approved in Anvil.
-- **Binding is the existing columns.** A goal in setup is the session in `goals.session_id`; a running group is the
-  session in `goal_groups.session_id`. A repository session is simply that session, so the setup and group tools
-  (and the draft gate on leaving plan mode) work unchanged. It drives at most one setup and one running group at a
-  time.
-- **Its own tools:** `goal_create` (Set up goal without starting a session), `group_start` (Start group without
-  starting a session: the worktree and branch, and group_status with the worktree's path), `group_adopt` (a group
-  done outside the flow, by its merged PR: `done_by = merge`), `group_close` (the reader's Close on its group, refused
-  until finish_group said finished), `goal_end` and `goal_continue` (the goal page's End
-  goal and Continue as new goal; the continuation is its own setup, and the ledger records the session, not the
-  reader). Each refuses an issue or goal of another repository. Group done stays a button only: it marks a group done
-  without a merged PR, which would skip the reader's PR gate.
-- **Commands** (group 3): `/issue`, `/goal`, `/group` and `/finish` only name those tools in order and where the reader
-  decides; the tools stay complete without them. They reach that launch only: a Claude Code plugin directory
+- **Binding is the existing columns.** A running group is the session in `goal_groups.session_id`: always the goal's
+  work session (ANVIL-365 group 4). A repository session sets up no goal and builds no group (2026-12-21): it starts
+  them, and the goal's work session does the work.
+- **Its own tools:** `goal_create` (Set up goal: starts the goal's work session in its worktree), `group_start` (Start
+  group: the worktree and branch, in the goal's work session, which the reply names), `group_adopt` (a group not
+  started, done outside the flow by its merged PR: `done_by = merge`; the work session adopts its own running one),
+  `goal_end` and `goal_continue` (the goal page's End goal and Continue as new goal; the continuation gets its own work
+  session, and the ledger records the session, not the reader). Each refuses an issue or goal of another repository.
+  No group tools: `complete_step`, `finish_group`, `group_close` and the rest are the work session's. Group done stays a
+  button only: it marks a group done without a merged PR, which would skip the reader's PR gate.
+- **Commands** (group 3): `/issue`, `/goal` and `/group` only name those tools in order and where the reader
+  decides; the tools stay complete without them. `/finish` went with the group tools (Anvil removes its installed file). They reach that launch only: a Claude Code plugin directory
   (`--plugin-dir cli/terminal/anvil-repo-plugin`) and a pi extension (`-e cli/terminal/anvil-repo.ts`), never the
   reader's own directories.
-- **Close and Cancel** on a repository session act on what it drives, setup first. Close closes it and the session goes
-  on. Cancel cancels it and the session goes on; with nothing driven, Cancel ends the session.
+- **Close and Cancel** on a repository session: it drives nothing, so Cancel ends it and Close is refused. On a work
+  session they act on its group (else its setup); Cancel ends the session only with the worktree it runs in.
 - **Two reader gates** (the reader's rule, 2026-12-08): the reader approves the plan and approves the pull request;
   the session does everything between. Approving a plan it drives makes the goal ready with no Close; it ticks a manual
   step with `complete_step` and its evidence (the step's output); it closes its group with `group_close`, which opens
@@ -753,7 +758,8 @@ workspace is `vscode-remote`.
 - **One actor, the ledger behind it.** `local/inbox.rs` owns threads, messages and tags. Every change is a ledger
   event (subject `thread`) in the transaction that makes it.
 - **Information only.** The tools are `inbox_read` and `inbox_send`. They write inbox rows and nothing else: no
-  approve, tick, close or cancel. A tag reaches only a running agent session, and the inbox never starts one.
+  approve, tick, close or cancel. A tag reaches a running agent session or a goal's work session that isn't over: one at
+  rest is woken, one paused hears it at its Resume (ANVIL-365); the inbox never starts a session.
 - **The cap.** After 3 agent messages in a thread since the reader last wrote, the next one is held: shown, but given
   to no one until the reader lets it through. Each later agent message is held too, until the reader writes; the
   reader's own message lets what was held through. Either way the thread stops waiting for the reader.
@@ -887,38 +893,26 @@ The reader queues issues and answers the inbox; agents do the rest. It replaces 
 - **The runner** runs on the goals server after every queue change, ledger revision and terminals list change:
   - A repository runs one goal at a time: no running item, and no goal in setup or ready with a group still to close
     (a goal set up by hand counts too). Repositories run side by side, one goal per agent.
-  - A started repository's head issue starts its setup with the next free agent, from the stored turn (`work_turn`), wrapping around.
-  - A queued goal's approved plan starts group 1 with no click; one set up from its issue page still waits for Start.
-  - **Ahead** (decided 2026-12-16; goal "Queued goals: interview and facts ahead"): while a started repository runs an item,
-    the first of its next 3 queued issues with no goal (not a one-shot) gets a setup session on a free agent. Only one
-    ahead session runs per repository at a time, and heads come first: there is no ahead start in a pass where a head
-    waits for an agent. The ahead session proposes the interview (only with real questions) and the facts, never a
-    plan. Once the facts are accepted, Anvil ends it and the goal is `facts_accepted` (the `Progress` enum). A goal in
-    that state holds no agent and doesn't make its repository busy. Removing the issue from the queue cancels its goal,
-    as Cancel does on a setup. A goal set up by hand never takes this path. Known limit: an ahead session holds its
-    agent while it waits for the reader (issue ceece280).
-  - **The turn**: at its head, a `facts_accepted` goal gets a fresh setup session on the next free agent. The goal is
-    kept and takes that agent's CLI and model, so its groups run there. The prompt holds the accepted facts and the
-    interview's answers, and nothing is re-asked. The session writes the plan against the code as it is then. It may
-    re-propose facts (old ids kept), and `propose_plan` waits until they are decided. The plan is decided by the
-    reader or the point of contact, never by Anvil. A turn session that crashes cancels the goal, as any crashed
-    setup does today, and the issue gets a full setup again.
+  - The queue takes only a one-shot or an issue whose goal plan the reader approved (decided 2026-12-21, ANVIL-365
+    group 3). A started repository's head one-shot runs on the next free agent, from the stored turn (`work_turn`),
+    wrapping around, and keeps that agent's model. A head goal resumes its work session at group 1's plan.
   - **A named agent** (an issue page's Agent pick): a copy of a pool agent's CLI and model on the item
     (`work_queue.agent_kind`, `agent_model`). It runs the item without moving the turn, and waits while a running item
     uses the same CLI and model or its CLI runs 2 items. When it can't run, the pool's turn takes the item, the inbox
-    says so once, and the pool run clears the pick. A picked item is never set up ahead. Probes are keyed by CLI,
+    says so once, and the pool run clears the pick. Probes are keyed by CLI,
     command and model, so a pick shares its pool twin's.
   - An item is done when its goal's last group closes (the PR is ready for the reader), or the goal is done, ended
     or cancelled.
 - **Skips.** An agent can't run when its CLI's program isn't found, its pi model's provider host (in Anvil's pi
-  `models.json`) doesn't accept a connection within 3 s, its session doesn't start, or its setup session keeps exiting
+  `models.json`) doesn't accept a connection within 3 s, or its session doesn't start or keeps exiting
   (`crashing`). The check runs off the goals loop and holds 60 s. The next agent takes the issue, the inbox says why
   once ("Agent N skipped"), and the skipped agent gets the next turn. Only the issue's own refusal (closed, a goal
   already) takes it out of the queue.
 - **Nothing waits unseen.** A queued goal's group whose session crashed or ended early, and a group 1 that didn't
   start, get an inbox thread from Anvil with what the reader can do (Resume, Start again or End the goal). Group 1 isn't started again on its own.
 - **Follow-ups** (the goal page's Follow-up): a New issue session for the goal's repository
-  (`work_follow_ups`); its saved issue joins the head of that repository's queue, as its own goal and PR.
+  (`work_follow_ups`). Its saved issue no longer joins the queue on its own (2026-12-21): it has no approved goal, so
+  the inbox says to set its goal up or queue it as a one-shot.
 - **Covered issues** (`goal_covers`): a setup (or group) session names the other issues its goal finishes; they close
   with its own issue when its PR merges.
 - **Later:** pacing by usage limits (ANVI-108). A usage limit only shows today as a session that exits soon after it
@@ -935,7 +929,9 @@ requests pages' AI review, and running it by tool or code, are unchanged.
 - *What it sees:* the group's commit range, its facts, its steps with the check Anvil ran for each and its output, and
   its live approval conditions under `## Approval conditions` in the same id, text, check and output form
   (`Deviation:` output included). Never the plan's prose, the PR description, the brief or a builder's notes: it reads
-  cold.
+  cold. *Superseded 2026-12-21 (ANVIL-365 group 5):* it also gets the group's approved plan and the deviations recorded
+  for the group, and judges the diff against them as a contract: a decision not followed, work out of scope or a
+  departure with no deviation is a finding. Still never the PR description, the brief or a builder's notes.
 - *Review reads, Anvil runs:* it runs no build or test; the step checks and CI are Anvil's. It judges whether those
   checks prove the group's facts, and checks approval conditions like steps: an unmet or unproven condition is an
   important finding.
@@ -954,45 +950,101 @@ requests pages' AI review, and running it by tool or code, are unchanged.
   fact unseen by review; the full CI run is the guard. `buf breaking` checks `WIRE_JSON`, so a removed RPC or a
   reserved field passes.
 
-## A group is planned in its own session (decided 2026-12-16)
+## One session plans and builds (ANVIL-365 group 4, decided 2026-12-21)
 
-Supersedes "Plan mode first" for groups and the draft gate's "a group session leaving plan mode" above: a group runs
-in three stages, plan, act and review, a one-shot the same as any group (.ai/plan-stage.md).
-- *Plan:* Start group (the goal page, `group_start`, or the next group after a close) starts a `plan` purpose session
-  in the group's worktree: fenced read-only like a review session, with Anvil's ledger tools, `propose_steps`, and the
-  reader's research server (`sift-agent`, as their own CLI configures it: Claude Code through `--mcp-config`, pi
-  through `ANVIL_RESEARCH_MCP` and `anvil-research.ts`). Its skill (`group-planner`) is the scout, researcher and
-  planner in one: read the code, check the outside facts, write the plan. No CLI plan mode at launch.
-- *The template:* `## Context`, `## Facts`, `## Steps`, `## Risks`, each once (`anvil_core::local::plan::group_plan`).
-  Each accepted fact of the group is `- Fact <id>: <text> — proved by: <step ids>`; any other claim has a `source:`
-  (a URL or `path:line`) or sits under `### Unresolved`; steps are the parseable checklist
-  (`- [ ] <what> — verify: `<command>``). Anvil refuses a plan with every issue at once, so the reader only sees one
-  that parses.
-- *Decision:* the plan waits on the board as the group's `draft`, for the reader or the point of contact. Denied, the
-  plan session revises. Approved, its steps replace the group's (the outline the setup wrote, a correction's steps, or a
-  restarted group's earlier plan): the replaced rows are kept with `goal_steps.replaced_ms` and every read skips them,
-  so nothing is deleted (migration 0051 rebuilds the table: a step id is unique only among live steps). Anvil writes the
-  plan to `.anvil-goals/<slug>/group-plan.md`, ends the plan session, and hands the plan to the session that builds it.
-- *Approval conditions:* an approval takes explicit `conditions` (the decide RPC and the contact's `decide` tool; the
-  goal page's prose feedback stays `feedback` and creates no steps): allowed only for an approved `draft`, trimmed and
-  with no blanks, and stored on the draft stage. Each becomes a `goal_steps` row after the planned steps with
-  `condition = 1` and `verify NULL` (checked as evidence; migration 0075), is appended under `## Approval conditions` in
-  the stage markdown, `group-plan.md` and `brief.md`, and shows as `condition: true` in `group_status`. Conditions block
-  `finish_group` until resolved like steps: `complete_step` with `evidence`, or `record_deviation` with its `condition`
-  step id (which marks it done with `Deviation:` output and records the deviation). Cancel resets live condition state
-  as for any step. The review session checks them like steps: an unmet or unproven condition is an important finding.
-- *Act:* the session that started the group (`goal_groups.driver`: a repository session, or the group session whose
-  close started the next group) gets the plan typed in; with none, Anvil starts a group session on it. The builder
-  works the steps with `complete_step` and ends with `finish_group`, as before. `record_plan` is gone: the approved
-  plan is the group's.
-- *The plan session afterwards:* `goal_groups.plan_session_id` keeps its name and goal once `session_id` moves to the
-  builder. Cancel on it, or on the session waiting for its plan, cancels the group; Close is refused (its approval ends
-  it). A proposal made again from another session is a new one, not the earlier decision (a restarted group plans anew).
-- *Purposes and proposal kinds are enums* (`terminals::Purpose`, `proposals::ProposalKind`), parsed once from the
-  database and the wire; matches over them are exhaustive, so a new purpose or kind is a compile error until each place
-  decides.
-- *Known limit:* the dock doesn't follow from the plan session to the session that builds it; the goal page's Open
-  session reaches it.
+Supersedes the 2026-12-16 entry that planned a group in its own session: its plan, act and review stages stay, but one session
+does the first two. Three sessions sharing a group (a read-only Plan session, the driver the plan was typed into, or a
+Group session started for it) cost a session start per group and a handover that lost context. docs/goal-spec-workflow.md
+is the flow.
+- *One work session per goal.* The goal's work session (`Purpose::Work`) plans and builds every group in the goal's
+  worktree. A group's start (the goal page, `group_start`, the queue, `finish_group`'s next group) types one line into
+  it, resumed first when paused; with none live, Anvil starts one there and it becomes `goals.session_id`. A one-shot
+  and a red main's fix start theirs at the group plan. `Purpose::Plan` and `Purpose::Group` are gone: migration 0079
+  renames stored `plan` and `group` rows to `work`, and the `group-planner` skill is folded into `group-session`.
+- *A matching plan is approved at once.* `propose_steps` compares the plan with the goal plan's group
+  (`anvil_core::local::plan::Departure`: steps by order, text and verify; facts by id and text; whitespace, a leading
+  `N.M` and a trailing `(test: ...)` ignored). `Same` is approved there and then as Anvil's decision (`system/anvil`).
+  A changed step waits for the reader or the point of contact; a changed, added or dropped fact waits for the reader
+  only (the contact's `decide` is refused and it isn't told), and the review judges the facts the reader approved. A
+  group with no outline steps (a one-shot) or with approval conditions always waits. So does one whose steps are no
+  longer the goal plan's own: a correction added some, or a cancelled run's approved plan changed them. Cancel marks
+  that run's drafts and review `cancelled`, so its stored decision never answers for a restart and the new code gets a
+  review of its own. The final gate proves the facts as the approved group plans word them, with the tests they name.
+- *The approval gates the build.* `goal_groups.planned_ms` (migration 0079) is set when the plan is approved, after
+  `group-plan.md` is written and before the session's call is answered, and cleared by each start. Until then
+  `complete_step`, `finish_group` and `record_deviation` are refused, and the session owes `propose_steps`. It isn't
+  read from the latest draft: a restarted group must not inherit its earlier run's approval.
+- *Research follows who drives.* `terminals.driver` (`Steered` or `Unattended`, default `Unattended`) is decided by the
+  goals actor: unattended while the goal is its queue's running item, else steered. Only a steered work session gets
+  the reader's research server. Each start and the Resume button set it; a crash, a stall restart and Quiet mode keep
+  the stored one. When the queue takes a goal whose session is steered, it relaunches it unattended in the same
+  conversation.
+- *Repository sessions start, never build.* `group_start` puts the goal's work session on the group and names it in
+  its reply. `group_close` and `group_adopt` are the work session's; the `/finish` command is gone, since
+  `finish_group`'s reply says what comes next. `goal_groups.driver` is dropped.
+- *Cancel and Group done* withdraw the session's waiting plan. When they remove the worktree (nothing shares it, or no
+  group is left) they end the work session first; otherwise it stays.
+
+## The plan council (ANVIL-365 group 5, decided 2026-12-21)
+
+A goal's plan is read by one more session before the reader sees it, since a wrong design built well is still wrong.
+- *A read-only session, once per goal.* The first `propose_plan` that passes Anvil's own checks starts a `council`
+  purpose session (`goals/council.rs`) in the goal's worktree, fenced like a review, on the review-session setting's
+  CLI and model, with the accepted facts and the plan. It reports once with `record_council`: a list of challenges in
+  plain text, no severity.
+- *Challenges come back like a refusal.* They are `propose_plan`'s answer. The session proposes again with
+  `resolutions`, one per challenge (refused, naming each one missing), and only then does the plan reach the reader, its
+  card showing both. A plan revised after the reader's denial goes straight back: a second council would hold the
+  reader's own revision. The cost: a plan rewritten then isn't challenged again.
+- *It never holds the plan.* Over is read from the council's session, never stored: any state but `running` or
+  `paused` with no report (stopped, crashing, two nudges spent, its model silent after the two stall retries a review gets, past the review
+  time limit, never started) sends the plan on with "The council did not report".
+- *Waited for as a review is.* `propose_plan` answers nothing while the council reads; mcp.rs polls `CouncilReads`, a
+  read, and proposes once more when it is over. The time limit is the goals actor's tick, so it holds with no call open.
+- *Its record* is the goal's one `council` row in `goal_stages`: the session, its start, and each challenge with its
+  resolution. No table and no migration. The dashboard's timings don't count it.
+
+## finish_group runs the touched tests; CI waits for the goal (ANVIL-365 group 6, decided 2026-12-22)
+
+Supersedes "finish_group goes through the PR's CI" above. A full CI run per group cost more than the group's own work,
+and the review started before anything said the code worked.
+- *The PR opens when the goal plan is approved,* on Forgejo or Local, as `WIP: <goal title>` with the plan as its
+  description. A goal that ends before group 1 starts closes it and drops its branch.
+- *finish_group is tests, then review, then close.* It runs `scripts/test-changed.sh <the group's base>` in the
+  repository's container (60 minutes at most, Stop kills it). A failure returns its output with no review; a pass starts
+  the one review. After the verdicts, the next call runs the fixes' touched tests and closes. Close pushes. A repository
+  without the script runs none, and the answer says so.
+- *Tests count for the commit they ran on.* HEAD moved, or files changed, while they ran: finish_group refuses, starts no
+  review, and the next call runs them again. A head whose review already started isn't tested twice.
+- *No CI while the PR is `WIP:`.* `pr.yml` skips its job and the local checks pass over the PR; taking the prefix off
+  starts the one run (docs/continuous-integration.md). A job-level `if`, not a mode script: a script would start a
+  container for every push only to stop, and end green on a head nobody tested.
+- *A skipped run is not a pass:* `merge_pr` needs at least one check that passed.
+
+## The final gate (ANVIL-365 group 7, decided 2026-12-22)
+
+Supersedes the describe session (ANVI-245, ANVI-277) and the known limit that a later group can break an earlier
+group's fact unseen. Code in `local/goals/gate.rs`; the rules for a fact's test in `anvil_core::local::proof`.
+- *The work session calls `final_gate`* after the last close; the close doesn't run it, since the reader can close a
+  group with no tool call open to answer. With no live work session, the inbox says the gate waits.
+- *The goal verify is first, and code:* each fact's named test runs at the goal's head, where it must pass, and with the
+  goal's test files on its base, where it must fail. One that passes there is a finding, answered with a verdict; one
+  that fails at the head blocks. The command is the approved step verify that names the test: the session can't hand
+  Anvil a command of its own.
+- *Failing at the base is seen, not assumed:* the named test itself must be shown failing. A compile error, a timeout, a
+  missing container or another part of a compound verify failing is a mark ("not proven at the base") the final review
+  judges. So is a test inside a source file, which can't go over the base without the change it tests. In a verify that
+  joins commands, only the part that runs the test is read, by the runner of the test's file.
+- *Then one AI review of the whole diff* for a goal of two or more groups, in the AI review panel, given the goal plan
+  and the verify's results. One that can't run never holds the goal.
+- *One fix round:* `record_verdicts`, fixes, `final_gate` again: the fixes' touched tests and every fact's test, no
+  second review. A changed test file reruns its facts on the base. The pass pushes the fixes and moves the last group's
+  `finished_head`, in one transaction with the mark that it passed.
+- *Then `write_pr_description`,* from the session that built it: one edit sets the title and body and takes `WIP:` off.
+- *Kept as the goal's `final` stage* (Decisions › Final gate): results per head, so a call at the same head runs nothing
+  again. Stop ends either phase and leaves the goal free.
+- *Known limits:* one new test file that needs the goal's code stops its whole test binary compiling at the base, so its
+  facts are marked, not proven. Only cargo's output is read per test: another runner's failure at the base counts.
 
 ## Local PRs (decided 2026-12-17; goal "Local PRs: a branch and its base, recorded")
 
@@ -1269,3 +1321,57 @@ writes and pushes it before the switch's effects run).
   `packages/web/src/lib/source-guards.test.ts` keeps the non-Pair surface list importing `assistant` and checks the
   mode store exports both helpers while `SearchPane` imports neither. The status bar's `mode-toggle` opens a picker
   menu of Assistant, Pair and Quiet, keeping the uppercase mode text (`ASSISTANT MODE` / `PAIR MODE` / `QUIET MODE`).
+
+## Setup in the goal's worktree (decided 2026-12-21; ANVIL-365, group 3)
+
+- **One work session per goal** (`Purpose::Work`, which replaces `setup`; migration 0078 renames stored rows). Start
+  goal, `goal_create`, `goal_continue` and a lane's Set up goal make the goal's worktree and branch at once, on group
+  1's path, and start the session there, off the goals loop. It sets the goal up, commits nothing before its first
+  group, waits after the plan's approval and then builds the groups. Group 1 reuses the worktree and its branch,
+  fast-forwarded (`--ff-only`) to the default branch. Why: one session keeps the setup's context for the build, and
+  the reader works in one place.
+- **Setup is the reader's.** The point of contact's `decide` refuses interviews, facts and goal plans, Orchestrate on
+  or off; it decides group plans only. Why: goals went wrong when an agent decided their design.
+- **Each fact names its test** (`<file> › <test name>`, or `checked by hand`); `propose_facts` refuses a fact without
+  one. Why: the facts become the goal's acceptance tests.
+- **The queue takes only approved goals.** The ahead and turn setups are gone, and their `facts_accepted` progress
+  with them (migration 0082 ends a goal still in it). A red main's fix always queues as a one-shot, and a queued one-shot
+  keeps the pool agent's model (before, it lost it).
+- **Ending a goal** ends its live work session first, then removes a worktree no group owns (uncommitted work kept as
+  a patch); its branch goes only when it holds no commit of its own.
+
+## One session until the issue closes (ANVIL-365 group 8, decided 2026-12-22)
+
+`docs/goal-spec-workflow.md` is the flow. What it replaced, over the goal's eight groups:
+
+- **A session per stage** (setup, a group's plan, a group's build, the PR's description) became one work session. Why:
+  each new session read the code and the goal again, and lost why the last one chose what it chose; and the reader had
+  to find which terminal was theirs.
+- **A CI run per group** became none until `WIP:` comes off, then one. Why: a run takes about 20 minutes, and
+  `finish_group` had run the touched tests already.
+- **Setups the contact decided, and setups made ahead in the queue,** became the reader's alone. Why: a wrong design
+  built well is still wrong.
+
+And what this group decided:
+
+- **`awaiting` is a state of its own,** not `paused`. The reader's pause means "leave it", so nothing wakes it; Anvil's
+  rest means "until something needs it". Quiet mode's pause stays a mark on `paused`. The terminals actor owns both
+  moves (`Terminals::rest`, `Terminals::wake`), and `rest` refuses a session with a wake stored, so they can't cross.
+- **A wake is stored** (`terminals.wake`) until its line is typed, so an Anvil restart in between loses nothing.
+- **The lines are Anvil's fixed text.** A comment or a check's name is written by others and would reach a prompt as if
+  the reader typed it; the session reads it with a tool instead. `pr_comments` was added for that.
+- **Two work sessions of a CLI at once** (`CLI_RUNS`), whoever drives them: a wake over it waits. The figure is
+  the one the queue already kept for its own items. The reader's Start and Resume are never held back.
+- **An unattended session's wake is the contact's**, so its reports and the wake come from one place. Without a contact
+  that answers everything, Anvil wakes it: a run never waits on a contact that isn't there.
+- **What a session or its contact is still to be told is stored with the event that found it** (`notify_handoffs`), and
+  its receiver is chosen when it is told: a contact that ends, or a restart, in between loses nothing.
+- **A session's own PR comment is recorded before it is posted** (and taken back when the forge refuses it), and the
+  watcher counts them after it reads the PR: the other way round, one could hide the reader's next comment.
+- **A conflict counts at the second look** (a minute apart) at the same head: Forgejo also says `mergeable: false` while
+  it is still checking.
+- **A goal's end ends its session in one place** (`after_end`, after every end's commit): done closes it, before its
+  worktree goes, so no live CLI loses its folder.
+- **Migration 0082 ends the goals begun the old way** (in setup, or with a group not finished), as End goal does, with
+  one inbox note each; Continue as new goal takes them on. Why not carry them over: their sessions, briefs and gates
+  are of stages that no longer exist. A goal that only waits for its merge is left alone: the merge works as before.

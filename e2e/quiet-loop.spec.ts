@@ -103,7 +103,9 @@ test('in Quiet mode with nothing set up, an issue goes by hand from New issue to
 		// Queued, so "off the queue" means something; then 2. Start work: a worktree on a new branch, a shell there.
 		// An issue the reader wrote is ready for work from the start.
 		await expect(page.getByText('Ready for work: you created it')).toBeVisible();
-		await page.getByRole('button', { name: 'Queue', exact: true }).click();
+		// With no goal approved, the queue takes it only as a one-shot, which Quiet mode doesn't offer on the page.
+		expect((await api(page, 'WorkService/AddWork', { issueId, oneShot: true })).ok()).toBe(true);
+		await page.reload();
 		await expect(page.getByTestId('queued')).toBeVisible();
 		// The issue state's own "Start work" only sets the state; this one makes the worktree.
 		await page.getByTitle('A worktree on a new branch for this issue, with a shell there').click();

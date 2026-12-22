@@ -2,14 +2,14 @@
 
 Forgejo Actions runs `scripts/ci.sh`. The workflows in `.forgejo/workflows/` only set up the container (`node:24-bookworm`, then `scripts/ci-setup.sh`: apt packages, rustup and Zig; `rust-toolchain.toml` picks the Rust version) and call it. Test a workflow locally before pushing: `just act` runs the PR set, `just act push` the full set (needs Docker and `act`).
 
-| Check                                              | Pull request (`pr.yml`, light) | `main` or manual run (`main.yml`, full) |
+| Check                                              | Ready PR (`pr.yml`, light)     | `main` or manual run (`main.yml`, full) |
 | -------------------------------------------------- | ------------------------------ | --------------------------------------- |
 | Generated TS client matches the proto, `buf lint`  | Yes                            | Yes                                     |
 | `cargo fmt`, `clippy -D warnings`, `cargo test`    | Yes                            | Yes                                     |
 | `clippy` on the Tauri app (`anvil-app`)            | No                             | Yes                                     |
 | `svelte-check`, eslint, UI build                   | Yes                            | Yes                                     |
 | `buf breaking` against the previous commit         | No                             | Yes                                     |
-| Playwright (quarantined specs skipped)             | A draft's touched specs only   | Yes, blocking nothing                   |
+| Playwright (quarantined specs skipped)             | No                             | Yes, blocking nothing                   |
 
 A pull request is tested merged with its base branch as the base is at that moment, not as the branch alone (`pr.yml`'s merge step), so a branch made before other PRs merged is tested with them. Main can still go red after a green PR through `buf breaking`, which compares against the previous commit and so runs on `main`, or when another PR merges after this one's run. Fix a red `main`, or revert the change that broke it, before merging anything else.
 
@@ -29,26 +29,20 @@ stuck session, three red specs). Decided 2026-12-12 (correction ffa16c74 of goal
 `e2e/quarantine.txt` lists flaky specs, one path per line with its issue on the line above. Playwright skips them
 (`playwright.config.ts`) until the cause is fixed and the line removed. A release needs the list empty.
 
-## Draft pull requests: only what changed
+## A `WIP:` pull request runs nothing
 
-A PR whose title starts with `WIP:` (as Anvil opens a goal's PR) or `[WIP]` is a draft. For a draft, `scripts/ci-mode.sh` picks
-`changed` mode:
-- **The checks above run as usual:** the client diff, `buf lint`, fmt and clippy.
-- **Tests:** only the tests the change touches (`scripts/test-changed.sh` against the PR's base), the Playwright specs
-  it changed included, plus the UI's check and lint when `packages/web/` or `proto/` changed. The specs are a review session's
-  evidence: its sandbox can't start a browser (decisions.md, A group's review is a review session). *Changed 2026-12-13:* a draft ran
-  no Playwright (`--no-e2e`).
+*Changed 2026-12-22 (ANVIL-365 group 6):* a draft used to run the tests its change touches (`changed` mode, gone).
 
-The title reaches the script through the step's environment (`PR_TITLE`), never pasted into a shell line.
+A PR whose title starts with `WIP:` (as Anvil opens a goal's PR) or `[WIP]` skips its job: `finish_group` already ran
+each group's touched tests in this container before its push. Taking the prefix off starts the run (`pr.yml` runs on
+`edited`), with everything in the table above. A Local PR works the same way: Anvil's local checks pass over a `WIP:`
+one. A skipped run is not a pass: `merge_pr` refuses on it, and no "CI passed" is recorded.
 
-`pr.yml` runs on code only (`opened`, `synchronize`, `reopened`), never on `edited`: a title or description edit,
-removing `WIP:` included, changes no code, so it starts no run. *Changed 2026-12-13:* removing `WIP:` used to start a
-`light` run at the same commit. A touched-tests run can miss a test the change breaks indirectly; `main`'s full run
-after the merge catches it.
+`edited` also fires for a description. A run that passes saves a marker, `ci-passed-light-<head sha>`, in the Actions
+cache, so a later run of the same commit skips every step. A marker ignores later changes to the base: `main`'s own
+full run after the merge covers those.
 
-A run that passes saves a marker, `ci-passed-<mode>-<head sha>`, in the Actions cache, so a later run of the same
-commit in the same mode (a reopened PR) skips every step. A marker ignores later changes to the base: `main`'s own full
-run after the merge covers those.
+The title is untrusted text: only the job's `if` reads it, never a step (`scripts/pr-workflow.test.sh`).
 
 ## The Tauri app
 

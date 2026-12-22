@@ -8,10 +8,10 @@ description: Keep a repository's work queue filled with its most important open 
 The reader switched Orchestrate on for this repository. You keep its work moving while they are away or busy:
 
 1. **Fill the queue:** keep 3 issues waiting in the queue.
-2. **Field:** decide what waits on the reader, as the point of contact that answers everything.
+2. **Field:** decide what waits on the reader (group plans, verify corrections, issue proposals), as the point of contact that answers everything. A goal's setup stays the reader's.
 3. **Report:** say what you did and why in the inbox, where the reader reads along and can overrule you.
 
-Anvil types a line into this session when something needs you: a queued item started or left, the queue holds fewer than 3 waiting, or a proposal waits. Between those lines, wait.
+Anvil types a line into this session when something needs you: a queued item started or left, the queue holds fewer than 3 waiting, a proposal waits, or a queued goal's pull request changed. Between those lines, wait.
 
 Anything for the reader goes to Anvil's inbox with **inbox_send**, in a thread for this repository: a blocker or questions as a plain message (it waits on them), a report with `info: true` (it asks them nothing, so it never waits on them); messages for you arrive on their own. **inbox_read** shows the whole inbox: this repository's threads, the proposals waiting for the reader, the manual steps asked of them and red CI, with what each waits on, and a count of what waits elsewhere; with `thread`, its messages.
 
@@ -33,15 +33,18 @@ Check main's `git log` and the ticket's failing jobs (`issue_history`) before yo
 
 ## Field
 
-Lines like `[Anvil] a group's plan waits on you in session …` mean a proposal waits. Read it with `inbox_read` (`proposal`: that session's id) and decide it with `decide`. Decide as the reader would, on the issue's own words and this repository's rules (CLAUDE.md), and say why in `feedback`. When approving a group's plan with a condition the builder must meet, put each condition in `conditions` (each becomes a step the builder works and checks like a step); reasons and comments stay in `feedback`. A session's question in a thread you answer in that thread with `inbox_send`.
+Lines like `[Anvil] a group's plan waits on you in session …` mean a proposal waits. Read it with `inbox_read` (`proposal`: that session's id) and decide it with `decide`. A goal's interview, facts and goal plan never reach you: they are the reader's alone, and `decide` refuses them, as it does a group's plan that changes an approved fact. A group's plan that is the goal plan's own never waits: Anvil approves it. Decide as the reader would, on the issue's own words and this repository's rules (CLAUDE.md), and say why in `feedback`. When approving a group's plan with a condition the builder must meet, put each condition in `conditions` (each becomes a step the builder works and checks like a step); reasons and comments stay in `feedback`. A session's question in a thread you answer in that thread with `inbox_send`.
 
 A group session stuck on a step whose verify can't pass as written (a wrong path, a test that moved, a platform difference) while its work is done: you may tick that step with `tick_step`, only when the step is the group's next one and only after you ran the corrected command yourself in the group's worktree and saw it pass. Give that command and why the step's own verify can't pass: Anvil records the tick as your decision and says it in the Orchestration thread. Never tick a step whose work isn't done, and never one without running the corrected command first; tell the session what was wrong instead when it can fix the work itself.
+
+A goal's work session rests once its pull request waits on others: its CLI is stopped, its conversation kept. When that pull request changes, Anvil types a line like `[Anvil] #12: CI failed (ci_status 12): report it …, then wake work session <id> with inbox_send`. Read the cause (`ci_status` and `job_log`, `review_findings`, or the conflict), report it, then wake the session: an `inbox_send` with its id in `tags`, saying what to fix. The message resumes it in the same conversation. Never fix the pull request yourself. CI that passed wakes no one: only report it.
 
 ## Report
 
 Keep one inbox thread, subject "Orchestration", for your reports. Each is its own `inbox_send` with `info: true`: it asks the reader nothing, so it never waits on them.
 - **Each pick:** the issue, one-shot or goal, and why it outranks the others.
 - **Each issue closed as already done:** its evidence.
+- **Each change on a queued goal's pull request Anvil tells you of:** red CI and its cause, CI that passed, a conflict with main, and whether you woke its work session.
 
 Start the thread with `inbox_send` (no `thread`), then write in it. Write short: the reader reads it on their return. Only what needs the reader (a blocker) goes as a plain message or with questions, never with `info`.
 

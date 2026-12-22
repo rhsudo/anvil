@@ -316,8 +316,11 @@ async fn queue_setup() -> Queue {
     .execute(&a.actors.pool)
     .await
     .unwrap();
-    a.call("WorkService/AddWork", json!({ "issueId": "waiting" }))
-        .await;
+    a.call(
+        "WorkService/AddWork",
+        json!({ "issueId": "waiting", "oneShot": true }),
+    )
+    .await;
     a.call(
         "WorkService/SetWorkControl",
         json!({ "cwd": repo.to_str().unwrap(), "control": "WORK_CONTROL_STARTED" }),
@@ -362,7 +365,7 @@ async fn a_red_main_is_rerun_once_then_a_fix_is_filed_once_for_the_reader_and_gr
     let fixes = q.events("base_fix").await;
     assert_eq!(fixes.len(), 1, "{fixes:?}");
     let fix = fixes[0]["issue"].as_str().unwrap().to_owned();
-    assert_eq!(q.queued().await, [("waiting".to_owned(), false)]);
+    assert_eq!(q.queued().await, [("waiting".to_owned(), true)]);
     let told = q.threads("Fix main's CI").await;
     assert_eq!(told.len(), 1, "{told:?}");
     let body = told[0]["messages"][0]["body"].as_str().unwrap();
@@ -404,7 +407,7 @@ async fn a_red_main_is_rerun_once_then_a_fix_is_filed_once_for_the_reader_and_gr
         refused.contains("isn't marked ready for work, and only the reader grooms an issue"),
         "{refused}"
     );
-    assert_eq!(q.queued().await, [("waiting".to_owned(), false)]);
+    assert_eq!(q.queued().await, [("waiting".to_owned(), true)]);
     // Marked ready and queued by the reader, it joins the queue, its row still marked automated.
     q.a.call(
         "IssueService/SetIssueReady",

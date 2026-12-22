@@ -1,6 +1,7 @@
 import { expect, test } from './anvil.ts';
 import { choose } from './combobox.ts';
 import type { Page } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { toSessionPage } from './dock.ts';
@@ -137,6 +138,8 @@ test("a lane's goal shows on its page and marks its issues", async ({ page }) =>
 		}
 		// Group 1 finishes the first issue; the plan names the second nowhere.
 		writeFileSync(join(dir, 'plan.md'), PLAN.replace('Facts: 1', `Facts: 1\nIssues: ${ids[0]}`));
+		// Committed: the goal's work session reads it in the goal's worktree.
+		execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-qam', 'plan'], { cwd: dir });
 
 		await page.goto(`/lane?id=${delta}`);
 		await page.getByRole('button', { name: 'Set up goal with Claude Code' }).click();
@@ -150,7 +153,7 @@ test("a lane's goal shows on its page and marks its issues", async ({ page }) =>
 		await expect(screen(page)).toContainText('answer: accepted');
 		await say(page, 'plan plan.md');
 		await page.getByRole('region', { name: 'Proposed plan' }).getByRole('button', { name: 'Approve', exact: true }).click();
-		await expect(page.getByRole('status').filter({ hasText: /^Closed/ })).toBeVisible();
+		await expect(screen(page)).toContainText('the goal is ready');
 
 		await page.goto(`/lane?id=${delta}`);
 		const panel = page.getByTestId('lane-goal-panel');

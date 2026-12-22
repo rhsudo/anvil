@@ -120,7 +120,7 @@ async fn setup_needs_a_saved_issue_and_one_live_goal_at_a_time() {
     let s = session_until(&a.base, &session, |s| s["running"] == true).await;
     assert_eq!(
         (s["purpose"].as_str(), s["state"].as_str()),
-        (Some("setup"), Some("running"))
+        (Some("work"), Some("running"))
     );
     let r = a
         .refused(
@@ -279,10 +279,7 @@ async fn each_tool_works_only_in_a_session_of_its_purpose() {
         json!({ "facts": facts() }),
     )
     .await;
-    assert!(
-        got.contains("only in a running goal setup or repository session"),
-        "{got}"
-    );
+    assert!(got.contains("only in a running goal work session"), "{got}");
     let got = mcp(
         &a.socket(),
         &token,
@@ -429,8 +426,8 @@ async fn interview_facts_and_plan_wait_for_the_reader_and_close_stores_the_group
     decide(&a, &session, "DECISION_APPROVE", "", Value::Null).await;
     let got = p.await.unwrap();
     assert!(got.starts_with("approved"), "{got}");
-    // Approved, the setup session ends itself: no Close.
-    session_until(&a.base, &session, |s| s["state"] == "closed").await;
+    // Approved, the work session stays: no Close.
+    set_aside(&a, &session).await;
 
     let g = get_goal(&a, &goal).await;
     assert_eq!(g["goal"]["progress"], "ready");
@@ -562,7 +559,7 @@ async fn closing_an_issue_ends_its_unfinished_goals() {
     let issue = issue(&a, true).await;
     // A one-shot goal whose plan session was cancelled: ready, group 1 not_started with its session and branch kept.
     let (goal, session) = one_shot(&a, &issue, false).await;
-    session_until(&a.base, &session, |s| s["purpose"] == "plan").await;
+    session_until(&a.base, &session, |s| s["purpose"] == "work").await;
     a.ok("TerminalService/CancelSession", json!({ "id": session }))
         .await;
     let mut g1 = group(&get_goal(&a, &goal).await, 1);
@@ -662,7 +659,7 @@ async fn end_goal_accepts_every_unfinished_goal_and_both_entries_share_the_check
     // repository session.
     let issue1 = issue(&a, true).await;
     let (goal, session) = one_shot(&a, &issue1, false).await;
-    session_until(&a.base, &session, |s| s["purpose"] == "plan").await;
+    session_until(&a.base, &session, |s| s["purpose"] == "work").await;
     a.ok("TerminalService/CancelSession", json!({ "id": session }))
         .await;
     let mut g1 = group(&get_goal(&a, &goal).await, 1);
@@ -690,15 +687,10 @@ async fn end_goal_accepts_every_unfinished_goal_and_both_entries_share_the_check
         "Not needed."
     );
 
-    // A facts_accepted goal ends through GoalService/EndGoal: its live setup session stops, its waiting proposal goes,
+    // A goal in setup ends through GoalService/EndGoal: its live setup session stops, its waiting proposal goes,
     // and its issue is open again.
     let issue2 = issue(&a, true).await;
     let (goal2, session2) = start_setup(&a, &issue2).await;
-    sqlx::query("UPDATE goals SET progress = 'facts_accepted' WHERE id = ?")
-        .bind(&goal2)
-        .execute(&a.pool().await)
-        .await
-        .unwrap();
     let r = a
         .ok(
             "GoalService/EndGoal",
@@ -772,7 +764,7 @@ async fn ending_a_goal_while_its_finish_group_waits_stops_it_without_blocking_th
     let session = start_group(&a, &goal, 1).await;
     group_one_done(&a, &goal, &session, "a\n").await;
     let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
-    session_until(&a.base, &session, |s| s["finishing"] == "review_left").await;
+    session_until(&a.base, &session, |s| s["finishing"] == "review").await;
 
     let r = tokio::time::timeout(
         Duration::from_secs(15),
@@ -805,7 +797,7 @@ async fn closing_an_issue_while_a_finish_group_waits_ends_its_goal_without_block
     let session = start_group(&a, &goal, 1).await;
     group_one_done(&a, &goal, &session, "a\n").await;
     let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
-    session_until(&a.base, &session, |s| s["finishing"] == "review_left").await;
+    session_until(&a.base, &session, |s| s["finishing"] == "review").await;
 
     a.ok(
         "IssueService/SetIssueState",
@@ -1101,6 +1093,10 @@ async fn a_step_citing_a_missing_file_is_refused() {
     repository(&a);
     std::fs::create_dir_all(a.work.path().join("src")).unwrap();
     std::fs::write(a.work.path().join("src/lib.rs"), "").unwrap();
+    // Committed: the plan's paths are checked in the goal's worktree, made from the default branch.
+    git(a.work.path(), &["add", "src/lib.rs"]);
+    git(a.work.path(), &["commit", "-q", "-m", "Lib"]);
+    git(a.work.path(), &["push", "-q", "origin", "main"]);
     let issue = issue(&a, true).await;
     let (_, session) = start_setup(&a, &issue).await;
     let f = a.tool(&session, "propose_facts", json!({ "facts": facts() }));
@@ -1264,11 +1260,20 @@ pub(crate) async fn ready_groups(a: &Anvil) -> (String, String) {
 /// A goal with `plan`, ready, in a repository: its id and slug.
 pub(crate) async fn ready_with(a: &Anvil, plan: &str) -> (String, String) {
     repository(a);
+    ready_here(a, plan).await
+}
+
+/// A goal with `plan`, ready, in the repository as it is: its id and slug.
+pub(crate) async fn ready_here(a: &Anvil, plan: &str) -> (String, String) {
     let issue = issue(a, true).await;
-    let (goal, session) = start_setup(a, &issue).await;
+    ready_on(a, &issue, plan).await
+}
+
+/// A goal with `plan` on `issue`, ready: its id and slug.
+async fn ready_on(a: &Anvil, issue: &str, plan: &str) -> (String, String) {
+    let (goal, session) = start_setup(a, issue).await;
     through_plan_with(a, &session, "DECISION_APPROVE", plan).await;
-    // Approved, the setup session ends itself: no Close.
-    session_until(&a.base, &session, |s| s["state"] == "closed").await;
+    set_aside(a, &session).await;
     let slug = get_goal(a, &goal).await["goal"]["slug"]
         .as_str()
         .unwrap()
@@ -1276,21 +1281,23 @@ pub(crate) async fn ready_with(a: &Anvil, plan: &str) -> (String, String) {
     (goal, slug)
 }
 
-/// Starts group `n` and walks it through its plan stage: its plan session proposes the outline as the group's plan, the
-/// reader approves it, and the group session that builds it starts. That session's id.
+/// Starts group `n` and walks it through its plan stage: its work session proposes the outline as the group's plan, and
+/// it is approved. That session, which builds it.
 pub(crate) async fn start_group(a: &Anvil, goal: &str, n: i32) -> String {
     let plan = start_group_planning(a, goal, n).await;
-    let markdown = outline_plan(a, goal, n, &plan).await;
+    let markdown = outline_plan(a, goal, n).await;
     approve_group_plan(a, goal, n, &plan, &markdown).await
 }
 
-/// The group's outline in the plan template, as its plan session would propose it unchanged: its accepted facts (from
-/// the brief) proved by every step.
-pub(crate) async fn outline_plan(a: &Anvil, goal: &str, n: i32, plan: &str) -> String {
-    let cwd = session_until(&a.base, plan, |_| true).await["cwd"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+/// The group's outline in the plan template, as its work session would propose it unchanged: its accepted facts as the
+/// brief words them, proved by every step.
+pub(crate) async fn outline_plan(a: &Anvil, goal: &str, n: i32) -> String {
+    // A group works in the latest worktree its goal still has: its own, or the earlier group's it shares.
+    let cwd = (1..=n as u32)
+        .rev()
+        .map(|m| worktree(a, goal, m))
+        .find(|w| w.join(".anvil-goals").is_dir())
+        .unwrap();
     let slug = get_goal(a, goal).await["goal"]["slug"]
         .as_str()
         .unwrap()
@@ -1302,7 +1309,7 @@ pub(crate) async fn outline_plan(a: &Anvil, goal: &str, n: i32, plan: &str) -> S
             .join("brief.md"),
     )
     .unwrap();
-    let facts: Vec<String> = brief
+    let facts: Vec<(String, String)> = brief
         .split("### Facts this group makes true")
         .nth(1)
         .unwrap_or_default()
@@ -1313,7 +1320,7 @@ pub(crate) async fn outline_plan(a: &Anvil, goal: &str, n: i32, plan: &str) -> S
         .filter_map(|l| {
             l.strip_prefix("- ")?
                 .split_once(':')
-                .map(|(id, _)| id.to_owned())
+                .map(|(id, text)| (id.to_owned(), text.trim().to_owned()))
         })
         .collect();
     let steps = group(&get_goal(a, goal).await, i64::from(n))["steps"]
@@ -1322,8 +1329,8 @@ pub(crate) async fn outline_plan(a: &Anvil, goal: &str, n: i32, plan: &str) -> S
         .unwrap_or_default();
     let ids: Vec<&str> = steps.iter().map(|s| s["id"].as_str().unwrap()).collect();
     let mut md = String::from("## Context\n\nThe repository as it is: README:1.\n\n## Facts\n\n");
-    for id in &facts {
-        md += &format!("- Fact {id}: as accepted — proved by: {}\n", ids.join(", "));
+    for (id, text) in &facts {
+        md += &format!("- Fact {id}: {text} — proved by: {}\n", ids.join(", "));
     }
     md += "- The repository has a README — source: README:1\n\n## Steps\n\n";
     for s in &steps {
@@ -1347,18 +1354,21 @@ pub(crate) async fn approve_group_plan(
     markdown: &str,
 ) -> String {
     let mut call = a.tool(plan, "propose_steps", json!({ "markdown": markdown }));
-    tokio::select! {
-        _ = waiting(a, plan, "draft") => {}
-        reply = &mut call => panic!("propose_steps answered at once: {}\n\n{markdown}", reply.unwrap()),
-    }
-    decide(a, plan, "DECISION_APPROVE", "", Value::Null).await;
-    let reply = call.await.unwrap();
-    assert!(reply.starts_with("approved"), "{reply}");
-    session_until(&a.base, plan, |s| s["state"] == "closed").await;
+    // The goal plan's own group is approved at once; a plan that departs from it waits for a decision.
+    let reply = tokio::select! {
+        _ = waiting(a, plan, "draft") => {
+            decide(a, plan, "DECISION_APPROVE", "", Value::Null).await;
+            call.await.unwrap()
+        }
+        reply = &mut call => reply.unwrap(),
+    };
+    assert!(reply.starts_with("approved"), "{reply}\n\n{markdown}");
     let g = group(&get_goal(a, goal).await, i64::from(n));
-    let act = g["sessionId"].as_str().unwrap().to_owned();
-    assert_ne!(act, plan, "{g}");
-    act
+    assert_eq!(
+        g["sessionId"], plan,
+        "the session that planned it builds it: {g}"
+    );
+    plan.to_owned()
 }
 
 /// Group `n`, started by another session (a repository session's group_start, or the group before it finishing), is in
@@ -1368,7 +1378,7 @@ pub(crate) async fn approve_planned(a: &Anvil, goal: &str, n: i32) -> String {
         .as_str()
         .unwrap()
         .to_owned();
-    let markdown = outline_plan(a, goal, n, &plan).await;
+    let markdown = outline_plan(a, goal, n).await;
     approve_group_plan(a, goal, n, &plan, &markdown).await
 }
 
@@ -1451,7 +1461,7 @@ async fn groups_start_in_order_in_their_own_worktree_and_each_step_needs_its_ver
     .await;
     assert_eq!(
         (s["purpose"].as_str(), s["goalId"].as_str()),
-        (Some("group"), Some(goal.as_str()))
+        (Some("work"), Some(goal.as_str()))
     );
     let again = a
         .refused(
@@ -1525,10 +1535,7 @@ async fn groups_start_in_order_in_their_own_worktree_and_each_step_needs_its_ver
         json!({ "id": "1.1" }),
     )
     .await;
-    assert!(
-        r.contains("only in a running group or repository session"),
-        "{r}"
-    );
+    assert!(r.contains("only in a running goal work session"), "{r}");
     a.refused(
         "TerminalService/StartTerminal",
         json!({ "kind": "claude", "cwd": a.work.path(), "purpose": "group" }),
@@ -1615,25 +1622,6 @@ async fn a_manual_steps_ask_goes_to_the_point_of_contact() {
         inbox["steps"].as_array().is_none_or(Vec::is_empty),
         "no card for the reader: {inbox}"
     );
-
-    // The contact driving the group itself isn't told to ask itself: its ask is the reader's.
-    sqlx::query("UPDATE goal_groups SET session_id = ? WHERE goal_id = ? AND n = 1")
-        .bind(&contact)
-        .bind(&goal)
-        .execute(&a.pool().await)
-        .await
-        .unwrap();
-    let r = mcp(
-        &a.socket(),
-        &token,
-        &contact,
-        "complete_step",
-        json!({ "id": "1.2", "ask": "Open **a.txt** and read it." }),
-    )
-    .await;
-    assert!(!r.contains("point of contact"), "{r}");
-    let inbox = inbox_until(&a, |i| i["steps"].as_array().is_some_and(|s| !s.is_empty())).await;
-    assert!(inbox["steps"][0].to_string().contains("a.txt"), "{inbox}");
 }
 
 /// A group session that can't check a manual step asks the reader, saying what to check: its ask is an inbox card
@@ -1709,7 +1697,7 @@ async fn a_manual_step_the_session_stops_on_waits_in_the_inbox_until_ticked() {
 }
 
 #[tokio::test]
-async fn group_done_ends_a_running_group_and_its_session_and_the_next_can_start() {
+async fn group_done_ends_a_running_group_and_the_next_starts_in_its_session() {
     let a = setup().await;
     let (goal, _) = ready_groups(&a).await;
     let session = start_group(&a, &goal, 1).await;
@@ -1719,9 +1707,13 @@ async fn group_done_ends_a_running_group_and_its_session_and_the_next_can_start(
         .await;
     let got = get_goal(&a, &goal).await;
     assert_eq!(group(&got, 1)["state"], "done", "{got}");
-    session_until(&a.base, &session, |s| s["state"] == "cancelled").await;
     assert!(wt.exists(), "the goal's worktree stays for its next group");
-    start_group(&a, &goal, 2).await;
+    still_working(&a, &session).await;
+    assert_eq!(
+        start_group(&a, &goal, 2).await,
+        session,
+        "and so does its session"
+    );
     assert_eq!(
         group_worktree(&a, &goal, 2).await,
         wt,
@@ -1778,7 +1770,7 @@ async fn close_checks_the_tree_and_the_commits_and_the_next_group_goes_on_in_the
     // finish_group checks the commits as Close does, before anything is pushed, and says why it refuses.
     let r = finish(&a, &session, "").await;
     assert!(
-        r.contains("Close refused") && r.contains("authored by other@example.com"),
+        r.contains("Refused: rewrite") && r.contains("authored by other@example.com"),
         "{r}"
     );
     git(
@@ -1854,10 +1846,11 @@ async fn close_checks_the_tree_and_the_commits_and_the_next_group_goes_on_in_the
     .await;
     assert!(r.starts_with("passed"), "{r}");
     finished(&a, &second).await;
-    // The last group: the session ends.
-    session_until(&a.base, &second, |s| s["state"] == "closed").await;
+    // The last group: the work session stays until its worktree goes.
+    still_working(&a, &second).await;
     a.ok("GoalService/GroupDone", json!({ "goalId": goal, "n": 2 }))
         .await;
+    session_until(&a.base, &second, |s| s["state"] == "closed").await;
     assert_eq!(get_goal(&a, &goal).await["goal"]["progress"], "done");
     assert!(!wt.exists(), "the goal done: its worktree goes");
 }
@@ -1930,23 +1923,9 @@ async fn cancel_saves_committed_and_uncommitted_work_as_a_patch_and_resets_the_g
 /// Signed in against the Forgejo mock, a goal ready to run whose origin names `rh/anvil` there; fetches and pushes
 /// go to the bare repository beside it.
 pub(crate) async fn ready_groups_on_forgejo(a: &Anvil) -> (String, String, support::Shared) {
-    let (forge, shared) = support::start().await;
-    shared.lock().unwrap().green = true;
-    a.ok(
-        "SettingsService/UpdateSettings",
-        json!({ "settings": { "forgejoBaseUrl": forge } }),
-    )
-    .await;
-    a.ok("AuthService/SetToken", json!({ "token": support::TOKEN }))
-        .await;
-    let (goal, slug) = ready_groups(a).await;
-    let bare = a.dir.path().join("origin.git");
-    let url = format!("{forge}/rh/anvil.git");
-    git(a.work.path(), &["remote", "set-url", "origin", &url]);
-    git(
-        a.work.path(),
-        &["config", &format!("url.{}.insteadOf", bare.display()), &url],
-    );
+    repository(a);
+    let shared = on_forgejo(a).await;
+    let (goal, slug) = ready_here(a, GROUPS).await;
     (goal, slug, shared)
 }
 
@@ -2021,10 +2000,7 @@ async fn a_review_session_cancelled_ends_finish_group_and_starts_no_other() {
         .await
         .expect("the call ends with the review session")
         .unwrap();
-    assert!(
-        r.contains("review stopped by the reader") && r.contains("CI at") && r.contains(": none"),
-        "{r}"
-    );
+    assert!(r.contains("review stopped by the reader"), "{r}");
     // Nothing runs after the call: no second review session was started.
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(a.reviews().lines().count(), 1, "{}", a.reviews());
@@ -2223,7 +2199,7 @@ async fn the_review_session_runs_the_cli_settings_names() {
 }
 
 #[tokio::test]
-async fn verdicts_then_a_second_finish_group_waits_for_ci_only_and_close_follows() {
+async fn verdicts_then_a_second_finish_group_reviews_nothing_and_close_follows() {
     let a = setup().await;
     let (goal, _) = ready_groups(&a).await;
     a.review_reply(FINDING);
@@ -2251,13 +2227,13 @@ async fn verdicts_then_a_second_finish_group_waits_for_ci_only_and_close_follows
 
     let r = finish(&a, &session, "Adds a.txt.").await;
     assert!(
-        r.starts_with("finished: there is no CI") && r.contains("group 1 is closed"),
+        r.starts_with("finished: no tests ran") && r.contains("group 1 is closed"),
         "{r}"
     );
     assert_eq!(
         a.reviews().lines().count(),
         1,
-        "one review round: the second finish_group waits for CI only"
+        "one review round: the second finish_group only runs the touched tests"
     );
     let got = get_goal(&a, &goal).await;
     let stage = &review_stages(&got, 1)[0];
@@ -2290,18 +2266,14 @@ async fn stop_cancels_finish_group() {
 
     // Stopped while the review runs: the review ends, nothing is stored, and the next call reviews again.
     let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
-    // No CI here: CI is done at once and the review is left.
-    session_until(&a.base, &session, |s| s["finishing"] == "review_left").await;
+    session_until(&a.base, &session, |s| s["finishing"] == "review").await;
     a.ok("GoalService/StopFinish", json!({ "goalId": goal }))
         .await;
     let r = tokio::time::timeout(Duration::from_secs(10), call)
         .await
         .expect("Stop ends the call at once")
         .unwrap();
-    assert!(
-        r.contains("review stopped by the reader") && r.contains("CI at") && r.contains(": none"),
-        "{r}"
-    );
+    assert!(r.contains("review stopped by the reader"), "{r}");
     session_until(&a.base, &session, |s| s["finishing"].is_null()).await;
     assert!(review_stages(&get_goal(&a, &goal).await, 1).is_empty());
     assert_eq!(git(&wt, &["branch", "--show-current"]), format!("{slug}-1"));
@@ -2310,8 +2282,7 @@ async fn stop_cancels_finish_group() {
 
     // Cancel while finish_group runs stops it too.
     let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
-    // No CI here: CI is done at once and the review is left.
-    session_until(&a.base, &session, |s| s["finishing"] == "review_left").await;
+    session_until(&a.base, &session, |s| s["finishing"] == "review").await;
     a.ok("TerminalService/CancelSession", json!({ "id": session }))
         .await;
     let r = tokio::time::timeout(Duration::from_secs(10), call)
@@ -2401,17 +2372,19 @@ async fn the_reader_ticks_a_step_past_its_verify_only_with_a_reason_and_the_page
 #[tokio::test]
 async fn close_pushes_and_opens_the_pr_on_forgejo_and_its_merge_finishes_the_group() {
     let a = setup().await;
-    let (goal, slug, shared) = ready_groups_on_forgejo(&a).await;
+    repository(&a);
+    let shared = on_forgejo(&a).await;
     let work = a.work.path();
     let bare = a.dir.path().join("origin.git");
+    let issue = issue(&a, true).await;
     sqlx::query(
-        "UPDATE issues SET forgejo_url = 'http://forge.test/rh/anvil/issues/7' \
-         WHERE id = (SELECT issue_id FROM goals WHERE id = ?)",
+        "UPDATE issues SET forgejo_url = 'http://forge.test/rh/anvil/issues/7' WHERE id = ?",
     )
-    .bind(&goal)
+    .bind(&issue)
     .execute(&a.pool().await)
     .await
     .unwrap();
+    let (goal, slug) = ready_on(&a, &issue, GROUPS).await;
 
     let session = start_group(&a, &goal, 1).await;
     let wt = worktree(&a, &goal, 1);
@@ -2449,7 +2422,7 @@ async fn close_pushes_and_opens_the_pr_on_forgejo_and_its_merge_finishes_the_gro
         git(work, &["rev-parse", &branch]),
         "the branch is pushed"
     );
-    // The goal's PR opened when group 1 started (`WIP:`, two groups), with its placeholder description.
+    // The goal's PR opened when its plan was approved (`WIP:`), with the plan as its description.
     let (call, opened) = shared
         .lock()
         .unwrap()
@@ -2469,11 +2442,11 @@ async fn close_pushes_and_opens_the_pr_on_forgejo_and_its_merge_finishes_the_gro
         body["title"], "WIP: Speed up reviews",
         "group 2 is still to do"
     );
-    // The description is the placeholder; the group's notes, steps and verifies stay on the goal page.
+    // The description stays the goal plan; the group's notes stay on the goal page.
     let text = body["body"].as_str().unwrap();
     assert!(text.starts_with("**Speed up reviews**\n"), "{text}");
     assert!(
-        !text.contains("Adds a.txt.") && !text.contains("1.1"),
+        text.contains(GROUPS.trim()) && !text.contains("Adds a.txt."),
         "{text}"
     );
     assert!(report_written(&shared).is_empty());
@@ -2660,11 +2633,17 @@ async fn cancel_after_a_refused_close_clears_its_branch_on_origin_and_closes_its
     let bare = a.dir.path().join("origin.git");
     let branch = format!("{slug}-1");
     let call = "POST /api/v1/repos/rh/anvil/pulls".to_owned();
-    shared
-        .lock()
-        .unwrap()
-        .refuse
-        .insert(call.clone(), (422, "no".into()));
+    // As if its PR had failed to open at the approval too.
+    {
+        let mut f = shared.lock().unwrap();
+        f.prs.clear();
+        f.refuse.insert(call.clone(), (422, "no".into()));
+    }
+    sqlx::query("UPDATE goal_groups SET pr_number = NULL, pr_url = '' WHERE goal_id = ?")
+        .bind(&goal)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
     let session = start_group(&a, &goal, 1).await;
     group_one_done(&a, &goal, &session, "a\n").await;
     let r = finish(&a, &session, "").await;
@@ -3103,106 +3082,100 @@ async fn the_stop_hook_does_not_nudge_a_session_waiting_on_the_reader() {
     );
 }
 
-/// The draft and the session tools (goals/workflow-in-app, groups 2 and 3; the plan stage): a group's plan session
-/// leaves plan mode with its plan in Anvil's template, from Claude Code's hook or pi's extension, and it waits for the
-/// reader; approved, the group session that builds it starts, and records issues through Anvil, each attributed to it.
+/// The draft and the session tools (ANVIL-365 group 4): the goal's work session leaves plan mode with no gate, from
+/// Claude Code's hook or pi's extension; propose_steps is the gate. A plan outside the template is refused at once, one
+/// that departs from the goal plan waits for the reader, and approved, the same session builds it and records issues
+/// through Anvil, each attributed to it.
 #[tokio::test]
 async fn a_group_waits_for_its_plan_in_anvil_and_records_issues_through_its_tools() {
     let a = setup().await;
     let (goal, _) = ready_groups(&a).await;
-    let planning = start_group_planning(&a, &goal, 1).await;
+    let session = start_group_planning(&a, &goal, 1).await;
     let (socket, token) = (a.socket(), a.token());
-    let template = outline_plan(&a, &goal, 1, &planning).await;
+    let template = outline_plan(&a, &goal, 1).await;
 
-    // A plan outside the template is refused at once, with every issue; nothing waits.
-    let out = plan_hook(&a, &planning, "First plan.").await.unwrap();
+    // Leaving plan mode waits on nothing: Claude Code's hook and pi's extension are let through at once.
+    let out = plan_hook(&a, &session, "First plan.").await.unwrap();
     assert_eq!(
-        out["hookSpecificOutput"]["permissionDecision"], "deny",
+        out["hookSpecificOutput"]["permissionDecision"], "allow",
         "{out}"
     );
-    let why = out["hookSpecificOutput"]["permissionDecisionReason"]
-        .as_str()
+    let extension = a.dir.path().join("cli/pi/extensions/anvil-plan.ts");
+    let out = tokio::process::Command::new("node")
+        .args(["--input-type=module", "-e"])
+        .arg(
+            "const { fromAnvil } = await import(process.argv[1]); \
+             const env = { ANVIL_MCP_TOKEN: process.argv[3], ANVIL_SESSION: process.argv[4] }; \
+             console.log(JSON.stringify(await fromAnvil(process.argv[2], env, process.argv[5])));",
+        )
+        .arg(extension)
+        .arg(&socket)
+        .arg(&token)
+        .arg(&session)
+        .arg("First plan.")
+        .output()
+        .await
         .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out["approved"], true, "{out}");
+
+    // A plan outside the template is refused at once, with every issue; nothing waits.
+    let why = mcp(
+        &socket,
+        &token,
+        &session,
+        "propose_steps",
+        json!({ "markdown": "First plan." }),
+    )
+    .await;
     assert!(
         why.contains("## Context") && why.contains("## Steps"),
         "{why}"
     );
 
-    // Denied with feedback: Claude Code stays in plan mode and reads why.
-    let leaving = plan_hook(&a, &planning, &template);
-    let p = waiting(&a, &planning, "draft").await;
+    // A plan that departs from the goal plan waits for the reader: denied with feedback, the session reads why.
+    let departs = template.replacen(
+        "\n## Risks",
+        "- [ ] And one more — verify: evidence\n\n## Risks",
+        1,
+    );
+    let mut call = a.tool(&session, "propose_steps", json!({ "markdown": departs }));
+    let p = tokio::select! {
+        p = waiting(&a, &session, "draft") => p,
+        reply = &mut call => panic!("a departing plan waits: {}", reply.unwrap()),
+    };
     assert_eq!(p["title"], "Draft: group 1");
     decide(
         &a,
-        &planning,
+        &session,
         "DECISION_DENY",
         "Name the files.",
         Value::Null,
     )
     .await;
-    let out = leaving.await.unwrap();
-    assert_eq!(
-        out["hookSpecificOutput"]["permissionDecision"], "deny",
-        "{out}"
-    );
-    let why = out["hookSpecificOutput"]["permissionDecisionReason"]
-        .as_str()
-        .unwrap();
+    let why = call.await.unwrap();
     assert!(why.contains("Name the files."), "{why}");
-
-    // pi's extension asks the same socket; approved with feedback, the feedback is in group_status.
-    let extension = a.dir.path().join("cli/pi/extensions/anvil-plan.ts");
-    let (sock, tok, ses, md) = (
-        socket.clone(),
-        token.clone(),
-        planning.clone(),
-        template.clone(),
-    );
-    let pi = tokio::spawn(async move {
-        let out = tokio::process::Command::new("node")
-            .args(["--input-type=module", "-e"])
-            .arg(
-                "const { fromAnvil } = await import(process.argv[1]); \
-                 const env = { ANVIL_MCP_TOKEN: process.argv[3], ANVIL_SESSION: process.argv[4] }; \
-                 console.log(JSON.stringify(await fromAnvil(process.argv[2], env, process.argv[5])));",
-            )
-            .arg(extension)
-            .arg(sock)
-            .arg(tok)
-            .arg(ses)
-            .arg(md)
-            .output()
-            .await
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()
-    });
-    waiting(&a, &planning, "draft").await;
+    // Approved with feedback, the feedback is in group_status, and the same session builds it.
+    let mut call = a.tool(&session, "propose_steps", json!({ "markdown": departs }));
+    tokio::select! {
+        _ = waiting(&a, &session, "draft") => {}
+        reply = &mut call => panic!("a departing plan waits: {}", reply.unwrap()),
+    }
     decide(
         &a,
-        &planning,
+        &session,
         "DECISION_APPROVE_WITH_FEEDBACK",
         "Keep it small.",
         Value::Null,
     )
     .await;
-    let out = pi.await.unwrap();
-    assert_eq!(out["approved"], true, "{out}");
-    assert!(
-        out["text"].as_str().unwrap().contains("Keep it small."),
-        "{out}"
-    );
-    // The plan session ends; the group session builds the plan.
-    session_until(&a.base, &planning, |s| s["state"] == "closed").await;
-    let session = group(&get_goal(&a, &goal).await, 1)["sessionId"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert_ne!(session, planning);
+    assert!(call.await.unwrap().starts_with("approved"));
+    assert_eq!(group(&get_goal(&a, &goal).await, 1)["sessionId"], session);
     let tool = |name: &'static str, args: Value| mcp(&socket, &token, &session, name, args);
     let status = tool("group_status", json!({})).await;
     assert!(status.contains("Keep it small."), "{status}");
@@ -3349,7 +3322,7 @@ async fn a_group_waits_for_its_plan_in_anvil_and_records_issues_through_its_tool
     let out = support::hook("plan", &socket, Some(&token), &other, &input).await;
     assert_eq!(out, json!({}), "no gate outside a group");
     // An unattended session with no gate leaves plan mode at once: Claude Code's own dialog would wait unwatched.
-    let setup_session = start(&a, a.work.path(), "setup").await;
+    let (_, setup_session) = start_setup(&a, &issue(&a, true).await).await;
     let out = support::hook("plan", &socket, Some(&token), &setup_session, &input).await;
     assert_eq!(
         (
@@ -3359,29 +3332,15 @@ async fn a_group_waits_for_its_plan_in_anvil_and_records_issues_through_its_tool
         (&json!("allow"), &json!({ "plan": "p" })),
         "{out}"
     );
-    // So does the group session: its plan was approved before it started.
+    // So does the work session: propose_steps is its gate.
     let out = support::hook("plan", &socket, Some(&token), &session, &input).await;
     assert_eq!(
         out["hookSpecificOutput"]["permissionDecision"], "allow",
         "{out}"
     );
+    // Anvil unreachable keeps plan mode.
     let gone = a.dir.path().join("no-anvil.sock");
-    let out = support::hook("plan", &gone, Some(&token), &planning, &input).await;
-    assert_eq!(
-        out["hookSpecificOutput"]["permissionDecision"], "deny",
-        "{out}"
-    );
-    // Anvil failing to read the session's group (here, its table gone) denies too: no error opens the gate.
-    let pool = a.pool().await;
-    sqlx::query("ALTER TABLE goal_groups RENAME TO goal_groups_away")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let out = support::hook("plan", &socket, Some(&token), &planning, &input).await;
-    sqlx::query("ALTER TABLE goal_groups_away RENAME TO goal_groups")
-        .execute(&pool)
-        .await
-        .unwrap();
+    let out = support::hook("plan", &gone, Some(&token), &session, &input).await;
     assert_eq!(
         out["hookSpecificOutput"]["permissionDecision"], "deny",
         "{out}"
@@ -3507,10 +3466,8 @@ async fn one_shot_creates_a_ready_goal_of_one_group_and_starts_it() {
         (Some("ready"), Some(issue.as_str())),
         "{got}"
     );
-    assert!(
-        got["goal"]["sessionId"].is_null(),
-        "no setup session: {got}"
-    );
+    // No setup: its work session is group 1's.
+    assert_eq!(got["goal"]["sessionId"], session, "{got}");
     let groups = got["groups"].as_array().unwrap();
     assert_eq!(groups.len(), 1, "{got}");
     let g1 = group(&got, 1);
@@ -3532,7 +3489,7 @@ async fn one_shot_creates_a_ready_goal_of_one_group_and_starts_it() {
     assert!(g1["steps"].is_null(), "no steps before the plan: {g1}");
     // Its plan session, named by its group wherever it's listed.
     session_until(&a.base, &session, |s| {
-        s["title"] == "Plan: Speed up reviews · group 1"
+        s["title"] == "Work: Speed up reviews"
     })
     .await;
     assert_eq!(issue_state(&a, &issue).await, "in_progress");
@@ -3565,6 +3522,7 @@ async fn one_shot_creates_nothing_live_when_its_start_fails_and_waits_for_a_setu
     let a = setup().await;
     // `a.work` is no repository: the start cannot fetch or make a worktree.
     let issue = issue(&a, true).await;
+    std::fs::remove_dir_all(a.work.path().join(".git")).unwrap();
     let why = a
         .refused(
             "GoalService/OneShot",
@@ -3582,6 +3540,7 @@ async fn one_shot_creates_nothing_live_when_its_start_fails_and_waits_for_a_setu
     assert!(list["goals"].is_null(), "{list}");
 
     // A goal in setup holds the issue, as for Set up goal.
+    committed(&a, &issue).await;
     start_setup(&a, &issue).await;
     let why = a
         .refused(
@@ -3656,7 +3615,7 @@ async fn one_shot_worktree_is_new_on_its_branch_from_the_fetched_base_without_pl
     // mode.
     assert!(!argv.iter().any(|w| w == "--permission-mode"), "{argv:?}");
     assert!(brief.contains("propose_steps"), "{brief}");
-    session_until(&a.base, &session, |s| s["purpose"] == "plan").await;
+    session_until(&a.base, &session, |s| s["purpose"] == "work").await;
 }
 
 /// A Claude one-shot proposes its plan with propose_steps: a plan with no step lines is refused at once; a valid one
@@ -3667,7 +3626,7 @@ async fn a_one_shot_proposes_its_steps_and_they_become_the_groups() {
     repository(&a);
     let issue = issue(&a, true).await;
     let (goal, session) = one_shot(&a, &issue, false).await;
-    session_until(&a.base, &session, |s| s["purpose"] == "plan").await;
+    session_until(&a.base, &session, |s| s["purpose"] == "work").await;
     let propose = |md: String| {
         let (socket, token, session) = (a.socket(), a.token(), session.clone());
         tokio::spawn(async move {
@@ -3778,16 +3737,18 @@ async fn a_wrong_verify_is_corrected_by_a_decided_proposal_and_the_new_command_r
 /// Group done while the group plans: its plan session ends and its waiting plan goes with it, so nothing is built for
 /// a group that is done.
 #[tokio::test]
-async fn group_done_while_a_group_plans_ends_its_plan_session_and_withdraws_its_plan() {
+async fn group_done_while_a_group_plans_withdraws_its_plan_and_keeps_the_session() {
     let a = setup().await;
     let (goal, _) = ready_groups(&a).await;
     let plan = start_group_planning(&a, &goal, 1).await;
-    let markdown = outline_plan(&a, &goal, 1, &plan).await;
+    // A changed step: the goal plan's own would be approved at once.
+    let markdown = outline_plan(&a, &goal, 1)
+        .await
+        .replacen("Look at it", "Look at it closely", 1);
     let call = a.tool(&plan, "propose_steps", json!({ "markdown": markdown }));
     waiting(&a, &plan, "draft").await;
     a.ok("GoalService/GroupDone", json!({ "goalId": goal, "n": 1 }))
         .await;
-    session_until(&a.base, &plan, |s| s["state"] == "cancelled").await;
     proposals_until(&a.base, |p| !p.iter().any(|p| p["sessionId"] == plan)).await;
     let reply = tokio::time::timeout(Duration::from_secs(10), call)
         .await
@@ -3797,25 +3758,23 @@ async fn group_done_while_a_group_plans_ends_its_plan_session_and_withdraws_its_
     let got = get_goal(&a, &goal).await;
     assert_eq!(group(&got, 1)["state"], "done", "{got}");
     assert_eq!(group(&got, 1)["sessionId"], json!(plan), "{got}");
+    // The worktree stays for group 2, and so does the session that runs in it.
+    still_working(&a, &plan).await;
 }
 
-/// The plan stage (.ai/plan-stage.md): Start group opens the group's plan session, fenced and read-only, and no session
-/// that builds; complete_step refuses there. Its plan, in the template, replaces the outline's steps once approved:
-/// Anvil writes it to group-plan.md, starts the group session on it, ends the plan session and shows the plan on the
-/// goal page.
+/// The plan stage (ANVIL-365 group 4): Start group gives the group to a work session, which plans it first;
+/// complete_step refuses until its plan is approved. The plan, in the template, replaces the outline's steps once
+/// approved: Anvil writes it to group-plan.md, the same session builds it, and the goal page shows the plan.
 #[tokio::test]
 async fn a_group_is_planned_in_its_own_session_and_built_from_the_approved_plan() {
     let a = setup().await;
     let (goal, slug) = ready_groups(&a).await;
     let plan = start_group_planning(&a, &goal, 1).await;
     // Named for its group once linked to it.
-    let s = session_until(&a.base, &plan, |s| {
-        s["title"] == "Plan: Speed up reviews · group 1"
-    })
-    .await;
-    assert_eq!(s["purpose"], "plan", "{s}");
+    let s = session_until(&a.base, &plan, |s| s["title"] == "Work: Speed up reviews").await;
+    assert_eq!(s["purpose"], "work", "{s}");
     assert!(
-        s["prompt"].as_str().unwrap().contains("group-planner"),
+        s["prompt"].as_str().unwrap().contains("group-session"),
         "{s}"
     );
     let argv: String = sqlx::query_scalar("SELECT argv FROM terminals WHERE id = ?")
@@ -3824,14 +3783,6 @@ async fn a_group_is_planned_in_its_own_session_and_built_from_the_approved_plan(
         .await
         .unwrap();
     assert!(!argv.contains("--permission-mode"), "{argv}");
-    let purposes: Vec<String> = sqlx::query_scalar("SELECT purpose FROM terminals")
-        .fetch_all(&a.pool().await)
-        .await
-        .unwrap();
-    assert!(
-        !purposes.iter().any(|p| p == "group"),
-        "nothing builds yet: {purposes:?}"
-    );
     let r = mcp(
         &a.socket(),
         &a.token(),
@@ -3843,7 +3794,7 @@ async fn a_group_is_planned_in_its_own_session_and_built_from_the_approved_plan(
     assert!(!r.starts_with("passed"), "{r}");
 
     // The plan session rewrites the outline: its steps are the group's once approved.
-    let outline = outline_plan(&a, &goal, 1, &plan).await;
+    let outline = outline_plan(&a, &goal, 1).await;
     let markdown = outline
         .replace(
             "- [ ] Write a.txt — verify: `test -f a.txt`",
@@ -3851,13 +3802,7 @@ async fn a_group_is_planned_in_its_own_session_and_built_from_the_approved_plan(
         )
         .replace("Look at it", "Read c.txt back");
     let session = approve_group_plan(&a, &goal, 1, &plan, &markdown).await;
-    // Ended, the plan session keeps its name and goal.
-    let ended = session_until(&a.base, &plan, |s| s["state"] == "closed").await;
-    assert_eq!(
-        (&ended["title"], &ended["goalId"]),
-        (&json!("Plan: Speed up reviews · group 1"), &json!(goal)),
-        "{ended}"
-    );
+    assert_eq!(session, plan, "the session that planned it builds it");
     let got = get_goal(&a, &goal).await;
     let one = group(&got, 1);
     let steps: Vec<(&str, &str)> = one["steps"]
@@ -3885,12 +3830,6 @@ async fn a_group_is_planned_in_its_own_session_and_built_from_the_approved_plan(
         std::fs::read_to_string(wt.join(".anvil-goals").join(&slug).join("brief.md")).unwrap();
     assert!(brief.contains("group-plan.md"), "{brief}");
     assert!(!brief.contains("exit_plan_mode"), "{brief}");
-    let s = session_until(&a.base, &session, |_| true).await;
-    assert_eq!(s["purpose"], "group", "{s}");
-    assert!(
-        s["prompt"].as_str().unwrap().contains("group-plan.md"),
-        "{s}"
-    );
     let draft = got["stages"]
         .as_array()
         .unwrap()
@@ -3916,7 +3855,7 @@ async fn a_group_is_planned_in_its_own_session_and_built_from_the_approved_plan(
     )
     .await;
     assert!(r.starts_with("passed"), "{r}");
-    // Cancel on the session that builds it, the plan session ended, answers and resets the group.
+    // Cancel on the session that builds it answers and resets the group.
     tokio::time::timeout(
         std::time::Duration::from_secs(30),
         a.ok("TerminalService/CancelSession", json!({ "id": session })),
@@ -3970,65 +3909,46 @@ async fn view_until(view: &mut ViewSocket, want: &str, wait: Duration) -> String
     seen
 }
 
-/// The approved-plan line waits while the driver session's prompt holds the reader's unsent draft, then arrives on its
-/// own once the draft is sent.
+/// The line telling the goal's work session its group started waits while the reader's prompt holds an unsent draft,
+/// then arrives on its own once the draft is sent.
 #[tokio::test]
-async fn an_unsent_prompt_holds_the_approved_plan_note_until_it_is_sent() {
+async fn an_unsent_prompt_holds_the_group_started_line_until_it_is_sent() {
     use futures::SinkExt;
     use tokio_tungstenite::tungstenite::{Message as Ws, client::IntoClientRequest};
     let a = setup().await;
-    let (goal, _) = ready_groups(&a).await;
-    let repo = start(&a, a.work.path(), "repo").await;
-    let r = mcp(
-        &a.socket(),
-        &a.token(),
-        &repo,
-        "group_start",
-        json!({ "goal": goal, "n": 1 }),
-    )
-    .await;
-    assert!(r.starts_with("started group 1"), "{r}");
-    let plan = group(&get_goal(&a, &goal).await, 1)["sessionId"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    repository(&a);
+    let issue = issue(&a, true).await;
+    let (goal, work) = start_setup(&a, &issue).await;
+    through_plan_with(&a, &work, "DECISION_APPROVE", GROUPS).await;
     let token = a.ok("TerminalService/GetTerminalToken", json!({})).await["token"]
         .as_str()
         .unwrap()
         .to_owned();
-    let mut req = format!("{}/terminal/{repo}", a.base.replace("http://", "ws://"))
+    let mut req = format!("{}/terminal/{work}", a.base.replace("http://", "ws://"))
         .into_client_request()
         .unwrap();
     req.headers_mut().insert("origin", a.base.parse().unwrap());
     req.headers_mut()
         .insert("sec-websocket-protocol", token.parse().unwrap());
     let mut view = tokio_tungstenite::connect_async(req).await.unwrap().0;
-    // The reader has a draft in the driver session's prompt.
+    // The reader has a draft in the work session's prompt.
     view.send(Ws::Binary(b"half a message".to_vec().into()))
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
-    // The plan is approved while the draft is unsent.
-    let markdown = outline_plan(&a, &goal, 1, &plan).await;
-    let mut call = a.tool(&plan, "propose_steps", json!({ "markdown": markdown }));
-    tokio::select! {
-        _ = waiting(&a, &plan, "draft") => {}
-        reply = &mut call => panic!("propose_steps answered at once: {}", reply.unwrap()),
-    }
-    decide(&a, &plan, "DECISION_APPROVE", "", Value::Null).await;
-    let reply = call.await.unwrap();
-    assert!(reply.starts_with("approved"), "{reply}");
+    // The reader starts group 1 while the draft is unsent: it goes to the work session.
+    assert_eq!(start_group_planning(&a, &goal, 1).await, work);
     // Nothing is typed while the draft is unsent.
-    let line = "[Anvil] Group 1's plan is approved";
+    let line = "[Anvil] Group 1 of";
     let quiet = view_for(&mut view, Duration::from_secs(2)).await;
     assert!(
         !quiet.contains(line),
-        "typed into the driver's draft: {quiet:?}"
+        "typed into the reader's draft: {quiet:?}"
     );
-    // Sending the draft lets the retry type the plan line on its own.
+    // Sending the draft lets the retry type the line on its own.
     view.send(Ws::Binary(b"\r".to_vec().into())).await.unwrap();
     let out = view_until(&mut view, line, Duration::from_secs(8)).await;
-    assert!(out.contains(line), "the plan line never arrived: {out:?}");
+    assert!(out.contains(line), "the line never arrived: {out:?}");
 }
 
 /// A new group worktree starts with the main checkout's installed packages and debug build, as a branch there would:
@@ -4135,7 +4055,7 @@ async fn a_failing_prepare_is_noted_in_the_brief_and_the_start_goes_on() {
     let (goal, slug) = ready_groups(&a).await;
     prepare_script(&a, "echo npm ci failed here\nexit 1\n");
     let session = start_group_planning(&a, &goal, 1).await;
-    session_until(&a.base, &session, |s| s["purpose"] == "plan").await;
+    session_until(&a.base, &session, |s| s["purpose"] == "work").await;
     let brief = std::fs::read_to_string(
         worktree(&a, &goal, 1)
             .join(".anvil-goals")
@@ -4154,48 +4074,42 @@ async fn one_shot_draft_step_lines_become_the_groups_steps() {
     let issue = issue(&a, true).await;
     let (goal, session) = one_shot(&a, &issue, false).await;
 
-    // Its plan session: nothing to close, so no Close button (looked at after the list's refresh, every 2 s) and
-    // CloseSession is refused.
-    session_until(&a.base, &session, |s| s["purpose"] == "plan").await;
+    // Its work session, planning: nothing to close, so no Close button (looked at after the list's refresh, every
+    // 2 s) and CloseSession is refused.
+    session_until(&a.base, &session, |s| s["purpose"] == "work").await;
     tokio::time::sleep(Duration::from_millis(2500)).await;
-    let s = session_until(&a.base, &session, |s| s["purpose"] == "plan").await;
+    let s = session_until(&a.base, &session, |s| s["purpose"] == "work").await;
     assert!(s.get("canClose").is_none(), "{s}");
     let why = a
         .refused("TerminalService/CloseSession", json!({ "id": session }))
         .await;
-    assert!(why.contains("ends once its plan is approved"), "{why}");
+    assert!(why.contains("no steps yet"), "{why}");
     assert_eq!(group(&get_goal(&a, &goal).await, 1)["state"], "running");
 
-    // No step lines: refused with the parser's issues before the reader sees it, so plan mode holds.
-    let out = plan_hook(&a, &session, &plan_of("- [ ] Add a"))
-        .await
-        .unwrap();
-    assert_eq!(
-        out["hookSpecificOutput"]["permissionDecision"], "deny",
-        "{out}"
-    );
-    assert!(out.to_string().contains("unclear"), "{out}");
-    let out = plan_hook(&a, &session, "Just prose.").await.unwrap();
-    assert!(out.to_string().contains("## Steps"), "{out}");
+    // No step lines: refused with the parser's issues before the reader sees it.
+    let (socket, token) = (a.socket(), a.token());
+    let propose = |markdown: String| {
+        mcp(
+            &socket,
+            &token,
+            &session,
+            "propose_steps",
+            json!({ "markdown": markdown }),
+        )
+    };
+    let out = propose(plan_of("- [ ] Add a")).await;
+    assert!(out.contains("unclear"), "{out}");
+    let out = propose("Just prose.".to_owned()).await;
+    assert!(out.contains("## Steps"), "{out}");
     assert!(group(&get_goal(&a, &goal).await, 1)["steps"].is_null());
 
     let draft =
         plan_of("- [ ] Write a.txt — verify: `test -f a.txt`\n- [ ] Read it — verify: evidence");
-    let leaving = plan_hook(&a, &session, &draft);
+    let leaving = a.tool(&session, "propose_steps", json!({ "markdown": draft }));
     waiting(&a, &session, "draft").await;
     decide(&a, &session, "DECISION_APPROVE", "", Value::Null).await;
-    let out = leaving.await.unwrap();
-    assert_eq!(
-        out["hookSpecificOutput"]["permissionDecision"], "allow",
-        "{out}"
-    );
-    // The plan goes back as `updatedInput`: without it Claude Code still asks the reader to proceed.
-    assert_eq!(
-        out["hookSpecificOutput"]["updatedInput"]["plan"], draft,
-        "{out}"
-    );
-    // The plan session ends, and a group session builds the plan.
-    session_until(&a.base, &session, |s| s["state"] == "closed").await;
+    assert!(leaving.await.unwrap().starts_with("approved"));
+    // The same session builds the plan.
     let session = group(&get_goal(&a, &goal).await, 1)["sessionId"]
         .as_str()
         .unwrap()
@@ -4273,7 +4187,7 @@ async fn one_shot_with_open_pr_refuses_a_missing_sign_in_before_anything_exists(
 }
 
 /// Signed in against the Forgejo mock, `a.work`'s origin naming `rh/anvil` there (pushes go to the bare repository).
-async fn on_forgejo(a: &Anvil) -> support::Shared {
+pub(crate) async fn on_forgejo(a: &Anvil) -> support::Shared {
     let (forge, shared) = support::start().await;
     shared.lock().unwrap().green = true;
     a.ok(
@@ -4321,15 +4235,14 @@ async fn one_shot_closed_on_forgejo(a: &Anvil) -> (String, String, String, suppo
         .as_str()
         .unwrap()
         .to_owned();
-    let leaving = plan_hook(
-        a,
+    let leaving = a.tool(
         &session,
-        &plan_of("- [ ] Write a.txt — verify: `test -f a.txt`"),
+        "propose_steps",
+        json!({ "markdown": plan_of("- [ ] Write a.txt — verify: `test -f a.txt`") }),
     );
     waiting(a, &session, "draft").await;
     decide(a, &session, "DECISION_APPROVE", "", Value::Null).await;
-    leaving.await.unwrap();
-    session_until(&a.base, &session, |s| s["state"] == "closed").await;
+    assert!(leaving.await.unwrap().starts_with("approved"));
     let session = group(&get_goal(a, &goal).await, 1)["sessionId"]
         .as_str()
         .unwrap()
@@ -4428,7 +4341,7 @@ async fn one_shot_pr_opens_at_start_and_stays_wip_after_close() {
         .count();
     assert_eq!(posts, 1, "Close opens no second PR");
     // The one group's PR keeps the title it opened with, `WIP:` and the goal's title, so its close edits no title:
-    // its describe session takes `WIP:` off.
+    // its work session takes `WIP:` off.
     let titles: Vec<&str> = f
         .writes
         .iter()
@@ -4523,11 +4436,11 @@ async fn goal_status_shows_a_one_shot_goal_its_group_and_what_it_waits_on() {
     );
     assert!(!tool(json!({ "goal": "nope" })).await.starts_with("goal "));
 
-    // The plan session's draft waits for the reader: that is what the goal waits on.
-    let leaving = plan_hook(
-        &a,
+    // The work session's draft waits for the reader: that is what the goal waits on.
+    let leaving = a.tool(
         &session,
-        &plan_of("- [ ] Write a.txt — verify: `test -f a.txt`"),
+        "propose_steps",
+        json!({ "markdown": plan_of("- [ ] Write a.txt — verify: `test -f a.txt`") }),
     );
     waiting(&a, &session, "draft").await;
     let now = tool(json!({ "goal": goal })).await;
@@ -4536,8 +4449,7 @@ async fn goal_status_shows_a_one_shot_goal_its_group_and_what_it_waits_on() {
         "{now}"
     );
     decide(&a, &session, "DECISION_APPROVE", "", Value::Null).await;
-    leaving.await.unwrap();
-    session_until(&a.base, &session, |s| s["state"] == "closed").await;
+    assert!(leaving.await.unwrap().starts_with("approved"));
     let act = group(&get_goal(&a, &goal).await, 1)["sessionId"]
         .as_str()
         .unwrap()
@@ -4640,8 +4552,16 @@ async fn an_issue_a_session_files_from_a_worktree_belongs_to_its_repository() {
     assert_eq!(i["issue"]["cwd"], json!(a.work.path()), "{i}");
 }
 
+/// To prove a refused start ended nothing: past the session list's republish (2 s), the work session still runs.
+async fn still_working(a: &Anvil, work: &str) {
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let s = session_until(&a.base, work, |_| true).await;
+    assert!(s["running"] == true && s["state"] != "closed", "{s}");
+}
+
+/// ANVIL-365 group 4: a repository session starts a goal and its groups; the goal's work session plans and builds them.
 #[tokio::test]
-async fn a_repository_session_sets_up_a_goal_and_works_on_its_group_itself() {
+async fn a_repository_session_starts_a_goal_and_its_groups_in_the_work_session() {
     let a = setup().await;
     repository(&a);
     let issue = issue(&a, true).await;
@@ -4678,8 +4598,8 @@ async fn a_repository_session_sets_up_a_goal_and_works_on_its_group_itself() {
             .contains(&"group_start".to_owned())
     );
 
-    // Setup: the goal is this session's; the reader decides on the goal page, and approving the plan is the last gate:
-    // the goal is ready with no Close, and the session keeps running.
+    // Setup: goal_create starts the goal's own work session, which sets it up; the reader decides on the goal page,
+    // and approving the plan is the last gate: the goal is ready with no Close, and the session keeps running.
     let r = mcp(
         &a.socket(),
         &a.token(),
@@ -4689,12 +4609,11 @@ async fn a_repository_session_sets_up_a_goal_and_works_on_its_group_itself() {
     )
     .await;
     let goal = created(&r);
-    // It runs the reader's own setup, so the reply names Anvil's skill by its file.
-    let skill = a.dir.path().join("cli/claude/skills/goal-setup/SKILL.md");
-    assert!(
-        r.contains(skill.to_str().unwrap()) && skill.is_file(),
-        "{r}"
-    );
+    let work = get_goal(&a, &goal).await["goal"]["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(r.contains(&work) && work != repo, "{r}");
     let again = mcp(
         &a.socket(),
         &a.token(),
@@ -4704,14 +4623,40 @@ async fn a_repository_session_sets_up_a_goal_and_works_on_its_group_itself() {
     )
     .await;
     assert!(!again.starts_with("created"), "{again}");
-    let approved = through_plan_with(&a, &repo, "DECISION_APPROVE", GROUPS).await;
-    assert!(approved.contains("go on with group_start"), "{approved}");
+    // A group_start refused while the goal is in setup (it has no groups yet) ends nothing: the work session goes on.
+    let refused = mcp(
+        &a.socket(),
+        &a.token(),
+        &repo,
+        "group_start",
+        json!({ "goal": goal, "n": 1 }),
+    )
+    .await;
+    assert!(!refused.starts_with("started"), "{refused}");
+    still_working(&a, &work).await;
+    assert_eq!(
+        get_goal(&a, &goal).await["goal"]["sessionId"],
+        work.as_str()
+    );
+    let approved = through_plan_with(&a, &work, "DECISION_APPROVE", GROUPS).await;
+    assert!(approved.contains("Wait here"), "{approved}");
     assert_eq!(goal_progress(&a, &goal).await, "ready");
     // Nothing to close (a false field is left out of the JSON).
-    let s = session_until(&a.base, &repo, |s| s["canClose"] != true).await;
+    let s = session_until(&a.base, &work, |s| s["canClose"] != true).await;
     assert_eq!(s["running"], true, "{s}");
+    // Group 2 is locked until group 1 is done: its refused start leaves the waiting work session alone.
+    let locked = mcp(
+        &a.socket(),
+        &a.token(),
+        &repo,
+        "group_start",
+        json!({ "goal": goal, "n": 2 }),
+    )
+    .await;
+    assert!(!locked.starts_with("started"), "{locked}");
+    still_working(&a, &work).await;
 
-    // Group 1: its worktree, planned by its plan session, then worked on by this session (no new one).
+    // Group 1: its worktree, planned and built by the goal's work session, which goes on; the reply names it.
     let r = mcp(
         &a.socket(),
         &a.token(),
@@ -4720,87 +4665,49 @@ async fn a_repository_session_sets_up_a_goal_and_works_on_its_group_itself() {
         json!({ "goal": goal, "n": 1 }),
     )
     .await;
-    let wt = worktree(&a, &goal, 1);
-    assert!(
-        r.starts_with("started group 1's plan session") && r.contains(wt.to_str().unwrap()),
-        "{r}"
-    );
-    let skill = a
-        .dir
-        .path()
-        .join("cli/claude/skills/group-session/SKILL.md");
-    assert!(
-        r.contains(skill.to_str().unwrap()) && skill.is_file(),
-        "{r}"
-    );
-    // Waiting for group 1's plan, it drives group 1 already: it starts no other group.
-    let early = mcp(
-        &a.socket(),
-        &a.token(),
-        &repo,
-        "group_start",
-        json!({ "goal": goal, "n": 2 }),
-    )
-    .await;
-    assert!(early.contains("working on group 1"), "{early}");
-    assert_eq!(approve_planned(&a, &goal, 1).await, repo);
-    // Its group's worktree, so the review page of that worktree lists it too.
-    session_until(&a.base, &repo, |s| s["worktree"] == wt.to_str().unwrap()).await;
-    let second = mcp(
-        &a.socket(),
-        &a.token(),
-        &repo,
-        "group_start",
-        json!({ "goal": goal, "n": 2 }),
-    )
-    .await;
-    assert!(second.contains("working on group 1"), "{second}");
-    // Its plan was approved in the plan stage: leaving plan mode here is the reader's own session's, with no gate.
-    let out = plan_hook(&a, &repo, "Do the steps in order.")
-        .await
-        .unwrap();
-    assert_eq!(out, json!({}), "{out}");
-    // The session ticks the manual step itself, with what it checked; without evidence it is told to give it.
-    let tool = |name: &'static str, args: Value| {
-        let (socket, token, repo) = (a.socket(), a.token(), repo.clone());
-        async move { mcp(&socket, &token, &repo, name, args).await }
+    assert!(r.starts_with("started group 1") && r.contains(&work), "{r}");
+    still_working(&a, &work).await;
+    assert_eq!(group(&get_goal(&a, &goal).await, 1)["sessionId"], work);
+    // The repository session builds nothing: no group tools.
+    let tool = |session: &str, name: &'static str, args: Value| {
+        let (socket, token, session) = (a.socket(), a.token(), session.to_owned());
+        async move { mcp(&socket, &token, &session, name, args).await }
     };
+    for name in ["complete_step", "group_close", "propose_steps"] {
+        let r = tool(&repo, name, json!({ "id": "1.1" })).await;
+        assert!(
+            !r.starts_with("passed") && !r.starts_with("closed"),
+            "{name}: {r}"
+        );
+    }
+    assert_eq!(approve_planned(&a, &goal, 1).await, work);
     let wt = worktree(&a, &goal, 1);
     std::fs::write(wt.join("a.txt"), "a\n").unwrap();
     git(&wt, &["add", "a.txt"]);
     git(&wt, &["commit", "-q", "-m", "Add a"]);
-    let r = tool("complete_step", json!({ "id": "1.1" })).await;
+    let r = tool(&work, "complete_step", json!({ "id": "1.1" })).await;
     assert!(r.starts_with("passed"), "{r}");
-    let r = tool("complete_step", json!({ "id": "1.2" })).await;
+    let r = tool(&work, "complete_step", json!({ "id": "1.2" })).await;
     assert!(r.contains("with `evidence`"), "{r}");
     let r = tool(
+        &work,
         "complete_step",
         json!({ "id": "1.2", "evidence": "a.txt says a." }),
     )
     .await;
     assert!(r.starts_with("passed"), "{r}");
-    let step = group(&get_goal(&a, &goal).await, 1)["steps"][1].clone();
-    assert!(
-        !step["doneMs"].is_null() && step["output"] == "a.txt says a.",
-        "{step}"
-    );
     // A passing finish_group closes the group itself (no group_close, no click) and starts the next one here.
-    let early = tool("group_close", json!({})).await;
+    let early = tool(&work, "group_close", json!({})).await;
     assert!(!early.starts_with("closed"), "{early}");
-    let r = finish(&a, &repo, "").await;
+    let r = finish(&a, &work, "").await;
     assert!(
         r.starts_with("finished")
             && r.contains("group 1 is closed")
-            && r.contains("Group 2's plan session has started"),
+            && r.contains("Group 2 has started in this session"),
         "{r}"
     );
-    let got = get_goal(&a, &goal).await;
-    assert_eq!(group(&got, 1)["state"], "closed");
-    // Its plan approved, the repository session builds it: Anvil types the plan in.
-    assert_eq!(approve_planned(&a, &goal, 2).await, repo);
-    // A false field is left out of the JSON.
-    let s = session_until(&a.base, &repo, |s| s["canClose"] != true).await;
-    assert_eq!(s["running"], true, "{s}");
+    assert_eq!(group(&get_goal(&a, &goal).await, 1)["state"], "closed");
+    assert_eq!(approve_planned(&a, &goal, 2).await, work);
 }
 
 #[tokio::test]
@@ -4883,7 +4790,7 @@ async fn a_group_done_outside_the_flow_is_adopted_by_its_merged_pr() {
     let open = adopt(url).await;
     assert!(open.contains("isn't merged"), "{open}");
     assert_eq!(group(&get_goal(&a, &goal).await, 1)["state"], "not_started");
-    shared.lock().unwrap().prs[0]["merged"] = json!(true);
+    shared.lock().unwrap().prs.last_mut().unwrap()["merged"] = json!(true);
     let r = adopt(url).await;
     assert!(r.starts_with("adopted"), "{r}");
     let g1 = group(&get_goal(&a, &goal).await, 1);
@@ -4892,6 +4799,22 @@ async fn a_group_done_outside_the_flow_is_adopted_by_its_merged_pr() {
         (Some("done"), Some(url)),
         "{g1}"
     );
+    // The PR its goal's approval opened has no group left to build on it.
+    let unused = "PATCH /api/v1/repos/rh/anvil/pulls/1";
+    let mut closed = false;
+    for _ in 0..200 {
+        closed = shared
+            .lock()
+            .unwrap()
+            .writes
+            .iter()
+            .any(|(c, b)| c == unused && b["state"] == "closed");
+        if closed {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(closed, "the goal's own PR is closed");
     // Linked to the goal's issue, as Close's PR is.
     let links = a.ok("IssueService/GetIssue", json!({ "id": issue })).await["links"].clone();
     assert!(
@@ -4916,8 +4839,9 @@ async fn a_paused_repository_session_is_still_the_repositorys() {
     assert_eq!(start(&a, a.work.path(), "repo").await, repo);
 }
 
+/// A repository session drives no group: its Cancel ends it, and the group it started goes on in the work session.
 #[tokio::test]
-async fn cancel_drops_what_a_repository_session_drives_and_ends_it_only_when_idle() {
+async fn cancelling_a_repository_session_leaves_the_group_it_started() {
     let a = setup().await;
     let (goal, _) = ready_groups(&a).await;
     let repo = start(&a, a.work.path(), "repo").await;
@@ -4930,24 +4854,20 @@ async fn cancel_drops_what_a_repository_session_drives_and_ends_it_only_when_idl
     )
     .await;
     assert!(r.starts_with("started group 1"), "{r}");
-    // While its plan session plans the group: cancel drops the group and ends the plan session.
-    let plan = group(&get_goal(&a, &goal).await, 1)["sessionId"]
+    let work = group(&get_goal(&a, &goal).await, 1)["sessionId"]
         .as_str()
         .unwrap()
         .to_owned();
-    a.ok("TerminalService/CancelSession", json!({ "id": repo }))
-        .await;
-    assert_eq!(group(&get_goal(&a, &goal).await, 1)["state"], "not_started");
-    session_until(&a.base, &plan, |s| s["state"] == "cancelled").await;
-    let s = session_until(&a.base, &repo, |s| s["running"] == true).await;
-    assert!(s["endedAt"].is_null() || s["endedAt"] == "", "{s}");
+    assert_ne!(work, repo);
     a.ok("TerminalService/CancelSession", json!({ "id": repo }))
         .await;
     session_until(&a.base, &repo, |s| s["running"] != true).await;
+    assert_eq!(group(&get_goal(&a, &goal).await, 1)["state"], "running");
+    still_working(&a, &work).await;
 }
 
 #[tokio::test]
-async fn a_pi_repository_session_works_on_a_group_itself() {
+async fn a_pi_repository_session_starts_a_group() {
     let a = setup().await;
     let (goal, _) = ready_groups(&a).await;
     let r = a
@@ -4965,7 +4885,6 @@ async fn a_pi_repository_session_works_on_a_group_itself() {
         json!({ "goal": goal, "n": 1 }),
     )
     .await;
-    // No plan gate to wait on: the goal's plan is the group's.
     assert!(r.starts_with("started group 1"), "{r}");
     assert_eq!(group(&get_goal(&a, &goal).await, 1)["state"], "running");
 }
@@ -5024,22 +4943,22 @@ async fn a_repository_session_ends_a_goal_and_sets_up_its_continuation_itself() 
         ("session".to_owned(), repo.clone())
     );
 
-    // The continuation is this session's own setup: no new session, and the reply is what it starts from.
+    // The continuation is set up by its own work session, which starts from what the old goal finished and carried.
     let r = tool("goal_continue", json!({ "goal": old })).await;
-    assert!(
-        r.starts_with("created goal")
-            && r.contains("scope changed")
-            && r.contains("Group 2: Progress"),
-        "{r}"
-    );
+    assert!(r.starts_with("created goal"), "{r}");
     let new = get_goal(&a, &old).await["goal"]["continuedById"]
         .as_str()
         .unwrap()
         .to_owned();
-    assert_eq!(get_goal(&a, &new).await["goal"]["sessionId"], repo.as_str());
+    let (work, argv) = setup_argv(&a, &new).await;
+    assert_ne!(work, repo);
+    assert!(
+        r.contains(&work) && argv.contains("scope changed") && argv.contains("Group 2: Progress"),
+        "{r}\n{argv}"
+    );
     // One setup at a time.
     let again = tool("goal_continue", json!({ "goal": old })).await;
-    assert!(again.contains("setting up"), "{again}");
+    assert!(again.contains("being set up"), "{again}");
 }
 
 /// A review session's record_review in the wrong shape is refused with the shape, and the session sends it again.
@@ -5154,7 +5073,7 @@ async fn the_notes_after_the_review_keep_the_first_rounds() {
     assert_eq!(notes, "Adds a.txt, with its tests.");
     let to: String = sqlx::query_scalar(
         "SELECT to_json FROM events WHERE subject_id = ? AND action = 'finishing' \
-         AND json_extract(to_json, '$.phase') = 'push' ORDER BY id DESC LIMIT 1",
+         AND json_extract(to_json, '$.phase') = 'touched' ORDER BY id DESC LIMIT 1",
     )
     .bind(&goal)
     .fetch_one(&a.pool().await)
@@ -5195,7 +5114,7 @@ async fn notes_first_given_after_the_review_are_kept_and_recorded_as_kept() {
     assert_eq!(notes, "Adds a.txt.");
     let to: String = sqlx::query_scalar(
         "SELECT to_json FROM events WHERE subject_id = ? AND action = 'finishing' \
-         AND json_extract(to_json, '$.phase') = 'push' ORDER BY id DESC LIMIT 1",
+         AND json_extract(to_json, '$.phase') = 'touched' ORDER BY id DESC LIMIT 1",
     )
     .bind(&goal)
     .fetch_one(&pool)
@@ -5320,7 +5239,12 @@ async fn the_orchestrator_queues_without_a_budget_and_no_other_session_can() {
     }
     // Once the reader marks it, the contact queues it; its move and removal read as the contact's too.
     ready(&a, &own).await;
-    let got = call(orchestrator.clone(), "queue_add", json!({ "issue": own })).await;
+    let got = call(
+        orchestrator.clone(),
+        "queue_add",
+        json!({ "issue": own, "one_shot": true }),
+    )
+    .await;
     assert!(got.starts_with("queued"), "{got}");
     let got = call(
         orchestrator.clone(),
@@ -5345,8 +5269,11 @@ async fn the_orchestrator_queues_without_a_budget_and_no_other_session_can() {
     }
     // The reader's own Add reads as the reader's.
     ready(&a, &theirs).await;
-    a.ok("WorkService/AddWork", json!({ "issueId": theirs }))
-        .await;
+    a.ok(
+        "WorkService/AddWork",
+        json!({ "issueId": theirs, "oneShot": true }),
+    )
+    .await;
     assert_eq!(
         last_actor(&a, &theirs, "queued").await,
         ("reader".to_owned(), String::new())
@@ -5618,7 +5545,7 @@ async fn a_goal_from_an_itsaplan_issue() {
         .await;
     assert!(r.contains("Link itsaplan"), "{r}");
 
-    git(a.work.path(), &["init", "-q"]);
+    git(a.work.path(), &["init", "-q", "-b", "main"]);
     let added = a
         .ok("LocalService/AddRepo", json!({ "path": a.work.path() }))
         .await;
@@ -5665,6 +5592,7 @@ async fn a_goal_from_an_itsaplan_issue() {
     );
 
     // A goal is set up from it as from any issue.
+    committed(&a, issue["id"].as_str().unwrap()).await;
     let (goal, _) = start_setup(&a, issue["id"].as_str().unwrap()).await;
     let g = a.ok("GoalService/GetGoal", json!({ "id": goal })).await;
     assert_eq!(g["goal"]["issueId"], issue["id"], "{g}");
@@ -5684,9 +5612,6 @@ async fn itsaplan_keys_in_branch_and_pr() {
     repository(&a);
     let itsaplan = support::itsaplan::fake().await;
     let (goal, session, _) = tracked_goal(&a, &itsaplan).await;
-    through_plan_with(&a, &session, "DECISION_APPROVE", GROUPS).await;
-    // Approved, the setup session ends itself: no Close.
-    session_until(&a.base, &session, |s| s["state"] == "closed").await;
     let bare = a.dir.path().join("origin.git");
     let url = format!("{forge}/rh/anvil.git");
     git(a.work.path(), &["remote", "set-url", "origin", &url]);
@@ -5694,6 +5619,9 @@ async fn itsaplan_keys_in_branch_and_pr() {
         a.work.path(),
         &["config", &format!("url.{}.insteadOf", bare.display()), &url],
     );
+    through_plan_with(&a, &session, "DECISION_APPROVE", GROUPS).await;
+    // Approved, the work session stays: no Close.
+    set_aside(&a, &session).await;
     a.outbox.check().await.unwrap();
 
     // The branch starts with the issue's key, so itsaplan links it to ANV-12.
@@ -5762,6 +5690,28 @@ async fn a_pr_closed_without_a_merge_removes_its_worktree_and_keeps_its_branch()
     let got = get_goal(&a, &goal).await;
     assert_eq!(group(&got, 1)["state"], "closed", "not done: {got}");
     assert!(!wt.exists(), "its worktree goes");
+    let rested = |s: &Value| s["state"] == "awaiting" && s["running"] != true;
+    session_until(&a.base, &session, rested).await;
+    // The group's PR dropped is recorded once: from its number, to none.
+    let dropped: Vec<(String, String)> = sqlx::query_as(
+        "SELECT from_json, to_json FROM events WHERE subject_id = ? AND action = 'pr_closed' AND from_json LIKE '%\"pr\"%' \
+         AND to_json LIKE '%\"group\":1%'",
+    )
+    .bind(&goal)
+    .fetch_all(&a.pool().await)
+    .await
+    .unwrap();
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    assert!(!dropped[0].1.contains("\"pr\""), "{dropped:?}");
+    // Only an opening is a `pr` change: the Overview reads every one as "opened".
+    let as_opened: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM events WHERE subject_id = ? AND action = 'pr' AND json_extract(to_json, '$.pr') IS NULL",
+    )
+    .bind(&goal)
+    .fetch_one(&a.pool().await)
+    .await
+    .unwrap();
+    assert_eq!(as_opened, 0, "a closed PR is not recorded as an opening");
     let branch = format!("{slug}-1");
     assert_eq!(
         git(a.work.path(), &["branch", "--list", &branch]).trim_start_matches(['*', '+', ' ']),
@@ -5950,7 +5900,7 @@ pub(crate) fn report_written(shared: &support::Shared) -> String {
 }
 
 /// Where group `n` works, as Anvil recorded it.
-async fn group_worktree(a: &Anvil, goal: &str, n: i64) -> std::path::PathBuf {
+pub(crate) async fn group_worktree(a: &Anvil, goal: &str, n: i64) -> std::path::PathBuf {
     let w: String =
         sqlx::query_scalar("SELECT worktree FROM goal_groups WHERE goal_id = ? AND n = ?")
             .bind(goal)
@@ -5961,8 +5911,8 @@ async fn group_worktree(a: &Anvil, goal: &str, n: i64) -> std::path::PathBuf {
     w.into()
 }
 
-/// The goal is the session: group 1's start opens the goal's one PR as `WIP:`, and a passing finish_group goes on to
-/// group 2 in the same session, worktree, branch and PR; the last close keeps `WIP:` (its describe session takes it off).
+/// The goal is the session: its plan's approval opened its one PR as `WIP:`, and a passing finish_group goes on to
+/// group 2 in the same session, worktree, branch and PR; the last close keeps `WIP:` (its work session takes it off).
 #[tokio::test]
 async fn one_worktree_session_and_wip_pr_run_every_group() {
     let a = setup().await;
@@ -5977,7 +5927,7 @@ async fn one_worktree_session_and_wip_pr_run_every_group() {
             .count()
     };
     let session = start_group(&a, &goal, 1).await;
-    assert_eq!(posts(&shared), 1, "the goal's PR opens with group 1");
+    assert_eq!(posts(&shared), 1, "the goal's PR, open since its approval");
     let opened = pr_written(&shared);
     assert_eq!(
         (opened["title"].as_str(), opened["head"].as_str()),
@@ -6031,13 +5981,14 @@ async fn one_worktree_session_and_wip_pr_run_every_group() {
         "the last group's close keeps WIP"
     );
     assert_eq!(posts(&shared), 1, "one PR for the goal");
-    session_until(&a.base, &session, |s| s["state"] == "closed").await;
+    // The goal's work session stays with its worktree, which the PR's merge removes.
+    still_working(&a, &session).await;
 }
 
-/// A goal's PR reads like any PR while it is WIP: its description is the placeholder (the goal's title and a line),
+/// A goal's PR reads like any PR while it is WIP: its description is the goal plan it opened with,
 /// the same at open and after every close, no group posts a comment on it, and the last close keeps `WIP:`.
 #[tokio::test]
-async fn a_goals_pr_keeps_its_placeholder_and_gets_no_comment() {
+async fn a_goals_pr_keeps_its_description_and_gets_no_comment() {
     let a = setup().await;
     let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
     let body = |shared: &support::Shared| {
@@ -6049,7 +6000,7 @@ async fn a_goals_pr_keeps_its_placeholder_and_gets_no_comment() {
     let session = start_group(&a, &goal, 1).await;
     let opened = body(&shared);
     assert!(opened.starts_with("**Speed up reviews**\n"), "{opened}");
-    for no in ["## Groups", "## Facts", "ANVI-", "ANV-", "First file"] {
+    for no in ["## Groups", "## Facts", "ANVI-", "ANV-"] {
         assert!(!opened.contains(no), "{no} in {opened}");
     }
     group_one_done(&a, &goal, &session, "a\n").await;
@@ -6083,7 +6034,7 @@ async fn a_goals_pr_keeps_its_placeholder_and_gets_no_comment() {
 }
 
 /// A PR opened before the placeholder, with the whole goal as its description, gets the placeholder once; after that
-/// the description is its own and no close writes it again (Group 2's describe session's text must stay).
+/// the description is its own and no close writes it again (the work session's text must stay).
 #[tokio::test]
 async fn an_old_goal_body_is_replaced_by_the_placeholder_once() {
     let a = setup().await;
@@ -6114,33 +6065,29 @@ async fn an_old_goal_body_is_replaced_by_the_placeholder_once() {
     );
 }
 
-/// The goal's describe session once it runs, as the dock lists it.
-pub(crate) async fn describe_session(a: &Anvil) -> Value {
-    let mut rx = stream(&a.base, "TerminalService/WatchTerminals", json!({})).await;
-    let wait = async {
-        while let Some(m) = rx.recv().await {
-            if let Some(s) = m["sessions"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|s| s["purpose"] == "describe" && s["state"] == "running")
-            {
-                return s.clone();
-            }
-        }
-        panic!("the terminals stream ended");
-    };
-    tokio::time::timeout(Duration::from_secs(30), wait)
-        .await
-        .expect("no describe session started")
+/// The goal's final gate, called by its work session until it passes: a fact whose test no approved step runs is a
+/// finding, answered with a verdict.
+pub(crate) async fn pass_gate(a: &Anvil, session: &str) {
+    let tool = |name: &'static str, args: Value| mcp_call(a, session, name, args);
+    let mut r = tool("final_gate", json!({})).await;
+    if !r.starts_with("passed") {
+        let verdicts = json!({ "report": "1. Intended: checked in the group's review." });
+        let v = tool("record_verdicts", verdicts).await;
+        assert!(v.starts_with("recorded"), "{v} after {r}");
+        r = tool("final_gate", json!({})).await;
+    }
+    assert!(r.starts_with("passed"), "{r}");
 }
 
-/// The commit subject the describe session writes.
+async fn mcp_call(a: &Anvil, session: &str, name: &str, args: Value) -> String {
+    mcp(&a.socket(), &a.token(), session, name, args).await
+}
+
+/// The commit subject the work session writes.
 pub(crate) const TITLE: &str = "Cache diffs by head to speed up reviews";
 
-/// The describe session's write_pr_description, as its CLI would call it.
-pub(crate) async fn write_description(a: &Anvil, describe: &Value) -> String {
-    let id = describe["id"].as_str().unwrap();
+/// The work session's write_pr_description, as its CLI would call it.
+pub(crate) async fn write_description(a: &Anvil, id: &str) -> String {
     let r = mcp(
         &a.socket(),
         &a.token(),
@@ -6191,60 +6138,13 @@ fn pr_edits(shared: &support::Shared) -> Vec<Value> {
         .collect()
 }
 
-/// The goal's last close starts one read-only describe session on the review session's CLI, in the goal's worktree,
-/// briefed with the PR's whole range (from where it left the default branch, not the last group's base). The reader
-/// isn't told the PR is ready to merge yet: it is still WIP.
-#[tokio::test]
-async fn a_two_group_goals_last_close_starts_one_describe_session() {
-    let a = setup().await;
-    a.ok(
-        "SettingsService/UpdateSettings",
-        json!({ "settings": { "reviewSession": { "kind": "AGENT_KIND_CLAUDE" } } }),
-    )
-    .await;
-    let (_goal, _shared, wt, _) = last_close_on_forgejo(&a).await;
-    let d = describe_session(&a).await;
-    assert_eq!(
-        (d["kind"].as_str(), d["title"].as_str()),
-        (Some("claude"), Some("PR description")),
-        "{d}"
-    );
-    assert_eq!(
-        std::fs::canonicalize(d["cwd"].as_str().unwrap()).unwrap(),
-        std::fs::canonicalize(&wt).unwrap(),
-        "{d}"
-    );
-    let head = git(&wt, &["rev-parse", "HEAD"]);
-    let base = git(&wt, &["merge-base", "origin/main", "HEAD"]);
-    let prompt = d["prompt"].as_str().unwrap();
-    assert!(
-        prompt.contains(&format!("`git diff {base}..{head}`")),
-        "{prompt}"
-    );
-    // Both groups' commits are in the range.
-    let log = git(&wt, &["log", "--format=%s", &format!("{base}..{head}")]);
-    assert!(log.contains("Add a") && log.contains("Add b"), "{log}");
-    assert!(!prompt.to_lowercase().contains("group"), "{prompt}");
-    let describes: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM terminals WHERE purpose = 'describe'")
-            .fetch_one(&a.pool().await)
-            .await
-            .unwrap();
-    assert_eq!(describes, 1);
-    assert!(
-        crate::work_queue::threads(&a, "Ready to merge: Speed up reviews")
-            .await
-            .is_empty()
-    );
-}
-
 /// write_pr_description writes the body, the forge issue's `Closes` line and the title without `WIP:` in one edit,
-/// records it in the ledger, then tells the reader the PR is ready to merge. Only once, and only from the describe
-/// session.
+/// records it in the ledger, then tells the reader the PR is ready to merge. Only once, and only at the commit the
+/// final gate passed at.
 #[tokio::test]
-async fn write_pr_description_from_the_describe_session_un_wips_with_one_edit() {
+async fn write_pr_description_un_wips_with_one_edit_once_the_gate_passed() {
     let a = setup().await;
-    let (goal, shared, _, group_session) = last_close_on_forgejo(&a).await;
+    let (goal, shared, wt, session) = last_close_on_forgejo(&a).await;
     // Filed on the forge: the description closes it.
     sqlx::query(
         "UPDATE issues SET forgejo_url = 'http://forge.test/rh/anvil/issues/7' \
@@ -6254,9 +6154,25 @@ async fn write_pr_description_from_the_describe_session_un_wips_with_one_edit() 
     .execute(&a.pool().await)
     .await
     .unwrap();
-    let d = describe_session(&a).await;
     let before = pr_edits(&shared).len();
-    write_description(&a, &d).await;
+    let args = json!({ "title": TITLE, "body": "Mine." });
+    let write = || mcp_call(&a, &session, "write_pr_description", args.clone());
+    let early = write().await;
+    assert!(early.contains("call final_gate first"), "{early}");
+    pass_gate(&a, &session).await;
+    std::fs::write(wt.join("late.txt"), "late\n").unwrap();
+    git(&wt, &["add", "late.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Late"]);
+    let moved = write().await;
+    assert!(moved.contains("call final_gate first"), "{moved}");
+    pass_gate(&a, &session).await;
+    assert_eq!(pr_edits(&shared).len(), before, "nothing written yet");
+    assert!(
+        crate::work_queue::threads(&a, "Ready to merge: Speed up reviews")
+            .await
+            .is_empty()
+    );
+    write_description(&a, &session).await;
     let edits = pr_edits(&shared);
     assert_eq!(edits.len(), before + 1, "{edits:?}");
     let edit = edits.last().unwrap();
@@ -6278,29 +6194,156 @@ async fn write_pr_description_from_the_describe_session_un_wips_with_one_edit() 
     let ready = crate::work_queue::threads(&a, "Ready to merge: Speed up reviews").await;
     assert_eq!(ready.len(), 1, "{ready:?}");
 
-    let id = d["id"].as_str().unwrap();
-    let again = mcp(
-        &a.socket(),
-        &a.token(),
-        id,
-        "write_pr_description",
-        json!({ "title": TITLE, "body": "Again." }),
-    )
-    .await;
-    assert!(!again.starts_with("written"), "{again}");
-    let other = mcp(
-        &a.socket(),
-        &a.token(),
-        &group_session,
-        "write_pr_description",
-        json!({ "title": TITLE, "body": "Mine." }),
-    )
-    .await;
-    assert!(
-        other.contains("only in a PR description session"),
-        "{other}"
-    );
+    // The review of the whole diff had no model to run on: the reader is told so.
+    assert!(ready[0].to_string().contains("did not run"), "{}", ready[0]);
+    let again = write().await;
+    assert!(again.contains("written already"), "{again}");
     assert_eq!(pr_edits(&shared).len(), before + 1, "no second edit");
+}
+
+/// ANVIL-365 fact 16: the work session outlives its last group and its PR's description. Idle for a minute with nothing
+/// owed it rests, its CLI stopped; red CI, a review's findings, a comment and a conflict each wake the same conversation
+/// with one line, and passing CI, a clean review, its own comment and one already seen don't. A fix it commits owes the
+/// final gate again. Its issue's close ends it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_work_session_lives_until_its_issue_closes() {
+    use std::sync::atomic::Ordering;
+    let real = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+    };
+    let (a, at) = setup_at(real()).await;
+    printing_cli(&a).await;
+    let (goal, shared, wt, session) = last_close_on_forgejo(&a).await;
+    let later = || at.store(real() + 70_000, Ordering::SeqCst);
+    let now = || at.store(real(), Ordering::SeqCst);
+    let state = async || {
+        a.terminals
+            .purpose_state(&session)
+            .await
+            .unwrap()
+            .unwrap()
+            .1
+    };
+    let settled = || tokio::time::sleep(Duration::from_millis(4500));
+
+    later();
+    settled().await;
+    assert_eq!(state().await, "running", "it owes the final gate");
+    pass_gate(&a, &session).await;
+    write_description(&a, &session).await;
+    now();
+    let url = group(&get_goal(&a, &goal).await, 2)["prUrl"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let set = |changes: Value| {
+        let mut f = shared.lock().unwrap();
+        let pr = f.prs.iter_mut().find(|p| p["number"] == 1).unwrap();
+        for (k, v) in changes.as_object().unwrap() {
+            pr[k] = v.clone();
+        }
+        pr["head"]["sha"].as_str().unwrap().to_owned()
+    };
+    let reviewed = async |ms: i64, important: u32| {
+        sqlx::query(
+            "INSERT INTO ai_reviews (pr, run_id, head_sha, model, prompt, written_ms, summary) \
+             VALUES (?, 'run', 'h', 'm', 'p', ?, ?) \
+             ON CONFLICT(pr) DO UPDATE SET written_ms = excluded.written_ms, summary = excluded.summary",
+        )
+        .bind(&url)
+        .bind(ms)
+        .bind(json!({ "important": important, "nit": 0, "pre_existing": 0 }).to_string())
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    };
+    let commented = mcp_call(&a, &session, "pr_comment", json!({ "body": "Mine." })).await;
+    assert!(commented.starts_with("commented"), "{commented}");
+    let rests = async || {
+        later();
+        session_until(&a.base, &session, |s| {
+            s["state"] == "awaiting" && s["running"] != true
+        })
+        .await;
+        now();
+    };
+    let wakes = async |line: &str| {
+        a.notify.check().await.unwrap();
+        shows(&a, &session, line).await;
+        shows(&a, &session, &format!("--resume|{session}|")).await;
+        assert_eq!(state().await, "running", "{line}");
+    };
+
+    // Nothing to act on: its CI passed (the mock's statuses are green), a clean review, its own comment.
+    rests().await;
+    reviewed(1, 0).await;
+    let head = set(json!({ "comments": 1, "draft": false }));
+    a.notify.check().await.unwrap();
+    settled().await;
+    assert_eq!(state().await, "awaiting");
+
+    {
+        let mut f = shared.lock().unwrap();
+        f.green = false;
+        f.runs.insert(
+            head.clone(),
+            vec![json!({ "id": 9, "index_in_repo": 9, "workflow_id": "pr.yml", "event": "pull_request",
+                         "title": "Change 1", "commit_sha": head })],
+        );
+        f.jobs.insert(
+            9,
+            vec![json!({ "id": 90, "run_id": 9, "name": "Rust", "status": "failure", "attempt": 1, "steps": [] })],
+        );
+    }
+    wakes("[Anvil] #1: CI ran again and failed (ci_status 1).").await;
+    // The fix moves the branch past the gate: it is owed again before the session rests.
+    std::fs::write(wt.join("fix.txt"), "fix\n").unwrap();
+    git(&wt, &["add", "fix.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Fix CI"]);
+    later();
+    settled().await;
+    assert_eq!(state().await, "running", "the final gate is owed again");
+    pass_gate(&a, &session).await;
+
+    rests().await;
+    reviewed(2, 1).await;
+    wakes("[Anvil] #1: the AI review finished (review_findings 1).").await;
+
+    rests().await;
+    shared.lock().unwrap().timeline.insert(
+        support::key("rh/anvil", 1),
+        vec![
+            json!({ "id": 5, "type": "comment", "created_at": "2026-12-08T00:00:00Z",
+                     "user": { "login": "me" }, "body": "Rename it." }),
+        ],
+    );
+    set(json!({ "comments": 2 }));
+    wakes("[Anvil] #1 has a new comment (pr_comments).").await;
+    let read = mcp_call(&a, &session, "pr_comments", json!({})).await;
+    assert!(read.contains("Rename it."), "{read}");
+
+    // The same comments again, and a first look at a PR its forge may still be checking.
+    rests().await;
+    set(json!({ "mergeable": false }));
+    a.notify.check().await.unwrap();
+    settled().await;
+    assert_eq!(state().await, "awaiting");
+    wakes("[Anvil] #1 conflicts with main: merge it into the branch and resolve.").await;
+    rests().await;
+    a.notify.check().await.unwrap();
+    settled().await;
+    assert_eq!(state().await, "awaiting", "one conflict wakes it once");
+
+    let issue = get_goal(&a, &goal).await["goal"]["issueId"].clone();
+    a.ok(
+        "IssueService/SetIssueState",
+        json!({ "id": issue, "state": "closed", "evidenceKind": "note", "evidence": "Not needed." }),
+    )
+    .await;
+    session_until(&a.base, &session, |s| s["state"] == "cancelled").await;
 }
 
 /// A title that can't be main's squash-commit subject is refused with what to fix, and nothing is written: no edit,
@@ -6308,9 +6351,9 @@ async fn write_pr_description_from_the_describe_session_un_wips_with_one_edit() 
 #[tokio::test]
 async fn write_pr_description_refuses_a_title_that_is_not_a_subject() {
     let a = setup().await;
-    let (goal, shared, _, _) = last_close_on_forgejo(&a).await;
-    let d = describe_session(&a).await;
-    let id = d["id"].as_str().unwrap();
+    let (goal, shared, _, session) = last_close_on_forgejo(&a).await;
+    pass_gate(&a, &session).await;
+    let id = session.as_str();
     let before = pr_edits(&shared).len();
     let long = "x".repeat(73);
     let bad = [
@@ -6343,18 +6386,21 @@ async fn write_pr_description_refuses_a_title_that_is_not_a_subject() {
     .await
     .unwrap();
     assert_eq!(described, 0);
-    write_description(&a, &d).await;
+    write_description(&a, id).await;
     assert_eq!(pr_edits(&shared).last().unwrap()["title"], TITLE);
 }
 
-/// A goal of one group (a one-shot) gets its describe session at its close too.
+/// A goal of one group (a one-shot, with no facts) goes through the gate and its description too.
 #[tokio::test]
-async fn a_one_group_goal_gets_a_describe_session_too() {
+async fn a_one_shot_passes_the_gate_and_describes_its_pr() {
     let a = setup().await;
-    let (_goal, _issue, _slug, shared) = one_shot_closed_on_forgejo(&a).await;
-    let d = describe_session(&a).await;
+    let (goal, _issue, _slug, shared) = one_shot_closed_on_forgejo(&a).await;
+    let got = get_goal(&a, &goal).await;
+    let one = group(&got, 1);
+    let session = one["sessionId"].as_str().unwrap();
+    pass_gate(&a, session).await;
     let before = pr_edits(&shared).len();
-    write_description(&a, &d).await;
+    write_description(&a, session).await;
     let edits = pr_edits(&shared);
     assert_eq!(edits.len(), before + 1, "{edits:?}");
     let edit = edits.last().unwrap();
@@ -6366,37 +6412,6 @@ async fn a_one_group_goal_gets_a_describe_session_too() {
             .ends_with("Reviews are faster.\n\nCloses #7\n"),
         "{edit}"
     );
-}
-
-/// A describe session cancelled before it wrote leaves the PR `WIP:` and tells the reader once; it can't be
-/// cancelled twice.
-#[tokio::test]
-async fn a_describe_session_cancelled_without_writing_leaves_wip_and_tells_once() {
-    let a = setup().await;
-    let (_goal, shared, _, _) = last_close_on_forgejo(&a).await;
-    let d = describe_session(&a).await;
-    let id = d["id"].as_str().unwrap();
-    a.ok("TerminalService/CancelSession", json!({ "id": id }))
-        .await;
-    let subject = "PR description not written: Speed up reviews";
-    let told = crate::work_queue::threads(&a, subject).await;
-    assert_eq!(told.len(), 1, "{told:?}");
-    assert!(
-        told[0]
-            .to_string()
-            .contains("http://forge.test/rh/anvil/pulls/1 stays WIP:"),
-        "{}",
-        told[0]
-    );
-    assert_eq!(
-        shared.lock().unwrap().prs[0]["title"],
-        "WIP: Speed up reviews"
-    );
-    let r = a
-        .refused("TerminalService/CancelSession", json!({ "id": id }))
-        .await;
-    assert!(r.contains("already ended"), "{r}");
-    assert_eq!(crate::work_queue::threads(&a, subject).await.len(), 1);
 }
 
 /// Each group starts with origin's default branch merged into the goal's branch: a merge, so the earlier groups'
@@ -6441,7 +6456,7 @@ async fn a_group_starts_rebased_and_a_conflict_reaches_the_inbox() {
     git(work, &["commit", "-q", "-m", "a.txt on main"]);
     git(work, &["push", "-q", "origin", "HEAD:main"]);
     let r = finish(&b, &session, "").await;
-    assert!(r.contains("Group 2's plan session has started"), "{r}");
+    assert!(r.contains("Group 2 has started in this session"), "{r}");
     approve_planned(&b, &goal, 2).await;
     let wt = worktree(&b, &goal, 1);
     assert_eq!(
@@ -6576,8 +6591,7 @@ async fn group_done_is_refused_while_finish_group_runs() {
     let session = start_group(&a, &goal, 1).await;
     group_one_done(&a, &goal, &session, "a\n").await;
     let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
-    // No CI here: CI is done at once and the review is left.
-    session_until(&a.base, &session, |s| s["finishing"] == "review_left").await;
+    session_until(&a.base, &session, |s| s["finishing"] == "review").await;
     let r = a
         .refused("GoalService/GroupDone", json!({ "goalId": goal, "n": 1 }))
         .await;
@@ -6653,17 +6667,9 @@ async fn cancel_after_a_pushed_finish_on_the_goal_branch_lets_the_restart_push()
     assert_eq!(git(&bare, &["rev-parse", &branch]), start, "nothing pushed");
     shared.lock().unwrap().refuse.remove(&edit);
 
-    // CI red at the pushed head.
-    std::fs::write(wt.join("b.txt"), "b, red\n").unwrap();
-    git(&wt, &["commit", "-q", "-am", "Red b"]);
-    let red = git(&wt, &["rev-parse", "HEAD"]);
-    shared.lock().unwrap().statuses.insert(
-        red.clone(),
-        vec![support::status(&red, "checks", "failure")],
-    );
-    let r = finish(&a, &session, "").await;
-    assert!(r.contains("CI is red"), "{r}");
-    assert_eq!(git(&bare, &["rev-parse", &branch]), red, "pushed before CI");
+    // A Close that pushed, then failed: origin is ahead of where group 2 started.
+    git(&wt, &["push", "-q", "origin", &branch]);
+    assert_ne!(git(&bare, &["rev-parse", &branch]), start);
 
     a.ok("TerminalService/CancelSession", json!({ "id": session }))
         .await;
@@ -6715,20 +6721,28 @@ async fn after_a_group_done_without_its_worktree_the_next_starts_from_the_defaul
     );
 }
 
-/// A group whose work merged outside its Close (a PR opened by hand) is closed by the session running it, with
-/// group_adopt: no click. Another session's running group isn't its to adopt.
+/// A group whose work merged outside its Close (a PR opened by hand) is closed by the work session building it, with
+/// group_adopt: no click. A repository session's isn't its to adopt, nor another goal's work session's.
 #[tokio::test]
 async fn a_session_adopts_its_own_running_group_by_its_merged_pr() {
     let a = setup().await;
     let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
     let repo = start(&a, a.work.path(), "repo").await;
-    let call = |name: &'static str, args: Value| {
-        let (socket, token, repo) = (a.socket(), a.token(), repo.clone());
-        async move { mcp(&socket, &token, &repo, name, args).await }
-    };
-    let r = call("group_start", json!({ "goal": goal, "n": 1 })).await;
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &repo,
+        "group_start",
+        json!({ "goal": goal, "n": 1 }),
+    )
+    .await;
     assert!(r.starts_with("started group 1"), "{r}");
-    assert_eq!(approve_planned(&a, &goal, 1).await, repo);
+    let work = approve_planned(&a, &goal, 1).await;
+    assert_ne!(work, repo);
+    let call = |name: &'static str, args: Value| {
+        let (socket, token, work) = (a.socket(), a.token(), work.clone());
+        async move { mcp(&socket, &token, &work, name, args).await }
+    };
     let url = "http://forge.test/rh/anvil/pulls/5";
     let mut merged = support::pr(
         "http://forge.test",
@@ -6740,17 +6754,43 @@ async fn a_session_adopts_its_own_running_group_by_its_merged_pr() {
     );
     merged["merged"] = json!(true);
     shared.lock().unwrap().prs.push(merged);
+    let theirs = mcp(
+        &a.socket(),
+        &a.token(),
+        &repo,
+        "group_adopt",
+        json!({ "goal": goal, "n": 1, "pr": url }),
+    )
+    .await;
+    assert!(
+        theirs.contains("can't be adopted"),
+        "the work session's group: {theirs}"
+    );
     let r = call("group_adopt", json!({ "goal": goal, "n": 1, "pr": url })).await;
     assert!(r.starts_with("adopted"), "{r}");
     assert_eq!(group(&get_goal(&a, &goal).await, 1)["state"], "done");
 
-    start_group(&a, &goal, 2).await;
-    let r = call("group_adopt", json!({ "goal": goal, "n": 2, "pr": url })).await;
+    // Group 2 goes to the same work session: the repository session can't adopt it either.
+    assert_eq!(start_group(&a, &goal, 2).await, work);
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &repo,
+        "group_adopt",
+        json!({ "goal": goal, "n": 2, "pr": url }),
+    )
+    .await;
     assert!(
         r.contains("can't be adopted"),
         "another session's group: {r}"
     );
     assert_eq!(group(&get_goal(&a, &goal).await, 2)["state"], "running");
+
+    // Adopting the last group finishes the goal: the session hears so, then ends with its goal.
+    let r = call("group_adopt", json!({ "goal": goal, "n": 2, "pr": url })).await;
+    assert!(r.starts_with("adopted"), "{r}");
+    assert_eq!(get_goal(&a, &goal).await["goal"]["progress"], "done");
+    session_until(&a.base, &work, |s| s["state"] == "closed").await;
 }
 
 /// A correction revised by a later comment reaches the goal page and the next group's brief with the comment:
@@ -6823,130 +6863,6 @@ async fn a_corrections_comments_reach_the_page_and_the_brief() {
     );
 }
 
-/// finish_group returns early on red CI with the failing checks, leaving the still-running review in the background;
-/// it opens the goal's PR as `WIP:` and pushes before waiting.
-#[tokio::test]
-async fn finish_group_answers_with_ci_and_the_review_together() {
-    let a = setup().await;
-    let (goal, slug, shared) = ready_groups_on_forgejo(&a).await;
-    a.review_reply(SILENT);
-    let session = start_group(&a, &goal, 1).await;
-    let wt = worktree(&a, &goal, 1);
-    let ran = a.dir.path().join("ran");
-    std::fs::create_dir_all(wt.join("scripts")).unwrap();
-    let script = wt.join("scripts/test-changed.sh");
-    std::fs::write(&script, format!("#!/bin/sh\ntouch {}\n", ran.display())).unwrap();
-    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    git(&wt, &["add", "scripts"]);
-    git(&wt, &["commit", "-q", "-m", "Touched tests"]);
-    group_one_done(&a, &goal, &session, "a\n").await;
-    let head = git(&wt, &["rev-parse", "HEAD"]);
-    shared.lock().unwrap().statuses.insert(
-        head.clone(),
-        vec![support::status(&head, "checks", "pending")],
-    );
-    // CI ends red only once the review session has started: the review runs while CI does.
-    let (forge, prompts) = (shared.clone(), a.dir.path().join("reviews.jsonl"));
-    let red = head.clone();
-    tokio::spawn(async move {
-        while std::fs::metadata(&prompts).map_or(true, |m| m.len() == 0) {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        forge.lock().unwrap().statuses.insert(
-            red.clone(),
-            vec![support::status(&red, "checks", "failure")],
-        );
-    });
-    let r = finish(&a, &session, "Adds a.txt.").await;
-    let (review, _) = a.review_session(0).await;
-    assert!(
-        r.contains(&format!("CI is red at {head}"))
-            && r.contains("- checks: ")
-            && r.contains(&review)
-            && r.contains("still runs"),
-        "red CI returns early while the review stays in the background: {r}"
-    );
-    assert!(
-        !r.contains("record_verdicts"),
-        "the early return does not wait for the review: {r}"
-    );
-    assert!(!ran.exists(), "no test runs on this machine");
-    let bare = a.dir.path().join("origin.git");
-    assert_eq!(git(&bare, &["rev-parse", &format!("{slug}-1")]), head);
-    let opened = pr_written(&shared);
-    assert_eq!(opened["title"], "WIP: Speed up reviews", "{opened}");
-    let got = get_goal(&a, &goal).await;
-    assert!(review_stages(&got, 1).is_empty(), "no stage yet: {got}");
-    assert_eq!(group(&got, 1)["state"], "running", "red CI: not closed");
-    a.ok("TerminalService/CancelSession", json!({ "id": review }))
-        .await;
-}
-
-/// Red CI returns early with its failing checks and leaves the review in the background; the next finish_group on the
-/// same head picks up the recorded findings without starting another review.
-#[tokio::test]
-async fn finish_group_returns_early_on_red_ci_with_failing_tests_and_keeps_the_review_running() {
-    let a = setup().await;
-    let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
-    a.review_reply(SILENT);
-    let session = start_group(&a, &goal, 1).await;
-    let wt = worktree(&a, &goal, 1);
-    group_one_done(&a, &goal, &session, "a\n").await;
-    let head = git(&wt, &["rev-parse", "HEAD"]);
-    shared.lock().unwrap().statuses.insert(
-        head.clone(),
-        vec![support::status(&head, "checks", "pending")],
-    );
-    let (forge, prompts) = (shared.clone(), a.dir.path().join("reviews.jsonl"));
-    let red = head.clone();
-    tokio::spawn(async move {
-        while std::fs::metadata(&prompts).map_or(true, |m| m.len() == 0) {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        forge.lock().unwrap().statuses.insert(
-            red.clone(),
-            vec![support::status(&red, "checks", "failure")],
-        );
-    });
-    let r = finish(&a, &session, "Adds a.txt.").await;
-    let (review, _) = a.review_session(0).await;
-    assert!(
-        r.starts_with("failed:")
-            && r.contains(&format!("CI is red at {head}"))
-            && r.contains("- checks: ")
-            && r.contains(&review)
-            && r.contains("still runs"),
-        "{r}"
-    );
-    session_until(&a.base, &review, |s| s["state"] == "running").await;
-    assert_eq!(a.reviews().lines().count(), 1, "{}", a.reviews());
-
-    let recorded = a.answer_review(0, FINDING).await;
-    assert!(recorded.starts_with("recorded"), "{recorded}");
-    let r = finish(&a, &session, "Adds a.txt.").await;
-    assert!(
-        r.contains(&format!("CI is red at {head}"))
-            && r.contains("a.txt loses its first value.")
-            && r.contains("record_verdicts"),
-        "{r}"
-    );
-    assert_eq!(
-        a.reviews().lines().count(),
-        1,
-        "the next call joined the same review: {}",
-        a.reviews()
-    );
-    let stage = &review_stages(&get_goal(&a, &goal).await, 1)[0];
-    assert_eq!(stage["ci"], "red", "{stage}");
-    assert!(
-        stage["findings"]
-            .as_str()
-            .unwrap()
-            .contains("a.txt loses its first value."),
-        "{stage}"
-    );
-}
-
 /// An inbox message tagged to the group session returns finish_group early with what is done and what still runs,
 /// without consuming the tag or ending the review: the next call joins the same live review.
 #[tokio::test]
@@ -6976,8 +6892,7 @@ async fn finish_group_returns_early_when_an_inbox_message_tags_the_group_session
     assert!(
         r.contains("returned early")
             && r.contains("inbox message")
-            && r.contains("CI at")
-            && r.contains("none")
+            && r.contains("no tests ran")
             && r.contains(&review)
             && r.contains("still runs"),
         "{r}"
@@ -7035,7 +6950,7 @@ async fn finish_group_stop_from_goal_page_ends_review_and_wait_together_and_tell
     let head = git(&wt, &["rev-parse", "HEAD"]);
     let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
     let (review, _) = a.review_session(0).await;
-    session_until(&a.base, &session, |s| s["finishing"] == "review_left").await;
+    session_until(&a.base, &session, |s| s["finishing"] == "review").await;
 
     a.ok("GoalService/StopFinish", json!({ "goalId": goal }))
         .await;
@@ -7044,7 +6959,7 @@ async fn finish_group_stop_from_goal_page_ends_review_and_wait_together_and_tell
         .expect("Stop ends the wait")
         .unwrap();
     assert!(
-        r.contains("review stopped by the reader") && r.contains(&format!("CI at {head}: none")),
+        r.contains(&format!("review stopped by the reader at {head}")),
         "{r}"
     );
     session_until(&a.base, &review, |s| s["state"] == "cancelled").await;
@@ -7076,7 +6991,7 @@ async fn finish_group_cancelling_the_review_from_its_console_tab_ends_both() {
     let head = git(&wt, &["rev-parse", "HEAD"]);
     let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
     let (review, _) = a.review_session(0).await;
-    session_until(&a.base, &session, |s| s["finishing"] == "review_left").await;
+    session_until(&a.base, &session, |s| s["finishing"] == "review").await;
 
     a.ok("TerminalService/CancelSession", json!({ "id": review }))
         .await;
@@ -7085,7 +7000,7 @@ async fn finish_group_cancelling_the_review_from_its_console_tab_ends_both() {
         .expect("Cancel ends the wait")
         .unwrap();
     assert!(
-        r.contains("review stopped by the reader") && r.contains(&format!("CI at {head}: none")),
+        r.contains(&format!("review stopped by the reader at {head}")),
         "{r}"
     );
     session_until(&a.base, &review, |s| s["state"] == "cancelled").await;
@@ -7137,7 +7052,7 @@ async fn finish_group_after_an_early_return_stops_the_background_review_and_tell
     a.ok("GoalService/StopFinish", json!({ "goalId": goal }))
         .await;
     session_until(&a.base, &review, |s| s["state"] == "cancelled").await;
-    let want = format!("CI at {head}: none");
+    let want = format!("review stopped by the reader at {head}");
     let inbox = inbox_until(&a, |i| {
         i["threads"]
             .as_array()
@@ -7145,12 +7060,11 @@ async fn finish_group_after_an_early_return_stops_the_background_review_and_tell
             .flatten()
             .flat_map(|t| t["messages"].as_array().into_iter().flatten())
             .any(|m| {
-                m["body"].as_str().is_some_and(|b| {
-                    b.contains("review stopped by the reader") && b.contains(&want)
-                }) && m["tags"].as_array().is_some_and(|ts| {
-                    ts.iter()
-                        .any(|t| t["sessionId"].as_str() == Some(session.as_str()))
-                })
+                m["body"].as_str().is_some_and(|b| b.contains(&want))
+                    && m["tags"].as_array().is_some_and(|ts| {
+                        ts.iter()
+                            .any(|t| t["sessionId"].as_str() == Some(session.as_str()))
+                    })
             })
     })
     .await;
@@ -7390,97 +7304,6 @@ async fn finish_group_stops_an_old_background_review_when_a_new_head_starts() {
     assert_eq!(rows, 2, "the old stopped row plus the new-head review");
 }
 
-/// Stop returns the CI state read without blocking: running for a pending Forgejo status, green for a passing one,
-/// and red for a background review left by the red-CI early return (posted to the group session's inbox).
-#[tokio::test]
-async fn finish_group_stop_reports_running_green_and_red_ci_states() {
-    // Pending CI: the wait is stopped while CI still runs.
-    let a = setup().await;
-    let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
-    a.review_reply(SILENT);
-    let session = start_group(&a, &goal, 1).await;
-    let wt = worktree(&a, &goal, 1);
-    group_one_done(&a, &goal, &session, "a\n").await;
-    let head = git(&wt, &["rev-parse", "HEAD"]);
-    shared.lock().unwrap().statuses.insert(
-        head.clone(),
-        vec![support::status(&head, "checks", "pending")],
-    );
-    let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
-    let (review, _) = a.review_session(0).await;
-    a.ok("GoalService/StopFinish", json!({ "goalId": goal }))
-        .await;
-    let r = tokio::time::timeout(Duration::from_secs(15), call)
-        .await
-        .expect("Stop ends the pending-CI wait")
-        .unwrap();
-    assert!(r.contains(&format!("CI at {head}: running")), "{r}");
-    session_until(&a.base, &review, |s| s["state"] == "cancelled").await;
-
-    // Green CI: the wait is stopped after CI finished.
-    let a = setup().await;
-    let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
-    a.review_reply(SILENT);
-    let session = start_group(&a, &goal, 1).await;
-    let wt = worktree(&a, &goal, 1);
-    group_one_done(&a, &goal, &session, "a\n").await;
-    let head = git(&wt, &["rev-parse", "HEAD"]);
-    shared.lock().unwrap().statuses.insert(
-        head.clone(),
-        vec![support::status(&head, "checks", "success")],
-    );
-    let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
-    let (review, _) = a.review_session(0).await;
-    session_until(&a.base, &session, |s| s["finishing"] == "review_left").await;
-    a.ok("GoalService/StopFinish", json!({ "goalId": goal }))
-        .await;
-    let r = tokio::time::timeout(Duration::from_secs(15), call)
-        .await
-        .expect("Stop ends the green-CI wait")
-        .unwrap();
-    assert!(r.contains(&format!("CI at {head}: green")), "{r}");
-    session_until(&a.base, &review, |s| s["state"] == "cancelled").await;
-
-    // Red CI: finish_group returned early, so Stop ends the background review and posts the red CI state.
-    let a = setup().await;
-    let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
-    a.review_reply(SILENT);
-    let session = start_group(&a, &goal, 1).await;
-    let wt = worktree(&a, &goal, 1);
-    group_one_done(&a, &goal, &session, "a\n").await;
-    let head = git(&wt, &["rev-parse", "HEAD"]);
-    shared.lock().unwrap().statuses.insert(
-        head.clone(),
-        vec![support::status(&head, "checks", "failure")],
-    );
-    let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
-    let (review, _) = a.review_session(0).await;
-    let r = tokio::time::timeout(Duration::from_secs(15), call)
-        .await
-        .expect("red CI returns early")
-        .unwrap();
-    assert!(r.contains(&format!("CI is red at {head}")), "{r}");
-    session_until(&a.base, &review, |s| s["state"] == "running").await;
-    a.ok("GoalService/StopFinish", json!({ "goalId": goal }))
-        .await;
-    session_until(&a.base, &review, |s| s["state"] == "cancelled").await;
-    let want = format!("CI at {head}: red");
-    let inbox = inbox_until(&a, |i| {
-        i["threads"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(|t| t["messages"].as_array().into_iter().flatten())
-            .any(|m| {
-                m["body"].as_str().is_some_and(|b| {
-                    b.contains("review stopped by the reader") && b.contains(&want)
-                })
-            })
-    })
-    .await;
-    assert!(!inbox["threads"].as_array().unwrap().is_empty());
-}
-
 /// The review deadline lives in the Goals actor's tick from `started_ms`, so a review left running by an early return
 /// is stopped and marked timed out when it passes Settings › AI's limit; a later call starts a fresh review.
 #[tokio::test]
@@ -7565,73 +7388,24 @@ async fn finish_group_enforces_the_review_deadline_after_an_early_return() {
     assert_ne!(next, review);
 }
 
-/// While finish_group waits, the session page names what is left: the review done first leaves "ci_left".
+/// A group closes itself, with no Close click, once every step is done and every finding has a verdict; the session
+/// goes straight on to the next group. Findings without verdicts keep it open.
 #[tokio::test]
-async fn finish_group_says_ci_is_left_once_the_review_is_done() {
+async fn a_group_closes_itself_when_its_preconditions_hold() {
     let a = setup().await;
-    let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
+    let (goal, _, _shared) = ready_groups_on_forgejo(&a).await;
     a.review_reply(FINDING);
     let session = start_group(&a, &goal, 1).await;
     let wt = worktree(&a, &goal, 1);
     group_one_done(&a, &goal, &session, "a\n").await;
-    let head = git(&wt, &["rev-parse", "HEAD"]);
-    shared.lock().unwrap().statuses.insert(
-        head.clone(),
-        vec![support::status(&head, "checks", "pending")],
-    );
-    let call = a.tool(&session, "finish_group", json!({ "notes": "Adds a.txt." }));
-    session_until(&a.base, &session, |s| s["finishing"] == "ci_left").await;
-    shared.lock().unwrap().statuses.insert(
-        head.clone(),
-        vec![support::status(&head, "checks", "success")],
-    );
-    let r = tokio::time::timeout(Duration::from_secs(30), call)
-        .await
-        .expect("CI done ends the call")
-        .unwrap();
-    assert!(r.contains("a.txt loses its first value."), "{r}");
-    session_until(&a.base, &session, |s| s["finishing"].is_null()).await;
-}
-
-/// A group closes itself, with no Close click, once every step is done, CI is green at its head and every finding
-/// has a verdict; the session goes straight on to the next group. Red CI, or findings without verdicts, keep it open.
-#[tokio::test]
-async fn a_group_closes_itself_when_its_preconditions_hold() {
-    let a = setup().await;
-    let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
-    a.review_reply(SILENT);
-    let session = start_group(&a, &goal, 1).await;
-    let wt = worktree(&a, &goal, 1);
-    group_one_done(&a, &goal, &session, "a\n").await;
-    let head = git(&wt, &["rev-parse", "HEAD"]);
-    shared.lock().unwrap().statuses.insert(
-        head.clone(),
-        vec![support::status(&head, "checks", "failure")],
-    );
     let state = |n| {
         let (a, goal) = (&a, goal.clone());
         async move { group(&get_goal(a, &goal).await, n)["state"].clone() }
     };
 
-    let call = a.tool(&session, "finish_group", json!({ "notes": "Adds a.txt." }));
-    let (review, _) = a.review_session(0).await;
-    let r = tokio::time::timeout(Duration::from_secs(15), call)
-        .await
-        .expect("red CI returns early while the review runs")
-        .unwrap();
-    assert!(
-        r.contains("CI is red") && r.contains(&review) && r.contains("still runs"),
-        "{r}"
-    );
-    let recorded = a.answer_review(0, FINDING).await;
-    assert!(recorded.starts_with("recorded"), "{recorded}");
-    // The next finish_group on the same head picks up the still-running review's findings.
     let r = finish(&a, &session, "Adds a.txt.").await;
-    assert!(
-        r.contains("CI is red") && r.contains("The review found"),
-        "{r}"
-    );
-    assert_eq!(state(1).await, "running", "red CI and findings");
+    assert!(r.contains("The review found"), "{r}");
+    assert_eq!(state(1).await, "running", "findings");
     let r = finish(&a, &session, "").await;
     assert!(r.contains("Record your verdicts first"), "{r}");
     let r = a
@@ -7643,15 +7417,15 @@ async fn a_group_closes_itself_when_its_preconditions_hold() {
         .await
         .unwrap();
     assert!(r.starts_with("recorded"), "{r}");
-    assert_eq!(state(1).await, "running", "CI is still red at the head");
+    assert_eq!(state(1).await, "running", "the fix is still to come");
 
     std::fs::write(wt.join("a.txt"), "first\na\n").unwrap();
     git(&wt, &["commit", "-q", "-am", "Keep a.txt's first value"]);
     let r = finish(&a, &session, "").await;
     assert!(
-        r.starts_with("finished: CI is green at the head")
+        r.starts_with("finished: no tests ran")
             && r.contains("group 1 is closed")
-            && r.contains("Group 2's plan session has started"),
+            && r.contains("Group 2 has started in this session"),
         "{r}"
     );
     assert_eq!(state(1).await, "closed", "no Close click");
@@ -7756,17 +7530,17 @@ async fn readers_close_of_the_last_group(commit: bool) {
         .await;
     assert_eq!(group(&get_goal(&a, &goal).await, 2)["state"], "closed");
     assert_eq!(pr_written(&shared)["title"], "WIP: Speed up reviews");
-    // The reader's Close starts the describe session as finish_group's does; ready to merge once it wrote.
-    let describe = describe_session(&a).await;
+    // The reader's Close leaves the gate to the work session as finish_group's does; ready to merge once it wrote.
+    pass_gate(&a, &session).await;
     let ready = crate::work_queue::threads(&a, "Ready to merge: Speed up reviews").await;
     assert!(ready.is_empty(), "{ready:?}");
-    write_description(&a, &describe).await;
+    write_description(&a, &session).await;
     let ready = crate::work_queue::threads(&a, "Ready to merge: Speed up reviews").await;
     assert_eq!(ready.len(), 1, "{ready:?}");
     assert!(
         ready[0]
             .to_string()
-            .contains("http://forge.test/rh/anvil/pulls/1 is ready to merge"),
+            .contains("http://forge.test/rh/anvil/pulls/1 is ready to merge once its CI passes"),
         "{}",
         ready[0]
     );
@@ -7775,15 +7549,10 @@ async fn readers_close_of_the_last_group(commit: bool) {
             .fetch_all(&a.pool().await)
             .await
             .unwrap();
-    assert_eq!(
-        purposes,
-        [
-            "issue", "setup", "plan", "group", "review", "plan", "describe"
-        ]
-    );
+    assert_eq!(purposes, ["issue", "work", "council", "work", "review"]);
 }
 
-/// Every close keeps `WIP:` on the goal's PR (its describe session takes it off); after the last, as each group's
+/// Every close keeps `WIP:` on the goal's PR (its description takes it off); after the last, as each group's
 /// review session checked that group's facts, an inbox thread tells the reader it is ready to merge. No other session
 /// starts: the goal then waits on the reader's approval and merge of its PR.
 #[tokio::test]
@@ -7794,7 +7563,7 @@ async fn the_last_group_keeps_wip_and_tells_the_reader_the_pr_is_ready() {
     let wt = worktree(&a, &goal, 1);
     group_one_done(&a, &goal, &session, "a\n").await;
     let r = finish(&a, &session, "Adds a.txt.").await;
-    assert!(r.contains("Group 2's plan session has started"), "{r}");
+    assert!(r.contains("Group 2 has started in this session"), "{r}");
     approve_planned(&a, &goal, 2).await;
     let titles = |shared: &support::Shared| -> Vec<String> {
         shared
@@ -7850,25 +7619,25 @@ async fn the_last_group_keeps_wip_and_tells_the_reader_the_pr_is_ready() {
         after.iter().all(|t| t == "WIP: Speed up reviews"),
         "the last close keeps WIP: {after:?}"
     );
-    // Ready to merge only once the describe session wrote the description and took WIP off.
-    let describe = describe_session(&a).await;
+    // Ready to merge only once the gate passed and the work session wrote the description, which takes WIP off.
+    pass_gate(&a, &session).await;
     assert!(
         crate::work_queue::threads(&a, "Ready to merge: Speed up reviews")
             .await
             .is_empty()
     );
-    write_description(&a, &describe).await;
+    write_description(&a, &session).await;
     let ready = crate::work_queue::threads(&a, "Ready to merge: Speed up reviews").await;
     assert_eq!(ready.len(), 1, "{ready:?}");
     assert!(
         ready[0]
             .to_string()
-            .contains("http://forge.test/rh/anvil/pulls/1 is ready to merge"),
+            .contains("http://forge.test/rh/anvil/pulls/1 is ready to merge once its CI passes"),
         "{}",
         ready[0]
     );
-    // The goal's setup, a plan session per group, its group session, one review session per group and the describe
-    // session the last close starts.
+    // The goal's setup, the work session that plans and builds every group, and one review session per
+    // group.
     let purposes: Vec<String> =
         sqlx::query_scalar("SELECT purpose FROM terminals ORDER BY started_ms, rowid")
             .fetch_all(&a.pool().await)
@@ -7876,9 +7645,7 @@ async fn the_last_group_keeps_wip_and_tells_the_reader_the_pr_is_ready() {
             .unwrap();
     assert_eq!(
         purposes,
-        [
-            "issue", "setup", "plan", "group", "review", "plan", "review", "describe"
-        ]
+        ["issue", "work", "council", "work", "review", "review"]
     );
     let s = status(&a).await;
     assert!(
@@ -7887,7 +7654,7 @@ async fn the_last_group_keeps_wip_and_tells_the_reader_the_pr_is_ready() {
     );
 }
 
-/// Each group is a checkpoint on the goal page (its review stage): its commits, CI at its head, and its review with
+/// Each group is a checkpoint on the goal page (its review stage): its commits, the touched tests at its head, and its review with
 /// the verdicts and the fixes. None reaches the goal's PR.
 #[tokio::test]
 async fn each_group_is_a_checkpoint_on_the_page_and_none_on_the_pr() {
@@ -7912,7 +7679,7 @@ async fn each_group_is_a_checkpoint_on_the_page_and_none_on_the_pr() {
     std::fs::write(wt.join("a.txt"), "first\na\n").unwrap();
     git(&wt, &["commit", "-q", "-am", "Keep a.txt's first value"]);
     let r = finish(&a, &session, "").await;
-    assert!(r.contains("Group 2's plan session has started"), "{r}");
+    assert!(r.contains("Group 2 has started in this session"), "{r}");
     approve_planned(&a, &goal, 2).await;
 
     a.review_reply(CLEAN);
@@ -7950,14 +7717,13 @@ async fn each_group_is_a_checkpoint_on_the_page_and_none_on_the_pr() {
         [
             "## Group 2: Second file",
             "- Add b\n",
-            "CI at `",
+            "Touched tests at `",
             "The review found nothing.",
         ],
     ]) {
         for w in want {
             assert!(md.contains(w), "{w:?} in {md}");
         }
-        assert!(md.contains(": green"), "{md}");
     }
 
     // No report on the PR, and the description carries no checkpoint.
@@ -8060,7 +7826,7 @@ async fn a_merge_of_main_after_the_groups_work_keeps_its_base() {
     let session = start_group(&b, &goal, 1).await;
     group_one_done(&b, &goal, &session, "a\n").await;
     let r = finish(&b, &session, "").await;
-    assert!(r.contains("Group 2's plan session has started"), "{r}");
+    assert!(r.contains("Group 2 has started in this session"), "{r}");
     approve_planned(&b, &goal, 2).await;
     let base_of = || async {
         sqlx::query_scalar::<_, String>("SELECT base FROM goal_groups WHERE goal_id = ? AND n = 2")
@@ -8113,7 +7879,7 @@ async fn a_merge_the_session_resolved_moves_the_groups_base() {
     git(work, &["commit", "-q", "-m", "a.txt on main"]);
     git(work, &["push", "-q", "origin", "HEAD:main"]);
     let r = finish(&b, &session, "").await;
-    assert!(r.contains("Group 2's plan session has started"), "{r}");
+    assert!(r.contains("Group 2 has started in this session"), "{r}");
     approve_planned(&b, &goal, 2).await;
     let wt = worktree(&b, &goal, 1);
     // The session merges and resolves, then does group 2's work.
@@ -8150,6 +7916,20 @@ async fn a_merge_the_session_resolved_moves_the_groups_base() {
     assert_eq!(
         base, merged,
         "the group's work starts after the session's merge"
+    );
+    // The finish that moved it records the new base in its event.
+    let moved: Vec<String> = sqlx::query_scalar(
+        "SELECT to_json FROM events WHERE subject_id = ? AND action = 'finishing' AND to_json LIKE '%\"base\"%'",
+    )
+    .bind(&goal)
+    .fetch_all(&b.pool().await)
+    .await
+    .unwrap();
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    let moved: Value = serde_json::from_str(&moved[0]).unwrap();
+    assert_eq!(
+        (moved["base"].as_str(), moved["group"].as_i64()),
+        (Some(merged.as_str()), Some(2))
     );
 }
 
@@ -8240,6 +8020,23 @@ async fn a_group_session_comments_on_its_goals_pr() {
     )
     .await;
     assert!(empty.contains("empty"), "{empty}");
+    // Recorded before it is posted, and taken back when the forge refuses it.
+    let call = "POST /api/v1/repos/rh/anvil/issues/1/comments".to_owned();
+    shared
+        .lock()
+        .unwrap()
+        .refuse
+        .insert(call, (403, "no".into()));
+    let refused = mcp_call(&a, &session, "pr_comment", json!({ "body": "Again." })).await;
+    assert!(refused.contains("refused the comment"), "{refused}");
+    let recorded: Vec<String> = sqlx::query_scalar(
+        "SELECT action FROM events WHERE subject_id = ? AND action LIKE 'pr_comment%' ORDER BY id",
+    )
+    .bind(&goal)
+    .fetch_all(&a.pool().await)
+    .await
+    .unwrap();
+    assert_eq!(recorded, ["pr_comment", "pr_comment", "pr_comment_refused"]);
     // A session on no goal has no PR to comment on.
     let other = tempfile::tempdir().unwrap();
     let plain = start(&a, other.path(), "").await;
@@ -8254,8 +8051,8 @@ async fn a_group_session_comments_on_its_goals_pr() {
     assert!(none.contains("no goal with a pull request"), "{none}");
 }
 
-/// A goal's work is timed (issue 65c23407): its group's run, each step's verify, the finish round with its push, CI
-/// wait and review; GetGoal's stats go setup → waiting → group 1 → …, and `timings` answers all of it for evals.
+/// A goal's work is timed (issue 65c23407): its group's run, each step's verify, the finish round with its
+/// review, and the push at close; GetGoal's stats go setup → waiting → group 1 → …, and `timings` answers all of it for evals.
 #[tokio::test]
 async fn a_goals_work_is_timed_for_its_stats_and_evals() {
     let a = setup().await;
@@ -8287,13 +8084,13 @@ async fn a_goals_work_is_timed_for_its_stats_and_evals() {
     .unwrap();
     let spans = t["goals"][0]["spans"].as_array().unwrap();
     let kinds: Vec<&str> = spans.iter().map(|s| s["kind"].as_str().unwrap()).collect();
-    for k in ["group", "verify", "finish", "push", "ci", "review"] {
+    for k in ["group", "verify", "finish", "push", "review"] {
         assert!(kinds.contains(&k), "{k} in {kinds:?}");
     }
     let one = |k: &str| spans.iter().find(|s| s["kind"] == k).unwrap();
     assert_eq!(one("verify")["ref"], "1.1");
     assert_eq!(one("verify")["outcome"], "passed");
-    assert_eq!(one("ci")["outcome"], "green");
+    assert_eq!(one("push")["outcome"], "pushed");
     assert_eq!(one("group")["outcome"], "closed", "group 1 closed itself");
     // Each ended span ends after it started; group 2, started by group 1's close, still runs (0).
     for s in spans {
@@ -8341,7 +8138,7 @@ async fn agent_model_starts_the_setup_and_the_goals_groups_and_stays_for_their_r
     assert_eq!(model, "opus", "kept for a resume");
 
     through_plan_with(&a, &setup_session, "DECISION_APPROVE", GROUPS).await;
-    session_until(&a.base, &setup_session, |s| s["state"] == "closed").await;
+    set_aside(&a, &setup_session).await;
     let group = start_group(&a, &goal, 1).await;
     let (argv, model) = started(group).await;
     assert!(
@@ -8537,19 +8334,12 @@ async fn the_point_of_contact_reads_its_switches() {
 }
 
 /// 28e7c740: the point of contact that answers everything decides a waiting proposal in the reader's place, recorded
-/// as its own decision. With the toggle off, or from another session, it's refused.
+/// as its own decision. With the toggle off, or from another session, it's refused. (A goal's setup is never its to
+/// decide: the_contact_cannot_decide_a_goals_setup.)
 #[tokio::test]
 async fn the_point_of_contact_decides_a_waiting_proposal_only_when_it_answers_everything() {
     let a = setup().await;
-    // A repository session needs a repository.
-    let git = std::process::Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(a.work.path())
-        .status()
-        .unwrap();
-    assert!(git.success());
-    let issue = issue(&a, true).await;
-    let (goal, session) = start_setup(&a, &issue).await;
+    let (goal, _) = ready_groups(&a).await;
     let contact = start_repo(&a, "claude", a.work.path()).await;
     let set = |decides: bool| {
         a.ok(
@@ -8562,26 +8352,26 @@ async fn the_point_of_contact_decides_a_waiting_proposal_only_when_it_answers_ev
         async move { mcp(&socket, &token, &who, "decide", args).await }
     };
     set(false).await;
-    let q = a.tool(
-        &session,
-        "propose_interview",
-        json!({ "questions": [{ "id": "q1", "prompt": "Which tab?", "options": [{ "id": "c", "label": "Changes" }],
-                                "recommended": ["c"] }] }),
-    );
-    waiting(&a, &session, "interview").await;
-    let interview = json!({ "session": session, "decision": "approve", "feedback": "The issue says Changes.",
-                            "answers": [{ "question": "q1", "answer": "Changes" }] });
-    let refused = decide_as(contact.clone(), interview.clone()).await;
+    let plan = start_group_planning(&a, &goal, 1).await;
+    // A changed step: the goal plan's own would be approved at once.
+    let markdown = outline_plan(&a, &goal, 1)
+        .await
+        .replacen("Look at it", "Look at it closely", 1);
+    let call = a.tool(&plan, "propose_steps", json!({ "markdown": markdown }));
+    waiting(&a, &plan, "draft").await;
+    let approve =
+        json!({ "session": plan, "decision": "approve", "feedback": "Each step has its verify." });
+    let refused = decide_as(contact.clone(), approve.clone()).await;
     assert!(refused.contains("Only the point of contact"), "{refused}");
     let read = |who: String| {
-        let (socket, token, session) = (a.socket(), a.token(), session.clone());
+        let (socket, token, plan) = (a.socket(), a.token(), plan.clone());
         async move {
             mcp(
                 &socket,
                 &token,
                 &who,
                 "inbox_read",
-                json!({ "proposal": session }),
+                json!({ "proposal": plan }),
             )
             .await
         }
@@ -8589,57 +8379,29 @@ async fn the_point_of_contact_decides_a_waiting_proposal_only_when_it_answers_ev
     // Reading is open to any session of the repository, so it can advise the reader; deciding stays refused.
     let got = read(contact.clone()).await;
     assert!(
-        got.starts_with(&format!("interview proposal from session {session}")),
+        got.starts_with(&format!("draft proposal from session {plan}")),
         "{got}"
     );
 
     set(true).await;
-    // It reads what it decides: the questions, each with the id decide takes.
-    let got = read(contact.clone()).await;
-    assert!(
-        got.starts_with(&format!("interview proposal from session {session}"))
-            && got.contains("- q1: Which tab?\n  - Changes"),
-        "{got}"
-    );
+    // The repository's listing names the plan session's proposal at once, though that session runs in the goal's
+    // worktree (ANVIL-367).
     let listed = mcp(&a.socket(), &a.token(), &contact, "inbox_read", json!({})).await;
-    assert!(listed.contains(&format!("session {session})")), "{listed}");
-    let got = decide_as(contact.clone(), interview).await;
+    assert!(listed.contains(&format!("session {plan})")), "{listed}");
+    // Approved with a comment, as a contact explains its decisions: still approved, not a request for changes.
+    let got = decide_as(contact.clone(), approve).await;
     assert!(got.starts_with("decided"), "{got}");
-    let got = q.await.unwrap();
-    assert!(got.contains("Changes"), "{got}");
-
-    let f = a.tool(&session, "propose_facts", json!({ "facts": facts() }));
-    waiting(&a, &session, "facts").await;
-    let got = read(contact.clone()).await;
-    assert!(got.contains("## Facts\n\n- "), "{got}");
-    // Approved with a comment, as a contact explains its decisions: still accepted, not a request for changes.
-    let got = decide_as(
-        contact.clone(),
-        json!({ "session": session, "decision": "approve", "feedback": "Each fact is checkable." }),
-    )
-    .await;
-    assert!(got.starts_with("decided"), "{got}");
-    let got = f.await.unwrap();
-    assert!(got.starts_with("accepted"), "{got}");
+    let reply = call.await.unwrap();
+    assert!(reply.starts_with("approved"), "{reply}");
     assert_eq!(
         last_actor(&a, &goal, "decided").await,
         ("session".to_owned(), contact.clone())
     );
-    // Accepted: the plan comes next.
-    let got = mcp(
-        &a.socket(),
-        &a.token(),
-        &session,
-        "propose_plan",
-        json!({ "markdown": "## Group 1: A\nFacts: 1\n" }),
-    )
-    .await;
-    assert!(!got.contains("call propose_facts first"), "{got}");
 }
 
 /// Overnight, with nobody at the goal page: the point of contact that answers everything approves a group's plan as
-/// the reader would. Its plan session ends, the group's session builds the approved steps, and the ledger names the
-/// contact as the decider.
+/// the reader would. The work session that planned it builds the approved steps, and the ledger names the contact as
+/// the decider.
 #[tokio::test]
 async fn the_point_of_contact_approves_a_groups_plan_and_the_group_is_built_from_it() {
     let a = setup().await;
@@ -8651,7 +8413,10 @@ async fn the_point_of_contact_approves_a_groups_plan_and_the_group_is_built_from
     )
     .await;
     let plan = start_group_planning(&a, &goal, 1).await;
-    let markdown = outline_plan(&a, &goal, 1, &plan).await;
+    // A changed step: the goal plan's own would be approved at once.
+    let markdown = outline_plan(&a, &goal, 1)
+        .await
+        .replacen("Look at it", "Look at it closely", 1);
     let call = a.tool(&plan, "propose_steps", json!({ "markdown": markdown }));
     waiting(&a, &plan, "draft").await;
     let got = mcp(
@@ -8665,16 +8430,13 @@ async fn the_point_of_contact_approves_a_groups_plan_and_the_group_is_built_from
     assert!(got.starts_with("decided"), "{got}");
     let reply = call.await.unwrap();
     assert!(reply.starts_with("approved"), "{reply}");
-    session_until(&a.base, &plan, |s| s["state"] == "closed").await;
     assert_eq!(
         last_actor(&a, &goal, "decided").await,
         ("session".to_owned(), contact.clone())
     );
     let g = group(&get_goal(&a, &goal).await, 1);
     let act = g["sessionId"].as_str().unwrap().to_owned();
-    assert_ne!(act, plan, "{g}");
-    let s = session_until(&a.base, &act, |_| true).await;
-    assert_eq!(s["purpose"], "group", "{s}");
+    assert_eq!(act, plan, "the session that planned it builds it: {g}");
     let wt = worktree(&a, &goal, 1);
     std::fs::write(wt.join("a.txt"), "a\n").unwrap();
     let r = mcp(
@@ -8696,7 +8458,7 @@ async fn the_goal_page_waits_on_a_thread_only_until_someone_answers() {
     repository(&a);
     let issue = issue(&a, true).await;
     let (goal, session) = one_shot(&a, &issue, false).await;
-    session_until(&a.base, &session, |s| s["purpose"] == "plan").await;
+    session_until(&a.base, &session, |s| s["purpose"] == "work").await;
     let send = |args: Value| {
         let (socket, token, session) = (a.socket(), a.token(), session.clone());
         async move { mcp(&socket, &token, &session, "inbox_send", args).await }
@@ -8772,27 +8534,6 @@ async fn a_proposal_made_again_after_a_restart_reattaches_and_returns_its_decisi
     assert_eq!(stages().await, 1);
 }
 
-/// Ahead (goal "Queued goals: interview and facts ahead"): a goal the reader sets up from its issue page, on an issue
-/// queued behind a running goal, is not an ahead one: its one session goes on past the facts to the plan.
-#[tokio::test]
-async fn a_goal_set_up_by_hand_on_a_queued_issue_runs_interview_facts_and_plan_in_one_session() {
-    let a = setup().await;
-    agents(&a, &[("AGENT_KIND_CLAUDE", ""); 2]).await;
-    let (running, mine) = (issue(&a, true).await, issue(&a, true).await);
-    queue(&a, &running).await;
-    item_until(&a, &running, |i| i.0 == "running").await;
-    let (goal, session) = start_setup(&a, &mine).await;
-    queue(&a, &mine).await;
-    // Past the accepted facts, its plan is proposed and approved in the same session.
-    through_plan(&a, &session, "DECISION_APPROVE").await;
-    assert_eq!(goal_progress(&a, &goal).await, "ready");
-    session_until(&a.base, &session, |s| s["state"] == "closed").await;
-    assert_eq!(
-        item(&a, &mine).await,
-        ("queued".into(), String::new(), None)
-    );
-}
-
 /// Fact 5 (goal "Queued goals: interview and facts ahead"): facts proposed again wait for their decision before the
 /// plan can be proposed.
 #[tokio::test]
@@ -8807,8 +8548,8 @@ async fn a_plan_waits_while_re_proposed_facts_wait() {
 
     // Changed: the same facts again would reattach to their decision.
     let changed = json!([
-        { "id": "1", "text": "The Changes tab scrolls smoothly.", "automated": true },
-        { "id": "2", "text": "The reader sees a progress bar.", "automated": false }
+        { "id": "1", "text": "The Changes tab scrolls smoothly.", "automated": true, "test": "checked by hand" },
+        { "id": "2", "text": "The reader sees a progress bar.", "automated": false, "test": "checked by hand" }
     ]);
     let again = a.tool(&session, "propose_facts", json!({ "facts": changed }));
     waiting(&a, &session, "facts").await;
@@ -8855,7 +8596,7 @@ async fn a_groups_stages_counts_proposals_and_sessions_are_timed() {
     let got = f.await.unwrap();
     assert!(got.starts_with("revise"), "{got}");
     through_plan_with(&a, &setup_session, "DECISION_APPROVE", GROUPS).await;
-    session_until(&a.base, &setup_session, |s| s["state"] == "closed").await;
+    set_aside(&a, &setup_session).await;
     let bare = a.dir.path().join("origin.git");
     let url = format!("{forge}/rh/anvil.git");
     git(a.work.path(), &["remote", "set-url", "origin", &url]);
@@ -8867,7 +8608,10 @@ async fn a_groups_stages_counts_proposals_and_sessions_are_timed() {
 
     // The group's plan: denied by the reader, proposed again and approved.
     let plan = start_group_planning(&a, &goal, 1).await;
-    let markdown = outline_plan(&a, &goal, 1, &plan).await;
+    // A changed step: the goal plan's own would be approved at once.
+    let markdown = outline_plan(&a, &goal, 1)
+        .await
+        .replacen("Look at it", "Look at it closely", 1);
     let call = a.tool(&plan, "propose_steps", json!({ "markdown": markdown }));
     waiting(&a, &plan, "draft").await;
     decide(&a, &plan, "DECISION_DENY", "Again.", Value::Null).await;
@@ -8966,7 +8710,7 @@ async fn a_groups_stages_counts_proposals_and_sessions_are_timed() {
             s["stage"].as_str().unwrap()
         })
         .collect();
-    for k in ["group_plan", "build", "review", "ci"] {
+    for k in ["group_plan", "build", "review"] {
         assert!(stages.contains(&k), "{k} in {stages:?}");
     }
     let c = &one["counts"];
@@ -8979,14 +8723,15 @@ async fn a_groups_stages_counts_proposals_and_sessions_are_timed() {
         "{c}"
     );
 
-    // Every session of the goal, with its start and end: setup and plan have ended, the group session still runs.
+    // Every session of the goal, with its start and end: the setup's has ended, the work session that plans and builds
+    // the group still runs.
     let purposes: Vec<&str> = g["sessions"]
         .as_array()
         .unwrap()
         .iter()
         .map(|s| {
             assert!(ms(s, "started_ms") > 0, "{s}");
-            if s["id"] == setup_session.as_str() || s["id"] == plan.as_str() {
+            if s["id"] == setup_session.as_str() {
                 assert!(ms(s, "ended_ms") >= ms(s, "started_ms"), "{s}");
             }
             if s["id"] == session.as_str() {
@@ -8995,7 +8740,7 @@ async fn a_groups_stages_counts_proposals_and_sessions_are_timed() {
             s["purpose"].as_str().unwrap()
         })
         .collect();
-    for p in ["setup", "plan", "group", "review"] {
+    for p in ["work", "review"] {
         assert!(purposes.contains(&p), "{p} in {purposes:?}");
     }
 }
@@ -9013,10 +8758,13 @@ async fn get_goal_carries_each_groups_and_the_setups_stages() {
     decide(&a, &setup_session, "DECISION_DENY", "Sharper.", Value::Null).await;
     assert!(f.await.unwrap().starts_with("revise"));
     through_plan_with(&a, &setup_session, "DECISION_APPROVE", GROUPS).await;
-    session_until(&a.base, &setup_session, |s| s["state"] == "closed").await;
+    set_aside(&a, &setup_session).await;
 
     let plan = start_group_planning(&a, &goal, 1).await;
-    let markdown = outline_plan(&a, &goal, 1, &plan).await;
+    // A changed step: the goal plan's own would be approved at once.
+    let markdown = outline_plan(&a, &goal, 1)
+        .await
+        .replacen("Look at it", "Look at it closely", 1);
     let call = a.tool(&plan, "propose_steps", json!({ "markdown": markdown }));
     waiting(&a, &plan, "draft").await;
     decide(&a, &plan, "DECISION_DENY", "Again.", Value::Null).await;
@@ -9271,40 +9019,314 @@ async fn goal_owner_check_refuses_neither_and_both() {
     insert_owned(&pool, "l", None, Some(1)).await.unwrap();
 }
 
-/// A database migrated up to 0064 with an issue's goal and its children keeps every row and reference through 0065's
-/// rebuild of `goals`, and the children still cascade from the rebuilt table.
+/// Only a goal's work session rests, wakes or ends with its goal: a repository session that drives one runs on, idle past
+/// the rest's minute once the PR is described, and after the PR merged.
 #[tokio::test]
-async fn goal_owner_rebuild_keeps_every_row_and_reference() {
+async fn a_repository_session_driving_a_goal_never_rests_or_ends_with_it() {
+    use std::sync::atomic::Ordering;
+    let real = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+    };
+    let (a, at) = setup_at(real()).await;
+    printing_cli(&a).await;
+    let (goal, shared, wt, work) = last_close_on_forgejo(&a).await;
+    pass_gate(&a, &work).await;
+    write_description(&a, &work).await;
+    let repo = start(&a, a.work.path(), "repo").await;
+    for sql in [
+        "UPDATE goals SET session_id = ? WHERE id = ?",
+        "UPDATE goal_groups SET session_id = ? WHERE goal_id = ?",
+    ] {
+        sqlx::query(sql)
+            .bind(&repo)
+            .bind(&goal)
+            .execute(&a.pool().await)
+            .await
+            .unwrap();
+    }
+    let runs = |s: &Value| s["state"] == "running" && s["running"] == true;
+    session_until(&a.base, &repo, runs).await;
+    at.store(real() + 70_000, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(4500)).await;
+    let s = session_until(&a.base, &repo, |_| true).await;
+    assert!(runs(&s), "idle past the minute: {s}");
+
+    shared.lock().unwrap().prs[0]["merged"] = json!(true);
+    let got = goal_finished(&a, &goal).await;
+    assert_eq!(got["goal"]["progress"], "done", "{got}");
+    for _ in 0..100 {
+        if !wt.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!wt.exists(), "the goal's worktree went");
+    // An end shows in the list within its 2 s round.
+    tokio::time::sleep(Duration::from_millis(4500)).await;
+    let s = session_until(&a.base, &repo, |_| true).await;
+    assert!(runs(&s), "after the merge: {s}");
+}
+
+/// A database at `db` with every migration before `upto` run.
+async fn migrated_before(db: &Path, upto: &str) -> sqlx::SqlitePool {
     let dir = tempfile::tempdir().unwrap();
-    let old = dir.path().join("migrations");
-    std::fs::create_dir(&old).unwrap();
     let all = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
     for e in std::fs::read_dir(&all).unwrap() {
         let name = e.unwrap().file_name().into_string().unwrap();
-        if name.ends_with(".sql") && name.as_str() < "0065" {
-            std::fs::copy(all.join(&name), old.join(&name)).unwrap();
+        if name.ends_with(".sql") && name.as_str() < upto {
+            std::fs::copy(all.join(&name), dir.path().join(&name)).unwrap();
         }
     }
-    let db = dir.path().join("a.db");
     let pool = sqlx::SqlitePool::connect_with(
         sqlx::sqlite::SqliteConnectOptions::new()
-            .filename(&db)
+            .filename(db)
             .create_if_missing(true),
     )
     .await
     .unwrap();
-    sqlx::migrate::Migrator::new(old.as_path())
+    sqlx::migrate::Migrator::new(dir.path())
         .await
         .unwrap()
         .run(&pool)
         .await
         .unwrap();
+    pool
+}
+
+/// ANVIL-365 fact 20: the update ends every goal set up or being built the old way, as End goal does, with one inbox
+/// note each. A done goal keeps its history, and one that only waits for its PR stays ready: the merge makes it done.
+#[tokio::test]
+async fn the_migration_ends_old_flow_goals_in_flight() {
+    let (dir, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let cwd = work.path().display().to_string();
+    let db = dir.path().join("anvil.db");
+    let pool = migrated_before(&db, "0078").await;
+    let mut seed: Vec<String> = vec![];
+    let rows = vec![
+        "INSERT INTO goal_groups (goal_id, n, title, state, branch, worktree, session_id, plan_session_id, pr_url, \
+         pr_number, done_by) VALUES \
+         ('built', 1, 'One', 'closed', 'b-1', '/w/1', 's-old', '', '', NULL, ''), \
+         ('built', 2, 'Two', 'running', 'b-1', '/w/1', 's-group', 's-plan', '', NULL, ''), \
+         ('built', 3, 'Three', 'not_started', '', '', NULL, '', '', NULL, ''), \
+         ('merging', 1, 'One', 'closed', 'b-2', '', 's-merging', '', 'http://forge.test/rh/anvil/pulls/5', 5, ''), \
+         ('done', 1, 'One', 'done', 'b-3', '', NULL, '', 'http://forge.test/rh/anvil/pulls/4', 4, 'merge')"
+            .to_owned(),
+        "INSERT INTO goal_steps (goal_id, group_n, id, text, done_ms, output) VALUES \
+         ('built', 2, '2.1', 'Do', NULL, ''), ('done', 1, '1.1', 'Did', 5, 'ok')"
+            .into(),
+        "INSERT INTO goal_stages (goal_id, stage, n, markdown, json, created_ms) VALUES \
+         ('done', 'plan', 1, '# The plan', '{\"decision\":\"approved\"}', 3), \
+         ('setup', 'council', 1, '', '{\"council\":\"s-council\"}', 3)"
+            .into(),
+        "INSERT INTO review_sessions (session_id, goal_id, n, base, head, started_ms) \
+         VALUES ('s-review', 'built', 2, 'a', 'b', 1)"
+            .into(),
+        "INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) VALUES \
+         (1, 'reader', '', 'issue', 'i-setup', 'state', '{}', '{\"state\":\"in_progress\",\"goal\":\"setup\"}'), \
+         (2, 'reader', '', 'goal', 'done', 'progress', '{}', '{\"progress\":\"ready\"}'), \
+         (9, 'system', 'forgejo', 'goal', 'done', 'progress', '{}', '{\"progress\":\"done\"}')"
+            .into(),
+    ];
+    for (goal, progress, session) in [
+        ("setup", "setup", "s-setup"),
+        ("facts", "facts_accepted", "s-repo"),
+        ("built", "ready", "s-old"),
+        ("merging", "ready", "s-old"),
+        ("done", "done", ""),
+        ("one", "", ""),
+    ] {
+        seed.push(format!(
+            "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, state, created_ms, updated_ms, ready) \
+             VALUES ('i-{goal}', '{cwd}', '', 'claude', 'About {goal}', 'x', 'saved', 'in_progress', 0, 0, 1)"
+        ));
+        if !progress.is_empty() {
+            seed.push(format!(
+                "INSERT INTO goals (id, issue_id, session_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
+                 VALUES ('{goal}', 'i-{goal}', '{session}', '{goal}', 'About {goal}', '{cwd}', 'claude', '{progress}', 1, 2)"
+            ));
+        }
+    }
+    seed.extend(rows);
+    for (id, purpose, state) in [
+        ("s-setup", "setup", "running"),
+        ("s-council", "council", "running"),
+        ("s-repo", "repo", "paused"),
+        ("s-old", "group", "closed"),
+        ("s-group", "group", "crashing"),
+        ("s-plan", "plan", "paused"),
+        ("s-review", "review", "running"),
+        ("s-merging", "group", "paused"),
+        ("s-describe", "describe", "running"),
+    ] {
+        seed.push(format!(
+            "INSERT INTO terminals (id, kind, cwd, argv, started_ms, purpose, state) \
+             VALUES ('{id}', 'claude', '{cwd}', '[]', 1, '{purpose}', '{state}')"
+        ));
+    }
+    for (n, (issue, state, goal, one_shot)) in [
+        ("built", "running", "built", 0),
+        ("setup", "queued", "", 0),
+        ("one", "queued", "", 1),
+        ("merging", "running", "merging", 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        seed.push(format!(
+            "INSERT INTO work_queue (issue_id, cwd, position, state, goal_id, added_ms, one_shot) \
+             VALUES ('i-{issue}', '{cwd}', {n}, '{state}', '{goal}', 0, {one_shot})"
+        ));
+    }
+    for sql in seed {
+        sqlx::query(&sql).execute(&pool).await.unwrap();
+    }
+    // A done goal's rows, each as one line.
+    let done_rows = async |pool: &sqlx::SqlitePool| -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT json_array(progress, ended_reason, updated_ms, title) FROM goals WHERE id = 'done' \
+             UNION ALL SELECT json_array(n, title, state, branch, pr_url, done_by) FROM goal_groups WHERE goal_id = 'done' \
+             UNION ALL SELECT json_array(id, text, done_ms, output) FROM goal_steps WHERE goal_id = 'done' \
+             UNION ALL SELECT json_array(stage, n, markdown, json) FROM goal_stages WHERE goal_id = 'done' \
+             UNION ALL SELECT json_array(id, action, to_json) FROM events WHERE subject_id = 'done'",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    };
+    let before = done_rows(&pool).await;
+    assert_eq!(before.len(), 6, "{before:?}");
+    pool.close().await;
+
+    let pool = anvil_server::open_db(&db).await.unwrap();
+    assert_eq!(done_rows(&pool).await, before);
+    let pairs = async |sql: &'static str| -> Vec<(String, String)> {
+        sqlx::query_as(sql).fetch_all(&pool).await.unwrap()
+    };
+    let own = |rows: &[(&str, &str)]| -> Vec<(String, String)> {
+        rows.iter()
+            .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+            .collect()
+    };
+    assert_eq!(
+        pairs("SELECT id, progress FROM goals ORDER BY id").await,
+        own(&[
+            ("built", "ended"),
+            ("done", "done"),
+            ("facts", "ended"),
+            ("merging", "ready"),
+            ("setup", "ended")
+        ])
+    );
+    assert_eq!(
+        pairs("SELECT id, state FROM terminals ORDER BY id").await,
+        own(&[
+            ("s-council", "cancelled"),
+            ("s-describe", "cancelled"),
+            ("s-group", "cancelled"),
+            ("s-merging", "paused"),
+            ("s-old", "closed"),
+            ("s-plan", "cancelled"),
+            ("s-repo", "paused"),
+            ("s-review", "cancelled"),
+            ("s-setup", "cancelled"),
+        ])
+    );
+    assert_eq!(
+        pairs("SELECT issue_id, state FROM work_queue ORDER BY issue_id").await,
+        own(&[
+            ("i-built", "done"),
+            ("i-merging", "running"),
+            ("i-one", "queued"),
+            ("i-setup", "done")
+        ])
+    );
+    // Only the issue its setup took is open again.
+    assert_eq!(
+        pairs("SELECT id, state FROM issues WHERE state != 'in_progress'").await,
+        own(&[("i-setup", "open")])
+    );
+    assert_eq!(
+        pairs("SELECT goal_id || ' ' || n, state FROM goal_groups ORDER BY goal_id, n").await,
+        own(&[
+            ("built 1", "carried"),
+            ("built 2", "carried"),
+            ("built 3", "carried"),
+            ("done 1", "done"),
+            ("merging 1", "closed"),
+        ])
+    );
+    let ends = pairs(
+        "SELECT subject_id, actor || ' ' || actor_ref || ' ' || json_extract(from_json, '$.progress') FROM events \
+         WHERE subject = 'goal' AND json_extract(to_json, '$.progress') = 'ended' ORDER BY subject_id",
+    )
+    .await;
+    assert_eq!(
+        ends,
+        own(&[
+            ("built", "system anvil ready"),
+            ("facts", "system anvil facts_accepted"),
+            ("setup", "system anvil setup")
+        ])
+    );
+    let notes = pairs(
+        "SELECT t.subject, m.body FROM inbox_threads t JOIN inbox_messages m ON m.thread_id = t.id ORDER BY t.subject",
+    )
+    .await;
+    assert_eq!(notes.len(), 3, "{notes:?}");
+    assert_eq!(notes[0].0, "Goal ended by the update: About built");
+    assert!(
+        notes[0].1.contains("branch `b-1`, worktree `/w/1`")
+            && notes.iter().all(|n| n.1.contains("Continue as new goal")),
+        "{notes:?}"
+    );
+    pool.close().await;
+
+    // Anvil on that database: each reads as it should, and the PR's merge finishes the goal that waited for it.
+    let a = support::goals::setup_on(dir, work).await;
+    let got = get_goal(&a, "built").await;
+    assert!(
+        got["goal"]["endedReason"]
+            .as_str()
+            .is_some_and(|r| r.contains("goal workflow changed")),
+        "{got}"
+    );
+    let got = get_goal(&a, "done").await;
+    assert_eq!(got["goal"]["progress"], "done", "{got}");
+    assert!(got.to_string().contains("# The plan"), "{got}");
+    assert_eq!(group(&got, 1)["steps"][0]["output"], "ok", "{got}");
+    assert_eq!(get_goal(&a, "merging").await["goal"]["progress"], "ready");
+    repository(&a);
+    let shared = on_forgejo(&a).await;
+    let mut pr = support::pr(
+        "http://forge.test",
+        "rh/anvil",
+        5,
+        "me",
+        "2026-12-08T00:00:00Z",
+        "abc",
+    );
+    pr["merged"] = json!(true);
+    shared.lock().unwrap().prs.push(pr);
+    let got = goal_finished(&a, "merging").await;
+    assert_eq!(got["goal"]["progress"], "done", "{got}");
+}
+
+/// A database migrated up to 0064 with an issue's goal and its children keeps every row and reference through 0065's
+/// rebuild of `goals`, and the children still cascade from the rebuilt table.
+#[tokio::test]
+async fn goal_owner_rebuild_keeps_every_row_and_reference() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("a.db");
+    let pool = migrated_before(&db, "0065").await;
     for sql in [
         "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms) \
          VALUES ('i', '/r', '', 'claude', 'Own', 'x', 'saved', 0, 0), ('c', '/r', '', 'claude', 'Covered', 'x', \
          'saved', 0, 0)",
         "INSERT INTO goals (id, issue_id, slug, title, cwd, kind, progress, created_ms, updated_ms, model) \
-         VALUES ('g', 'i', 'own', 'Own', '/r', 'claude', 'ready', 1, 2, 'm')",
+         VALUES ('g', 'i', 'own', 'Own', '/r', 'claude', 'done', 1, 2, 'm')",
         "INSERT INTO goal_stages (goal_id, stage, n, markdown, json, created_ms) VALUES ('g', 'plan', 1, '# P', '{}', 3)",
         "INSERT INTO goal_groups (goal_id, n, title) VALUES ('g', 1, 'One')",
         "INSERT INTO goal_steps (goal_id, group_n, id, text) VALUES ('g', 1, '1.1', 'Do')",
@@ -9337,7 +9359,7 @@ async fn goal_owner_rebuild_keeps_every_row_and_reference() {
             Some("i".into()),
             None,
             "own".into(),
-            "ready".into(),
+            "done".into(),
             1,
             2,
             "m".into()
@@ -9766,7 +9788,12 @@ async fn merged_on_forgejo(a: &Anvil, shared: &support::Shared, goal: &str, n: u
     );
     pr["merged"] = json!(true);
     pr["state"] = json!("closed");
-    shared.lock().unwrap().prs.push(pr);
+    {
+        // In place of the goal's own PR, open since its plan's approval.
+        let mut f = shared.lock().unwrap();
+        f.prs.retain(|p| p["number"] != n);
+        f.prs.push(pr);
+    }
     get_goal(a, goal).await;
     url
 }
@@ -9959,7 +9986,10 @@ async fn conditions_become_steps_and_reach_the_builder() {
     .await;
     let contact = start_repo(&a, "claude", a.work.path()).await;
     let plan = start_group_planning(&a, &goal, 1).await;
-    let markdown = outline_plan(&a, &goal, 1, &plan).await;
+    // A changed step: the goal plan's own would be approved at once.
+    let markdown = outline_plan(&a, &goal, 1)
+        .await
+        .replacen("Look at it", "Look at it closely", 1);
     let call = a.tool(&plan, "propose_steps", json!({ "markdown": markdown }));
     waiting(&a, &plan, "draft").await;
     let got = mcp(
@@ -9978,10 +10008,9 @@ async fn conditions_become_steps_and_reach_the_builder() {
     assert!(got.starts_with("decided"), "{got}");
     let reply = call.await.unwrap();
     assert!(reply.starts_with("approved"), "{reply}");
-    session_until(&a.base, &plan, |s| s["state"] == "closed").await;
     let got = get_goal(&a, &goal).await;
     let act = group(&got, 1)["sessionId"].as_str().unwrap().to_owned();
-    assert_ne!(act, plan, "{got}");
+    assert_eq!(act, plan, "the same session builds it: {got}");
 
     let rows: Vec<(String, String, Option<String>, i64)> = sqlx::query_as(
         "SELECT id, text, verify, condition FROM goal_steps WHERE goal_id = ? AND group_n = 1 \
@@ -10000,7 +10029,7 @@ async fn conditions_become_steps_and_reach_the_builder() {
                 Some("test -f a.txt".into()),
                 0
             ),
-            ("1.2".into(), "Look at it".into(), None, 0),
+            ("1.2".into(), "Look at it closely".into(), None, 0),
             ("1.3".into(), "Keep the proto names.".into(), None, 1),
             (
                 "1.4".into(),
@@ -10078,11 +10107,10 @@ async fn conditions_become_steps_and_reach_the_builder() {
         "{json}"
     );
 
-    let s = session_until(&a.base, &act, |s| s["prompt"].as_str().is_some()).await;
-    let prompt = s["prompt"].as_str().unwrap();
+    // The session that planned it builds it, told by the approval that group-plan.md carries the conditions.
     assert!(
-        prompt.contains("group-plan.md includes its approval conditions"),
-        "{prompt}"
+        reply.contains("written to group-plan.md beside the brief with any conditions"),
+        "{reply}"
     );
 }
 
@@ -10188,11 +10216,14 @@ async fn conditions_are_only_accepted_on_approved_group_drafts() {
     )
     .await;
     assert!(p.await.unwrap().starts_with("approved"));
-    session_until(&a.base, &session, |s| s["state"] == "closed").await;
+    set_aside(&a, &session).await;
 
     // Group plan: revise, a blank condition and a blank among conditions are refused.
     let plan = start_group_planning(&a, &goal, 1).await;
-    let markdown = outline_plan(&a, &goal, 1, &plan).await;
+    // A changed step: the goal plan's own would be approved at once.
+    let markdown = outline_plan(&a, &goal, 1)
+        .await
+        .replacen("Look at it", "Look at it closely", 1);
     let call = a.tool(&plan, "propose_steps", json!({ "markdown": markdown }));
     waiting(&a, &plan, "draft").await;
     let r = a
@@ -10244,7 +10275,6 @@ async fn conditions_are_only_accepted_on_approved_group_drafts() {
     )
     .await;
     assert!(call.await.unwrap().starts_with("approved"));
-    session_until(&a.base, &plan, |s| s["state"] == "closed").await;
     let got = get_goal(&a, &goal).await;
     let act = group(&got, 1)["sessionId"].as_str().unwrap().to_owned();
     let rows: Vec<(String, String, Option<String>, i64)> = sqlx::query_as(
@@ -10264,7 +10294,7 @@ async fn conditions_are_only_accepted_on_approved_group_drafts() {
                 Some("test -f a.txt".into()),
                 0
             ),
-            ("1.2".into(), "Look at it".into(), None, 0),
+            ("1.2".into(), "Look at it closely".into(), None, 0),
             ("1.3".into(), "Use proto enums.".into(), None, 1),
         ]
     );
@@ -10319,7 +10349,10 @@ async fn open_condition_blocks_finish_until_done_or_deviated() {
     let a = setup().await;
     let (goal, _) = ready_groups(&a).await;
     let plan = start_group_planning(&a, &goal, 1).await;
-    let markdown = outline_plan(&a, &goal, 1, &plan).await;
+    // A changed step: the goal plan's own would be approved at once.
+    let markdown = outline_plan(&a, &goal, 1)
+        .await
+        .replacen("Look at it", "Look at it closely", 1);
     let call = a.tool(&plan, "propose_steps", json!({ "markdown": markdown }));
     waiting(&a, &plan, "draft").await;
     a.ok(
@@ -10329,7 +10362,6 @@ async fn open_condition_blocks_finish_until_done_or_deviated() {
     )
     .await;
     assert!(call.await.unwrap().starts_with("approved"));
-    session_until(&a.base, &plan, |s| s["state"] == "closed").await;
     let got = get_goal(&a, &goal).await;
     let act = group(&got, 1)["sessionId"].as_str().unwrap().to_owned();
     let wt = worktree(&a, &goal, 1);
@@ -10429,7 +10461,10 @@ async fn review_session_checks_approval_conditions_like_steps() {
     let a = setup().await;
     let (goal, _) = ready_groups(&a).await;
     let plan = start_group_planning(&a, &goal, 1).await;
-    let markdown = outline_plan(&a, &goal, 1, &plan).await;
+    // A changed step: the goal plan's own would be approved at once.
+    let markdown = outline_plan(&a, &goal, 1)
+        .await
+        .replacen("Look at it", "Look at it closely", 1);
     let call = a.tool(&plan, "propose_steps", json!({ "markdown": markdown }));
     waiting(&a, &plan, "draft").await;
     a.ok(
@@ -10439,7 +10474,6 @@ async fn review_session_checks_approval_conditions_like_steps() {
     )
     .await;
     assert!(call.await.unwrap().starts_with("approved"));
-    session_until(&a.base, &plan, |s| s["state"] == "closed").await;
     let got = get_goal(&a, &goal).await;
     let act = group(&got, 1)["sessionId"].as_str().unwrap().to_owned();
     let wt = worktree(&a, &goal, 1);
@@ -10495,4 +10529,1451 @@ async fn review_session_checks_approval_conditions_like_steps() {
     );
     let r = call.await.unwrap();
     assert!(r.starts_with("finished"), "{r}");
+}
+
+/// The goal's end events (progress to done or ended) and group 1's worktree removals, from the ledger.
+async fn end_events(a: &Anvil, goal: &str) -> (Vec<String>, usize) {
+    let pool = a.pool().await;
+    let ends: Vec<String> = sqlx::query_scalar(
+        "SELECT to_json FROM events WHERE subject = 'goal' AND subject_id = ? AND action = 'progress' \
+         AND (to_json LIKE '%\"done\"%' OR to_json LIKE '%\"ended\"%') ORDER BY id",
+    )
+    .bind(goal)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let removed: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM events WHERE subject_id = ? AND action = 'worktree' AND to_json LIKE '%\"removed\":true%'",
+    )
+    .bind(goal)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    (ends, removed as usize)
+}
+
+/// Waits until the goal is done or ended.
+async fn goal_finished(a: &Anvil, goal: &str) -> Value {
+    let wait = async {
+        loop {
+            let got = get_goal(a, goal).await;
+            if matches!(got["goal"]["progress"].as_str(), Some("done" | "ended")) {
+                return got;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), wait)
+        .await
+        .expect("the goal never finished")
+}
+
+/// ANVIL-365 fact 18: a goal's merge (goal done) and its issue's close (the closed-issue pass, which runs its own merge
+/// check and may end the goal) arriving together leave the goal in one end state, done, with one end event and one
+/// worktree removal. A slowed PR read makes the two merge checks overlap.
+#[tokio::test]
+async fn a_closed_issue_and_a_finishing_group_reach_one_end_state() {
+    let a = setup().await;
+    let (goal, own, _, shared) = one_shot_closed_on_forgejo(&a).await;
+    {
+        let mut f = shared.lock().unwrap();
+        f.prs[0]["merged"] = json!(true);
+        f.slow_pull_ms = 1000;
+    }
+    let close = a.ok(
+        "IssueService/SetIssueState",
+        json!({ "id": own, "state": "closed", "evidenceKind": "note", "evidence": "Merged." }),
+    );
+    tokio::join!(close, get_goal(&a, &goal));
+    let got = goal_finished(&a, &goal).await;
+    // Past the closed-issue pass and both slowed checks, then look again.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    drop(got);
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(got["goal"]["progress"], "done", "{got}");
+    let (ends, removed) = end_events(&a, &goal).await;
+    assert_eq!(ends.len(), 1, "one end event: {ends:?}");
+    assert!(ends[0].contains("done"), "{ends:?}");
+    assert_eq!(removed, 1, "the worktree is removed once");
+}
+
+/// ANVIL-365 fact 18: End goal while a slowed merge check is in flight: the goal reaches one end state, recorded once.
+#[tokio::test]
+async fn an_end_and_a_merge_reach_one_end_state() {
+    let a = setup().await;
+    let (goal, _, _, shared) = one_shot_closed_on_forgejo(&a).await;
+    {
+        let mut f = shared.lock().unwrap();
+        f.prs[0]["merged"] = json!(true);
+        f.slow_pull_ms = 1000;
+    }
+    // Ended, or refused because the merge made it done first: either is one end.
+    let end = support::call(
+        &a.base,
+        "GoalService/EndGoal",
+        json!({ "id": goal, "reason": "not needed" }),
+    );
+    tokio::join!(get_goal(&a, &goal), end);
+    goal_finished(&a, &goal).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let (ends, removed) = end_events(&a, &goal).await;
+    assert_eq!(ends.len(), 1, "one end event: {ends:?}");
+    assert!(
+        removed <= 1,
+        "the worktree is removed at most once: {removed}"
+    );
+}
+
+/// ANVIL-365 fact 18: an issue closed while a merge check and a step's verify run waits for the verify: the goal
+/// ends after it, never under it, and no group is left running on the ended goal.
+#[tokio::test]
+async fn a_closed_issue_waits_for_a_verify_under_way_before_ending_its_goal() {
+    let a = setup().await;
+    let (goal, own, _, shared) = one_shot_closed_on_forgejo(&a).await;
+    let session = group(&get_goal(&a, &goal).await, 1)["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let wt = worktree(&a, &goal, 1);
+    let pool = a.pool().await;
+    // Group 2 runs in the same session and worktree while group 1's PR waits; its step waits for `go`.
+    sqlx::query(
+        "INSERT INTO goal_groups (goal_id, n, title, state, session_id, worktree, branch, base, planned_ms) \
+         SELECT goal_id, 2, 'Two', 'running', session_id, worktree, branch, base, 1 FROM goal_groups \
+         WHERE goal_id = ? AND n = 1",
+    )
+    .bind(&goal)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO goal_steps (goal_id, group_n, id, text, verify) \
+         VALUES (?, 2, '2.1', 'Wait for go', 'while [ ! -f go ]; do sleep 0.1; done')",
+    )
+    .bind(&goal)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let checking = {
+        let (socket, token, session) = (a.socket(), a.token(), session.clone());
+        tokio::spawn(async move {
+            mcp(
+                &socket,
+                &token,
+                &session,
+                "complete_step",
+                json!({ "id": "2.1" }),
+            )
+            .await
+        })
+    };
+    session_until(&a.base, &session, |s| s["verifying"] == "2.1").await;
+    shared.lock().unwrap().slow_pull_ms = 1000;
+    // A merge check of group 1's PR is under way when the issue closes.
+    let check = {
+        let (base, goal) = (a.base.clone(), goal.clone());
+        tokio::spawn(async move {
+            support::call(&base, "GoalService/GetGoal", json!({ "id": goal })).await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    a.ok(
+        "IssueService/SetIssueState",
+        json!({ "id": own, "state": "closed", "evidenceKind": "note", "evidence": "Not needed." }),
+    )
+    .await;
+    check.await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(
+        got["goal"]["progress"], "ready",
+        "ended under the verify: {got}"
+    );
+
+    std::fs::write(wt.join("go"), "").unwrap();
+    let r = checking.await.unwrap();
+    assert!(r.starts_with("passed"), "{r}");
+    let got = goal_finished(&a, &goal).await;
+    assert_eq!(got["goal"]["progress"], "ended", "{got}");
+    let running: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM goal_groups WHERE goal_id = ? AND state = 'running'",
+    )
+    .bind(&goal)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(running, 0, "no group runs on the ended goal");
+}
+
+/// `src` with its `#[cfg(test)]` items blanked out (their lines kept, so line numbers hold): a test module part-way
+/// through a file must not hide the code after it.
+fn without_tests(src: &str) -> String {
+    let mut out = String::new();
+    let mut rest = src;
+    while let Some(at) = rest.find("#[cfg(test)]") {
+        out.push_str(&rest[..at]);
+        let item = &rest[at..];
+        let end = match (item.find('{'), item.find(';')) {
+            (Some(b), Some(s)) if s < b => s + 1,
+            (Some(b), _) => {
+                let mut depth = 0;
+                let mut end = item.len();
+                for (i, c) in item[b..].char_indices() {
+                    match c {
+                        '{' => depth += 1,
+                        '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                end = b + i + 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                end
+            }
+            (None, Some(s)) => s + 1,
+            (None, None) => item.len(),
+        };
+        out.push_str(&"\n".repeat(item[..end].matches('\n').count()));
+        rest = &item[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// ANVIL-365 fact 18: every write to `goals` and `goal_groups` is a GoalsServer method in `goals/state.rs`, so it runs
+/// in the goals actor's loop: an off-loop job can't reach one (it has no `&GoalsServer`). Test modules are left out.
+#[test]
+fn goal_state_has_one_writer() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let write = regex::Regex::new(
+        r"(?i)\b(UPDATE|INSERT(\s+OR\s+\w+)?\s+INTO|DELETE\s+FROM|REPLACE\s+INTO)\s+goal(s|_groups)\b",
+    )
+    .unwrap();
+    fn files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                files(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    let mut all = Vec::new();
+    files(&root.join("src"), &mut all);
+    let mut stray = Vec::new();
+    for path in &all {
+        let rel = path
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let text = std::fs::read_to_string(path).unwrap();
+        // The file's test modules hold fixtures, not the server's writes.
+        let code = without_tests(&text);
+        for (i, line) in code.lines().enumerate() {
+            if write.is_match(line) && rel != "src/local/goals/state.rs" {
+                stray.push(format!("{rel}:{}: {}", i + 1, line.trim()));
+            }
+        }
+    }
+    assert!(
+        stray.is_empty(),
+        "goal state written outside goals/state.rs:\n{}",
+        stray.join("\n")
+    );
+    // state.rs is one `impl GoalsServer` and nothing else: no free fn a job could call with a pool.
+    let state = std::fs::read_to_string(root.join("src/local/goals/state.rs")).unwrap();
+    let code = &without_tests(&state);
+    let impls: Vec<&str> = code.lines().filter(|l| l.starts_with("impl")).collect();
+    assert_eq!(
+        impls,
+        ["impl GoalsServer {"],
+        "state.rs holds one impl GoalsServer"
+    );
+    // Every fn in it takes the server: an associated fn without `self` could be called off the loop with a pool.
+    let sig = regex::Regex::new(r"(?s)\bfn\s+(\w+)[^{;]*").unwrap();
+    let selfless: Vec<&str> = sig
+        .captures_iter(code)
+        .filter(|c| !c[0].contains("self"))
+        .map(|c| c.get(1).unwrap().as_str())
+        .collect();
+    assert!(
+        selfless.is_empty(),
+        "fns in state.rs without self: {selfless:?}"
+    );
+}
+
+/// Waits until `path` is gone.
+async fn gone(path: &Path) {
+    for _ in 0..300 {
+        if !path.exists() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("{} is still there", path.display());
+}
+
+/// ANVIL-365 fact 1: Start goal, and goal_create from a repository session, make the goal's worktree and branch at once
+/// and start one work session in it; the repository session sets nothing up. Cancel removes the worktree and branch.
+#[tokio::test]
+async fn a_goal_starts_one_work_session_in_its_worktree() {
+    let a = setup().await;
+    repository(&a);
+    let first = issue(&a, true).await;
+    let (goal, session) = start_setup(&a, &first).await;
+    let wt = worktree(&a, &goal, 1);
+    assert!(wt.is_dir(), "no worktree at {}", wt.display());
+    let branch = git(&wt, &["branch", "--show-current"]);
+    assert!(!branch.is_empty(), "the worktree is on its branch");
+    let s = session_until(&a.base, &session, |_| true).await;
+    assert_eq!(s["purpose"], "work", "{s}");
+    assert_eq!(s["cwd"], wt.to_str().unwrap(), "{s}");
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+    gone(&wt).await;
+    assert_eq!(
+        git(a.work.path(), &["branch", "--list", &branch]),
+        "",
+        "its branch goes with it"
+    );
+
+    let second = issue(&a, true).await;
+    let repo = start_repo(&a, "claude", a.work.path()).await;
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &repo,
+        "goal_create",
+        json!({ "issue": second }),
+    )
+    .await;
+    let goal = created(&r);
+    let work = get_goal(&a, &goal).await["goal"]["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(work, repo, "a work session of its own: {r}");
+    let s = session_until(&a.base, &work, |_| true).await;
+    assert_eq!(s["purpose"], "work", "{s}");
+    assert_eq!(s["cwd"], worktree(&a, &goal, 1).to_str().unwrap(), "{s}");
+    let refused = tokio::time::timeout(
+        Duration::from_secs(10),
+        mcp(
+            &a.socket(),
+            &a.token(),
+            &repo,
+            "propose_facts",
+            json!({ "facts": facts() }),
+        ),
+    )
+    .await
+    .expect("refused at once, not waiting for the reader");
+    assert!(!refused.starts_with("accepted"), "{refused}");
+}
+
+/// ANVIL-365 fact 2: the point of contact that answers everything can't decide a goal's interview, facts or plan, with
+/// Orchestrate on or off; each still waits, and the reader's own decision goes through.
+#[tokio::test]
+async fn the_contact_cannot_decide_a_goals_setup() {
+    let a = setup().await;
+    repository(&a);
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "agents": { "contact": "AGENT_KIND_CLAUDE", "contactDecides": true } } }),
+    )
+    .await;
+    let switch = |on: bool| json!({ "cwd": a.work.path(), "on": on });
+    let contact = a.ok("WorkService/SetOrchestration", switch(true)).await["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for orchestrate in [true, false] {
+        a.ok("WorkService/SetOrchestration", switch(orchestrate))
+            .await;
+        let issue = issue(&a, true).await;
+        let (_, session) = start_setup(&a, &issue).await;
+        let refused = |kind: &'static str, args: Value| {
+            let (a, contact, session) = (&a, contact.clone(), session.clone());
+            async move {
+                let got = mcp(&a.socket(), &a.token(), &contact, "decide", args).await;
+                assert!(
+                    got.contains("reader's"),
+                    "{kind}, orchestrate {orchestrate}: {got}"
+                );
+                waiting(a, &session, kind).await;
+            }
+        };
+        let q = a.tool(
+            &session,
+            "propose_interview",
+            json!({ "questions": [{ "id": "q1", "prompt": "Which tab?", "options": [{ "id": "c", "label": "Changes" }],
+                                    "recommended": ["c"] }] }),
+        );
+        waiting(&a, &session, "interview").await;
+        refused(
+            "interview",
+            json!({ "session": session, "decision": "approve",
+                    "answers": [{ "question": "q1", "answer": "Changes" }] }),
+        )
+        .await;
+        decide(
+            &a,
+            &session,
+            "DECISION_APPROVE",
+            "",
+            json!({ "answers": [{ "questionId": "q1", "prompt": "Which tab?", "answer": "Changes" }] }),
+        )
+        .await;
+        q.await.unwrap();
+        let f = a.tool(&session, "propose_facts", json!({ "facts": facts() }));
+        waiting(&a, &session, "facts").await;
+        refused(
+            "facts",
+            json!({ "session": session, "decision": "approve" }),
+        )
+        .await;
+        decide(&a, &session, "DECISION_APPROVE", "", accepted()).await;
+        assert!(f.await.unwrap().starts_with("accepted"));
+        let p = a.tool(&session, "propose_plan", json!({ "markdown": GROUPS }));
+        waiting(&a, &session, "plan").await;
+        refused("plan", json!({ "session": session, "decision": "approve" })).await;
+        decide(&a, &session, "DECISION_APPROVE", "", Value::Null).await;
+        assert!(p.await.unwrap().contains("approved"));
+    }
+}
+
+/// ANVIL-365 fact 6: each fact names the test that proves it, or is checked by hand; a fact with neither is refused.
+/// The names reach the decided facts, the facts markdown and group 1's brief.
+#[tokio::test]
+async fn facts_carry_their_test_names() {
+    let a = setup().await;
+    repository(&a);
+    let issue = issue(&a, true).await;
+    let (goal, session) = start_setup(&a, &issue).await;
+    let bare = tokio::time::timeout(
+        Duration::from_secs(10),
+        mcp(
+            &a.socket(),
+            &a.token(),
+            &session,
+            "propose_facts",
+            json!({ "facts": [{ "id": "1", "text": "It scrolls.", "automated": true }] }),
+        ),
+    )
+    .await
+    .expect("refused at once, not waiting for the reader");
+    assert!(bare.contains("fact 1") && bare.contains("test"), "{bare}");
+
+    const SCROLLS: &str = "crates/core/tests/diff.rs › the_changes_tab_scrolls_smoothly";
+    let f = a.tool(
+        &session,
+        "propose_facts",
+        json!({ "facts": [
+            { "id": "1", "text": "The Changes tab scrolls smoothly.", "automated": true, "test": SCROLLS },
+            { "id": "2", "text": "The reader sees a spinner.", "automated": false, "test": "checked by hand" }
+        ] }),
+    );
+    waiting(&a, &session, "facts").await;
+    decide(
+        &a,
+        &session,
+        "DECISION_APPROVE",
+        "",
+        json!({ "facts": [
+            { "id": "1", "text": "The Changes tab scrolls smoothly.", "accepted": true, "automated": true, "test": SCROLLS },
+            { "id": "2", "text": "The reader sees a spinner.", "accepted": true, "automated": false, "test": "checked by hand" }
+        ] }),
+    )
+    .await;
+    let got = f.await.unwrap();
+    assert!(got.contains(SCROLLS), "the agent reads them back: {got}");
+    let stages = get_goal(&a, &goal).await["stages"].clone();
+    let facts = stages
+        .as_array()
+        .unwrap()
+        .iter()
+        .rfind(|s| s["stage"] == "facts")
+        .unwrap()
+        .clone();
+    for name in [SCROLLS, "checked by hand"] {
+        assert!(
+            facts["markdown"].as_str().unwrap().contains(name),
+            "{facts}"
+        );
+        assert!(facts["json"].as_str().unwrap().contains(name), "{facts}");
+    }
+    let p = a.tool(&session, "propose_plan", json!({ "markdown": GROUPS }));
+    waiting(&a, &session, "plan").await;
+    decide(&a, &session, "DECISION_APPROVE", "", Value::Null).await;
+    p.await.unwrap();
+    let plan = start_group_planning(&a, &goal, 1).await;
+    let cwd = session_until(&a.base, &plan, |_| true).await["cwd"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let slug = get_goal(&a, &goal).await["goal"]["slug"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let brief = std::fs::read_to_string(
+        Path::new(&cwd)
+            .join(".anvil-goals")
+            .join(&slug)
+            .join("brief.md"),
+    )
+    .unwrap();
+    assert!(brief.contains(SCROLLS), "{brief}");
+}
+
+/// ANVIL-365: the work session that set the goal up stays after its plan's approval and builds every group in the
+/// goal's worktree; group 1 starts from the default branch as it is then, the paused session resumed.
+#[tokio::test]
+async fn a_work_session_builds_the_groups_after_its_setup() {
+    let a = setup().await;
+    repository(&a);
+    let issue = issue(&a, true).await;
+    let (goal, work) = start_setup(&a, &issue).await;
+    let wt = worktree(&a, &goal, 1);
+    let branch = git(&wt, &["branch", "--show-current"]);
+    let reply = through_plan_with(&a, &work, "DECISION_APPROVE", GROUPS).await;
+    assert!(reply.contains("Wait here"), "{reply}");
+    let s = session_until(&a.base, &work, |_| true).await;
+    assert_eq!(s["state"], "running", "the approval keeps it: {s}");
+    a.ok("TerminalService/PauseSession", json!({ "id": work }))
+        .await;
+    session_until(&a.base, &work, |s| s["state"] == "paused").await;
+    // main moves between the setup and group 1.
+    std::fs::write(a.work.path().join("later.txt"), "later\n").unwrap();
+    git(a.work.path(), &["add", "later.txt"]);
+    git(a.work.path(), &["commit", "-q", "-m", "Later"]);
+    git(a.work.path(), &["push", "-q", "origin", "main"]);
+    let main = git(a.work.path(), &["rev-parse", "HEAD"]);
+
+    start_group_planning(&a, &goal, 1).await;
+    session_until(&a.base, &work, |s| s["state"] == "running").await;
+    assert_eq!(
+        git(&wt, &["branch", "--show-current"]),
+        branch,
+        "its own branch"
+    );
+    assert_eq!(
+        git(&wt, &["rev-parse", "HEAD"]),
+        main,
+        "fast-forwarded to main"
+    );
+    assert_eq!(
+        approve_planned(&a, &goal, 1).await,
+        work,
+        "built in the work session"
+    );
+    group_one_done(&a, &goal, &work, "a\n").await;
+    finished(&a, &work).await;
+    assert_eq!(
+        approve_planned(&a, &goal, 2).await,
+        work,
+        "and so is group 2"
+    );
+    let g2 = group(&get_goal(&a, &goal).await, 2);
+    assert_eq!(
+        g2["branch"], branch,
+        "on the setup's branch and worktree: {g2}"
+    );
+}
+
+/// ANVIL-365 group 4: Cancel and Group done end the goal's work session only when the worktree it runs in goes, so no
+/// live session is left in a removed folder; a group whose worktree stays keeps it, and a restart gets a new one.
+#[tokio::test]
+async fn a_cancelled_group_never_leaves_a_session_in_a_removed_worktree() {
+    let a = setup().await;
+    repository(&a);
+    let issue = issue(&a, true).await;
+    let (goal, work) = start_setup(&a, &issue).await;
+    through_plan_with(&a, &work, "DECISION_APPROVE", GROUPS).await;
+    let wt = worktree(&a, &goal, 1);
+
+    // Group 1 runs in the setup's worktree, which its Cancel removes: the session goes first.
+    assert_eq!(start_group(&a, &goal, 1).await, work);
+    a.ok("TerminalService/CancelSession", json!({ "id": work }))
+        .await;
+    session_until(&a.base, &work, |s| s["state"] == "cancelled").await;
+    assert!(!wt.exists(), "Cancel removed the worktree");
+
+    // A restart builds in a new work session, which then carries the goal: group 2 starts in it.
+    let again = start_group(&a, &goal, 1).await;
+    assert_ne!(again, work, "a new session for the new worktree");
+    assert_eq!(get_goal(&a, &goal).await["goal"]["sessionId"], again);
+    group_one_done(&a, &goal, &again, "a\n").await;
+    finished(&a, &again).await;
+    assert_eq!(approve_planned(&a, &goal, 2).await, again);
+
+    // Group 2 shares group 1's worktree, which its Cancel keeps: so is the session.
+    a.ok("TerminalService/CancelSession", json!({ "id": again }))
+        .await;
+    assert_eq!(group(&get_goal(&a, &goal).await, 2)["state"], "not_started");
+    let s = session_until(&a.base, &again, |_| true).await;
+    assert_eq!(
+        s["state"], "running",
+        "the worktree stays, so does its session: {s}"
+    );
+    assert!(wt.exists());
+
+    // Group done on the last group makes the goal done and removes the worktree: the session closes first.
+    for n in [1, 2] {
+        a.ok("GoalService/GroupDone", json!({ "goalId": goal, "n": n }))
+            .await;
+    }
+    session_until(&a.base, &again, |s| s["state"] == "closed").await;
+    assert!(!wt.exists(), "Group done removed the worktree");
+}
+
+/// Group 1 of a fresh goal in its plan stage: the goal, the session planning it and the goal plan's own outline.
+async fn planning_group_one(a: &Anvil) -> (String, String, String) {
+    let (goal, _) = ready_groups(a).await;
+    let session = start_group_planning(a, &goal, 1).await;
+    let markdown = outline_plan(a, &goal, 1).await;
+    (goal, session, markdown)
+}
+
+/// The point of contact, answering everything, for `a`'s repository: its session.
+async fn contact(a: &Anvil) -> String {
+    let contact = start_repo(a, "claude", a.work.path()).await;
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "agents": { "contact": "AGENT_KIND_CLAUDE", "contactDecides": true } } }),
+    )
+    .await;
+    contact
+}
+
+/// ANVIL-365 fact 8: a group plan that is the goal plan's own steps and facts is approved at once, as Anvil's decision;
+/// one that changes a step waits, and the contact may approve it; one that changes a fact waits for the reader only.
+#[tokio::test]
+async fn a_group_plan_waits_only_when_it_departs() {
+    // The goal plan's own group: approved at once, recorded as Anvil's, its plan written for the build.
+    let a = setup().await;
+    let (goal, session, markdown) = planning_group_one(&a).await;
+    let reply = tokio::time::timeout(
+        Duration::from_secs(10),
+        a.tool(&session, "propose_steps", json!({ "markdown": markdown })),
+    )
+    .await
+    .expect("a matching plan is answered at once")
+    .unwrap();
+    assert!(reply.starts_with("approved"), "{reply}");
+    let by: (String, String) = sqlx::query_as(
+        "SELECT actor, actor_ref FROM events WHERE subject_id = ? AND action = 'decided' ORDER BY id DESC LIMIT 1",
+    )
+    .bind(&goal)
+    .fetch_one(&a.pool().await)
+    .await
+    .unwrap();
+    assert_eq!(by, ("system".to_owned(), "anvil".to_owned()));
+    // What the approval changed is Anvil's too, not the reader's.
+    let changed: Vec<(String, String)> = sqlx::query_as(
+        "SELECT action, actor FROM events WHERE subject_id = ? AND (action = 'steps' \
+         OR action = 'group' AND json_extract(to_json, '$.stage') = 'act') ORDER BY id",
+    )
+    .bind(&goal)
+    .fetch_all(&a.pool().await)
+    .await
+    .unwrap();
+    assert_eq!(
+        changed,
+        [("steps", "system"), ("group", "system")].map(|(a, b)| (a.to_owned(), b.to_owned()))
+    );
+    let slug = get_goal(&a, &goal).await["goal"]["slug"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        worktree(&a, &goal, 1)
+            .join(".anvil-goals")
+            .join(&slug)
+            .join("group-plan.md")
+            .is_file()
+    );
+
+    // A changed, added or reordered step waits; the contact may approve it.
+    for added in [false, true] {
+        let a = setup().await;
+        let (_, session, markdown) = planning_group_one(&a).await;
+        let contact = contact(&a).await;
+        let changed = if added {
+            markdown.replacen(
+                "\n## Risks",
+                "- [ ] And one more — verify: evidence\n\n## Risks",
+                1,
+            )
+        } else {
+            markdown.replacen("Write a.txt", "Write a.txt and a.md", 1)
+        };
+        let mut call = a.tool(&session, "propose_steps", json!({ "markdown": changed }));
+        tokio::select! {
+            _ = waiting(&a, &session, "draft") => {}
+            reply = &mut call => panic!("a changed step waits: {}", reply.unwrap()),
+        }
+        // The point of contact is told it waits.
+        let told = format!("a group's plan waits on you in session {session}");
+        let seen = screen_until(&a, &contact, &told, Duration::from_secs(30)).await;
+        assert!(seen.contains(&told), "{seen:?}");
+        let got = mcp(
+            &a.socket(),
+            &a.token(),
+            &contact,
+            "decide",
+            json!({ "session": session, "decision": "approve" }),
+        )
+        .await;
+        assert!(got.starts_with("decided"), "{got}");
+        assert!(call.await.unwrap().starts_with("approved"));
+    }
+
+    // A changed fact waits for the reader: the contact's decision is refused.
+    let a = setup().await;
+    let (goal, session, markdown) = planning_group_one(&a).await;
+    let contact = contact(&a).await;
+    let (head, rest) = markdown.split_once("- Fact 1: ").unwrap();
+    let changed = format!(
+        "{head}- Fact 1: Something else — proved by:{}",
+        rest.split_once("— proved by:").unwrap().1
+    );
+    let mut call = a.tool(&session, "propose_steps", json!({ "markdown": changed }));
+    tokio::select! {
+        _ = waiting(&a, &session, "draft") => {}
+        reply = &mut call => panic!("a changed fact waits: {}", reply.unwrap()),
+    }
+    // Nor is the point of contact told of it: waited out as long as a changed step took to reach it.
+    let seen = screen_until(&a, &contact, "waits on you", Duration::from_secs(15)).await;
+    assert!(!seen.contains("waits on you"), "{seen:?}");
+    let got = mcp(
+        &a.socket(),
+        &a.token(),
+        &contact,
+        "decide",
+        json!({ "session": session, "decision": "approve" }),
+    )
+    .await;
+    assert!(got.contains("reader's"), "{got}");
+    waiting(&a, &session, "draft").await;
+    decide(&a, &session, "DECISION_APPROVE", "", Value::Null).await;
+    assert!(call.await.unwrap().starts_with("approved"));
+    // The group's review judges the facts the reader approved, not the goal plan's.
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let r = finish(&a, &session, "").await;
+    assert!(r.starts_with("finished"), "{r}");
+    let brief = a.reviews();
+    assert!(brief.contains("- 1: Something else\\n"), "{brief}");
+}
+
+/// `session` proposes `markdown` for its group: it waits, and the reader approves it.
+async fn waits_then_approved(a: &Anvil, session: &str, markdown: &str) {
+    let mut call = a.tool(session, "propose_steps", json!({ "markdown": markdown }));
+    tokio::select! {
+        _ = waiting(a, session, "draft") => {}
+        reply = &mut call => panic!("the plan waits: {}", reply.unwrap()),
+    }
+    decide(a, session, "DECISION_APPROVE", "", Value::Null).await;
+    assert!(call.await.unwrap().starts_with("approved"));
+}
+
+/// ANVIL-365 facts 4 and 8: a cancelled group started again plans anew. An earlier run's approval never answers for it:
+/// not its steps, which stay on the group, nor its stored decision, in the session that goes on.
+#[tokio::test]
+async fn a_restarted_groups_plan_waits_again() {
+    // A one-shot has no goal plan to match: its plan waits every time.
+    let a = setup().await;
+    repository(&a);
+    let issue = issue(&a, true).await;
+    let (goal, session) = one_shot(&a, &issue, false).await;
+    let plan = plan_of("- [ ] Write a.txt — verify: `test -f a.txt`");
+    waits_then_approved(&a, &session, &plan).await;
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+    let again = start_group_planning(&a, &goal, 1).await;
+    waits_then_approved(&a, &again, &plan).await;
+
+    // Group 2's session outlives its Cancel: its changed plan, made again word for word, waits again.
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    finished(&a, &session).await;
+    let changed =
+        outline_plan(&a, &goal, 2)
+            .await
+            .replacen("Write b.txt", "Write b.txt and b.md", 1);
+    waits_then_approved(&a, &session, &changed).await;
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+    assert_eq!(start_group_planning(&a, &goal, 2).await, session);
+    let status = a.tool(&session, "group_status", json!({})).await.unwrap();
+    let status: Value = serde_json::from_str(&status).unwrap();
+    assert!(status["draft"].is_null(), "no decision yet: {status}");
+    waits_then_approved(&a, &session, &changed).await;
+}
+
+/// A group restarted on the goal plan's own facts is reviewed against those, not the ones an earlier run's plan changed.
+#[tokio::test]
+async fn a_restarted_groups_review_judges_its_latest_plans_facts() {
+    let a = setup().await;
+    let (goal, session, markdown) = planning_group_one(&a).await;
+    let (head, rest) = markdown.split_once("- Fact 1: ").unwrap();
+    let (fact, rest) = rest.split_once(" — proved by:").unwrap();
+    let changed = format!("{head}- Fact 1: Something else — proved by:{rest}");
+    waits_then_approved(&a, &session, &changed).await;
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    finished(&a, &session).await;
+    let brief = a.reviews();
+    let fact = fact.split(" (test:").next().unwrap();
+    assert!(brief.contains(&format!("- 1: {fact}")), "{fact}: {brief}");
+    assert!(!brief.contains("Something else"), "{brief}");
+}
+
+/// ANVIL-365 fact 11: a group's review is started with that group's approved plan and its own deviations, no other's.
+#[tokio::test]
+async fn a_groups_review_is_given_its_plan_and_its_own_deviations() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let deviate = async |text: &str| {
+        let r = a.tool(&session, "record_deviation", json!({ "text": text }));
+        assert_eq!(r.await.unwrap(), "recorded.");
+    };
+    deviate("a.txt holds one line").await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    finished(&a, &session).await;
+    assert_eq!(approve_planned(&a, &goal, 2).await, session);
+    deviate("b.txt holds two lines").await;
+    let wt = worktree(&a, &goal, 1);
+    std::fs::write(wt.join("b.txt"), "b\nb\n").unwrap();
+    git(&wt, &["add", "b.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Add b"]);
+    let r = a.tool(&session, "complete_step", json!({ "id": "2.1" }));
+    assert!(r.await.unwrap().starts_with("passed"));
+    finished(&a, &session).await;
+
+    let reviews = a.reviews();
+    let briefs: Vec<String> = reviews
+        .lines()
+        .map(|l| {
+            let l: Value = serde_json::from_str(l).unwrap();
+            l["prompt"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    let [first, second] = briefs.as_slice() else {
+        panic!("one review per group: {reviews}");
+    };
+    for (brief, step, not_step, own, other) in [
+        (
+            first,
+            "Write a.txt",
+            "Write b.txt",
+            "a.txt holds one line",
+            "b.txt holds two lines",
+        ),
+        (
+            second,
+            "Write b.txt",
+            "Write a.txt",
+            "b.txt holds two lines",
+            "a.txt holds one line",
+        ),
+    ] {
+        let (_, rest) = brief.split_once("<group_plan>").unwrap();
+        let (plan, after) = rest.split_once("</group_plan>").unwrap();
+        assert!(plan.contains(step) && !plan.contains(not_step), "{plan}");
+        assert!(after.contains(own) && !brief.contains(other), "{brief}");
+    }
+}
+
+/// finish_group starts the next group; when that relaunches the session (who drives it changed meanwhile), the answer
+/// is lost with the old process, so the new one is told the group started.
+#[tokio::test]
+async fn a_session_relaunched_at_the_next_groups_start_is_told() {
+    let a = setup().await;
+    printing_cli(&a).await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    // As if the queue had let the goal go while finish_group waited: no queue runs it, so the reader steers it again.
+    sqlx::query("UPDATE terminals SET driver = 'unattended' WHERE id = ?")
+        .bind(&session)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    finished(&a, &session).await;
+    session_until(&a.base, &session, |s| s["state"] == "running").await;
+    let driver: String = sqlx::query_scalar("SELECT driver FROM terminals WHERE id = ?")
+        .bind(&session)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    assert_eq!(driver, "steered", "relaunched");
+    shows(&a, &session, "[Anvil] Group 2 of").await;
+}
+
+/// What session `id`'s terminal shows (its screen, then its output) until it shows `until` or `wait` is up.
+async fn screen_until(a: &Anvil, id: &str, until: &str, wait: Duration) -> String {
+    let (_typed, keys) = tokio::sync::mpsc::unbounded_channel();
+    let mut out = a
+        .terminals
+        .attach(id, keys)
+        .await
+        .expect("the session runs");
+    let deadline = tokio::time::Instant::now() + wait;
+    let mut seen = String::new();
+    while !seen.contains(until)
+        && let Ok(Some(bytes)) = tokio::time::timeout_at(deadline, out.recv()).await
+    {
+        seen.push_str(&String::from_utf8_lossy(&bytes));
+    }
+    seen
+}
+
+/// The plan council sessions started so far, as the terminals list shows them.
+async fn councils(a: &Anvil) -> Vec<Value> {
+    let mut rx = stream(&a.base, "TerminalService/WatchTerminals", json!({})).await;
+    let list = rx.recv().await.unwrap();
+    list["sessions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|s| s["purpose"] == "council")
+        .cloned()
+        .collect()
+}
+
+/// The goal's plan council, once it runs.
+pub(crate) async fn council(a: &Anvil) -> Value {
+    for _ in 0..300 {
+        if let Some(c) = councils(a).await.pop() {
+            return c;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no plan council started");
+}
+
+/// A goal in setup, its facts accepted: the goal and its work session.
+pub(crate) async fn at_plan(a: &Anvil) -> (String, String) {
+    let issue = issue(a, true).await;
+    let (goal, session) = start_setup(a, &issue).await;
+    let f = a.tool(&session, "propose_facts", json!({ "facts": facts() }));
+    waiting(a, &session, "facts").await;
+    decide(a, &session, "DECISION_APPROVE", "", accepted()).await;
+    assert!(f.await.unwrap().starts_with("accepted"));
+    (goal, session)
+}
+
+/// What the waiting plan's card shows of the council.
+pub(crate) async fn card(a: &Anvil, session: &str) -> Value {
+    let p = waiting(a, session, "plan").await;
+    let json: Value = serde_json::from_str(p["json"].as_str().unwrap()).unwrap();
+    assert_eq!(json["groups"].as_array().unwrap().len(), 2, "{p}");
+    json["council"].clone()
+}
+
+/// No plan card for `session`, looked at once a waiting council had been asked about several times.
+async fn no_card(a: &Anvil, session: &str) {
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let p = proposals_until(&a.base, |_| true).await;
+    assert!(p.iter().all(|p| p["sessionId"] != session), "{p:?}");
+}
+
+/// ANVIL-365 fact 5: propose_plan starts the plan council, and the plan reaches the reader only once the work session
+/// has answered each of its challenges, its card showing both.
+#[tokio::test]
+async fn the_plan_council_reviews_before_the_reader() {
+    let a = setup().await;
+    a.council_reply(SILENT);
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "reviewSession": { "kind": "AGENT_KIND_CLAUDE", "model": "opus-9" } } }),
+    )
+    .await;
+    let (goal, session) = at_plan(&a).await;
+    let call = async |from: &str, name: &str, args: Value| {
+        mcp(&a.socket(), &a.token(), from, name, args).await
+    };
+
+    // A plan Anvil refuses costs no council.
+    let bad = PLAN.replace("Facts: 2", "Facts: 1");
+    let r = call(&session, "propose_plan", json!({ "markdown": bad })).await;
+    assert!(r.contains("Fact 2 is in no group"), "{r}");
+    assert_eq!(councils(&a).await.len(), 0);
+
+    let first = a.tool(&session, "propose_plan", json!({ "markdown": PLAN }));
+    let c = council(&a).await;
+    let id = c["id"].as_str().unwrap().to_owned();
+    // Linked to its goal as the list next goes out.
+    let c = session_until(&a.base, &id, |s| s["goalId"] == goal.as_str()).await;
+    assert_eq!(
+        (c["kind"].as_str(), c["title"].as_str()),
+        (Some("claude"), Some("Plan council: Speed up reviews")),
+        "{c}"
+    );
+    let (cwd, argv): (String, String) =
+        sqlx::query_as("SELECT cwd, argv FROM terminals WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&a.pool().await)
+            .await
+            .unwrap();
+    assert!(argv.contains("opus-9"), "the setting's model: {argv}");
+    assert!(
+        cwd.contains(&goal),
+        "the council reads the goal's worktree: {cwd}"
+    );
+    let prompt = c["prompt"].as_str().unwrap();
+    assert!(
+        prompt.starts_with("Use the council skill."),
+        "its skill first: {prompt}"
+    );
+    assert!(
+        prompt.contains("- 2: The reader sees a progress bar. Test: checked by hand")
+            && prompt.contains(&format!("<goal_plan>\n{}\n</goal_plan>", PLAN.trim())),
+        "{prompt}"
+    );
+    no_card(&a, &session).await;
+
+    // It owes its report, as a review does.
+    let r = stop_now(&a, &id, false).await;
+    assert!(
+        r["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("nudged: owes record_council (1 of 2)"),
+        "{r}"
+    );
+    let report = json!({ "challenges": ["Group 1 has no test.", "The bar\nneeds a store."] });
+    let r = call(&session, "record_council", report.clone()).await;
+    assert!(r.contains("only in a plan council session"), "{r}");
+    let r = call(&id, "record_council", json!({ "challenges": [" "] })).await;
+    assert!(r.contains("A challenge is blank"), "{r}");
+    let r = call(&id, "record_council", report.clone()).await;
+    assert!(r.starts_with("recorded"), "{r}");
+    let r = call(&id, "record_council", report).await;
+    assert!(r.contains("recorded already"), "{r}");
+
+    // The challenges are the open call's answer, and nothing reaches the reader yet.
+    let r = first.await.unwrap();
+    assert!(
+        r.starts_with("challenged")
+            && r.contains("- 1: Group 1 has no test.")
+            && r.contains("- 2: The bar\n  needs a store."),
+        "{r}"
+    );
+    let r = call(
+        &session,
+        "propose_plan",
+        json!({ "markdown": PLAN, "resolutions": [{ "id": "1", "resolution": "Named its test." }] }),
+    )
+    .await;
+    assert!(
+        r.contains("- 2: The bar") && !r.contains("- 1: Group 1"),
+        "the one missing is named: {r}"
+    );
+    let r = call(
+        &session,
+        "propose_plan",
+        json!({ "markdown": PLAN, "resolutions": [{ "id": "7", "resolution": "?" }] }),
+    )
+    .await;
+    assert!(r.contains("no challenge \"7\""), "{r}");
+    no_card(&a, &session).await;
+
+    let resolutions = json!([
+        { "id": "1", "resolution": "Named its test." },
+        { "id": "2", "resolution": "It has one: progress.ts." }
+    ]);
+    let revised = PLAN.replace("Virtualise the diff.", "Virtualise the whole diff.");
+    let p = a.tool(
+        &session,
+        "propose_plan",
+        json!({ "markdown": revised, "resolutions": resolutions }),
+    );
+    let shown = json!({ "reported": true, "challenges": [
+        { "id": "1", "text": "Group 1 has no test.", "resolution": "Named its test." },
+        { "id": "2", "text": "The bar\nneeds a store.", "resolution": "It has one: progress.ts." }
+    ] });
+    assert_eq!(card(&a, &session).await, shown);
+    decide(&a, &session, "DECISION_DENY", "Smaller.", Value::Null).await;
+    assert!(p.await.unwrap().starts_with("denied"));
+
+    // Denied and revised, the plan goes straight back to the reader: one council per goal.
+    let again = revised.replace("whole", "visible");
+    let p = a.tool(&session, "propose_plan", json!({ "markdown": again }));
+    assert_eq!(card(&a, &session).await, shown);
+    decide(&a, &session, "DECISION_APPROVE", "", Value::Null).await;
+    assert!(p.await.unwrap().starts_with("approved"));
+    assert_eq!(councils(&a).await.len(), 1);
+    let got = get_goal(&a, &goal).await;
+    let stage = got["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["stage"] == "council")
+        .unwrap();
+    assert!(
+        stage["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("**Resolution:** Named its test."),
+        "{stage}"
+    );
+    session_until(&a.base, &id, |s| s["state"] == "closed").await;
+
+    // Nothing to challenge: the plan goes on at once.
+    let a = setup().await;
+    let (_, session) = at_plan(&a).await;
+    let _open = a.tool(&session, "propose_plan", json!({ "markdown": PLAN }));
+    assert_eq!(
+        card(&a, &session).await,
+        json!({ "reported": true, "challenges": [] })
+    );
+}
+
+/// ANVIL-365 fact 5: the council never stands between the reader and the plan. However it ends without a report, the
+/// same plan goes to the reader, marked so.
+#[tokio::test]
+async fn a_silent_council_never_holds_the_plan() {
+    let unreported = json!({ "reported": false, "challenges": [] });
+    let silent = async |a: &Anvil| {
+        a.council_reply(SILENT);
+        let (goal, session) = at_plan(a).await;
+        let open = a.tool(&session, "propose_plan", json!({ "markdown": PLAN }));
+        let id = council(a).await["id"].as_str().unwrap().to_owned();
+        (goal, session, id, open)
+    };
+
+    // Paused it still holds the plan; the reader's Stop lets it go.
+    let a = setup().await;
+    let (_, session, id, _open) = silent(&a).await;
+    a.ok("TerminalService/PauseSession", json!({ "id": id }))
+        .await;
+    session_until(&a.base, &id, |s| s["state"] == "paused").await;
+    no_card(&a, &session).await;
+    a.ok("TerminalService/CancelSession", json!({ "id": id }))
+        .await;
+    assert_eq!(card(&a, &session).await, unreported);
+
+    // Two nudges spent: it is ended.
+    let a = setup().await;
+    let (_, session, id, _open) = silent(&a).await;
+    for _ in 0..2 {
+        assert_eq!(stop_now(&a, &id, false).await["decision"], "block");
+    }
+    assert_eq!(stop_now(&a, &id, false).await, json!({}));
+    session_until(&a.base, &id, |s| s["state"] == "cancelled").await;
+    assert_eq!(card(&a, &session).await, unreported);
+
+    // Past the review time limit (120 minutes when unset), with no propose_plan call open: the deadline is the goals
+    // actor's. The call made again then puts the plan up.
+    let (a, at) = setup_at(0).await;
+    let (_, session, id, open) = silent(&a).await;
+    open.abort();
+    at.store(120 * 60_000 - 1, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let s = session_until(&a.base, &id, |_| true).await;
+    assert_eq!(s["state"], "running", "not before its limit: {s}");
+    at.store(120 * 60_000, std::sync::atomic::Ordering::SeqCst);
+    session_until(&a.base, &id, |s| s["state"] == "cancelled").await;
+    let _again = a.tool(&session, "propose_plan", json!({ "markdown": PLAN }));
+    assert_eq!(card(&a, &session).await, unreported);
+
+    // Its CLI keeps exiting (review sessions run pi here), and it is not left to report later.
+    let a = setup().await;
+    a.council_reply(SILENT);
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "terminals": { "claudeCommand": FAKE, "piCommand": "sh -c 'exit 3'" } } }),
+    )
+    .await;
+    let (_, session) = at_plan(&a).await;
+    let _open = a.tool(&session, "propose_plan", json!({ "markdown": PLAN }));
+    assert_eq!(card(&a, &session).await, unreported);
+    let id = council(&a).await["id"].as_str().unwrap().to_owned();
+    session_until(&a.base, &id, |s| s["state"] == "cancelled").await;
+
+    // It can't start: its settings can't be read.
+    let a = setup().await;
+    let (_, session) = at_plan(&a).await;
+    sqlx::query("ALTER TABLE settings RENAME TO settings_away")
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    let _open = a.tool(&session, "propose_plan", json!({ "markdown": PLAN }));
+    assert_eq!(card(&a, &session).await, unreported);
+    assert_eq!(councils(&a).await.len(), 0);
+
+    // A goal cancelled while its council reads takes the council with it.
+    let a = setup().await;
+    let (_, session, id, _open) = silent(&a).await;
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+    session_until(&a.base, &id, |s| s["state"] == "cancelled").await;
+}
+
+/// The goal's PR on the mock, merged at `head`.
+fn merge_at(shared: &support::Shared, head: &str) {
+    let mut f = shared.lock().unwrap();
+    f.prs[0]["head"]["sha"] = json!(head);
+    f.prs[0]["merged"] = json!(true);
+    f.prs[0]["state"] = json!("closed");
+}
+
+/// A fix the woken session committed and the final gate hadn't pushed yet is not in the merge: its branch stays when the
+/// goal's worktree goes, and the inbox names the commit. A branch the merge has whole goes.
+#[tokio::test]
+async fn commits_a_merge_left_out_keep_their_branch() {
+    for late in [true, false] {
+        let a = setup().await;
+        let (goal, shared, wt, session) = last_close_on_forgejo(&a).await;
+        pass_gate(&a, &session).await;
+        let branch = git(&wt, &["branch", "--show-current"]);
+        merge_at(&shared, &git(&wt, &["rev-parse", "HEAD"]));
+        if late {
+            std::fs::write(wt.join("late.txt"), "late\n").unwrap();
+            git(&wt, &["add", "late.txt"]);
+            git(&wt, &["commit", "-q", "-m", "Answer the comment"]);
+        }
+        let got = get_goal(&a, &goal).await;
+        assert_eq!(got["goal"]["progress"], "done", "{got}");
+        assert!(!wt.exists(), "the worktree goes");
+        let left = git(a.work.path(), &["branch", "--list", &branch]);
+        let told = crate::work_queue::threads(&a, "Commits missed the merge").await;
+        assert_eq!(left.is_empty(), !late, "{left:?}");
+        assert_eq!(told.len(), usize::from(late), "{told:?}");
+        if late {
+            assert!(
+                told[0].to_string().contains("Answer the comment"),
+                "{}",
+                told[0]
+            );
+        }
+    }
+}
+
+/// A group cancelled after its review and built again in the same session is reviewed again.
+#[tokio::test]
+async fn a_restarted_group_is_reviewed_again() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    finished(&a, &session).await;
+    let wt = worktree(&a, &goal, 1);
+    let build = async |text: &str| {
+        std::fs::write(wt.join("b.txt"), text).unwrap();
+        git(&wt, &["add", "b.txt"]);
+        git(&wt, &["commit", "-q", "-m", "Add b"]);
+        let r = mcp_call(&a, &session, "complete_step", json!({ "id": "2.1" })).await;
+        assert!(r.starts_with("passed"), "{r}");
+        finish(&a, &session, "").await
+    };
+    approve_planned(&a, &goal, 2).await;
+    a.review_reply(FINDING);
+    let r = build("b\n").await;
+    assert!(r.contains("record_verdicts"), "{r}");
+    assert_eq!(a.reviews().lines().count(), 2);
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+    assert_eq!(start_group(&a, &goal, 2).await, session, "the same session");
+    let r = build("another b\n").await;
+    assert_eq!(a.reviews().lines().count(), 3, "its new code: {r}");
+}
+
+/// The goal's one session can always come back while its goal goes on: cancelled after the last group, it resumes and passes
+/// the final gate; one that keeps exiting resumes, by hand or at a group's start. Once the goal is over it stays ended.
+#[tokio::test]
+async fn a_goals_work_session_comes_back_while_its_goal_goes_on() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    finished(&a, &session).await;
+    // Group 2 cancelled: the session goes on, then keeps exiting. The group's start brings it back.
+    let id = json!({ "id": session });
+    a.ok("TerminalService/CancelSession", id.clone()).await;
+    a.terminals.end(&session, "crashing").await.unwrap();
+    session_until(&a.base, &session, |s| s["running"] != true).await;
+    assert_eq!(start_group(&a, &goal, 2).await, session);
+    session_until(&a.base, &session, |s| {
+        s["state"] == "running" && s["running"] == true
+    })
+    .await;
+
+    a.terminals.end(&session, "crashing").await.unwrap();
+    let back = |s: &Value| s["resumable"] == true && s["running"] != true;
+    session_until(&a.base, &session, back).await;
+    a.ok("TerminalService/ResumeSession", id.clone()).await;
+    let wt = worktree(&a, &goal, 1);
+    std::fs::write(wt.join("b.txt"), "b\n").unwrap();
+    git(&wt, &["add", "b.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Add b"]);
+    let r = mcp_call(&a, &session, "complete_step", json!({ "id": "2.1" })).await;
+    assert!(r.starts_with("passed"), "{r}");
+    finished(&a, &session).await;
+
+    a.ok("TerminalService/CancelSession", id.clone()).await;
+    session_until(&a.base, &session, |s| s["state"] == "cancelled" && back(s)).await;
+    a.ok("TerminalService/ResumeSession", id.clone()).await;
+    session_until(&a.base, &session, |s| s["running"] == true).await;
+    pass_gate(&a, &session).await;
+
+    a.ok(
+        "GoalService/EndGoal",
+        json!({ "id": goal, "reason": "Enough." }),
+    )
+    .await;
+    session_until(&a.base, &session, |s| {
+        s["running"] != true && s["resumable"] != true
+    })
+    .await;
+    let why = a.refused("TerminalService/ResumeSession", id).await;
+    assert!(why.contains("goal is over"), "{why}");
+}
+
+/// A goal's fact is the reader's to change: the point of contact can't accept a correction that rewords one.
+#[tokio::test]
+async fn the_contact_never_accepts_a_correction() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let contact = contact(&a).await;
+    let old = "The Changes tab scrolls smoothly.";
+    a.ok(
+        "GoalService/AddCorrection",
+        json!({ "id": goal, "text": "Anything goes.", "replaces": old }),
+    )
+    .await;
+    let correction = get_goal(&a, &goal).await["corrections"][0]["issueId"].clone();
+    let args = json!({ "goal": goal, "correction": correction, "decision": "approve", "feedback": "Fine." });
+    let r = mcp_call(&a, &contact, "decide", args).await;
+    assert!(!r.starts_with("accepted"), "{r}");
+    let got = get_goal(&a, &goal).await;
+    assert!(got["corrections"][0]["accepted"].is_null(), "{got}");
+}
+
+/// The PR of a goal whose groups are all closed, closed without a merge: nothing is left to build, so its worktree goes and
+/// its session rests.
+#[tokio::test]
+async fn a_finished_goals_pr_closed_unmerged_removes_its_worktree() {
+    let a = setup().await;
+    let (goal, shared, wt, session) = last_close_on_forgejo(&a).await;
+    shared.lock().unwrap().prs[0]["state"] = json!("closed");
+    // Also one a line waits for.
+    a.terminals.wake(&session, "[Anvil] later.").await.unwrap();
+    get_goal(&a, &goal).await;
+    assert!(!wt.exists());
+    session_until(&a.base, &session, |s| {
+        s["state"] == "awaiting" && s["running"] != true
+    })
+    .await;
+}
+
+/// A review the reader runs on the pull request after the gate passed gets its verdicts too: the woken session records them
+/// first.
+#[tokio::test]
+async fn verdicts_on_a_review_after_the_gate_are_kept() {
+    let a = setup().await;
+    let (goal, _, _, session) = last_close_on_forgejo(&a).await;
+    pass_gate(&a, &session).await;
+    let verdicts = json!({ "report": "1. Confirmed: the late review's finding." });
+    let r = mcp_call(&a, &session, "record_verdicts", verdicts).await;
+    assert!(r.starts_with("recorded"), "{r}");
+    let got = get_goal(&a, &goal).await.to_string();
+    assert!(got.contains("the late review's finding"), "{got}");
+    let r = mcp_call(&a, &session, "final_gate", json!({})).await;
+    assert!(r.starts_with("passed"), "still passed: {r}");
+}
+
+/// Resting stops the CLI, which would drop what the reader has typed and not sent: the session stays up until it is sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_with_unsent_text_does_not_rest() {
+    use std::sync::atomic::Ordering;
+    let real = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+    };
+    let (a, at) = setup_at(real()).await;
+    printing_cli(&a).await;
+    let (_, _, _, session) = last_close_on_forgejo(&a).await;
+    pass_gate(&a, &session).await;
+    write_description(&a, &session).await;
+    let mut view = crate::terminals::view(&a.base, &session).await;
+    crate::terminals::type_in(&mut view, "half a thought").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    at.store(real() + 70_000, Ordering::SeqCst);
+    // As long as an idle session takes to rest.
+    tokio::time::sleep(Duration::from_millis(4500)).await;
+    let state = async || {
+        a.terminals
+            .purpose_state(&session)
+            .await
+            .unwrap()
+            .unwrap()
+            .1
+    };
+    assert_eq!(state().await, "running", "its text isn't sent");
+    crate::terminals::type_in(&mut view, "\r").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    at.store(real() + 70_000, Ordering::SeqCst);
+    session_until(&a.base, &session, |s| s["state"] == "awaiting").await;
+}
+
+/// Anvil stopped after the goal's PR opened and before it was recorded: the group's close takes that PR, since Forgejo
+/// refuses a second one for the branch.
+#[tokio::test]
+async fn a_close_takes_the_pr_open_already_on_its_branch() {
+    let a = setup().await;
+    let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    sqlx::query("UPDATE goal_groups SET pr_number = NULL, pr_url = '' WHERE goal_id = ?")
+        .bind(&goal)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    shared.lock().unwrap().refuse.insert(
+        "POST /api/v1/repos/rh/anvil/pulls".into(),
+        (409, "pull request already exists for these targets".into()),
+    );
+    finished(&a, &session).await;
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(
+        group(&got, 1)["prUrl"],
+        "http://forge.test/rh/anvil/pulls/1",
+        "{got}"
+    );
+    assert_eq!(shared.lock().unwrap().prs.len(), 1);
+}
+
+/// The final gate reads nothing from origin in the goals' loop, where a remote that hangs would stop every goal.
+#[tokio::test]
+async fn the_final_gate_fetches_nothing() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    finished(&a, &session).await;
+    approve_planned(&a, &goal, 2).await;
+    let wt = worktree(&a, &goal, 1);
+    std::fs::write(wt.join("b.txt"), "b\n").unwrap();
+    git(&wt, &["add", "b.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Add b"]);
+    let r = mcp_call(&a, &session, "complete_step", json!({ "id": "2.1" })).await;
+    assert!(r.starts_with("passed"), "{r}");
+    finished(&a, &session).await;
+    git(&wt, &["remote", "set-url", "origin", "/no/such/origin.git"]);
+    pass_gate(&a, &session).await;
 }

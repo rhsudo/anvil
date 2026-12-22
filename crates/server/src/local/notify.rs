@@ -1,12 +1,14 @@
-//! Anvil tells a repository session what changed on its group's pull request (goal "One session per repository",
-//! group 4): its CI finished (or ran again), its AI review finished, it merged or was closed. Each change is one event
-//! in the goal's ledger, so the goal page shows it as history and each fires once, across restarts too. A repository
-//! session with its toggle on gets one fixed line Anvil writes itself, typed only while it is idle; a burst becomes
-//! one line. No text from the event (a log, a review, a comment, a check's name) is ever typed.
+//! Anvil tells a goal's session what changed on its pull request: its CI finished (or ran again), its AI review
+//! finished, someone commented, it conflicts with its base, it merged or was closed. Each change is one event in the
+//! goal's ledger, so the goal page shows it as history and each fires once, across restarts too. A work session is woken
+//! (`Terminals::wake`) by what it has to act on: red CI, a review's findings, a comment, a conflict. A repository session
+//! with its toggle on gets each as a line typed only while it is idle; a burst becomes one line. Every line is Anvil's own
+//! fixed text: nothing from the event (a log, a review, a comment, a check's name) is ever typed.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use anvil_core::local::plan::Departure;
 use anvil_core::local::terminal::TypeOutcome;
 use anvil_core::workbench::{PrState, Role};
 use serde_json::{Value, json};
@@ -18,7 +20,7 @@ use crate::local::goals::{Goals, OPEN_PR_LIMIT};
 use crate::local::inbox::Inbox;
 use crate::local::issues::Issues;
 use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
-use crate::local::terminals::{Purpose, Terminals};
+use crate::local::terminals::{Driver, Purpose, Terminals};
 use crate::otp::{
     CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, HandleCast, INFINITY, Reply,
 };
@@ -189,6 +191,8 @@ pub struct NotifyServer {
     orchestrated: HashMap<String, HashSet<String>>,
     /// The checks this check read, by repository and PR number: the cards read no PR twice.
     read: HashMap<(String, u64), GetChecksResponse>,
+    /// The head each PR was unmergeable at in the last check: a conflict is told at the second.
+    conflicting: HashMap<String, String>,
     local_prs: Handle<crate::local::prs::LocalPrs>,
 }
 
@@ -216,6 +220,8 @@ impl GenServer for NotifyServer {
         // Once now: what changed while Anvil was stopped.
         me.send_after(Duration::ZERO, Info::Watch);
         me.send_after(Duration::ZERO, Info::Contact);
+        // What the last run hadn't handed over.
+        me.send_after(Duration::ZERO, Info::Flush);
         // What each orchestrator was last told, so a restart says nothing new when nothing changed.
         let rows: Vec<(String, String)> =
             sqlx::query_as("SELECT session_id, issues FROM notify_orchestrated")
@@ -242,6 +248,7 @@ impl GenServer for NotifyServer {
             told_proposals: HashSet::new(),
             orchestrated,
             read: HashMap::new(),
+            conflicting: HashMap::new(),
         })
     }
 
@@ -276,12 +283,17 @@ impl HandleCall<watch::Check> for NotifyServer {
 
 impl HandleCall<watch::Peek> for NotifyServer {
     async fn handle_call(&mut self, m: watch::Peek, _: &Ctx<Self>) -> Reply<Self, watch::Peek> {
-        let Some(said) = self.pending.get(&m.0).cloned() else {
-            return Reply::now(vec![]);
-        };
+        let mut said = self.pending.get(&m.0).cloned().unwrap_or_default();
         // As `flush`: turned off since, told nothing.
-        if !self.contacts.contains(&m.0) && !self.told(&m.0).await {
-            return Reply::now(vec![]);
+        if !said.is_empty() && !self.contacts.contains(&m.0) && !self.told(&m.0).await {
+            said.clear();
+        }
+        match self.hand_over().await {
+            Ok(mut handed) => {
+                let mine = handed.remove(&m.0).unwrap_or_default();
+                said.extend(mine.into_iter().map(|(_, line)| line));
+            }
+            Err(e) => eprintln!("anvil: reading what waits for a session failed: {e:?}"),
         }
         Reply::now(said)
     }
@@ -294,13 +306,25 @@ impl HandleCast<watch::Given> for NotifyServer {
         _: &Ctx<Self>,
     ) -> Flow {
         // Only what the hook gave: lines queued since stay, and lines the flush typed meanwhile are gone already.
-        if let Some(q) = self.pending.get_mut(&session)
-            && q.starts_with(&said)
-        {
-            q.drain(..said.len());
+        if let Some(q) = self.pending.get_mut(&session) {
+            let given = q.iter().zip(&said).take_while(|(a, b)| a == b).count();
+            q.drain(..given);
             if q.is_empty() {
                 self.pending.remove(&session);
             }
+        }
+        let told = async {
+            let mine = self.hand_over().await?.remove(&session).unwrap_or_default();
+            let ids: Vec<i64> = mine
+                .into_iter()
+                .filter(|(_, line)| said.contains(line))
+                .map(|(id, _)| id)
+                .collect();
+            self.handed(&ids).await?;
+            Ok::<_, AppError>(())
+        };
+        if let Err(e) = told.await {
+            eprintln!("anvil: forgetting what a session was told failed: {e:?}");
         }
         Flow::Continue
     }
@@ -324,6 +348,51 @@ pub(crate) fn line(said: &[String]) -> String {
     format!("[Anvil] {}.", said.join("; "))
 }
 
+/// What changed on a goal's pull request: a `pr_event`'s kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PrChange {
+    /// CI finished on a head.
+    Ci,
+    /// CI finished again on a head that had finished before.
+    Rerun,
+    /// The AI review finished.
+    Review,
+    /// A comment that isn't the goal's own session's.
+    Comment,
+    /// Its base moved so that it no longer merges.
+    Conflict,
+    Merged,
+    Closed,
+}
+
+impl PrChange {
+    const ALL: [PrChange; 7] = [
+        PrChange::Ci,
+        PrChange::Rerun,
+        PrChange::Review,
+        PrChange::Comment,
+        PrChange::Conflict,
+        PrChange::Merged,
+        PrChange::Closed,
+    ];
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            PrChange::Ci => "ci",
+            PrChange::Rerun => "rerun",
+            PrChange::Review => "review",
+            PrChange::Comment => "comment",
+            PrChange::Conflict => "conflict",
+            PrChange::Merged => "merged",
+            PrChange::Closed => "closed",
+        }
+    }
+
+    pub(crate) fn parse(kind: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.as_str() == kind)
+    }
+}
+
 /// A group with a pull request that isn't done; or one the goal page saw merge before the watcher did, so its history
 /// still gets the merge (a group merged before it had any history isn't looked at again).
 #[derive(sqlx::FromRow)]
@@ -333,6 +402,10 @@ struct Watched {
     pr_number: i64,
     pr_url: String,
     session_id: Option<String>,
+    /// The goal's own session, which built its groups.
+    goal_session: String,
+    /// The goal's repository.
+    cwd: String,
 }
 
 /// What the ledger already says about a group's pull request.
@@ -343,33 +416,82 @@ struct Seen {
     heads: Vec<String>,
     review_ms: i64,
     ended: bool,
+    /// Of the whole pull request, which the goal's groups share: a group that closes later says none of it again.
+    pr: SeenPr,
+}
+
+#[derive(Default)]
+struct SeenPr {
+    ci: HashSet<String>,
+    review_ms: i64,
+    /// The comments at the last one recorded, without the goal's own.
+    comments: u64,
+    /// Each conflict's head and base.
+    conflicts: HashSet<(String, String)>,
+}
+
+/// Hand-offs as a point of contact is told them, each with its id.
+type Lines = Vec<(i64, String)>;
+
+/// A stored hand-off: what a goal's work session, or its point of contact, is still to be told.
+#[derive(sqlx::FromRow)]
+struct HandOff {
+    id: i64,
+    session_id: String,
+    repo: String,
+    said: String,
+    wakes: String,
+}
+
+impl HandOff {
+    /// As the point of contact is told it.
+    fn line(&self) -> String {
+        let (said, session) = (&self.said, &self.session_id);
+        let report = "report it in the Orchestration thread";
+        if self.wakes.is_empty() {
+            return format!("{said}: {report}");
+        }
+        format!(
+            "{said}: {report}, then wake work session {session} with inbox_send (tags: {session})"
+        )
+    }
 }
 
 /// One change, as recorded and as typed.
 struct Found {
+    kind: PrChange,
     to: Value,
     said: String,
+    /// The goal's work session has something to do about it, and no other group of the goal said it before.
+    wakes: bool,
+    /// CI's end, told to a point of contact that wakes the session in the reader's place, passed or failed.
+    reports: bool,
 }
 
 impl NotifyServer {
     async fn check(&mut self, me: &Ctx<Self>) -> Result<usize, AppError> {
         let groups: Vec<Watched> = sqlx::query_as(
-            "SELECT gg.goal_id, gg.n, gg.pr_number, gg.pr_url, gg.session_id FROM goal_groups gg \
+            "SELECT gg.goal_id, gg.n, gg.pr_number, gg.pr_url, gg.session_id, \
+             COALESCE(g.session_id, '') AS goal_session, g.cwd FROM goal_groups gg \
              JOIN goals g ON g.id = gg.goal_id WHERE gg.pr_number IS NOT NULL AND (gg.state = 'closed' \
              OR gg.state = 'done' AND gg.done_by = 'merge' AND EXISTS (SELECT 1 FROM events e \
                WHERE e.subject = 'goal' AND e.subject_id = gg.goal_id AND e.action = 'pr_event' \
-               AND json_extract(e.to_json, '$.group') = gg.n))",
+               AND json_extract(e.to_json, '$.group') = gg.n)) \
+             ORDER BY gg.goal_id, gg.n DESC",
         )
         .fetch_all(&self.pool)
         .await?;
-        let mut recorded = 0;
+        let (mut recorded, mut stored) = (0, false);
         self.read.clear();
+        // Groups share their goal's PR: its comments and conflicts are the last closed group's to record.
+        let mut shared = HashSet::new();
         for g in groups {
             let seen = self.seen(&g).await?;
             if seen.ended {
                 continue;
             }
-            let found = match self.look(&g, &seen).await {
+            let last = shared.insert(g.pr_url.clone());
+            let found = match self.look(&g, &seen, last).await {
                 Ok(f) => f,
                 // One unreadable PR (Forgejo down, a renamed repository) doesn't hold up the others.
                 Err(e) => {
@@ -386,7 +508,33 @@ impl NotifyServer {
             } else {
                 Actor::System("forgejo")
             };
+            // Only a live work session takes its goal's changes: an ended one leaves them to the group's own session.
+            let work = self
+                .terminals
+                .purpose_session_state(&g.goal_session)
+                .await?;
+            let work = work.is_some_and(|(p, state)| p == Purpose::Work && state.live());
             let mut tx = crate::begin(&self.pool).await?;
+            if work && found.iter().any(|f| f.wakes || f.reports) {
+                let join = |keep: fn(&Found) -> bool| -> Vec<String> {
+                    found
+                        .iter()
+                        .filter(|f| keep(f))
+                        .map(|f| f.said.clone())
+                        .collect()
+                };
+                let wakes = join(|f| f.wakes);
+                sqlx::query(
+                    "INSERT INTO notify_handoffs (session_id, repo, said, wakes) VALUES (?, ?, ?, ?)",
+                )
+                .bind(&g.goal_session)
+                .bind(&g.cwd)
+                .bind(join(|f| f.wakes || f.reports).join("; "))
+                .bind(if wakes.is_empty() { String::new() } else { line(&wakes) })
+                .execute(&mut *tx)
+                .await?;
+                stored = true;
+            }
             for f in &found {
                 let change = Change {
                     subject: Subject::Goal,
@@ -399,19 +547,26 @@ impl NotifyServer {
             }
             self.ledger.commit(tx).await?;
             recorded += found.len();
-            if found.iter().any(|f| f.to["kind"] == "merged") {
+            if found.iter().any(|f| f.kind == PrChange::Merged) {
                 // Marks the group done by its merge, as opening the goal page does.
                 if let Err(e) = self.goals.get(&g.goal_id).await {
                     eprintln!("anvil: marking {}'s merged group failed: {e:?}", g.goal_id);
                 }
             }
-            if let Some(session) = &g.session_id
+            if !work
+                && let Some(session) = &g.session_id
                 && self.told(session).await
             {
                 let q = self.pending.entry(session.clone()).or_default();
                 q.extend(found.into_iter().map(|f| f.said));
                 me.send_after(Duration::ZERO, Info::Flush);
             }
+        }
+        if stored {
+            if let Err(e) = self.hand_over().await {
+                eprintln!("anvil: handing over what changed on a pull request failed: {e:?}");
+            }
+            me.send_after(Duration::ZERO, Info::Flush);
         }
         // A linked PR merged on a forge closes its issue here, without its page open.
         if let Err(e) = self.issues.check_open_links().await {
@@ -428,6 +583,65 @@ impl NotifyServer {
             eprintln!("anvil: reading CI for the inbox failed: {e:?}");
         }
         Ok(recorded)
+    }
+
+    /// The stored hand-offs (`notify_handoffs`), each given its receiver now: a session that ended is told nothing, and one
+    /// is woken for what it must act on. An unattended one's repository may have a running point of contact that answers
+    /// everything: it is told instead, CI that passed too, and wakes the session itself. Those stay stored until told; they
+    /// are the answer, as each contact's lines with their ids.
+    async fn hand_over(&self) -> Result<HashMap<String, Lines>, AppError> {
+        let rows: Vec<HandOff> = sqlx::query_as(
+            "SELECT id, session_id, repo, said, wakes FROM notify_handoffs ORDER BY id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut contacts: HashMap<String, Lines> = HashMap::new();
+        for (i, h) in rows.into_iter().enumerate() {
+            if i == 0 {
+                // Asks the helper what runs now: right after a restart no contact is listed yet.
+                self.terminals.activity(&h.session_id).await;
+            }
+            if self.terminals.purpose_live(&h.session_id).await? {
+                if let Some(contact) = self.contact_for(&h).await? {
+                    contacts.entry(contact).or_default().push((h.id, h.line()));
+                    continue;
+                }
+                if !h.wakes.is_empty() {
+                    match self.terminals.wake(&h.session_id, &h.wakes).await {
+                        Ok(()) => {}
+                        // Its folder is gone: no later try helps. Any other failure leaves the hand-off stored.
+                        Err(e @ AppError::Invalid(_)) => {
+                            eprintln!("anvil: waking session {} failed: {e:?}", h.session_id);
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            self.handed(&[h.id]).await?;
+        }
+        Ok(contacts)
+    }
+
+    /// The running point of contact that answers everything, for an unattended session.
+    async fn contact_for(&self, h: &HandOff) -> Result<Option<String>, AppError> {
+        Ok(match self.terminals.driver(&h.session_id).await? {
+            Some(Driver::Unattended) => crate::actors::contact(&self.pool)
+                .await?
+                .filter(|c| c.decides)
+                .and_then(|c| self.terminals.repo_session(&h.repo, c.kind)),
+            Some(Driver::Steered) | None => None,
+        })
+    }
+
+    /// Told: these hand-offs are over.
+    async fn handed(&self, ids: &[i64]) -> Result<(), sqlx::Error> {
+        for id in ids {
+            sqlx::query("DELETE FROM notify_handoffs WHERE id = ?")
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(())
     }
 
     /// A proposal waiting on the reader, in a repository whose point of contact answers everything (Settings ›
@@ -450,10 +664,18 @@ impl NotifyServer {
         };
         let waiting: HashSet<String> = proposals.iter().map(key).collect();
         self.told_proposals.retain(|k| waiting.contains(k));
-        for p in proposals
-            .iter()
-            .filter(|p| ProposalKind::of(p) != Some(ProposalKind::Itsaplan))
-        {
+        // itsaplan writes and a goal's setup (its interview, facts and plan) are the reader's alone.
+        for p in proposals.iter().filter(|p| {
+            !matches!(
+                ProposalKind::of(p),
+                Some(
+                    ProposalKind::Itsaplan
+                        | ProposalKind::Interview
+                        | ProposalKind::Facts
+                        | ProposalKind::Plan
+                )
+            )
+        }) {
             let key = key(p);
             let Some(s) = sessions.iter().find(|s| s.id == p.session_id) else {
                 continue;
@@ -461,17 +683,24 @@ impl NotifyServer {
             let Some(contact) = self.terminals.repo_session(&s.repo, c.kind) else {
                 continue;
             };
-            // Its own proposal waits for the reader.
-            if contact == p.session_id || !self.told_proposals.insert(key) {
+            // Its own proposal waits for the reader, as does a group plan that changes its facts.
+            if contact == p.session_id
+                || crate::local::goals::departed(p) == Some(Departure::Facts)
+                || !self.told_proposals.insert(key)
+            {
                 continue;
             }
             let kind = match ProposalKind::of(p) {
-                Some(ProposalKind::Interview) => "an interview",
-                Some(ProposalKind::Facts) => "facts",
-                Some(ProposalKind::Plan) => "a goal's plan",
                 Some(ProposalKind::Draft) => "a group's plan",
                 Some(ProposalKind::Verify) => "a step's verify correction",
-                Some(ProposalKind::Issue | ProposalKind::Itsaplan) | None => "an issue proposal",
+                Some(
+                    ProposalKind::Issue
+                    | ProposalKind::Itsaplan
+                    | ProposalKind::Interview
+                    | ProposalKind::Facts
+                    | ProposalKind::Plan,
+                )
+                | None => "an issue proposal",
             };
             self.contacts.insert(contact.clone());
             self.pending.entry(contact).or_default().push(format!(
@@ -653,32 +882,63 @@ impl NotifyServer {
 
     async fn seen(&self, g: &Watched) -> Result<Seen, AppError> {
         let events: Vec<String> = sqlx::query_scalar(
-            "SELECT to_json FROM events WHERE subject = 'goal' AND subject_id = ? AND action = 'pr_event' \
-             AND json_extract(to_json, '$.group') = ? ORDER BY id",
+            "SELECT to_json FROM events WHERE subject = 'goal' AND subject_id = ? \
+             AND action = 'pr_event' AND json_extract(to_json, '$.pr') = ? ORDER BY id",
         )
         .bind(&g.goal_id)
-        .bind(g.n)
+        .bind(g.pr_number)
         .fetch_all(&self.pool)
         .await?;
         let mut seen = Seen::default();
         for e in events {
             let e: Value = serde_json::from_str(&e).unwrap_or_default();
+            let mine = e["group"] == g.n;
             let text = |k: &str| e[k].as_str().unwrap_or_default().to_owned();
-            match e["kind"].as_str().unwrap_or_default() {
-                "ci" | "rerun" => {
-                    seen.ci = Some(text("key"));
-                    seen.heads.push(text("sha"));
+            match PrChange::parse(e["kind"].as_str().unwrap_or_default()) {
+                Some(PrChange::Ci | PrChange::Rerun) => {
+                    seen.pr.ci.insert(text("key"));
+                    if mine {
+                        seen.ci = Some(text("key"));
+                        seen.heads.push(text("sha"));
+                    }
                 }
-                "review" => seen.review_ms = e["written_ms"].as_i64().unwrap_or_default(),
-                "merged" | "closed" => seen.ended = true,
-                _ => {}
+                Some(PrChange::Review) => {
+                    let ms = e["written_ms"].as_i64().unwrap_or_default();
+                    seen.pr.review_ms = seen.pr.review_ms.max(ms);
+                    if mine {
+                        seen.review_ms = ms;
+                    }
+                }
+                Some(PrChange::Comment) => {
+                    seen.pr.comments = e["count"].as_u64().unwrap_or_default();
+                }
+                Some(PrChange::Conflict) => {
+                    seen.pr.conflicts.insert((text("sha"), text("base")));
+                }
+                Some(PrChange::Merged | PrChange::Closed) => seen.ended |= mine,
+                None => {}
             }
         }
         Ok(seen)
     }
 
-    /// What changed since `seen`: the PR's state, its CI, its AI review.
-    async fn look(&mut self, g: &Watched, seen: &Seen) -> Result<Vec<Found>, AppError> {
+    /// The goal's own comments on its PR (`pr_comment`, less those its forge refused), which the forge counts too.
+    async fn own_comments(&self, g: &Watched) -> Result<u64, AppError> {
+        let own: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(CASE action WHEN 'pr_comment' THEN 1 ELSE -1 END), 0) FROM events \
+             WHERE subject = 'goal' AND subject_id = ? AND action IN ('pr_comment', 'pr_comment_refused') \
+             AND json_extract(to_json, '$.pr') = ?",
+        )
+        .bind(&g.goal_id)
+        .bind(g.pr_number)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(u64::try_from(own).unwrap_or_default())
+    }
+
+    /// What changed since `seen`: the PR's state, its CI, its AI review and, for its goal's `last` closed group, its
+    /// comments and conflicts.
+    async fn look(&mut self, g: &Watched, seen: &Seen, last: bool) -> Result<Vec<Found>, AppError> {
         let mut found = vec![];
         let n = g.pr_number;
         let base = json!({ "group": g.n, "pr": n });
@@ -690,15 +950,22 @@ impl NotifyServer {
             v
         };
         // A review is Anvil's own record: no network.
-        let review_ms: Option<i64> =
-            sqlx::query_scalar("SELECT MAX(written_ms) FROM ai_reviews WHERE pr = ?")
+        let review: Option<(i64, String)> =
+            sqlx::query_as("SELECT written_ms, summary FROM ai_reviews WHERE pr = ?")
                 .bind(&g.pr_url)
-                .fetch_one(&self.pool)
+                .fetch_optional(&self.pool)
                 .await?;
-        if let Some(ms) = review_ms.filter(|ms| *ms > seen.review_ms) {
+        if let Some((ms, summary)) = review.filter(|(ms, _)| *ms > seen.review_ms) {
+            let summary: Value = serde_json::from_str(&summary).unwrap_or_default();
+            let findings = ["important", "nit", "pre_existing"]
+                .iter()
+                .any(|k| summary[k].as_u64().is_some_and(|c| c > 0));
             found.push(Found {
-                to: with(json!({ "kind": "review", "written_ms": ms })),
+                kind: PrChange::Review,
+                to: with(json!({ "kind": PrChange::Review.as_str(), "written_ms": ms })),
                 said: format!("#{n}: the AI review finished (review_findings {n})"),
+                wakes: findings && ms > seen.pr.review_ms,
+                reports: findings && ms > seen.pr.review_ms,
             });
         }
         // The PR is read where its url says; a Forgejo one is skipped quietly while signed out.
@@ -722,7 +989,12 @@ impl NotifyServer {
             .await
             .map_err(|e| AppError::Precondition(format!("Anvil's PR server: {e:?}")))??;
         self.read.insert((repo, n as u64), got.clone());
-        if got.running == 0 && !got.checks.is_empty() {
+        // Checks all skipped (a `WIP:` title's) are no result.
+        let decided = got
+            .checks
+            .iter()
+            .any(|c| matches!(c.group.as_str(), "passed" | "attention"));
+        if got.running == 0 && decided {
             let mut parts: Vec<String> = got
                 .checks
                 .iter()
@@ -741,9 +1013,12 @@ impl NotifyServer {
                     .map(|c| c.name.clone())
                     .unwrap_or_default();
                 let result = if failed { "failed" } else { "passed" };
-                let kind = if rerun { "rerun" } else { "ci" };
+                let kind = if rerun { PrChange::Rerun } else { PrChange::Ci };
                 found.push(Found {
-                    to: with(json!({ "kind": kind, "sha": got.head_sha, "key": key, "result": result, "check": check })),
+                    kind,
+                    wakes: failed && !seen.pr.ci.contains(&key),
+                    reports: !seen.pr.ci.contains(&key),
+                    to: with(json!({ "kind": kind.as_str(), "sha": got.head_sha, "key": key, "result": result, "check": check })),
                     said: format!(
                         "#{n}: CI {}{result} (ci_status {n})",
                         if rerun { "ran again and " } else { "" }
@@ -753,13 +1028,58 @@ impl NotifyServer {
         }
         if pr.merged {
             found.push(Found {
-                to: with(json!({ "kind": "merged" })),
+                kind: PrChange::Merged,
+                to: with(json!({ "kind": PrChange::Merged.as_str() })),
                 said: format!("#{n} merged"),
+                wakes: false,
+                reports: false,
             });
-        } else if pr.state == PrState::Closed {
+            return Ok(found);
+        }
+        if pr.state == PrState::Closed {
             found.push(Found {
-                to: with(json!({ "kind": "closed" })),
+                kind: PrChange::Closed,
+                to: with(json!({ "kind": PrChange::Closed.as_str() })),
                 said: format!("#{n} was closed without merging"),
+                wakes: false,
+                reports: false,
+            });
+            return Ok(found);
+        }
+        if !last {
+            return Ok(found);
+        }
+        let all = pr.comment_count.unwrap_or(0) + pr.review_comment_count.unwrap_or(0);
+        // Read after the PR: each own comment is recorded before it is posted, so every one the PR counts is known here.
+        let comments = all.saturating_sub(self.own_comments(g).await?);
+        if comments > seen.pr.comments {
+            found.push(Found {
+                kind: PrChange::Comment,
+                to: with(json!({ "kind": PrChange::Comment.as_str(), "count": comments })),
+                said: format!("#{n} has a new comment (pr_comments)"),
+                wakes: true,
+                reports: true,
+            });
+        }
+        // Forgejo calls a draft unmergeable, and any PR while it still checks: only a second look at the same head counts.
+        if pr.is_draft || pr.mergeable != Some(false) {
+            self.conflicting.remove(&g.pr_url);
+            return Ok(found);
+        }
+        let before = self
+            .conflicting
+            .insert(g.pr_url.clone(), pr.head_sha.clone());
+        let at = (pr.head_sha, pr.base_sha);
+        if before.as_ref() == Some(&at.0) && !seen.pr.conflicts.contains(&at) {
+            found.push(Found {
+                kind: PrChange::Conflict,
+                to: with(json!({ "kind": PrChange::Conflict.as_str(), "sha": at.0, "base": at.1 })),
+                said: format!(
+                    "#{n} conflicts with {}: merge it into the branch and resolve",
+                    pr.base_branch
+                ),
+                wakes: true,
+                reports: true,
             });
         }
         Ok(found)
@@ -770,9 +1090,30 @@ impl NotifyServer {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64);
+        // Each session's own lines, then the hand-offs it is told as a point of contact, which stay stored until typed.
+        let mut waiting: HashMap<String, (Vec<String>, Lines)> = std::mem::take(&mut self.pending)
+            .into_iter()
+            .map(|(session, said)| (session, (said, vec![])))
+            .collect();
+        // Some hand-offs still wait: the next flush tries again.
+        let mut stored = false;
+        match self.hand_over().await {
+            Ok(handed) => {
+                for (contact, lines) in handed {
+                    self.contacts.insert(contact.clone());
+                    waiting.entry(contact).or_default().1 = lines;
+                }
+            }
+            Err(e) => {
+                eprintln!("anvil: handing over what changed on a pull request failed: {e:?}");
+                stored = true;
+            }
+        }
         let mut left = HashMap::new();
-        for (session, said) in std::mem::take(&mut self.pending) {
+        for (session, (said, handed)) in waiting {
             let Some(a) = self.terminals.activity(&session).await else {
+                // Ended: the next flush finds the hand-offs another receiver.
+                stored |= !handed.is_empty();
                 continue;
             };
             // Turned off (or no longer a live repository session) since: told nothing. A point of contact is told what
@@ -781,19 +1122,34 @@ impl NotifyServer {
                 continue;
             }
             let last = a.last_output.max(a.last_input).unwrap_or_default();
-            if now - last < IDLE.as_millis() as i64 {
-                left.insert(session, said);
-                continue;
-            }
-            match self.terminals.type_line(&session, &line(&said)).await {
-                TypeOutcome::Typed | TypeOutcome::Gone => {}
-                // The reader has unsent text in the prompt: keep the line queued for the next flush.
+            let idle = now - last >= IDLE.as_millis() as i64;
+            let all: Vec<String> = said
+                .iter()
+                .chain(handed.iter().map(|(_, line)| line))
+                .cloned()
+                .collect();
+            let typed = match idle {
+                true => self.terminals.type_line(&session, &line(&all)).await,
+                false => TypeOutcome::Waiting,
+            };
+            match typed {
+                TypeOutcome::Typed => {
+                    let ids: Vec<i64> = handed.iter().map(|(id, _)| *id).collect();
+                    if let Err(e) = self.handed(&ids).await {
+                        eprintln!("anvil: forgetting what a session was told failed: {e:?}");
+                    }
+                }
+                TypeOutcome::Gone => stored |= !handed.is_empty(),
+                // Busy, or the reader has unsent text in the prompt: the next flush tries again.
                 TypeOutcome::Waiting => {
-                    left.insert(session, said);
+                    stored |= !handed.is_empty();
+                    if !said.is_empty() {
+                        left.insert(session, said);
+                    }
                 }
             }
         }
-        if !left.is_empty() {
+        if stored || !left.is_empty() {
             self.pending = left;
             me.send_after(FLUSH_EVERY, Info::Flush);
         }

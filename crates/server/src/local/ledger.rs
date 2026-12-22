@@ -145,16 +145,55 @@ mod tests {
         (dir, pool)
     }
 
+    /// `src` with its `#[cfg(test)]` items blanked out (their lines kept, so line numbers hold): a test module part-way
+    /// through a file must not hide the code after it.
+    fn without_tests(src: &str) -> String {
+        let mut out = String::new();
+        let mut rest = src;
+        while let Some(at) = rest.find("#[cfg(test)]") {
+            out.push_str(&rest[..at]);
+            let item = &rest[at..];
+            let end = match (item.find('{'), item.find(';')) {
+                (Some(b), Some(s)) if s < b => s + 1,
+                (Some(b), _) => {
+                    let mut depth = 0;
+                    let mut end = item.len();
+                    for (i, c) in item[b..].char_indices() {
+                        match c {
+                            '{' => depth += 1,
+                            '}' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    end = b + i + 1;
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    end
+                }
+                (None, Some(s)) => s + 1,
+                (None, None) => item.len(),
+            };
+            out.push_str(&"\n".repeat(item[..end].matches('\n').count()));
+            rest = &item[end..];
+        }
+        out.push_str(rest);
+        out
+    }
+
     /// Every function that writes an issue or a goal records the change, or takes the transaction of a caller that
     /// does; nothing deletes from them or from the events. A new write without its event fails here.
     #[test]
     fn every_issue_and_goal_write_is_recorded_and_nothing_is_deleted() {
         let tables = regex::Regex::new(
-            r"(UPDATE|INSERT INTO|DELETE FROM) (issues|issue_stages|issue_evidence|goals|goal_\w+|review_sessions|describe_sessions|events)\b",
+            r"(UPDATE|INSERT INTO|DELETE FROM) (issues|issue_stages|issue_evidence|goals|goal_\w+|review_sessions|events)\b",
         )
         .unwrap();
         let start = regex::Regex::new(r"^\s*(pub(\(\w+\))? )?(async )?fn ").unwrap();
         let mut writes = 0;
+        let mut wrong = vec![];
         for (file, source) in [
             ("issues.rs", include_str!("issues.rs")),
             ("issues/projects.rs", include_str!("issues/projects.rs")),
@@ -164,10 +203,12 @@ mod tests {
                 "goals/group/finish.rs",
                 include_str!("goals/group/finish.rs"),
             ),
+            ("goals/council.rs", include_str!("goals/council.rs")),
             ("goals/review.rs", include_str!("goals/review.rs")),
-            ("goals/describe.rs", include_str!("goals/describe.rs")),
+            ("goals/gate.rs", include_str!("goals/gate.rs")),
+            ("goals/state.rs", include_str!("goals/state.rs")),
         ] {
-            let code = source.split("#[cfg(test)]").next().unwrap_or_default();
+            let code = without_tests(source);
             let mut functions: Vec<String> = vec![];
             for line in code.lines() {
                 if start.is_match(line) || functions.is_empty() {
@@ -181,13 +222,17 @@ mod tests {
             for f in functions.iter().filter(|f| tables.is_match(f)) {
                 writes += 1;
                 let name = f.lines().next().unwrap_or_default().trim();
-                assert!(!f.contains("DELETE FROM"), "{file}: {name} deletes");
-                assert!(
-                    f.contains("ledger::record(") || f.contains("Transaction<"),
-                    "{file}: {name} writes without recording the change"
-                );
+                if f.contains("DELETE FROM") {
+                    wrong.push(format!("{file}: {name} deletes"));
+                }
+                if !f.contains("ledger::record(") && !f.contains("Transaction<") {
+                    wrong.push(format!(
+                        "{file}: {name} writes without recording the change"
+                    ));
+                }
             }
         }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
         assert!(
             writes > 20,
             "the scan found only {writes} writing functions"

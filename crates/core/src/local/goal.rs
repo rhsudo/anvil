@@ -6,19 +6,16 @@ pub enum Progress {
     Setup,
     SetupFailed,
     SetupCancelled,
-    /// An ahead setup's facts were accepted; its plan waits for the issue's turn in the queue.
-    FactsAccepted,
     Ready,
     Done,
     Ended,
 }
 
 impl Progress {
-    pub const ALL: [Progress; 7] = [
+    pub const ALL: [Progress; 6] = [
         Progress::Setup,
         Progress::SetupFailed,
         Progress::SetupCancelled,
-        Progress::FactsAccepted,
         Progress::Ready,
         Progress::Done,
         Progress::Ended,
@@ -29,7 +26,6 @@ impl Progress {
             Progress::Setup => "setup",
             Progress::SetupFailed => "setup_failed",
             Progress::SetupCancelled => "setup_cancelled",
-            Progress::FactsAccepted => "facts_accepted",
             Progress::Ready => "ready",
             Progress::Done => "done",
             Progress::Ended => "ended",
@@ -50,12 +46,11 @@ impl Progress {
         !self.finished()
     }
 
-    /// The words for a message: "facts accepted", not "facts_accepted".
+    /// The words for a message: "setup failed", not "setup_failed".
     pub fn words(self) -> &'static str {
         match self {
             Progress::SetupFailed => "setup failed",
             Progress::SetupCancelled => "setup cancelled",
-            Progress::FactsAccepted => "facts accepted",
             p => p.as_str(),
         }
     }
@@ -136,11 +131,7 @@ mod tests {
         for p in Progress::ALL {
             assert_eq!(Progress::parse(p.as_str()), Some(p));
         }
-        assert_eq!(
-            Progress::parse("facts_accepted"),
-            Some(Progress::FactsAccepted)
-        );
-        assert_eq!(Progress::FactsAccepted.words(), "facts accepted");
+        assert_eq!(Progress::SetupFailed.words(), "setup failed");
         assert_eq!(Progress::parse("shaping"), None);
     }
 }

@@ -348,7 +348,7 @@ fn a_verify_may_check_what_an_earlier_step_makes_and_each_spec_line_is_checked()
 }
 
 mod group_plan {
-    use anvil_core::local::plan::{Step, group_plan};
+    use anvil_core::local::plan::{Departure, GroupPlan, Step, departure, group_plan};
 
     const PLAN: &str = "## Context
 
@@ -373,9 +373,8 @@ fn read() {}
 A stale cache: step 3.2 reads it fresh.
 ";
 
-    fn messages(md: &str, accepted: &[&str]) -> Vec<String> {
-        let accepted: Vec<String> = accepted.iter().map(|s| (*s).to_owned()).collect();
-        group_plan(md, 3, &accepted)
+    fn messages(md: &str) -> Vec<String> {
+        group_plan(md, 3)
             .unwrap_err()
             .into_iter()
             .map(|i| i.message)
@@ -384,9 +383,13 @@ A stale cache: step 3.2 reads it fresh.
 
     #[test]
     fn a_whole_plan_gives_its_steps_numbered_for_the_group() {
-        let steps = group_plan(PLAN, 3, &["2".to_owned()]).unwrap();
+        let plan = group_plan(PLAN, 3).unwrap();
         assert_eq!(
-            steps,
+            plan.facts,
+            [("2".to_owned(), "The page shows the count".to_owned())]
+        );
+        assert_eq!(
+            plan.steps,
             [
                 Step {
                     id: "3.1".into(),
@@ -404,20 +407,15 @@ A stale cache: step 3.2 reads it fresh.
 
     #[test]
     fn each_section_is_required_once_and_not_empty() {
-        let got = messages(
-            &PLAN.replace("## Risks\nA stale cache: step 3.2 reads it fresh.\n", ""),
-            &["2"],
-        );
+        let got =
+            messages(&PLAN.replace("## Risks\nA stale cache: step 3.2 reads it fresh.\n", ""));
         assert_eq!(got, ["Add a `## Risks` section."]);
-        let got = messages(
-            &PLAN.replace(
-                "## Risks\nA stale cache: step 3.2 reads it fresh.\n",
-                "## Risks\n\n",
-            ),
-            &["2"],
-        );
+        let got = messages(&PLAN.replace(
+            "## Risks\nA stale cache: step 3.2 reads it fresh.\n",
+            "## Risks\n\n",
+        ));
         assert_eq!(got, ["`## Risks` is empty."]);
-        let got = messages(&format!("{PLAN}\n## Context\nagain\n"), &["2"]);
+        let got = messages(&format!("{PLAN}\n## Context\nagain\n"));
         assert_eq!(got, ["Write `## Context` once."]);
     }
 
@@ -427,7 +425,6 @@ A stale cache: step 3.2 reads it fresh.
             &PLAN
                 .replace(" — source: src/a.rs:40", "")
                 .replace("https://example.test/docs#limits", "the docs"),
-            &["2"],
         );
         assert_eq!(got.len(), 2, "{got:?}");
         assert!(got[0].contains("can't be opened: \"the docs\""), "{got:?}");
@@ -435,24 +432,94 @@ A stale cache: step 3.2 reads it fresh.
     }
 
     #[test]
-    fn every_accepted_fact_names_steps_the_plan_has() {
-        let got = messages(PLAN, &["2", "5"]);
-        assert_eq!(
-            got,
-            [
-                "Accepted fact 5 is missing from `## Facts`: add it as `- Fact <id>: <its text> — proved by: <step ids, as 1.2, 1.3>`."
-            ]
-        );
-        let got = messages(&PLAN.replace("3.1, 3.2", "3.1, 3.9"), &["2"]);
+    fn every_fact_names_steps_the_plan_has() {
+        let got = messages(&PLAN.replace("3.1, 3.2", "3.1, 3.9"));
         assert_eq!(
             got,
             ["Fact 2 is proved by step 3.9, which `## Steps` doesn't have."]
         );
-        let got = messages(PLAN, &[]);
-        assert!(
-            got[0].starts_with("Fact 2 is not an accepted fact"),
-            "{got:?}"
+    }
+
+    /// A fact the goal plan doesn't give the group, or one left out, is read as given: a departure, decided by the reader.
+    #[test]
+    fn a_fact_added_or_left_out_is_read_not_refused() {
+        let added = PLAN.replace("- Fact 2:", "- Fact 5: Another — proved by: 3.1\n- Fact 2:");
+        assert_eq!(group_plan(&added, 3).unwrap().facts.len(), 2);
+        let dropped = PLAN.replace(
+            "- Fact 2: The page shows the count — proved by: 3.1, 3.2\n",
+            "",
         );
+        assert!(group_plan(&dropped, 3).unwrap().facts.is_empty());
+    }
+
+    fn plan(md: &str) -> GroupPlan {
+        group_plan(md, 3).unwrap()
+    }
+
+    #[test]
+    fn the_same_plan_in_other_words_of_whitespace_numbers_and_test_names_is_the_same() {
+        let approved = plan(PLAN);
+        let copied = PLAN
+            .replace("- [ ] Add the failing", "- [ ] 3.1 Add  the failing")
+            .replace(
+                "shows the count —",
+                "shows the count (test: tests/a.rs › count) —",
+            );
+        assert_eq!(departure(&approved, &plan(&copied)), Departure::Same);
+    }
+
+    #[test]
+    fn a_test_name_with_brackets_is_no_changed_fact() {
+        let named = PLAN.replace(
+            "shows the count —",
+            "shows the count (test: tests/a.rs › count (empty list)) —",
+        );
+        assert_eq!(departure(&plan(PLAN), &plan(&named)), Departure::Same);
+    }
+
+    #[test]
+    fn a_changed_added_dropped_or_moved_step_departs_on_steps() {
+        let approved = plan(PLAN);
+        let changed = PLAN.replace("Show the count", "Show the total");
+        let verify = PLAN.replacen("`cargo test count`", "`cargo test total`", 1);
+        let added = PLAN.replace("\n## Risks", "- [ ] Tidy up — verify: evidence\n\n## Risks");
+        let dropped = PLAN.replace("- [ ] Show the count — verify: `cargo test count`\n", "");
+        let moved = PLAN
+            .replace("- [ ] Add the failing test", "- [ ] TMP")
+            .replace("- [ ] Show the count", "- [ ] Add the failing test")
+            .replace("- [ ] TMP", "- [ ] Show the count");
+        for md in [changed, verify, added, moved] {
+            assert_eq!(departure(&approved, &plan(&md)), Departure::Steps, "{md}");
+        }
+        let dropped = plan(&dropped.replace("3.1, 3.2", "3.1"));
+        assert_eq!(departure(&approved, &dropped), Departure::Steps);
+    }
+
+    #[test]
+    fn a_changed_fact_departs_on_facts_even_with_its_steps_changed() {
+        let approved = plan(PLAN);
+        let fact = PLAN
+            .replace("shows the count", "shows the total")
+            .replace("Show the count", "Show the total");
+        assert_eq!(departure(&approved, &plan(&fact)), Departure::Facts);
+        let dropped = PLAN.replace(
+            "- Fact 2: The page shows the count — proved by: 3.1, 3.2\n",
+            "",
+        );
+        assert_eq!(departure(&approved, &plan(&dropped)), Departure::Facts);
+    }
+
+    #[test]
+    fn with_no_approved_steps_every_plan_departs() {
+        let none = GroupPlan::default();
+        let fresh = plan(&PLAN.replace(
+            "- Fact 2: The page shows the count — proved by: 3.1, 3.2\n",
+            "",
+        ));
+        assert_eq!(departure(&none, &fresh), Departure::Steps);
+        for d in [Departure::Same, Departure::Steps, Departure::Facts] {
+            assert_eq!(Departure::parse(d.as_str()), Some(d));
+        }
     }
 
     #[test]
@@ -461,7 +528,7 @@ A stale cache: step 3.2 reads it fresh.
             "A stale cache",
             "- [ ] Not a step — verify: `true`\nA stale cache",
         );
-        assert_eq!(group_plan(&md, 3, &["2".to_owned()]).unwrap().len(), 2);
+        assert_eq!(group_plan(&md, 3).unwrap().steps.len(), 2);
     }
 }
 

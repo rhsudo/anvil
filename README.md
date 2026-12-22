@@ -61,8 +61,8 @@ keeps a record of every decision along the way.
 - **Goals:** an issue becomes a goal through three gates you decide in the app: an **interview**, a **fact sheet** of
   testable outcomes, and a **plan** split into groups of steps.
 - **Groups:** each group runs as an agent session in its own git worktree. Every step has a verify command that Anvil
-  runs, not the agent. Departures from the plan are recorded, and the group ends with CI and a review session it must
-  answer: a fresh session that can't edit files checks the group's work and its accepted facts. The last group's close
+  runs, not the agent. Departures from the plan are recorded, and the group ends with the tests it touches and a
+  review session it must answer: a fresh session that can't edit files checks the group's work and its accepted facts. The last group's close
   takes the PR out of WIP.
 - **One-shots:** for a small issue, one session proposes its own steps, waits for approval, and builds them to a PR.
 - **Work queue:** queue issues per repository, and Anvil starts the next one when the last reaches its PR.

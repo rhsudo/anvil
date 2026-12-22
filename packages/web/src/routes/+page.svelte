@@ -662,7 +662,7 @@
 				<CheckboxField
 					layout="row"
 					label="Point of contact answers everything"
-					help="It also decides what waits on you: interviews, facts, plans, manual steps, corrections. It stops only for something a person must fix. Merging stays yours unless it merges PRs."
+					help="It also decides what waits on you: group plans, manual steps, corrections. A goal's interview, facts and plan stay yours. It stops only for something a person must fix. Merging stays yours unless it merges PRs."
 					checked={contact !== AgentKind.UNSPECIFIED && contactDecides}
 					disabled={!loaded || contact === AgentKind.UNSPECIFIED}
 					onchange={() => (contactDecides = !contactDecides)}

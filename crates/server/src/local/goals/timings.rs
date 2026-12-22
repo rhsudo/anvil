@@ -45,11 +45,13 @@ impl Stage {
     }
 }
 
-/// Who decided a proposal: the reader (through the UI) or the point of contact (a session, through `decide`).
+/// Who decided a proposal: the reader (through the UI), the point of contact (a session, through `decide`) or Anvil (a
+/// group plan that is the goal plan's own, approved at once).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Decider {
     Reader,
     Contact,
+    Anvil,
 }
 
 impl Decider {
@@ -58,6 +60,7 @@ impl Decider {
         match actor {
             "reader" => Some(Decider::Reader),
             "session" => Some(Decider::Contact),
+            "system" => Some(Decider::Anvil),
             _ => None,
         }
     }
@@ -66,6 +69,7 @@ impl Decider {
         match self {
             Decider::Reader => "reader",
             Decider::Contact => "contact",
+            Decider::Anvil => "anvil",
         }
     }
 }

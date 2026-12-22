@@ -141,6 +141,14 @@ function repo(): string {
 	git('add', '.');
 	git('commit', '-qm', 'base');
 	writeFileSync(join(dir, 'plan.md'), '# Plan: sign in\n\n## Group 1: The key\n\nFacts: 1, 2\n\n- [ ] Store it — verify: `true`\n');
+	git('add', 'plan.md');
+	git('commit', '-qm', 'plan');
+	// A goal's setup fetches origin to make its worktree: origin's URL reaches a local bare repository.
+	const bare = scratch('itsaplan-origin-');
+	execFileSync('git', ['init', '-q', '--bare', '-b', 'main'], { cwd: bare });
+	git('config', 'url.' + bare + '.insteadOf', 'git@git.example.test:rh/anvil.git');
+	git('push', '-q', '-u', 'origin', 'main');
+	git('remote', 'set-head', 'origin', 'main');
 	return dir;
 }
 
@@ -392,7 +400,7 @@ test('mirror: a goal on an itsaplan issue publishes its plan there, and its page
 		fake.down = true;
 		const before = fake.writes.length;
 		await page.getByRole('region', { name: 'Proposed plan' }).getByRole('button', { name: 'Approve', exact: true }).click();
-		await expect(page.getByRole('status').filter({ hasText: /^Closed/ })).toBeVisible();
+		await expect(screen).toContainText('the goal is ready');
 		await page.getByRole('link', { name: 'Open the goal' }).click();
 		await expect(page.getByTestId('goal-state')).toHaveText('ready');
 		const line = page.getByTestId('goal-itsaplan');

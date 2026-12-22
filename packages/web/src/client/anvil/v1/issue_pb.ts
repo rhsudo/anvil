@@ -1602,7 +1602,8 @@ export type Proposal = Message<"anvil.v1.Proposal"> & {
 
   /**
    * interview: {"questions": [...]}; facts: {"facts": [...], "previous": [...]} (the facts of the goal it continues);
-   * plan: the parsed plan, {"groups": [...]}. Empty for an issue.
+   * plan: the parsed plan and its council's word, {"groups": [...], "council": {"reported": bool, "challenges":
+   * [{"id", "text", "resolution"}]}}. Empty for an issue.
    *
    * @generated from field: string json = 9;
    */

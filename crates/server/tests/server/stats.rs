@@ -419,9 +419,19 @@ async fn goals_dashboard_event_rows_since_and_recent_newest_first() {
         r#"{"kind":"merged","pr":4}"#,
     )
     .await;
+    event(
+        &a,
+        NOW - 3 * DAY,
+        "s1",
+        "goal",
+        "g",
+        "pr_closed",
+        r#"{"group":1}"#,
+    )
+    .await;
     let d = a.actors.goals.dashboard(NOW - 30 * DAY).await.unwrap();
     let at: Vec<i64> = d.events.iter().map(|e| e.0).collect();
-    assert_eq!(at, [NOW - 2 * DAY, NOW - DAY, NOW]);
+    assert_eq!(at, [NOW - 3 * DAY, NOW - 2 * DAY, NOW - DAY, NOW]);
     assert!(d.events.iter().all(|e| e.1 == "/r"));
     let got: Vec<_> = d
         .recent
@@ -433,6 +443,7 @@ async fn goals_dashboard_event_rows_since_and_recent_newest_first() {
         [
             ("reader", "merged", true),
             ("s1", "step", false),
+            ("s1", "closed", true),
             ("reader", "progress", false)
         ]
     );
@@ -566,8 +577,11 @@ async fn queued(a: &Anvil, id: &str, repo: &str) {
         .execute(&a.actors.pool)
         .await
         .unwrap();
-    a.call("WorkService/AddWork", json!({ "issueId": id }))
-        .await;
+    a.call(
+        "WorkService/AddWork",
+        json!({ "issueId": id, "oneShot": true }),
+    )
+    .await;
 }
 
 async fn local_pr(a: &Anvil, repo: &str) {

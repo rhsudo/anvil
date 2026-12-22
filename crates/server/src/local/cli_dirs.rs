@@ -8,31 +8,29 @@ use std::path::{Path, PathBuf};
 
 use anvil_core::local::terminal::Kind;
 
-use crate::local::terminals::Purpose;
+use crate::local::terminals::{Driver, Purpose};
 use serde_json::{Value, json};
 
 use crate::forge::Secret;
 
 /// The skills Anvil installs: New issue's, goal setup's, group sessions' (goals/group-sessions), the review session's
-/// (.ai/review-session.md) and the orchestrator's (Orchestrate, issue b8edd650).
-pub const SKILLS: [(&str, &str); 7] = [
+/// (.ai/review-session.md), the plan council's and the orchestrator's (Orchestrate, issue b8edd650).
+pub const SKILLS: [(&str, &str); 6] = [
     ("new-issue", include_str!("../../kit/new-issue.md")),
     ("goal-setup", include_str!("../../kit/goal-setup.md")),
-    ("group-planner", include_str!("../../kit/group-planner.md")),
     ("group-session", include_str!("../../kit/group-session.md")),
     ("reviewer", include_str!("../../kit/reviewer.md")),
-    ("describer", include_str!("../../kit/describer.md")),
+    ("council", include_str!("../../kit/council.md")),
     ("orchestrator", include_str!("../../kit/orchestrator.md")),
 ];
 
-/// A repository session's commands for the reader (`/issue`, `/goal`, `/group`, `/finish`): each names Anvil's tools in
+/// A repository session's commands for the reader (`/issue`, `/goal`, `/group`): each names Anvil's tools in
 /// order and where the reader decides; the tools work without them. Claude Code reads them from a plugin directory, pi
 /// from a launch extension, both under `cli/terminal/` and passed for that launch only.
-pub const COMMANDS: [(&str, &str); 4] = [
+pub const COMMANDS: [(&str, &str); 3] = [
     ("issue", include_str!("../../kit/commands/issue.md")),
     ("goal", include_str!("../../kit/commands/goal.md")),
     ("group", include_str!("../../kit/commands/group.md")),
-    ("finish", include_str!("../../kit/commands/finish.md")),
 ];
 
 /// A command file's description (its frontmatter) and body.
@@ -279,6 +277,11 @@ impl CliDirs {
             let plugin = self.terminal().join("anvil-repo-plugin");
             std::fs::create_dir_all(plugin.join(".claude-plugin"))?;
             std::fs::create_dir_all(plugin.join("commands"))?;
+            // `/finish` went with the group tools (ANVIL-365 group 4): the goal's work session finishes its groups.
+            match std::fs::remove_file(plugin.join("commands/finish.md")) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
             std::fs::write(
                 plugin.join(".claude-plugin/plugin.json"),
                 json!({ "name": "anvil", "description": "Anvil's commands for a repository session" }).to_string(),
@@ -331,6 +334,11 @@ impl CliDirs {
             )
         }));
         for kind in [Kind::Claude, Kind::Pi] {
+            // The group planner folded into the group session (ANVIL-365 group 4): its installed copy goes.
+            match std::fs::remove_dir_all(self.dir(kind).join("skills/group-planner")) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => step(Err(e)),
+                _ => {}
+            }
             for (name, text) in SKILLS {
                 let skill = self.dir(kind).join("skills").join(name);
                 step(
@@ -374,8 +382,8 @@ impl CliDirs {
                 "command": format!("{} hook stop {}", quoted(&bin), quoted(&socket)),
             }] }]),
         ));
-        // The draft gate: a group session's plan waits for the reader in Anvil before it leaves plan mode
-        // (`mcp::plan`); any other session passes. A day's timeout: the reader may take their time. Beside it the branch
+        // Leaving plan mode asks Anvil (`mcp::plan`): an unattended session passes at once (a work session's gate is
+        // propose_steps), the reader's own keep Claude Code's dialog. A day's timeout: the reader may take their time. Beside it the branch
         // guard: Anvil makes branches and worktrees and pushes, so a session's Bash may not (`relay::git`).
         step(merge(
             &self.dir(Kind::Claude).join("settings.json"),
@@ -455,7 +463,13 @@ impl CliDirs {
     /// what it learns is kept; and the OS sandbox for its shell commands (`sandbox`). pi gets nothing here: its sandbox
     /// comes through its environment (`env`, `anvil-sandbox.ts`). A setup session changes no files: its file tools are
     /// denied and its sandbox may not write the checkout.
-    pub fn purpose_args(&self, kind: Kind, purpose: Purpose, cwd: &Path) -> Vec<String> {
+    pub fn purpose_args(
+        &self,
+        kind: Kind,
+        purpose: Purpose,
+        driver: Driver,
+        cwd: &Path,
+    ) -> Vec<String> {
         if kind != Kind::Claude {
             return vec![];
         }
@@ -477,8 +491,8 @@ impl CliDirs {
         }
         settings.insert("permissions".into(), json!({ "deny": deny }));
         let mut args = vec!["--settings".to_owned(), Value::Object(settings).to_string()];
-        // A plan session reads the web too (untrusted pages, read with edits denied).
-        if purpose == Purpose::Plan
+        // A work session the reader steers reads the web too; unattended, no one watches what a page tells it.
+        if researches(purpose, driver)
             && let Some(servers) = research_servers(kind)
         {
             args.extend([
@@ -506,6 +520,7 @@ impl CliDirs {
         &self,
         kind: Kind,
         purpose: Purpose,
+        driver: Driver,
         cwd: &Path,
         session: &str,
     ) -> Vec<(String, String)> {
@@ -527,8 +542,8 @@ impl CliDirs {
                 let sandbox = Sandbox::new(cwd, read_only(purpose));
                 env.push(("ANVIL_SANDBOX".to_owned(), sandbox.runtime().to_string()));
                 env.push(("ANVIL_PURPOSE".to_owned(), purpose.as_str().to_owned()));
-                // anvil-research.ts registers them for a plan session, which reads the web too.
-                if purpose == Purpose::Plan
+                // anvil-research.ts registers them for a steered work session, which reads the web too.
+                if researches(purpose, driver)
                     && let Some(servers) = research_servers(kind)
                 {
                     env.push(("ANVIL_RESEARCH_MCP".to_owned(), servers.to_string()));
@@ -547,20 +562,22 @@ impl CliDirs {
     }
 }
 
-/// A setup, plan or review session changes no files: its file tools are denied and its sandbox may not write the
-/// checkout.
-fn read_only(purpose: Purpose) -> bool {
-    matches!(
-        purpose,
-        Purpose::Setup | Purpose::Plan | Purpose::Review | Purpose::Describe
-    )
+/// Only a work session the reader steers gets the reader's research servers.
+fn researches(purpose: Purpose, driver: Driver) -> bool {
+    purpose == Purpose::Work && driver == Driver::Steered
 }
 
-/// The reader's MCP servers a plan session researches the web with, by name.
+/// A review, plan council or PR description session changes no files: its file tools are denied and its sandbox may not write the
+/// checkout. A work session writes its own worktree.
+fn read_only(purpose: Purpose) -> bool {
+    matches!(purpose, Purpose::Review | Purpose::Council)
+}
+
+/// The reader's MCP servers a steered work session researches the web with, by name.
 // shortcut: a fixed list of the reader's own search server, when another reader's servers matter: a setting.
 const RESEARCH: [&str; 1] = ["sift-agent"];
 
-/// The reader's research servers (`RESEARCH`) as their own CLI configures them, for a plan session of `kind`: Claude
+/// The reader's research servers (`RESEARCH`) as their own CLI configures them, for a steered work session of `kind`: Claude
 /// Code's in `~/.claude.json`, pi's in `~/.pi/agent/mcp.json`. `None` when the reader has none of them.
 fn research_servers(kind: Kind) -> Option<Value> {
     let home = dirs::home_dir()?;
@@ -882,12 +899,31 @@ mod tests {
             assert!(!text.contains(stale), "{stale}");
         }
         assert!(text.contains("stays on the goal page, never on the PR"));
-        assert!(text.contains("its close starts a PR description session"));
     }
 
     #[test]
-    fn the_group_planner_skill_wants_verifies_that_run_and_no_pr_step() {
-        let (_, text) = SKILLS.iter().find(|(n, _)| *n == "group-planner").unwrap();
+    fn the_group_session_skill_ends_with_the_final_gate_and_the_pr_description() {
+        let (_, text) = SKILLS.iter().find(|(n, _)| *n == "group-session").unwrap();
+        let (_, gate) = text.split_once("## 6. Final gate").unwrap();
+        for said in [
+            "Call **final_gate**",
+            "call **record_verdicts**",
+            "call **write_pr_description**",
+            "**What changed and why**",
+            "**How it was tested**",
+            "**Known limits**",
+            "Never write finding numbers",
+            "one imperative line",
+            "72 at most",
+        ] {
+            assert!(gate.contains(said), "{said}");
+        }
+        assert!(!text.contains("PR description session"));
+    }
+
+    #[test]
+    fn the_group_session_skill_plans_with_verifies_that_run_and_no_pr_step() {
+        let (_, text) = SKILLS.iter().find(|(n, _)| *n == "group-session").unwrap();
         assert!(text.contains("Run each verify command once before proposing"));
         assert!(text.contains("-- a b`"));
         assert!(text.contains("No step may need the PR or its CI"));

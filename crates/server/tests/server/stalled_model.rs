@@ -1,7 +1,7 @@
 //! A model call gone silent (goals/silent model): terminals restart a live stalled pane, and the goal actor detects a
 //! stale log tail, retries twice, posts inbox cards and gives up (failing a review at once).
 
-use super::goals::{group_one_done, ready_groups, repository, start_group};
+use super::goals::{at_plan, card, council, group_one_done, ready_groups, repository, start_group};
 use anvil_core::local::terminal::TypeOutcome;
 
 use crate::support::goals::*;
@@ -617,6 +617,43 @@ async fn a_stalled_review_gives_up_posts_a_card_and_fails_finish_group_at_once()
     );
 }
 
+/// ANVIL-365 fact 5: a council whose model goes silent is retried twice like a review, then ended, and the plan goes to
+/// the reader well before the review time limit (the clock here never moves).
+#[tokio::test]
+async fn a_stalled_council_is_retried_then_ended_and_the_plan_goes_on() {
+    let (a, _at) = setup_at(NOW).await;
+    let typed = use_cli_script(&a).await;
+    a.council_reply(SILENT);
+    let (goal, session) = at_plan(&a).await;
+    let _open = a.tool(&session, "propose_plan", json!({ "markdown": PLAN }));
+    let id = council(&a).await["id"].as_str().unwrap().to_owned();
+    wait_session_running(&a, &id).await;
+
+    pi_awaiting(&a, &id, STALE);
+    let inbox = inbox_until(&a, |i| cards(i, &id, "retry 1 of 2") == 1).await;
+    assert_eq!(cards(&inbox, &id, "plan council of"), 1, "{inbox}");
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(
+        got["goal"]["stallSinceMs"],
+        json!(STALE.to_string()),
+        "{got}"
+    );
+    pi_awaiting(&a, &id, STALE + 60_000);
+    inbox_until(&a, |i| cards(i, &id, "retry 2 of 2") == 1).await;
+    pi_awaiting(&a, &id, STALE + 120_000);
+    inbox_until(&a, |i| {
+        cards(i, &id, "the plan goes on without its report") == 1
+    })
+    .await;
+    let said = std::fs::read_to_string(&typed).unwrap_or_default();
+    assert_eq!(said.matches("continue").count(), 2, "{said:?}");
+    session_until(&a.base, &id, |s| s["state"] == "cancelled").await;
+    assert_eq!(
+        card(&a, &session).await,
+        json!({ "reported": false, "challenges": [] })
+    );
+}
+
 #[tokio::test]
 async fn streaming_output_keeps_a_slow_model_alive_until_it_goes_silent() {
     let wall = std::time::SystemTime::now()
@@ -701,49 +738,6 @@ async fn a_lost_continue_still_retries_then_gives_up_without_a_new_log_entry() {
             .await
             .unwrap();
     assert_eq!((retries, gave_up), (2, 1));
-}
-
-#[tokio::test]
-async fn a_stalled_describe_session_shows_on_the_goal_and_in_goal_status() {
-    let (a, _at) = setup_at(NOW).await;
-    let (goal, _) = ready_groups(&a).await;
-    let session = start(&a, a.work.path(), "describe").await;
-    wait_session_running(&a, &session).await;
-    let pool = a.pool().await;
-    sqlx::query(
-        "INSERT INTO describe_sessions (session_id, goal_id, base, head, pr_number, started_ms) \
-         VALUES (?, ?, 'b', 'h', 1, ?)",
-    )
-    .bind(&session)
-    .bind(&goal)
-    .bind(NOW)
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    claude_awaiting(&a, &session, STALE);
-    inbox_until(&a, |i| cards(i, &session, "retry 1 of 2") == 1).await;
-    let got = get_goal(&a, &goal).await;
-    assert_eq!(
-        got["goal"]["stallSinceMs"],
-        json!(STALE.to_string()),
-        "{got}"
-    );
-    let status = mcp(
-        &a.socket(),
-        &a.token(),
-        &session,
-        "goal_status",
-        json!({ "goal": goal }),
-    )
-    .await;
-    assert!(
-        status.contains(&format!(
-            "stall: no reply from the model since {}",
-            hhmm(STALE)
-        )),
-        "{status}"
-    );
 }
 
 #[tokio::test]

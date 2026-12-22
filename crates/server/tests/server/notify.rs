@@ -401,6 +401,17 @@ async fn goal_history_lists_each_run_rerun_and_the_close_in_order() {
     );
 }
 
+/// A run whose every job was skipped (a `WIP:` title's) is no CI result: nothing is recorded or said until one passes.
+#[tokio::test]
+async fn a_skipped_run_is_not_a_pass() {
+    let t = setup(false).await;
+    t.ci(HEAD, 7, "test", "skipped", 1);
+    assert_eq!(t.check().await, 0, "a skipped run is no result");
+    t.ci(HEAD, 8, "test", "success", 1);
+    assert_eq!(t.check().await, 1);
+    assert_eq!(t.history().await, ["CI passed on #1"]);
+}
+
 /// 28e7c740: a proposal waiting in a repository whose point of contact answers everything is typed to the contact as
 /// one fixed line naming the proposing session, once, whatever the contact's own toggle says. None of its text.
 #[tokio::test]
@@ -464,8 +475,8 @@ async fn the_point_of_contact_is_told_what_waits_on_the_reader() {
     t.check().await;
     let again = read_for(&mut s, Duration::from_secs(7)).await;
     assert!(!again.contains("[Anvil]"), "{again:?}");
-    // Decided, the session's next proposal can carry the same number: a goal setup numbers each stage from 1, so its
-    // facts follow its interview as n = 1 again. It is a new proposal, so the contact is told of it too.
+    // Decided, the session's next proposal can carry the same number: a goal numbers each stage from 1, so its group
+    // plan follows another proposal as n = 1 again. It is a new proposal, so the contact is told of it too.
     t.a.call(
         "IssueService/DecideProposal",
         json!({ "sessionId": asker, "decision": "DECISION_APPROVE" }),
@@ -479,9 +490,14 @@ async fn the_point_of_contact_is_told_what_waits_on_the_reader() {
             .await
             .unwrap();
     let p = anvil_server::proto::anvil::v1::Proposal {
-        kind: "facts".into(),
+        kind: "draft".into(),
         n: first,
         ..p
+    };
+    let setup_stage = anvil_server::proto::anvil::v1::Proposal {
+        kind: "facts".into(),
+        n: first + 1,
+        ..p.clone()
     };
     let issues = t.a.actors.issues.clone();
     let proposing = tokio::spawn(async move { issues.put(p).await });
@@ -497,9 +513,16 @@ async fn the_point_of_contact_is_told_what_waits_on_the_reader() {
     .await
     .expect("the contact was never told of the session's next proposal");
     assert!(
-        told.contains(&format!("facts waits on you in session {asker}")),
+        told.contains(&format!("a group's plan waits on you in session {asker}")),
         "{told:?}"
     );
+    proposing.abort();
+    // A goal's setup (its interview, facts and plan) is the reader's alone: the contact is never told of it.
+    let issues = t.a.actors.issues.clone();
+    let proposing = tokio::spawn(async move { issues.put(setup_stage).await });
+    t.check().await;
+    let quiet = read_for(&mut s, Duration::from_secs(7)).await;
+    assert!(!quiet.contains("[Anvil]"), "{quiet:?}");
     proposing.abort();
 }
 
@@ -535,8 +558,11 @@ async fn an_orchestrator_is_told_when_the_switch_goes_on_and_when_an_issue_leave
     .execute(&t.a.actors.pool)
     .await
     .unwrap();
-    t.a.call("WorkService/AddWork", json!({ "issueId": "q" }))
-        .await;
+    t.a.call(
+        "WorkService/AddWork",
+        json!({ "issueId": "q", "oneShot": true }),
+    )
+    .await;
     // Seen queued at the next look (every 5 s), as a real item is: it runs for minutes.
     tokio::time::sleep(Duration::from_secs(6)).await;
     t.a.call("WorkService/RemoveWork", json!({ "issueId": "q" }))
@@ -798,4 +824,261 @@ async fn the_point_of_contact_is_told_once_per_head_when_a_queued_pr_may_merge()
     approve("headnext01xx").await;
     t.check().await;
     told(&mut s, "merge gate at headnext01").await;
+}
+
+/// ANVIL-365 fact 17: with a point of contact that answers everything, an unattended work session's pull request is the
+/// contact's to report and to wake it for, with a message. Without that contact running, or for a session the reader
+/// steers, Anvil wakes the session itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_contact_reports_and_wakes_an_unattended_work_session() {
+    use anvil_server::local::terminals::SessionState;
+    let t = setup(false).await;
+    t.a.call(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "forgejoBaseUrl": t.base, "prInactivityDays": 30,
+                              "agents": { "contact": "AGENT_KIND_CLAUDE", "contactDecides": true } } }),
+    )
+    .await;
+    let terminals = &t.a.actors.terminals;
+    let work = crate::terminals::start_work(terminals, &t._dir.path().join("repo")).await;
+    sqlx::query("UPDATE goals SET session_id = ? WHERE id = ?")
+        .bind(&work)
+        .bind(GOAL)
+        .execute(&t.a.actors.pool)
+        .await
+        .unwrap();
+    let state = async || {
+        let found = terminals.purpose_session_state(&work).await.unwrap();
+        found.unwrap().1
+    };
+    let rests = async || {
+        for _ in 0..200 {
+            if terminals.rest(&work).await.unwrap() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("it never rested");
+    };
+    let awake = async || {
+        for _ in 0..200 {
+            if state().await == SessionState::Running {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("it never woke");
+    };
+    let mut s = t.view().await;
+    read_until(&mut s, "ready").await;
+    rests().await;
+
+    t.ci(HEAD, 7, "<b>secret</b>", "failure", 1);
+    t.check().await;
+    let wake = format!("then wake work session {work} with inbox_send");
+    let out = told(&mut s, &wake).await;
+    assert!(out.contains("#1: CI failed (ci_status 1)"), "{out:?}");
+    assert!(!out.contains("secret"), "{out:?}");
+    assert_eq!(
+        state().await,
+        SessionState::Awaiting,
+        "the contact's to wake"
+    );
+    let message = anvil_server::local::inbox::Message {
+        actor: anvil_server::local::ledger::Actor::Session(t.session.clone()),
+        body: "Fix the test.".into(),
+        tags: vec![work.clone()],
+        questions: vec![],
+        info: false,
+    };
+    let repo = t._dir.path().join("repo");
+    let inbox = &t.a.actors.inbox;
+    inbox
+        .start_thread(repo.to_str().unwrap(), "Red CI", message)
+        .await
+        .unwrap();
+    awake().await;
+
+    // CI that passed is reported and wakes no one; a conflict is the contact's too.
+    rests().await;
+    t.ci("headnotify2", 8, "test", "success", 1);
+    t.check().await;
+    let out = told(&mut s, "report it in the Orchestration thread").await;
+    assert!(
+        out.contains("#1: CI passed") && !out.contains("wake"),
+        "{out:?}"
+    );
+    t.forge.lock().unwrap().prs[0]["mergeable"] = json!(false);
+    t.check().await;
+    t.check().await;
+    let out = told(&mut s, &wake).await;
+    assert!(out.contains("#1 conflicts with main"), "{out:?}");
+    assert_eq!(state().await, SessionState::Awaiting);
+
+    // One the reader steers is Anvil's to wake.
+    sqlx::query("UPDATE terminals SET driver = 'steered' WHERE id = ?")
+        .bind(&work)
+        .execute(&t.a.actors.pool)
+        .await
+        .unwrap();
+    t.ci("headnotify3", 9, "test", "failure", 1);
+    t.check().await;
+    awake().await;
+    rests().await;
+
+    // Unattended again, with the contact's session gone.
+    sqlx::query("UPDATE terminals SET driver = 'unattended' WHERE id = ?")
+        .bind(&work)
+        .execute(&t.a.actors.pool)
+        .await
+        .unwrap();
+    terminals.end(&t.session, "cancelled").await.unwrap();
+    while terminals.running(&t.session).await {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    t.ci("headnotify4", 10, "test", "failure", 1);
+    t.check().await;
+    awake().await;
+}
+
+/// The goal's own session, started by `start_work`.
+async fn work_session(t: &T) -> String {
+    let repo = t._dir.path().join("repo");
+    let work = crate::terminals::start_work(&t.a.actors.terminals, &repo).await;
+    sqlx::query("UPDATE goals SET session_id = ? WHERE id = ?")
+        .bind(&work)
+        .bind(GOAL)
+        .execute(&t.a.actors.pool)
+        .await
+        .unwrap();
+    work
+}
+
+/// A goal set up in a session that is over, its group built by a repository session (the flow before ANVIL-365): the
+/// repository session is still told what changes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_goals_ended_session_leaves_its_changes_to_the_groups_repository_session() {
+    let t = setup(true).await;
+    let work = work_session(&t).await;
+    t.a.actors.terminals.end(&work, "closed").await.unwrap();
+    let mut s = t.view().await;
+    read_until(&mut s, "ready").await;
+    t.ci(HEAD, 7, "test", "failure", 1);
+    assert_eq!(t.check().await, 1);
+    told(&mut s, "[Anvil] #1: CI failed (ci_status 1).").await;
+}
+
+/// What waits for a busy point of contact is stored: it outlives a restart, and when the contact ends before it is told,
+/// Anvil wakes the work session itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waits_for_the_contact_outlives_the_contact_and_a_restart() {
+    use anvil_server::local::terminals::SessionState;
+    let t = setup(false).await;
+    t.a.call(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "forgejoBaseUrl": t.base, "prInactivityDays": 30,
+                              "agents": { "contact": "AGENT_KIND_CLAUDE", "contactDecides": true } } }),
+    )
+    .await;
+    let terminals = &t.a.actors.terminals;
+    let work = work_session(&t).await;
+    let mut s = t.view().await;
+    read_until(&mut s, "ready").await;
+    while !terminals.rest(&work).await.unwrap() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let stored = async || {
+        sqlx::query_scalar::<_, String>("SELECT said FROM notify_handoffs ORDER BY id")
+            .fetch_all(&t.a.actors.pool)
+            .await
+            .unwrap()
+    };
+
+    // Left by a run that stopped before the contact was idle: the next one tells it, once.
+    sqlx::query("INSERT INTO notify_handoffs (session_id, repo, said, wakes) VALUES (?, ?, ?, ?)")
+        .bind(&work)
+        .bind(t._dir.path().join("repo").to_str().unwrap())
+        .bind("#1: left over")
+        .bind("[Anvil] #1: left over.")
+        .execute(&t.a.actors.pool)
+        .await
+        .unwrap();
+    let restarted = anvil_server::local::notify::Notify::default();
+    let actors = &t.a.actors;
+    let _root = anvil_server::otp::Root::start(
+        anvil_server::ROOT_FLAGS,
+        vec![restarted.child_spec(
+            actors.pool.clone(),
+            Default::default(),
+            actors.pr.clone(),
+            actors.terminals.clone(),
+            actors.goals.clone(),
+            actors.issues.clone(),
+            actors.inbox.clone(),
+            Duration::from_secs(3600),
+        )],
+    )
+    .await
+    .unwrap();
+    told(
+        &mut s,
+        "#1: left over: report it in the Orchestration thread, then wake",
+    )
+    .await;
+    while !stored().await.is_empty() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // The reader's unsent text holds the contact; it ends without having been told.
+    s.send(Message::Binary(b"half a message".to_vec().into()))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    t.ci(HEAD, 7, "test", "failure", 1);
+    t.check().await;
+    let quiet = read_for(&mut s, Duration::from_secs(8)).await;
+    assert!(!quiet.contains("[Anvil]"), "{quiet:?}");
+    assert_eq!(stored().await, ["#1: CI failed (ci_status 1)"]);
+    terminals.end(&t.session, "cancelled").await.unwrap();
+    for _ in 0..200 {
+        if terminals
+            .purpose_session_state(&work)
+            .await
+            .unwrap()
+            .unwrap()
+            .1
+            == SessionState::Running
+        {
+            assert!(stored().await.is_empty(), "told once");
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the work session never woke");
+}
+
+/// The goal's own comment, posted while a check reads the PR, is never taken for someone else's, so the reader's next one
+/// is still seen.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_own_comment_during_a_check_hides_no_other() {
+    use anvil_server::local::goals::OwnComment;
+    let t = setup(false).await;
+    let comments = |n: u64, slow: u64| {
+        let mut f = t.forge.lock().unwrap();
+        f.prs[0]["comments"] = json!(n);
+        f.slow_pull_ms = slow;
+    };
+    comments(1, 2000);
+    let own = async {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let goals = &t.a.actors.goals;
+        goals
+            .pr_commented(&t.session, GOAL, 1, OwnComment::Posting)
+            .await
+            .unwrap();
+    };
+    let (found, ()) = tokio::join!(t.check(), own);
+    assert_eq!(found, 0, "its own comment is no one else's");
+    comments(2, 0);
+    assert_eq!(t.check().await, 1, "the reader's");
 }

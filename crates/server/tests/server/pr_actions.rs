@@ -496,6 +496,13 @@ async fn the_contacts_merge_is_refused_until_every_gate_passes() {
         .statuses
         .insert("hm".into(), vec![status("hm", "ci", "pending")]);
     refused("CI hasn't passed").await;
+    // Skipped, as a `WIP:` title's run is: nothing passed yet.
+    forge
+        .lock()
+        .unwrap()
+        .statuses
+        .insert("hm".into(), vec![status("hm", "ci", "skipped")]);
+    refused("CI hasn't passed").await;
     forge
         .lock()
         .unwrap()

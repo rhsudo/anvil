@@ -4,9 +4,6 @@ How a goal runs, from its issue to the issue's close, steered by the reader or r
 source of truth for that flow: a change to the flow changes this doc in the same PR, and a diagram that doesn't match
 the code is a bug.
 
-*Status (2026-12-21): written ahead of the code. The goal that builds it is the first to follow it. Until it merges,
-Anvil runs the previous flow, which is in this file's git history.*
-
 ## The rule
 
 **One issue, one work session, from the first question to the issue's close.** The session plans, builds, fixes and
@@ -32,19 +29,24 @@ only:
 | **Goals actor** | `crates/server/src/local/goals.rs` and `goals/` | every goal and group state change: one owner, inside its loop |
 | **Work queue** | `goals/work.rs` | which queued issue's work session starts next |
 | **Work session** | one terminal per issue | nothing: it proposes, builds and reports through Anvil's tools |
+| **Plan council** | one terminal per goal, read-only | nothing: its challenges go to the work session, and to the reader with their resolutions |
 | **Group review** | one terminal per group, read-only | its findings and a verdict per fact |
 
 ## Sessions
 
 | Session | Started by | Lives | Fence |
 |---|---|---|---|
-| **Work**, one per issue | the reader (`/goal`); the work queue resumes it for a goal the reader set up, or starts it for a one-shot | until the issue closes; paused when idle, resumed in the same conversation (`--resume`) | steered: the repository terminal's defaults; unattended: no web research |
+| **Work**, one per issue | the reader (`/goal`); the work queue resumes it for a goal the reader set up, or starts it for a one-shot | until the goal ends or its issue closes; at rest (`awaiting`, its CLI stopped) while its PR waits on others, resumed in the same conversation when something needs it | steered: the repository terminal's defaults; unattended: no web research |
 | **Group review**, one per group | `finish_group` | until `record_review` | read-only; none of the builder's context |
-| Plan council | the goal plan's proposal, before the reader sees it | a run with a report, not a session; a different model from the builder | none needed |
-| Final review and verify | the final gate | a run with a report, not a session | none needed |
+| **Plan council**, one per goal | the goal's first `propose_plan` that Anvil accepts, before the reader sees the plan | until `record_council`; the reader can stop it, and it ends when its model stays silent through two retries, or at the review time limit | read-only, on the review-session setting's CLI and model; none of the planner's context |
+| Goal verify and final review | the work session's `final_gate` | runs with a report, not sessions | none needed |
 
-A 2-group goal opens 3 terminals: 1 work session and 2 group reviews. A one-shot starts its work session at the group
-plan: there is no setup.
+A 2-group goal opens 4 terminals: 1 work session, the plan council and 2 group reviews. A one-shot starts its work
+session at the group plan: there is no setup, and no council.
+
+Starting a group (the goal page, `group_start` from a repository session, the queue, or `finish_group` for the next
+group) only puts the goal's work session on that group: it is resumed when paused or at rest, or started in the worktree
+when it has gone. No other session plans or builds a group.
 
 ## Phases of the work session
 
@@ -62,10 +64,11 @@ stateDiagram-v2
     Finish --> FinalGate: last group
     FinalGate --> FinalGate: fix round
     FinalGate --> Ready: clean, WIP removed
-    Ready --> Paused: waits on CI, review, reader
-    Paused --> Fixing: woken (red CI, comments, conflict)
-    Fixing --> Paused: pushed
-    Paused --> [*]: issue closed
+    Ready --> Resting: idle for a minute
+    Resting --> Fixing: woken (red CI, findings, comment, conflict, message)
+    Fixing --> FinalGate: a fix committed
+    Fixing --> Resting: nothing to fix
+    Resting --> [*]: merged, or issue closed
 ```
 
 1. **Setup, always with the reader.** The work session grills the reader, then proposes the interview, the facts and
@@ -73,13 +76,18 @@ stateDiagram-v2
    - **Each fact names the test that will prove it**: a test in any existing suite (Rust, Playwright, unit), by file
      and name, or "checked by hand" for what no test can show (how a screen feels, how a doc reads). The session
      writes the names; the reader approves the facts, not the names. Anvil and the reviews hold the names to account.
-   - **The plan council** reads the goal plan before the reader does: a different model from the builder tries to
-     break it (a missed requirement, a wrong assumption about the code, a fact no step proves, a test name that
-     can't prove its fact). The session resolves each challenge, and the plan reaches the reader with the council's
-     notes and their resolutions. Design is where goals go wrong; this is its gate.
+   - **The plan council** reads the goal plan before the reader does: a read-only session on the review-session
+     setting (pick a model other than the builder's there) tries to break it (a missed requirement, a wrong assumption
+     about the code, a fact no step proves, a test name that can't prove its fact). Its challenges are `propose_plan`'s
+     answer, like a refusal; the session revises the plan and proposes it again with a resolution for each, and the
+     plan reaches the reader with both. Design is where goals go wrong; this is its gate.
+   - **It never holds the plan.** A council that is stopped, keeps exiting, stays silent through two stall retries, passes the
+     review time limit or can't start sends the plan on, marked "the council did not report". A plan revised after the reader's denial goes straight
+     back to the reader: one council per goal.
 
-   When the goal plan is approved, Anvil makes group 1's worktree and branch, moves the session into it, and opens
-   the PR as `WIP:` with the goal plan as its description.
+   Anvil makes the goal's worktree and branch when the goal starts, and the work session runs there from setup on,
+   committing nothing until its first group. When the goal plan is approved, the session stays and waits for group
+   1's plan, and Anvil opens the PR as `WIP:` with the goal plan as its description.
 2. **Group plan.** The session writes each group's plan against the code as it now is, and proposes it with
    `propose_steps`. Anvil compares its steps and facts with the goal plan's for that group:
    - **the same:** the group is approved at once, recorded on the goal page;
@@ -92,9 +100,32 @@ stateDiagram-v2
    `record_deviation`.
 4. **Finish.** `finish_group` (below), until clean. Then the next group's plan, in the same session and worktree.
 5. **Final gate**, after the last group (below).
-6. **Ready, paused, woken.** The PR waits on the reader. The session stays, paused, until the issue closes. Anything
-   that needs a fix wakes it in the same conversation: red CI, review findings, the reader's comments, a conflict
-   with main.
+6. **Ready, at rest, woken** (below). The PR waits on CI and the reader, and the session waits with it.
+
+### At rest, and woken
+
+- **It rests** once the PR's description is written, the final gate passed at the branch's head, nothing runs or
+  waits for it (a tool, a proposal, an inbox message), its prompt holds no unsent text and its terminal was silent for
+  a minute. Its CLI stops and its
+  conversation is kept: the dock says "waiting on its pull request". While it waits on a decision during setup or a
+  group it keeps running: its tool call is open.
+- **What wakes it:** red CI, an AI review with findings, a new comment on the PR, a conflict with the base branch, and
+  an inbox message (one that tags it, a reply in a thread it started, an answer to its question). Anvil resumes its
+  conversation and types one fixed line naming the event and the tool that reads it, never the comment or the check's
+  own text. CI that passed, a review with no findings and its own comments don't wake it.
+- **The limit:** two work sessions of a CLI work at once. One at rest doesn't count. A wake over the limit waits until
+  one of them rests or ends, the longest at rest first, and the dock says "waiting to wake". Resume starts it at once.
+- **What it does then:** reads the cause, fixes, commits, calls `final_gate` again (a new commit owes it) and stops.
+- **A session the reader paused**, or one that keeps exiting, isn't woken: the line, an inbox message's too, waits for its
+  Resume. In Pair and Quiet mode nothing wakes.
+- **Resume always brings it back while its goal goes on**, also after Cancel ended it or it kept exiting: the final gate and
+  the PR are this session's, so no other can take them over.
+- **What ends it:** the goal's end. Its PR's merge makes the goal done and closes the session before its worktree
+  goes; closing the issue, End goal and Cancel end it too. A PR closed without a merge only puts it to rest, and its
+  worktree goes once no group is left to build.
+- **Commits the merge left out** (a fix not pushed yet) keep the goal's branch when its worktree goes, and the inbox names
+  them.
+- **Only a work session** rests, wakes or ends this way: a repository session that drives a goal runs on.
 
 ## `finish_group`: a group's gate
 
@@ -122,13 +153,14 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    A[last group closed] --> B{2 or more groups?}
-    B -- yes --> C[final review: built-in Local changes review of the whole diff, with the goal plan and deviations]
-    B -- no --> D
-    C --> D[goal verify: completeness, every fact against the whole diff, plan decisions followed]
-    D --> F{findings?}
-    F -- yes --> G[one fix round for everything] --> C
-    F -- no --> H[WIP removed from the PR title]
+    A[last group closed: the work session calls final_gate] --> D[goal verify: completeness, every fact's test at the head and at the base, departures]
+    D --> B{2 or more groups?}
+    B -- yes --> C[final review, once: the built-in AI review of the whole diff, with the goal plan and what the verify found]
+    B -- no --> F
+    C --> F{findings?}
+    F -- yes --> G[one fix round: verdicts, fixes, final_gate again] --> V[the fixes' touched tests and every fact's test, no second review]
+    V --> H
+    F -- no --> H[the work session writes the title and description, which takes WIP off]
     H --> I{CI passed at this head already?}
     I -- yes --> K[waits on the reader]
     I -- no --> J[CI runs once: the forge's CI, or local checks for a Local PR]
@@ -136,29 +168,31 @@ flowchart TD
     J -- green --> K
 ```
 
-- **Final review:** the built-in Local changes review of the whole goal's diff, with the goal plan and every
-  deviation passed in (its checkout has no `.anvil-goals/`). A 1-group goal skips it: its group review read the same
-  diff.
-- **Goal verify**, always, as a run with a report:
+- **The work session calls `final_gate`** once the last group is closed, however it closed; Anvil owes it that call.
+- **Goal verify**, always and first: the final review is given what it found.
   - *completeness:* every step and approval condition done, every accepted fact assigned to a group;
   - *correctness, checked by code:* every fact's named test exists and passes at the final head, so a later group
     can't break an earlier group's fact unseen; and it fails without the goal's change (Anvil runs the final test
     files against the goal's base code). A test that passes either way proves nothing and is a finding. "Checked by
     hand" facts are judged by the final review;
   - *coherence:* the plan's decisions followed, every departure recorded.
-- **One fix round** for all findings together, then `WIP:` comes off.
+- **Final review:** the built-in AI review of the whole goal's diff, in the AI review panel, with the goal plan, every
+  deviation and the verify's results passed in (its checkout has no `.anvil-goals/`). A 1-group goal skips it: its
+  group review read the same diff. One that can't run never holds the goal; the answer and the inbox say why.
+- **One fix round** for all findings together: verdicts, fixes, then `final_gate` again, which runs the fixes' touched
+  tests and every fact's test and starts no second review. Then `write_pr_description` takes `WIP:` off.
 
 ## The PR and CI
 
 - **The PR opens as `WIP:` when the goal plan is approved**, with the goal plan as its description, and each group's
-  close pushes to it. The reader can read and comment on each group as it lands; a comment wakes the work session.
+  close pushes to it. The reader can read and comment on each group as it lands: Anvil tells the work session of a
+  comment, waking it when it is at rest, and `pr_comments` reads it.
 - **No CI runs while the title starts with `WIP:`.** `finish_group` already ran the touched tests.
-- **Removing `WIP:` starts the one CI run** (`pull_request` `edited`). *Experiment:* if Forgejo doesn't start a run
-  on the title edit, Anvil pushes an empty commit after removing `WIP:`.
+- **Removing `WIP:` starts the one CI run** (`pull_request` `edited`; checked on this Forgejo 2026-12-22:
+  the `WIP:` run was skipped, and the title edit started one).
 - **CI runs once per head, in one place.** A forge PR's CI is the forge's; a Local PR's CI is the local checks. Anvil
   never runs both on one commit, and a head that already passed is not run again.
-- **The work session writes the PR's final description** at the final gate. There is no separate description
-  session.
+- **The work session writes the PR's final title and description** (`write_pr_description`) once the final gate passed.
 - **The merge** is the reader's, or the contact's through `merge_pr` when "merges PRs" is on and every gate passes.
 
 ## Flow, steered
@@ -168,12 +202,21 @@ sequenceDiagram
     actor R as Reader
     participant W as Work session
     participant A as Anvil
+    participant C as Plan council
     participant V as Group review (per group)
     participant F as PR + CI
 
-    R->>W: /goal <issue>
-    W->>A: interview, facts, goal plan
+    R->>A: /goal <issue>
+    A->>W: worktree and branch made, work session started in it
+    W->>A: interview, facts
     A->>R: cards
+    R->>A: approve
+    W->>A: propose_plan
+    A->>C: facts and plan
+    C->>A: record_council
+    A->>W: its challenges
+    W->>A: propose_plan, a resolution for each
+    A->>R: goal plan card, with challenges and resolutions
     R->>A: approve
     A->>F: PR opens as WIP (goal plan as description), no CI
     loop each group
@@ -194,23 +237,29 @@ sequenceDiagram
         F-->>R: reader may read and comment
         R-->>W: a comment wakes the session
     end
-    A->>A: final gate (review, verify)
-    W->>A: one fix round
+    W->>A: final_gate
+    A->>A: goal verify, then final review (2 or more groups)
+    W->>A: verdicts, one fix round, final_gate again
+    W->>A: write_pr_description
     A->>F: WIP removed, CI runs once
     F-->>R: CI, merge state
-    R->>W: wake: fix
+    W->>W: idle: at rest, its CLI stopped
+    F-->>W: red CI, findings, a comment, a conflict: Anvil wakes it
+    W->>A: fix, commit, final_gate again
     R->>F: approve, merge
-    A->>W: issue closed: session ends
+    A->>W: goal done, issue closed: session ends
 ```
 
 ## Flow, automated
 
 The same diagram, with two substitutions:
-- **Setup stays steered.** The reader runs the goal's setup in its work session (the first four lines of the
-  diagram). Only then can the goal be queued.
-- **Reader → point of contact** for every build gate: a departing group plan, a one-shot's plan, and every wake after
-  the PR (it reports red CI and the merge state in the inbox, then wakes the work session). Never for a goal's
+- **Setup stays steered.** The reader runs the goal's setup in its work session (the diagram up to the goal plan's
+  approval). Only then can the goal be queued.
+- **Reader → point of contact** for every build gate: a departing group plan and a one-shot's plan. Never for a goal's
   interview, facts or goal plan.
+- **Anvil's wake → the contact's**, for a session the queue drives: Anvil tells the contact what changed on the PR
+  (CI's end, findings, a comment, a conflict), and the contact reports it in the inbox, then wakes the session with a
+  message. With no contact that answers everything running, Anvil wakes the session itself, as in a steered run.
 - **The work queue resumes the work session** at group 1's plan, instead of the reader steering it. A one-shot or a
   fix for a red main has no setup: the queue starts its work session at the group plan.
 
@@ -234,8 +283,3 @@ when the issue closes. No job writes `goals` or `goal_groups` from outside the l
 - Per-phase process fences (see Safety).
 - A documentor seat at the goal's end (ANVIL-329).
 - Bugs without a goal (ANVIL-354); the reviewer's model differing from the builder's (ANVIL-348); queue policy.
-
-## Open
-
-- **Does a paused work session count against the 2-Claude limit?** Proposed: no. A wake that would exceed the limit
-  waits its turn.

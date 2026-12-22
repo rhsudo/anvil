@@ -225,7 +225,7 @@ pub async fn goal_stats(
         let to: Value = serde_json::from_str(&to).unwrap_or_default();
         // The ledger's progress, as the goals table stores it.
         let phase = match to["progress"].as_str().and_then(Progress::parse) {
-            Some(Progress::Ready | Progress::FactsAccepted) => (0, GoalPhase::Waiting),
+            Some(Progress::Ready) => (0, GoalPhase::Waiting),
             Some(Progress::Done) => (1, GoalPhase::Done),
             Some(Progress::Ended | Progress::SetupFailed | Progress::SetupCancelled) => {
                 (1, GoalPhase::Ended)

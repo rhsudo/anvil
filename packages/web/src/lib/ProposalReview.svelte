@@ -43,7 +43,11 @@
 	const plan = $derived(proposal.kind === 'plan' || groupPlan);
 	const noun = $derived(groupPlan ? 'draft' : plan ? 'plan' : 'issue');
 	type Groups = { groups: { n: number; title: string; facts: string[]; steps: { id: string; text: string; verify?: string | null }[] }[] };
-	const groups = $derived<Groups['groups']>(proposal.kind === 'plan' ? (JSON.parse(proposal.json || '{}') as Groups).groups ?? [] : []);
+	// The plan council's word on a goal plan (goals/council.rs), read before the plan reached the reader.
+	type Council = { council?: { reported: boolean; challenges: { id: string; text: string; resolution: string }[] } };
+	const parsed = $derived(proposal.kind === 'plan' ? (JSON.parse(proposal.json || '{}') as Partial<Groups> & Council) : {});
+	const groups = $derived(parsed.groups ?? []);
+	const council = $derived(parsed.council);
 
 	const all = $derived<Annotation[]>(
 		overall.trim() ? [{ id: 'overall', type: 'GLOBAL_COMMENT', originalText: '', text: overall, offset: 0 }, ...annotations] : annotations
@@ -202,6 +206,22 @@
 			<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
 			{@html proposal.bodyHtml}
 		</div>
+		{#if council}
+			<section class="flex flex-col gap-2 rounded-md border p-2" aria-label="Plan council">
+				<h3 class="m-0 font-semibold">Plan council</h3>
+				{#if !council.reported}
+					<p class="m-0 text-[var(--ds-warning)]">The council did not report.</p>
+				{:else if !council.challenges.length}
+					<p class="m-0 text-muted-foreground">No challenges.</p>
+				{/if}
+				{#each council.challenges as c (c.id)}
+					<div data-testid="challenge">
+						<p class="m-0 whitespace-pre-wrap">{c.id}. {c.text}</p>
+						<p class="m-0 ml-4 text-[length:var(--type-control)] whitespace-pre-wrap"><span class="text-muted-foreground">Resolution:</span> {c.resolution}</p>
+					</div>
+				{/each}
+			</section>
+		{/if}
 		{#if groups.length}
 			<section class="flex flex-col gap-2 rounded-md border p-2" aria-label="Parsed groups">
 				<h3 class="m-0 font-semibold">As Anvil reads it: {groups.length} {groups.length === 1 ? 'group' : 'groups'}</h3>

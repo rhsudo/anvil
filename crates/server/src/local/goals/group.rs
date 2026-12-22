@@ -8,11 +8,9 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use super::*;
-use crate::local::checks::LocalChecks;
 use crate::local::inbox::Inbox;
 use crate::local::issues::{PrHome, StoredPr};
-use crate::local::terminals::{Purpose, StartSession};
-use crate::review::pr::PrActor;
+use crate::local::terminals::{Driver, Purpose, SessionState, StartSession};
 
 pub(super) mod finish;
 
@@ -36,7 +34,7 @@ pub(super) fn group_change<'a>(
 }
 
 /// How long a verify command may run before it is stopped and counts as failed.
-const VERIFY_LIMIT: Duration = Duration::from_secs(60 * 60);
+pub(super) const VERIFY_LIMIT: Duration = Duration::from_secs(60 * 60);
 /// How long a group's `scripts/prepare-worktree.sh` may run as it starts: a cold `npm ci` takes minutes.
 const PREPARE_LIMIT: Duration = Duration::from_secs(10 * 60);
 /// The repository's script that installs a worktree's packages and fetches the workbench server.
@@ -83,17 +81,17 @@ type StatusRow = (String, String, Option<String>, Option<i64>, String, i64);
 
 /// The running group a session works on.
 #[derive(Clone)]
-struct Running {
-    goal: String,
-    n: i64,
-    worktree: String,
-    base: String,
-    branch: String,
-    cwd: String,
+pub(super) struct Running {
+    pub(super) goal: String,
+    pub(super) n: i64,
+    pub(super) worktree: String,
+    pub(super) base: String,
+    pub(super) branch: String,
+    pub(super) cwd: String,
 }
 
 /// The last `OUTPUT_LINES` lines of a command's output.
-fn tail(s: &str) -> String {
+pub(super) fn tail(s: &str) -> String {
     let lines: Vec<&str> = s.lines().collect();
     lines[lines.len().saturating_sub(OUTPUT_LINES)..].join("\n")
 }
@@ -127,7 +125,7 @@ pub(crate) async fn add_worktree(
 /// and the debug build (`target/debug`, the build scripts' downloads and output included), copied on write (APFS
 /// clones on macOS, reflinks where the filesystem has them), so nothing is installed, downloaded or rebuilt again.
 /// Only the build is copied, never `target` itself: a debug build reads `packages/web/build` from the path it was built at.
-async fn seed(main: &str, worktree: &Path) -> Result<(), AppError> {
+pub(super) async fn seed(main: &str, worktree: &Path) -> Result<(), AppError> {
     let ignored = git_text(
         main,
         &[
@@ -214,7 +212,7 @@ const CONTAINER: &str = "scripts/in-container.sh";
 
 /// How a verify (or a run_tests command) ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Ran {
+pub enum Ran {
     Passed,
     Failed,
     /// The container wrapper couldn't start the container (Docker or act missing or down): its exit 3, before act runs,
@@ -274,6 +272,12 @@ fn verify_command(cwd: &str, verify: &str, wrapped: bool) -> tokio::process::Com
 /// after `limit`: passed, and its output (stdout and stderr together, the last lines). When it ends, is stopped or
 /// the call is dropped, everything it started is killed.
 async fn run_verify(cwd: &str, verify: &str, limit: Duration) -> (Ran, String) {
+    let (ran, output) = run_whole(cwd, verify, limit).await;
+    (ran, tail(&output))
+}
+
+/// [`run_verify`] with everything the command printed.
+pub(super) async fn run_whole(cwd: &str, verify: &str, limit: Duration) -> (Ran, String) {
     let wrapped = Path::new(cwd).join(CONTAINER).is_file();
     run_shell(cwd, verify, limit, wrapped).await
 }
@@ -326,7 +330,7 @@ async fn run_shell(cwd: &str, verify: &str, limit: Duration, wrapped: bool) -> (
                 Some(NO_CONTAINER) if wrapped => Ran::NoContainer,
                 _ => Ran::Failed,
             };
-            (ran, tail(&String::from_utf8_lossy(&out)))
+            (ran, String::from_utf8_lossy(&out).into_owned())
         }
     }
 }
@@ -337,7 +341,7 @@ const PRUNE_LIMIT: Duration = Duration::from_secs(5 * 60);
 /// After a goal worktree is removed: the main checkout's [`CONTAINER`] drops the Docker volumes of every worktree that
 /// is gone (`--prune`), on the host, detached so removal never waits on Docker. Only a wrapper that knows `--prune`
 /// runs it: an older one would take it as a command to run in the container. A failure (Docker down) is only logged.
-fn prune_volumes(cwd: &str) {
+pub(super) fn prune_volumes(cwd: &str) {
     let has_prune = std::fs::read_to_string(Path::new(cwd).join(CONTAINER))
         .is_ok_and(|s| s.contains("--prune"));
     if !has_prune {
@@ -347,9 +351,50 @@ fn prune_volumes(cwd: &str) {
     tokio::spawn(async move {
         let (ran, out) = run_shell(&cwd, &format!("{CONTAINER} --prune"), PRUNE_LIMIT, false).await;
         if !ran.passed() {
-            eprintln!("anvil: pruning removed worktrees' container volumes failed: {out}");
+            eprintln!(
+                "anvil: pruning removed worktrees' container volumes failed: {}",
+                tail(&out)
+            );
         }
     });
+}
+
+/// What a group's start made off the loop, recorded by the loop (`GoalsServer::start_running`).
+pub struct Started {
+    pub(super) n: i64,
+    pub(super) session: String,
+    /// The live work session the group went to is told in its terminal once the start is recorded: started by the
+    /// reader, the queue or a repository session's group_start. finish_group's next group reads it in its reply instead.
+    pub(super) tell: bool,
+    /// The session was started for this group (no work session was live): a start that can't be recorded ends it.
+    pub(super) fresh: bool,
+    pub(super) branch: String,
+    pub(super) worktree: String,
+    pub(super) base: String,
+    /// The goal's PR from an earlier group, still open: this group's too.
+    pub(super) pr: Option<(i64, String)>,
+    /// The goal's PR opened at this start: its repository, number and url.
+    pub(super) opened: Option<(String, i64, String)>,
+}
+
+/// Who waits for a start running off the loop, answered once the loop has recorded it.
+pub(super) enum Starting {
+    /// A goal's start: its worktree and work session (`to`: the caller, when one waits; the queue's start has none).
+    Work {
+        to: Option<ReplyTo<Result<(Goal, String), AppError>>>,
+        goal: Box<Goal>,
+    },
+    /// Start group: the group session.
+    Group(ReplyTo<Result<String, AppError>>),
+    /// One-shot: the goal and its session; what to undo when its start can't be recorded.
+    OneShot {
+        to: ReplyTo<Result<(Goal, String), AppError>>,
+        goal: Box<Goal>,
+        cwd: String,
+        worktree: PathBuf,
+        branch: String,
+        pushed: bool,
+    },
 }
 
 /// What Start group needs, gathered in the server's loop; [`StartJob::run`] does the slow part off it.
@@ -359,8 +404,6 @@ struct StartJob {
     kind: Kind,
     cwd: String,
     slug: String,
-    /// The goal's title: its PR's, opened when group 1 starts.
-    title: String,
     data: PathBuf,
     /// The previous group's branch after a Group done; `None`: the default branch, fetched.
     base: Option<String>,
@@ -370,9 +413,12 @@ struct StartJob {
     brief: String,
     /// The latest stage of each kind, as `<stage>.md`.
     stages: Vec<(String, String)>,
-    /// The repository or group session that builds the group once its plan is approved; `None`: Anvil starts a group
-    /// session then.
+    /// The goal's live work session, which plans and builds the group; `None`: Anvil starts a work session for it.
     driver: Option<String>,
+    /// Who drives a work session started for it (`GoalsServer::driver_for`).
+    work_as: Driver,
+    /// Whether `driver` is told of the group in its terminal (`Started::tell`).
+    tell: bool,
     /// The goal's worktree, branch and open PR from an earlier group: every group of a goal works in them.
     shared: Option<Shared>,
     forges: Handle<Forges>,
@@ -456,7 +502,7 @@ async fn start_branch(
 }
 
 /// Where a group's PR goes: a group on the goal's branch has a commit as its base, so its PR goes into the default
-/// branch; otherwise into its base branch.
+/// branch; otherwise into its base branch. Only its name: nothing is fetched, since the final gate asks in the loop.
 pub(super) async fn pr_target(
     pool: &SqlitePool,
     goal: &str,
@@ -475,7 +521,7 @@ pub(super) async fn pr_target(
     .await
     .is_ok_and(|sha| sha == base);
     if commit {
-        Ok(start_branch(pool, goal, cwd).await?.0)
+        base_branch(pool, goal, cwd).await
     } else {
         Ok(base.to_owned())
     }
@@ -483,7 +529,11 @@ pub(super) async fn pr_target(
 
 /// Another group of the goal is still to do: the goal's worktree and branch stay for it. An ended goal (its issue closed
 /// with groups left) has none still to do.
-async fn goal_continues(pool: &SqlitePool, goal: &str, n: i64) -> Result<bool, sqlx::Error> {
+pub(super) async fn goal_continues(
+    pool: &SqlitePool,
+    goal: &str,
+    n: i64,
+) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM goal_groups WHERE goal_id = ? AND n != ? AND state NOT IN ('done', 'carried')) \
          AND EXISTS (SELECT 1 FROM goals WHERE id = ? AND progress = 'ready')",
@@ -495,33 +545,196 @@ async fn goal_continues(pool: &SqlitePool, goal: &str, n: i64) -> Result<bool, s
     .await
 }
 
-impl StartJob {
-    /// The group's worktree: `<data>/worktrees/<goal>/<n>/<repo>`.
-    fn path(&self) -> PathBuf {
-        let repo = Path::new(&self.cwd)
-            .file_name()
-            .map_or_else(|| "repo".into(), |n| n.to_string_lossy().into_owned());
-        self.data
-            .join("worktrees")
-            .join(&self.goal)
-            .join(self.n.to_string())
-            .join(repo)
-    }
+/// The goal still has a group to build, one not started or running.
+pub(super) async fn to_build(pool: &SqlitePool, goal: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
+         WHERE g.id = ? AND g.progress = 'ready' AND gg.state IN ('not_started', 'running'))",
+    )
+    .bind(goal)
+    .fetch_one(pool)
+    .await
+}
 
-    /// Makes (or reuses) the worktree, writes the goal's copy into it, and starts the group session.
-    async fn run(
-        mut self,
+/// A goal's worktree for group `n`: `<data>/worktrees/<goal>/<n>/<repo>`. Group 1's is made when the goal starts, and
+/// its work session sets the goal up there. The final gate's base has one too, `base` in place of the group.
+pub(super) fn worktree_path(
+    data: &Path,
+    goal: &str,
+    n: impl std::fmt::Display,
+    cwd: &str,
+) -> PathBuf {
+    let repo = Path::new(cwd)
+        .file_name()
+        .map_or_else(|| "repo".into(), |n| n.to_string_lossy().into_owned());
+    data.join("worktrees")
+        .join(goal)
+        .join(n.to_string())
+        .join(repo)
+}
+
+/// A goal's start, gathered in the loop; [`WorkJob::run`] makes its worktree and starts its work session off it.
+pub(super) struct WorkJob {
+    pub(super) goal: String,
+    pub(super) cwd: String,
+    pub(super) path: PathBuf,
+    pub(super) branch: String,
+    pub(super) kind: Kind,
+    pub(super) command: String,
+    pub(super) model: String,
+    pub(super) prompt: String,
+    pub(super) data: PathBuf,
+    /// Who drives the work session (`GoalsServer::driver_for`).
+    pub(super) driver: Driver,
+}
+
+impl WorkJob {
+    /// The goal's worktree on its new branch from the default branch (fetched), and its work session in it: the
+    /// session's id. The prepare script is left to group 1's start. A session that can't start takes the worktree and
+    /// branch with it, so the issue can be set up again.
+    pub(super) async fn run(
+        self,
         pool: SqlitePool,
-        ledger: Ledger,
         terminals: Terminals,
     ) -> Result<String, AppError> {
+        let (base, _) = start_branch(&pool, &self.goal, &self.cwd).await?;
+        add_worktree(&self.cwd, &self.path, &self.branch, &base).await?;
+        let started = terminals
+            .start_session(StartSession {
+                kind: self.kind.as_str().to_owned(),
+                cwd: self.path.to_string_lossy().into_owned(),
+                prompt: self.prompt,
+                command: self.command,
+                model: self.model,
+                size: (0, 0),
+                purpose: Purpose::Work,
+                driver: self.driver,
+                issue_type: String::new(),
+                resume: String::new(),
+            })
+            .await;
+        match started {
+            Ok(s) => Ok(s.id),
+            Err(e) => {
+                remove_setup_worktree(self.goal, self.cwd, self.path, self.data).await;
+                Err(e)
+            }
+        }
+    }
+}
+
+/// The goal's PR opened at its plan's approval, with no group to build on it any more: closed, and its branch (the
+/// setup worktree's) deleted on origin. Failures are logged.
+pub(super) async fn withdraw_pr(
+    pool: SqlitePool,
+    forges: Handle<Forges>,
+    cwd: String,
+    worktree: PathBuf,
+    url: String,
+) {
+    if let Err(e) = close_pr(&pool, &forges, &url).await {
+        eprintln!("anvil: closing the PR {url} of a goal no group started failed: {e}");
+    }
+    let branch = git_text(&worktree.to_string_lossy(), &["branch", "--show-current"])
+        .await
+        .unwrap_or_default();
+    if let Err(e) = delete_on_origin(&pool, &cwd, &branch).await {
+        eprintln!("anvil: {e}");
+    }
+}
+
+/// `branch` deleted on origin, when it is there and origin is on the configured Forgejo.
+async fn delete_on_origin(pool: &SqlitePool, cwd: &str, branch: &str) -> Result<(), String> {
+    if branch.is_empty() || crate::local::issues::repo_of(pool, cwd).await.is_empty() {
+        return Ok(());
+    }
+    let found = git_text(cwd, &["ls-remote", "--heads", "origin", branch])
+        .await
+        .map_err(|e| format!("reading origin's branches failed: {e:?}"))?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    crate::local::git(cwd, &["push", "--quiet", "origin", "--delete", branch])
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("deleting branch {branch} on origin failed: {e:?}"))
+}
+
+/// A goal's worktree that no group owns (made at its start for its setup) goes with the goal: its uncommitted work
+/// saved as a patch first (kept if it can't be), then the worktree, then its branch, unless the branch holds commits of
+/// its own (its PR's empty start commit is none). Off the loop; failures are logged.
+pub(super) async fn remove_setup_worktree(
+    goal: String,
+    cwd: String,
+    worktree: PathBuf,
+    data: PathBuf,
+) {
+    if !worktree.is_dir() {
+        return;
+    }
+    let wt = worktree.to_string_lossy().into_owned();
+    let branch = git_text(&wt, &["branch", "--show-current"])
+        .await
+        .unwrap_or_default();
+    let rm = Removal {
+        goal,
+        n: 1,
+        cwd: cwd.clone(),
+        worktree: wt,
+        branch: String::new(),
+        merged: String::new(),
+        actor: Actor::Reader,
+    };
+    let Some(patch) = remove_worktree_files(&rm, &data).await else {
+        return;
+    };
+    if !patch.is_empty() {
+        eprintln!(
+            "anvil: goal {}'s worktree had uncommitted work, saved as {patch}",
+            rm.goal
+        );
+    }
+    let Some(main) = crate::local::default_branch(&cwd).await else {
+        return;
+    };
+    // The files its own commits touch: none when it has no commit but the PR's empty start commit.
+    let own = format!("{main}..{branch}");
+    let own = git_text(&cwd, &["log", "-m", "--format=", "--name-only", &own]).await;
+    if branch.is_empty() || !matches!(own.as_deref(), Ok("")) {
+        return;
+    }
+    if let Err(e) = crate::local::git(&cwd, &["branch", "-D", &branch]).await {
+        eprintln!(
+            "anvil: deleting goal {}'s branch {branch} failed: {e:?}",
+            rm.goal
+        );
+    }
+}
+
+impl StartJob {
+    /// The group's worktree: `<data>/worktrees/<goal>/<n>/<repo>`; the one the goal was set up in, group 1's, while it is
+    /// there, since the goal's session works in that one (group 1 may be done without a start).
+    fn path(&self) -> PathBuf {
+        let setup = worktree_path(&self.data, &self.goal, 1, &self.cwd);
+        if setup.is_dir() {
+            return setup;
+        }
+        worktree_path(&self.data, &self.goal, self.n, &self.cwd)
+    }
+
+    /// Makes (or reuses) the worktree, writes the goal's copy into it, and starts the group session: what it made,
+    /// for the loop to record.
+    async fn run(mut self, pool: SqlitePool, terminals: Terminals) -> Result<Started, AppError> {
         let shared = self.shared.take();
         let path = shared
             .as_ref()
             .map_or_else(|| self.path(), |s| PathBuf::from(&s.worktree));
         let path_s = path.to_string_lossy().into_owned();
+        // A worktree already there (the goal's setup made it, or an earlier start left it) keeps its own branch.
+        let reused = shared.is_none() && path.is_dir();
         let branch = match &shared {
             Some(s) => s.branch.clone(),
+            None if reused => git_text(&path_s, &["rev-parse", "--abbrev-ref", "HEAD"]).await?,
             None => format!("{}{}-{}", self.prefix, self.slug, self.n),
         };
         let base = match (&shared, self.base.clone()) {
@@ -530,83 +743,63 @@ impl StartJob {
             (None, None) => {
                 let (main, note) = start_branch(&pool, &self.goal, &self.cwd).await?;
                 self.brief += note.as_deref().unwrap_or_default();
+                // The default branch may have moved since the setup made the worktree: the group starts with it merged.
+                // Never `merge_default`: the branch may hold only the PR's empty start commit, which that would drop.
+                if reused {
+                    self.merge_main(&path_s, &main).await?;
+                }
                 main
             }
         };
         let pr = shared.and_then(|s| s.pr);
-        // A worktree left by an earlier start (or a Cancel that kept it) is reused as it is.
-        if !path.is_dir() {
+        if !reused && !path.is_dir() {
             add_worktree(&self.cwd, &path, &branch, &base).await?;
+        } else if let Err(e) = seed(&self.cwd, &path).await {
+            // A reused worktree (the setup's) gets what the main checkout built since: `seed` skips what it has.
+            eprintln!("anvil: seeding worktree {path_s} from {}: {e:?}", self.cwd);
         }
         self.prepare(&pool, &path).await;
         self.write_copy(&path).await?;
-        // The group's first stage: a fresh plan session, fenced read-only, plans it against the code as it is. Its
-        // approved plan goes to the driver, or to a group session Anvil starts then (`start_act`).
-        let prompt = format!(
-            "Use the group-planner skill. You're planning group {} of {}. Read .anvil-goals/{}/brief.md first.",
-            self.n, self.slug, self.slug
-        );
-        let session = terminals
-            .start_session(StartSession {
-                kind: self.kind.as_str().to_owned(),
-                cwd: path_s.clone(),
-                prompt,
-                command: match self.command.trim() {
-                    "" => self.kind.default_command().to_owned(),
-                    c => c.to_owned(),
-                },
-                model: self.model.clone(),
-                size: (0, 0),
-                purpose: Purpose::Plan,
-                issue_type: String::new(),
-                resume: String::new(),
-            })
-            .await?
-            .id;
-        let linked = async {
-            let mut tx = crate::begin(&pool).await?;
-            sqlx::query(
-                "UPDATE goal_groups SET state = 'running', session_id = ?1, plan_session_id = ?1, driver = ?2, \
-                 branch = ?3, worktree = ?4, base = ?5, patch_path = '', finished_head = '', finishing = '', \
-                 base_fails = '[]', skips = '[]' WHERE goal_id = ?6 AND n = ?7",
-            )
-            .bind(&session)
-            .bind(self.driver.as_deref().unwrap_or_default())
-            .bind(&branch)
-            .bind(&path_s)
-            .bind(&base)
-            .bind(&self.goal)
-            .bind(self.n)
-            .execute(&mut *tx)
-            .await?;
-            if let Some((number, url)) = &pr {
-                sqlx::query("UPDATE goal_groups SET pr_number = ?, pr_url = ? WHERE goal_id = ? AND n = ?")
-                    .bind(number)
-                    .bind(url)
-                    .bind(&self.goal)
-                    .bind(self.n)
-                    .execute(&mut *tx)
-                    .await?;
+        // One session plans and builds the group: the live one given, or a work session Anvil starts for it.
+        let fresh = self.driver.is_none();
+        let session = match self.driver.take() {
+            Some(session) => session,
+            None => {
+                terminals
+                    .start_session(StartSession {
+                        kind: self.kind.as_str().to_owned(),
+                        cwd: path_s.clone(),
+                        prompt: format!(
+                            "Use the group-session skill. You're on group {} of {}. Read .anvil-goals/{}/brief.md, \
+                             plan the group and propose its plan (propose_steps) first.",
+                            self.n, self.slug, self.slug
+                        ),
+                        command: match self.command.trim() {
+                            "" => self.kind.default_command().to_owned(),
+                            c => c.to_owned(),
+                        },
+                        model: self.model.clone(),
+                        size: (0, 0),
+                        purpose: Purpose::Work,
+                        driver: self.work_as,
+                        issue_type: String::new(),
+                        resume: String::new(),
+                    })
+                    .await?
+                    .id
             }
-            let change = group_change(
-                &self.goal,
-                self.n,
-                "group",
-                json!({ "state": "not_started" }),
-                json!({ "state": "running", "session": session, "branch": branch }),
-            );
-            ledger::record(&mut tx, &Actor::Reader, change).await?;
-            ledger.commit(tx).await
-        }
-        .await;
-        if let Err(e) = linked {
-            // A session no group knows could never be closed: end it. The write's error is the one returned.
-            if let Err(u) = terminals.end(&session, "cancelled").await {
-                eprintln!("anvil: ending an unlinked group session failed: {u:?}");
-            }
-            return Err(e);
-        }
-        Ok(session)
+        };
+        Ok(Started {
+            n: self.n,
+            session,
+            tell: self.tell,
+            fresh,
+            branch,
+            worktree: path_s,
+            base,
+            pr,
+            opened: None,
+        })
     }
 
     /// A later group starts on the goal's branch with the default branch merged in (a merge, not a rebase: the earlier
@@ -620,10 +813,10 @@ impl StartJob {
     ) -> Result<String, AppError> {
         let (main, note) = start_branch(pool, &self.goal, &self.cwd).await?;
         self.brief += note.as_deref().unwrap_or_default();
-        let merged = crate::local::git(worktree, &["merge", "--no-edit", "--quiet", &main]).await;
+        let merged = self.merge_main(worktree, &main).await?;
         // The branch's work already landed (its PR squash-merged): its tree is the default branch's, and only its old
         // commits differ. It restarts at the default branch, so the goal's PR lists this group's commits alone.
-        if merged.is_ok()
+        if merged
             && crate::local::git(worktree, &["diff", "--quiet", &main, "HEAD"])
                 .await
                 .is_ok()
@@ -637,23 +830,34 @@ impl StartJob {
             crate::local::git(worktree, &["reset", "--quiet", "--hard", &main]).await?;
             rewind_remote(pool, &self.forges, &self.cwd, branch, &main).await?;
         }
-        if merged.is_err() {
-            let files = git_text(worktree, &["diff", "--name-only", "--diff-filter=U"])
-                .await
-                .unwrap_or_default();
-            crate::local::git(worktree, &["merge", "--abort"]).await?;
-            let named = files
-                .lines()
-                .map(|f| format!("`{f}`"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            self.brief += &format!(
-                "\n## Before the steps: merge {main}\n\nMerging {main} into this branch conflicts in {named}. Run \
-                 `git merge {main}`, resolve it and commit. If you can't resolve it, send the reader an inbox thread \
-                 (`inbox_send`) naming the files, and wait for their answer.\n"
-            );
-        }
         git_text(worktree, &["rev-parse", "HEAD"]).await
+    }
+
+    /// `main` merged into the worktree's branch: false when it doesn't merge, which is undone, with a note in the brief.
+    async fn merge_main(&mut self, worktree: &str, main: &str) -> Result<bool, AppError> {
+        if crate::local::git(worktree, &["merge", "--no-edit", "--quiet", main])
+            .await
+            .is_ok()
+        {
+            return Ok(true);
+        }
+        let files = git_text(worktree, &["diff", "--name-only", "--diff-filter=U"])
+            .await
+            .unwrap_or_default();
+        let why = if files.is_empty() {
+            // Refused before it began (uncommitted files in the way): there is nothing to undo.
+            "is refused (uncommitted files in the way?)".to_owned()
+        } else {
+            crate::local::git(worktree, &["merge", "--abort"]).await?;
+            let named: Vec<String> = files.lines().map(|f| format!("`{f}`")).collect();
+            format!("conflicts in {}", named.join(", "))
+        };
+        self.brief += &format!(
+            "\n## Before the steps: merge {main}\n\nMerging {main} into this branch {why}. Run \
+             `git merge {main}`, resolve it and commit. If you can't resolve it, send the reader an inbox thread \
+             (`inbox_send`) naming the files, and wait for their answer.\n"
+        );
+        Ok(false)
     }
 
     /// Runs the repository's [`PREPARE`] on this machine, outside any session's sandbox (which can't unpack the
@@ -788,9 +992,14 @@ fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64) -> String 
         facts
             .iter()
             .find(|f| f["id"] == id)
-            .and_then(|f| f["text"].as_str())
+            .map(|f| {
+                format!(
+                    "{} (test: {})",
+                    f["text"].as_str().unwrap_or_default(),
+                    f["test"].as_str().unwrap_or_default()
+                )
+            })
             .unwrap_or_default()
-            .to_owned()
     };
     let delivered: Vec<&String> = mine.map(|g| g.facts.iter().collect()).unwrap_or_default();
     if !delivered.is_empty() {
@@ -808,9 +1017,10 @@ fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64) -> String 
         for f in others {
             let t = f["text"].as_str().unwrap_or_default();
             out += &format!(
-                "- {}: {}\n",
+                "- {}: {} (test: {})\n",
                 f["id"].as_str().unwrap_or_default(),
-                t.lines().next().unwrap_or_default()
+                t.lines().next().unwrap_or_default(),
+                f["test"].as_str().unwrap_or_default()
             );
         }
     }
@@ -846,9 +1056,10 @@ fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64) -> String 
             out += &format!("- {}\n", c.text);
         }
     }
-    out += "\n## The plan\n\nThe group's plan session plans it against the code and proposes it with propose_steps; \
-            the reader approves it in Anvil. The approved plan is group-plan.md beside this brief: its steps replace the \
-            steps above, and complete_step refuses until then. group_status shows the decision and its feedback.\n";
+    out += "\n## The plan\n\nPlan the group against the code and propose it with propose_steps: the goal plan's own \
+            steps and facts, word for word, are approved at once; a plan that departs waits for a decision in Anvil. The \
+            approved plan is group-plan.md beside this brief: its steps replace the steps above, and complete_step \
+            refuses until then. group_status shows the decision and its feedback.\n";
 
     out += "\n## How to finish\n\n\
             1. Work the steps in order. Commit as yourself, with no Co-Authored-By trailers.\n\
@@ -858,14 +1069,16 @@ fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64) -> String 
             4. Call record_deviation when the work departs from the plan. Record a bug, an idea or a correction \
             with issue_create, never in a file.\n\
             5. When every step passes and everything is committed, call finish_group with short notes for the pull \
-            request: Anvil pushes to the goal's PR and waits for its CI and one review. Red CI: fix and call it again. \
-            Findings: call record_verdicts first, then fix every Confirmed and Partly one with a test, then call \
-            finish_group again (CI only). When it says finished, stop: the reader closes the session.\n";
+            request: Anvil runs the tests your commits touch, then one review, and pushes to the goal's PR when it \
+            closes the group. Failing tests: fix and call it again. Findings: call record_verdicts first, then fix \
+            every Confirmed and Partly one with a test, then call finish_group again (the touched tests only). When it \
+            says finished, do what its answer says next: the goal's next group, or after the last one final_gate, \
+            then write_pr_description.\n";
     out
 }
 
-/// The goal's PR: its title (`WIP:` until Group 2's describe session writes its description) and its placeholder
-/// description, the same for every group: an edit would start CI again.
+/// The goal's PR: its title (`WIP:` until its work session writes its description) and the description it opens
+/// with, the same for every group.
 #[derive(Clone)]
 pub(super) struct Pr {
     pub(super) title: String,
@@ -893,14 +1106,22 @@ impl GoalIssue {
     }
 }
 
-/// The PR's text: the goal's title and one line on what is being built (`line`), the forge's own issue reference
-/// (`issue.forge`): `Closes` for a one-group goal, `Part of` otherwise, so no group's merge closes a goal half built;
-/// and the Anvil key. No group, fact, step, review or itsaplan key: those stay on the goal page.
-fn pr_text(got: &GetGoalResponse, line: &str, issue: &GoalIssue) -> Pr {
+/// The PR's text: the goal's title and its approved goal plan (`plan`; empty for a one-shot, whose issue's first line
+/// stands for it), the forge's own issue reference (`issue.forge`): `Closes` for a one-group goal, `Part of`
+/// otherwise, so no group's merge closes a goal half built; and the Anvil key, never the itsaplan key.
+fn pr_text(got: &GetGoalResponse, plan: &str, issue: &GoalIssue) -> Pr {
     let goal = got.goal.as_option().cloned().unwrap_or_default();
     let mut body = format!("**{}**\n", goal.title);
-    if !line.is_empty() {
-        body += &format!("\n{line}\n");
+    let line = || {
+        let mut lines = issue.body.lines().map(str::trim);
+        lines.find(|l| !l.is_empty()).unwrap_or_default()
+    };
+    let built = match plan.trim() {
+        "" => line(),
+        plan => plan,
+    };
+    if !built.is_empty() {
+        body += &format!("\n{built}\n");
     }
     if let Some(forge) = &issue.forge {
         let verb = if got.groups.len() == 1 {
@@ -915,32 +1136,6 @@ fn pr_text(got: &GetGoalResponse, line: &str, issue: &GoalIssue) -> Pr {
         title: format!("WIP: {}", goal.title),
         body,
     }
-}
-
-/// What the goal builds, in one line: the first sentence of the plan's approach (the prose between `# Plan:` and the
-/// first `## `), else the issue body's first non-empty line, else "".
-fn what_is_built(plan_md: &str, issue_body: &str) -> String {
-    let approach: Vec<&str> = plan_md
-        .lines()
-        .skip_while(|l| !l.starts_with("# "))
-        .skip(1)
-        .skip_while(|l| l.trim().is_empty())
-        .take_while(|l| !l.trim().is_empty() && !l.starts_with('#'))
-        .map(str::trim)
-        .collect();
-    let approach = approach.join(" ");
-    // shortcut: cuts at the first ". ", so "e.g. " ends it early; fine for a placeholder Group 2's description replaces.
-    if let Some(first) = approach.split_inclusive(". ").next().map(str::trim)
-        && !first.is_empty()
-    {
-        return first.to_owned();
-    }
-    issue_body
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or_default()
-        .to_owned()
 }
 
 /// The goal's issue as a Forgejo reference from a PR in `repo`: `#N` in the same repository, `owner/name#N` in
@@ -961,20 +1156,20 @@ fn issue_ref(forgejo_url: &str, repo: &str) -> Option<String> {
 /// Close's checks: a clean tree, and every commit since the base the reader's own, with no co-author.
 /// The group's worktree must be on its branch: after a failed restore from the base comparison it may be detached,
 /// and its HEAD is then not the branch Close would push.
-async fn on_branch(worktree: &str, branch: &str) -> Result<(), AppError> {
+pub(super) async fn on_branch(worktree: &str, branch: &str, tool: &str) -> Result<(), AppError> {
     if git_text(worktree, &["branch", "--show-current"]).await? == branch {
         return Ok(());
     }
     Err(AppError::Precondition(format!(
-        "The worktree isn't on branch {branch}: check it out (git checkout {branch}), then call finish_group again."
+        "The worktree isn't on branch {branch}: check it out (git checkout {branch}), then call {tool} again."
     )))
 }
 
-async fn check_commits(worktree: &str, base: &str) -> Result<(), AppError> {
+pub(super) async fn check_commits(worktree: &str, base: &str) -> Result<(), AppError> {
     let status = git_text(worktree, &["status", "--porcelain"]).await?;
     if !status.is_empty() {
         return Err(AppError::Precondition(format!(
-            "Close refused: commit or remove these first.\n{status}"
+            "Refused: commit or remove these first.\n{status}"
         )));
     }
     let me = git_text(worktree, &["config", "user.email"])
@@ -982,8 +1177,7 @@ async fn check_commits(worktree: &str, base: &str) -> Result<(), AppError> {
         .unwrap_or_default();
     if me.is_empty() {
         return Err(AppError::Precondition(
-            "Close refused: set git config user.email, so the commits can be checked as yours."
-                .into(),
+            "Refused: set git config user.email, so the commits can be checked as yours.".into(),
         ));
     }
     let range = format!("{base}..HEAD");
@@ -1019,7 +1213,7 @@ async fn check_commits(worktree: &str, base: &str) -> Result<(), AppError> {
     }
     if !problems.is_empty() {
         return Err(AppError::Precondition(format!(
-            "Close refused: rewrite these commits and close again.\n- {}",
+            "Refused: rewrite these commits, then call this again.\n- {}",
             problems.join("\n- ")
         )));
     }
@@ -1082,50 +1276,146 @@ impl GoalsServer {
         })
     }
 
-    /// The running group `driver` waits on while its plan session plans it: that session's id, and the group.
-    async fn planned_by(&self, driver: &str) -> Result<Option<(String, Running)>, AppError> {
-        let row: Option<(String, String, i64, String, String, String, String)> = sqlx::query_as(
-            "SELECT gg.session_id, gg.goal_id, gg.n, gg.worktree, gg.base, gg.branch, g.cwd FROM goal_groups gg \
-             JOIN goals g ON g.id = gg.goal_id WHERE gg.driver = ? AND gg.state = 'running'",
-        )
-        .bind(driver)
-        .fetch_optional(self.pool())
-        .await?;
-        Ok(row.map(|(plan, goal, n, worktree, base, branch, cwd)| {
-            (
-                plan,
-                Running {
-                    goal,
-                    n,
-                    worktree,
-                    base,
-                    branch,
-                    cwd,
-                },
-            )
-        }))
+    /// The group a session works on: its running one, or its goal's last while the final gate's findings are fixed.
+    async fn running_or_at_gate(&self, session: &str) -> Result<Running, AppError> {
+        match self.at_gate(session).await? {
+            Some(r) => Ok(r),
+            None => self.running(session).await,
+        }
     }
 
-    /// The cancelling of one running group: signal a finish_group to stop now, then off the loop stop its review,
-    /// end its plan and group sessions (never a repository's own session), and reset the group to not_started.
+    /// The running group `session` builds, once its plan is approved: complete_step, finish_group and
+    /// record_deviation wait for that.
+    pub(super) async fn building(&self, session: &str) -> Result<Running, AppError> {
+        let r = self.running(session).await?;
+        let planned: Option<i64> =
+            sqlx::query_scalar("SELECT planned_ms FROM goal_groups WHERE goal_id = ? AND n = ?")
+                .bind(&r.goal)
+                .bind(r.n)
+                .fetch_one(self.pool())
+                .await?;
+        if planned.is_none() {
+            return Err(AppError::Precondition(format!(
+                "Group {}'s plan isn't approved yet: plan it, propose its plan (propose_steps) and wait for the \
+                 decision before building.",
+                r.n
+            )));
+        }
+        Ok(r)
+    }
+
+    /// `goal`'s running groups, read before its end changes their state: what its cleanup cancels.
+    pub(super) async fn running_groups(&self, goal: &str) -> Result<Vec<Running>, AppError> {
+        let rows: Vec<(String, i64, String, String, String, String)> = sqlx::query_as(
+            "SELECT gg.goal_id, gg.n, gg.worktree, gg.base, gg.branch, g.cwd FROM goal_groups gg \
+             JOIN goals g ON g.id = gg.goal_id WHERE gg.goal_id = ? AND gg.state = 'running' ORDER BY gg.n",
+        )
+        .bind(goal)
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(goal, n, worktree, base, branch, cwd)| Running {
+                goal,
+                n,
+                worktree,
+                base,
+                branch,
+                cwd,
+            })
+            .collect())
+    }
+
+    /// A finished goal's cleanup, off the loop: a finish_group's wait is told to stop now, then each of `running` is
+    /// cancelled, and each of `kept` (a closed group's worktree, by group number) is removed. The cancels and the
+    /// removals come back for the loop to record.
+    pub(super) async fn end_cleanup(
+        &self,
+        goal: &str,
+        running: Vec<Running>,
+        kept: Vec<(i64, String, String)>,
+        actor: &Actor,
+    ) -> impl std::future::Future<Output = CleanedUp> + Send + 'static {
+        let review = if running.is_empty() {
+            None
+        } else {
+            finish::review_for_goal(&self.pool, &self.terminals, goal)
+                .await
+                .ok()
+                .flatten()
+        };
+        let stop = self.stops.get(goal);
+        if let Some(tx) = stop {
+            tx.send_replace(true);
+        }
+        let wait_active = stop.is_some();
+        let (pool, data) = (self.pool.clone(), self.data_dir());
+        let (terminals, inbox, forges) = (
+            self.terminals.clone(),
+            self.inbox.clone(),
+            self.forges.clone(),
+        );
+        let (goal, actor) = (goal.to_owned(), actor.clone());
+        async move {
+            let cancels = cancel_goal_groups(
+                &pool,
+                &terminals,
+                &inbox,
+                &forges,
+                data.clone(),
+                running,
+                review,
+                wait_active,
+            )
+            .await;
+            let removals = kept
+                .into_iter()
+                .map(|(n, worktree, cwd)| Removal {
+                    goal: goal.clone(),
+                    n,
+                    cwd,
+                    worktree,
+                    branch: String::new(),
+                    merged: String::new(),
+                    actor: actor.clone(),
+                })
+                .collect();
+            CleanedUp {
+                cancels,
+                removed: remove_worktrees(removals, data).await,
+            }
+        }
+    }
+
+    /// The cancelling of one running group: signal a finish_group to stop now, withdraw its waiting plan, then off the
+    /// loop stop its review, end its work session when the worktree goes, and reset the group to not_started.
     async fn cancel_group_off_loop(
         &mut self,
         r: Running,
-    ) -> impl std::future::Future<Output = Result<(), AppError>> + Send + 'static {
+    ) -> impl std::future::Future<Output = Result<Cancelled, AppError>> + Send + 'static {
         let review = finish::review_for_goal(&self.pool, &self.terminals, &r.goal)
             .await
             .ok()
             .flatten();
+        // The group's plan waiting for a decision goes with it; the session may stay, on the goal's next group.
+        if let Ok(session) = sqlx::query_scalar::<_, String>(
+            "SELECT session_id FROM goal_groups WHERE goal_id = ? AND n = ?",
+        )
+        .bind(&r.goal)
+        .bind(r.n)
+        .fetch_one(self.pool())
+        .await
+        {
+            self.board.withdraw(&session).await;
+        }
         let wait_active = self.stops.contains_key(&r.goal);
         if wait_active && let Some(tx) = self.stops.get(&r.goal) {
             tx.send_replace(true);
         }
-        let (pool, ledger, data) = (self.pool.clone(), self.ledger.clone(), self.data_dir());
-        let (terminals, inbox, pr, checks, forges) = (
+        let (pool, data) = (self.pool.clone(), self.data_dir());
+        let (terminals, inbox, forges) = (
             self.terminals.clone(),
             self.inbox.clone(),
-            self.pr.clone(),
-            self.local_checks.clone(),
             self.forges.clone(),
         );
         async move {
@@ -1133,10 +1423,7 @@ impl GoalsServer {
                 &pool,
                 &terminals,
                 &inbox,
-                &pr,
-                &checks,
                 &forges,
-                &ledger,
                 data,
                 r,
                 review,
@@ -1149,7 +1436,14 @@ impl GoalsServer {
     pub(super) async fn pr_text(&self, goal: &str) -> Result<Pr, AppError> {
         let got = self.get(goal).await?;
         let g = got.goal.as_option().cloned().unwrap_or_default();
-        let plan_md = self
+        let plan_md = self.approved_plan(goal).await?;
+        let issue = self.goal_issue(&g).await?;
+        Ok(pr_text(&got, &plan_md, &issue))
+    }
+
+    /// The goal plan as approved ("": none is).
+    pub(super) async fn approved_plan(&self, goal: &str) -> Result<String, AppError> {
+        Ok(self
             .latest(goal, "plan")
             .await?
             .filter(|(_, j)| {
@@ -1159,10 +1453,7 @@ impl GoalsServer {
                 )
             })
             .and_then(|(_, j)| j["proposal"]["markdown"].as_str().map(str::to_owned))
-            .unwrap_or_default();
-        let issue = self.goal_issue(&g).await?;
-        let line = what_is_built(&plan_md, &issue.body);
-        Ok(pr_text(&got, &line, &issue))
+            .unwrap_or_default())
     }
 
     /// The goal's issue, read through the issues actor (`GoalIssue`).
@@ -1217,13 +1508,78 @@ impl GoalsServer {
         .await?)
     }
 
+    /// Who drives the goal's work session: no one watching while the goal is its queue's running item, else the reader.
+    pub(super) async fn driver_for(&self, goal: &str) -> Result<Driver, sqlx::Error> {
+        let queued: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM goals g JOIN work_queue w ON w.state = ?2 \
+             AND (w.goal_id = g.id OR w.issue_id = g.issue_id OR w.lane_id = g.lane_id) WHERE g.id = ?1)",
+        )
+        .bind(goal)
+        .bind(work::Stage::Running.as_str())
+        .fetch_one(self.pool())
+        .await?;
+        Ok(if queued {
+            Driver::Unattended
+        } else {
+            Driver::Steered
+        })
+    }
+
+    /// The goal's live work session builds its groups: a start takes it, resumed (when paused, at rest or crashed) as `driver_for` decides.
+    /// A running one driven otherwise is paused and resumed so: its launch gives it what that driver gets. With it,
+    /// whether it was relaunched. `None`: none is live, and the start makes one.
+    async fn work_driver(&self, goal: &str) -> Result<Option<(String, bool)>, AppError> {
+        let session: Option<String> = sqlx::query_scalar(
+            "SELECT session_id FROM goals WHERE id = ? AND COALESCE(session_id, '') != ''",
+        )
+        .bind(goal)
+        .fetch_optional(self.pool())
+        .await?;
+        let Some(session) = session else {
+            return Ok(None);
+        };
+        let Some((Purpose::Work, state)) = self.terminals.purpose_session_state(&session).await?
+        else {
+            return Ok(None);
+        };
+        if !state.live() {
+            return Ok(None);
+        }
+        let relaunched = self
+            .drive_as(&session, state, self.driver_for(goal).await?)
+            .await?;
+        Ok(Some((session, relaunched)))
+    }
+
+    /// Live work session `session` (in `state`) driven by `driver` from now on: resumed so when paused or at rest, paused and
+    /// resumed so when it runs driven otherwise. Whether it was relaunched.
+    pub(super) async fn drive_as(
+        &self,
+        session: &str,
+        state: SessionState,
+        driver: Driver,
+    ) -> Result<bool, AppError> {
+        let now = self.terminals.driver(session).await?;
+        match state {
+            SessionState::Paused | SessionState::Awaiting | SessionState::Crashing => {}
+            SessionState::Running if now != Some(driver) => {
+                self.terminals
+                    .end(session, SessionState::Paused.as_str())
+                    .await?;
+            }
+            _ => return Ok(false),
+        }
+        self.terminals.resume_as(session, driver).await?;
+        Ok(true)
+    }
+
     async fn prepare_start(&self, m: &goal::StartGroup) -> Result<StartJob, AppError> {
         let kind = Kind::parse(&m.kind)
             .filter(|k| *k != Kind::Shell)
             .ok_or_else(|| {
                 AppError::Invalid(format!("Start with claude or pi, not {:?}.", m.kind))
             })?;
-        self.refuse_ending(&m.goal_id)?;
+        self.refuse_finished(&m.goal_id).await?;
         if self.busy.contains(&m.goal_id) {
             return Err(AppError::Precondition(
                 "This goal's group is starting, closing or verifying a step: try again in a moment.".into(),
@@ -1283,14 +1639,15 @@ impl GoalsServer {
             kind,
             cwd: goal.cwd,
             slug: goal.slug,
-            title: goal.title,
             data: self.data_dir(),
             base,
             command: self.terminals.command(kind).await?,
             model: super::goal_model(self.pool(), &m.goal_id, kind).await?,
             brief,
             stages,
-            driver: m.driver.clone(),
+            driver: None,
+            work_as: self.driver_for(&m.goal_id).await?,
+            tell: false,
             shared,
             forges: self.forges.clone(),
         })
@@ -1315,23 +1672,11 @@ impl GoalsServer {
                 "The plan is empty: write it, then propose it.".into(),
             ));
         }
-        // The group's accepted facts, which the plan maps to the steps that prove them (none for a one-shot).
-        let plan: Plan = self
-            .latest(&r.goal, "groups")
-            .await?
-            .and_then(|(_, j)| serde_json::from_value(j).ok())
-            .unwrap_or_default();
-        let accepted: Vec<String> = plan
-            .groups
-            .iter()
-            .find(|g| i64::from(g.n) == r.n)
-            .map(|g| g.facts.clone())
-            .unwrap_or_default();
         // Each step's cited paths, and its verify's paths and test lines, are checked in the worktree before the
         // reader sees the plan: a verify that runs nothing would pass nothing.
         let root = std::path::Path::new(&r.worktree);
         let exists = |p: &str| root.join(p).exists();
-        let parsed = plan::group_plan(markdown, r.n as u32, &accepted);
+        let parsed = plan::group_plan(markdown, r.n as u32);
         let mut issues = parsed.clone().err().unwrap_or_default();
         issues.extend(plan::missing_paths(markdown, exists));
         issues.extend(plan::verify_issues(markdown, exists, |p| {
@@ -1345,7 +1690,8 @@ impl GoalsServer {
                 plan::issues_text(&issues)
             )));
         }
-        let steps = parsed.ok();
+        let proposed = parsed.unwrap_or_default();
+        let departure = plan::departure(&self.approved_group(&r.goal, r.n).await?, &proposed);
         let md = format!("# Draft: group {}\n\n{markdown}", r.n);
         let n = self
             .put_stage(
@@ -1353,10 +1699,11 @@ impl GoalsServer {
                 &r.goal,
                 "draft",
                 &md,
-                &json!({ "proposal": { "markdown": markdown, "group": r.n, "steps": steps } }),
+                &json!({ "proposal": { "markdown": markdown, "group": r.n, "steps": proposed.steps },
+                         "departure": departure.as_str() }),
             )
             .await?;
-        Ok(Some(self.put_up(
+        let proposal = self.put_up(
             session,
             &r.goal,
             ProposalKind::Draft,
@@ -1365,29 +1712,102 @@ impl GoalsServer {
                 title: format!("Draft: group {}", r.n),
                 body: markdown.to_owned(),
                 body_html: anvil_core::markdown::render(markdown, &Default::default(), 1),
+                json: json!({ "departure": departure.as_str() }).to_string(),
                 ..Default::default()
             },
-        )))
+        );
+        // The goal plan's own steps and facts, word for word: approved at once, as Anvil's decision. Made again after
+        // a restart, it is decided already.
+        if departure == Departure::Same {
+            let decided: Option<String> = sqlx::query_scalar(
+                "SELECT json_extract(json, '$.decision') FROM goal_stages WHERE goal_id = ? AND stage = 'draft' \
+                 AND n = ?",
+            )
+            .bind(&r.goal)
+            .bind(n)
+            .fetch_optional(self.pool())
+            .await?
+            .flatten();
+            if decided.is_none() {
+                self.record_decision(
+                    &proposal,
+                    Decision::DECISION_APPROVE,
+                    "",
+                    Value::Null,
+                    &[],
+                    &Actor::System("anvil"),
+                )
+                .await?;
+            }
+        }
+        Ok(Some(proposal))
+    }
+
+    /// Group `n`'s plan as the goal plan approved it: its steps and its accepted facts' lines. The live steps are the
+    /// goal plan's only until something changes them: an earlier run's approved plan (a restart keeps its steps), a
+    /// one-shot's own, a correction's added ones. Then, or with an approval condition still open, the group has no plan
+    /// to match (its steps are empty), so a plan for it waits.
+    async fn approved_group(&self, goal: &str, n: i64) -> Result<plan::GroupPlan, AppError> {
+        let open_conditions: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM goal_steps WHERE goal_id = ? AND group_n = ? AND replaced_ms IS NULL \
+             AND condition = 1 AND done_ms IS NULL",
+        )
+        .bind(goal)
+        .bind(n)
+        .fetch_one(self.pool())
+        .await?;
+        let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT id, text, verify FROM goal_steps WHERE goal_id = ? AND group_n = ? AND replaced_ms IS NULL \
+             AND condition = 0 ORDER BY CAST(substr(id, instr(id, '.') + 1) AS INTEGER)",
+        )
+        .bind(goal)
+        .bind(n)
+        .fetch_all(self.pool())
+        .await?;
+        let facts = self.plan_facts(goal, n).await?;
+        let live = plan::GroupPlan {
+            steps: rows
+                .into_iter()
+                .map(|(id, text, verify)| plan::Step { id, text, verify })
+                .collect(),
+            facts: facts.clone(),
+        };
+        let approved = plan::GroupPlan {
+            steps: self
+                .planned_group(goal, n)
+                .await?
+                .map(|g| g.steps)
+                .unwrap_or_default(),
+            facts,
+        };
+        if open_conditions > 0 || plan::departure(&approved, &live) != Departure::Same {
+            return Ok(plan::GroupPlan {
+                steps: vec![],
+                ..approved
+            });
+        }
+        Ok(approved)
     }
 
     /// A group's plan was approved (`propose_steps`, decided): the plan goes to `.anvil-goals/<slug>/group-plan.md`,
-    /// the session that builds the group takes it over (the driver that started the group, told in its terminal, or a
-    /// group session Anvil starts), and the plan session ends.
+    /// its conditions into the brief too, and the group is marked planned, so the session that proposed it builds it.
+    /// Done before the waiting call is answered: the session reads the file once it is.
     pub(super) async fn start_act(
         &self,
-        plan_session: &str,
+        session: &str,
         goal: &str,
         n: i64,
         markdown: &str,
         conditions: &[String],
+        by: &Actor,
     ) -> Result<(), AppError> {
-        let (slug, worktree, driver): (String, String, String) = sqlx::query_as(
-            "SELECT g.slug, gg.worktree, gg.driver FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
+        let (slug, worktree): (String, String) = sqlx::query_as(
+            "SELECT g.slug, gg.worktree FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
              WHERE gg.goal_id = ? AND gg.n = ? AND gg.session_id = ? AND gg.state = 'running'",
         )
         .bind(goal)
         .bind(n)
-        .bind(plan_session)
+        .bind(session)
         .fetch_optional(self.pool())
         .await?
         .ok_or_else(|| AppError::Precondition("This plan's group is no longer planning.".into()))?;
@@ -1420,95 +1840,7 @@ impl GoalsServer {
                 )));
             }
         }
-        let mut alive = None;
-        for purpose in [Purpose::Repo, Purpose::Group] {
-            if alive.is_none() && !driver.is_empty() {
-                alive = self.terminals.purpose_session(&driver, purpose).await;
-            }
-        }
-        let act = if alive.is_some() {
-            let told = format!(
-                "[Anvil] Group {n}'s plan is approved. Read {file}, which includes its conditions, then \
-                 complete_step each step in order and finish_group, as before."
-            );
-            match self.terminals.type_line(&driver, &told).await {
-                TypeOutcome::Typed => {}
-                TypeOutcome::Gone => {
-                    return Err(AppError::Precondition(
-                        "The session that started this group stopped answering: start the group again."
-                            .into(),
-                    ));
-                }
-                // The reader's prompt has unsent text: retry off the actor loop until it is typed or the session goes.
-                TypeOutcome::Waiting => {
-                    let terminals = self.terminals.clone();
-                    let (driver, told) = (driver.clone(), told);
-                    tokio::spawn(async move {
-                        loop {
-                            match terminals.type_line(&driver, &told).await {
-                                TypeOutcome::Typed => return,
-                                TypeOutcome::Gone => {
-                                    eprintln!(
-                                        "anvil: typing the approved plan into session {driver} failed: the session is gone"
-                                    );
-                                    return;
-                                }
-                                TypeOutcome::Waiting => {
-                                    tokio::time::sleep(Duration::from_millis(500)).await;
-                                }
-                            }
-                        }
-                    });
-                }
-            }
-            driver
-        } else {
-            let (kind, _) = self
-                .terminals
-                .purpose_session(plan_session, Purpose::Plan)
-                .await
-                .ok_or_else(|| AppError::Precondition("The plan session has ended.".into()))?;
-            let command = self.terminals.command(kind).await?;
-            self.terminals
-                .start_session(StartSession {
-                    kind: kind.as_str().to_owned(),
-                    cwd: worktree.clone(),
-                    prompt: format!(
-                        "Use the group-session skill. You're on group {n} of {slug}. Read .anvil-goals/{slug}/brief.md \
-                         and {file} first; group-plan.md includes its approval conditions."
-                    ),
-                    command: match command.trim() {
-                        "" => kind.default_command().to_owned(),
-                        c => c.to_owned(),
-                    },
-                    model: super::goal_model(self.pool(), goal, kind).await?,
-                    size: (0, 0),
-                    purpose: Purpose::Group,
-                    issue_type: String::new(),
-                    resume: String::new(),
-                })
-                .await?
-                .id
-        };
-        let mut tx = crate::begin(self.pool()).await?;
-        sqlx::query(
-            "UPDATE goal_groups SET session_id = ?, driver = '' WHERE goal_id = ? AND n = ?",
-        )
-        .bind(&act)
-        .bind(goal)
-        .bind(n)
-        .execute(&mut *tx)
-        .await?;
-        let change = group_change(
-            goal,
-            n,
-            "group",
-            json!({ "stage": "plan", "session": plan_session }),
-            json!({ "stage": "act", "session": act }),
-        );
-        ledger::record(&mut tx, &Actor::Reader, change).await?;
-        self.ledger.commit(tx).await?;
-        self.terminals.end(plan_session, "closed").await
+        self.planned(goal, n, session, by).await
     }
 
     /// `correct_verify`: the next step's verify command is wrong (a path the repository doesn't track, a test line
@@ -1574,14 +1906,15 @@ impl GoalsServer {
         ))
     }
 
-    /// The decision on group `n`'s latest draft and its feedback; `None` while none is decided.
+    /// The decision on group `n`'s latest draft of this run and its feedback; `None` while none is decided.
     pub(super) async fn draft_decision(
         &self,
         goal: &str,
         n: i64,
     ) -> Result<Option<(String, String)>, AppError> {
         let drafts: Vec<String> = sqlx::query_scalar(
-            "SELECT json FROM goal_stages WHERE goal_id = ? AND stage = 'draft' ORDER BY n DESC",
+            "SELECT json FROM goal_stages WHERE goal_id = ? AND stage = 'draft' \
+             AND json_extract(json, '$.cancelled') IS NULL ORDER BY n DESC",
         )
         .bind(goal)
         .fetch_all(self.pool())
@@ -1638,7 +1971,10 @@ impl GoalsServer {
         text: &str,
         condition: Option<&str>,
     ) -> Result<(), AppError> {
-        let r = self.running(session).await?;
+        let r = match self.at_gate(session).await? {
+            Some(r) => r,
+            None => self.building(session).await?,
+        };
         let text = text.trim();
         if text.is_empty() {
             return Err(AppError::Invalid(
@@ -1938,9 +2274,9 @@ impl GoalsServer {
 
     /// Group done: a closed group counts as done without a merge, and the next group starts from its branch.
     /// The reader's way past any group, in any state but done: its work landed elsewhere, or it isn't needed. A running
-    /// group's own session ends; a repository session working on it carries on.
+    /// group's waiting plan is withdrawn; the goal's work session ends only when the worktree it runs in goes.
     pub(super) async fn group_done(&self, goal: &str, n: i64) -> Result<(), AppError> {
-        self.refuse_ending(goal)?;
+        self.refuse_finished(goal).await?;
         // A finish_group or a verify still works in the worktree, which Group done may remove.
         if self.busy.contains(goal) {
             return Err(AppError::Precondition(
@@ -1948,45 +2284,24 @@ impl GoalsServer {
                     .into(),
             ));
         }
-        let mut tx = crate::begin(self.pool()).await?;
-        let was: Option<(String, Option<String>)> =
-            sqlx::query_as("SELECT state, session_id FROM goal_groups WHERE goal_id = ? AND n = ?")
-                .bind(goal)
-                .bind(n)
-                .fetch_optional(&mut *tx)
-                .await?;
-        let Some((state, session)) = was.filter(|(s, _)| !matches!(s.as_str(), "done" | "carried"))
-        else {
+        // Read before the group is done: group 1 never started, so no group builds on the PR its approval opened.
+        let unused = if n == 1 {
+            self.unstarted_pr(goal).await?
+        } else {
+            None
+        };
+        let Some((state, session)) = self.mark_group_done(goal, n).await? else {
             return Err(AppError::Precondition("That group is already done.".into()));
         };
-        sqlx::query(
-            "UPDATE goal_groups SET state = 'done', done_by = 'reader' WHERE goal_id = ? AND n = ?",
-        )
-        .bind(goal)
-        .bind(n)
-        .execute(&mut *tx)
-        .await?;
-        let change = group_change(
-            goal,
-            n,
-            "group",
-            json!({ "state": state }),
-            json!({ "state": "done", "by": "reader" }),
-        );
-        ledger::record(&mut tx, &Actor::Reader, change).await?;
-        crate::itsaplan::mirror::enqueue(&mut tx, goal, "subtask_done", json!({ "n": n })).await?;
-        goal_done(&mut tx, &Actor::Reader, goal).await?;
-        self.ledger.commit(tx).await?;
         if state == "running"
-            && let Some(session) = session
-            && let Ok(Some((purpose, _))) = self.terminals.purpose_state(&session).await
-            // Its builder, or its plan session: ending that withdraws the plan waiting for the reader.
-            && matches!(purpose, Purpose::Group | Purpose::Plan)
-            && let Err(e) = self.terminals.end(&session, "cancelled").await
+            && let Some(session) = &session
         {
-            eprintln!("anvil: ending group {n}'s session after Group done failed: {e:?}");
+            self.board.withdraw(session).await;
         }
         if goal_continues(self.pool(), goal, n).await? {
+            if let Some((cwd, url)) = unused {
+                self.withdraw_unused(goal, cwd, url);
+            }
             return Ok(());
         }
         let (worktree, cwd): (String, String) = sqlx::query_as(
@@ -1997,45 +2312,137 @@ impl GoalsServer {
         .bind(n)
         .fetch_one(self.pool())
         .await?;
-        let place = (cwd.as_str(), worktree.as_str(), self.data_dir());
-        remove_worktree(self.pool(), &self.ledger, &Actor::Reader, (goal, n), place).await;
+        self.drop_unowned_worktree(goal, &cwd, unused.map(|(_, url)| url))
+            .await;
+        let rm = Removal {
+            goal: goal.to_owned(),
+            n,
+            cwd,
+            worktree,
+            branch: String::new(),
+            merged: String::new(),
+            actor: Actor::Reader,
+        };
+        let removed = remove_worktree(rm, self.data_dir()).await;
+        self.forget_worktrees(Ok(removed.into_iter().collect()))
+            .await;
         Ok(())
     }
 }
 
+/// A closed group's worktree to remove off the loop (`remove_worktree`), and the merged branch to delete after it ("":
+/// the branch stays).
+pub(super) struct Removal {
+    pub(super) goal: String,
+    pub(super) n: i64,
+    pub(super) cwd: String,
+    pub(super) worktree: String,
+    pub(super) branch: String,
+    /// The head its pull request merged at ("": not a merge).
+    pub(super) merged: String,
+    pub(super) actor: Actor,
+}
+
+/// What a goal's cleanup off the loop did, for the loop to record: its groups' cancels and its worktree removals.
+pub struct CleanedUp {
+    pub(super) cancels: Vec<Result<Cancelled, AppError>>,
+    pub(super) removed: Vec<Removed>,
+}
+
+/// A worktree removed off the loop, for the loop to forget (`GoalsServer::forget_worktree`): its group, the worktree
+/// and the patch of its uncommitted work ("": none).
+pub struct Removed {
+    pub(super) goal: String,
+    pub(super) n: i64,
+    pub(super) worktree: String,
+    pub(super) patch: String,
+    /// The branch kept, and the commits its pull request merged without ("": none).
+    pub(super) left: Option<(String, String)>,
+    pub(super) actor: Actor,
+}
+
 /// A closed group's worktree, kept since Close, goes once the group is done, its PR is closed or its goal ends: forced,
 /// as its work is pushed and its build is ignored files. Work left uncommitted (a slip in the workflow) is saved first
-/// as a patch, as Cancel saves a group's, recorded on the group and commented on the goal's issue; if it can't be saved,
-/// the worktree is kept. Failing to remove it is logged; the group's state doesn't wait on it.
-/// `group`: the goal and the group's number; `place`: the main checkout, the worktree and Anvil's data directory.
-pub(super) async fn remove_worktree(
-    pool: &SqlitePool,
-    ledger: &Ledger,
-    actor: &Actor,
-    (goal, n): (&str, i64),
-    (cwd, worktree, data): (&str, &str, PathBuf),
-) {
+/// as a patch, as Cancel saves a group's; if it can't be saved, the worktree is kept. Failing to remove it is logged;
+/// the group's state doesn't wait on it. Then a merged branch is deleted, unless it holds commits the merge left out (a
+/// fix the final gate hadn't pushed yet). Off the loop: what it removed comes back for
+/// the loop to forget (`None`: nothing removed).
+pub(super) async fn remove_worktree(rm: Removal, data: PathBuf) -> Option<Removed> {
+    let removed = remove_worktree_files(&rm, &data).await;
+    // Squashed (always on Local, often on Forgejo), so `-D`: git can't see the merge locally. After the worktree: git
+    // won't delete a branch a worktree has checked out.
+    let mut left = None;
+    if !rm.branch.is_empty() {
+        left = left_out(&rm).await;
+        if let Some((branch, commits)) = &left {
+            eprintln!("anvil: branch {branch} is kept, its PR merged without:\n{commits}");
+        } else if let Err(e) = crate::local::git(&rm.cwd, &["branch", "-D", &rm.branch]).await {
+            eprintln!("anvil: deleting merged branch {} failed: {e:?}", rm.branch);
+        }
+    }
+    removed.map(|patch| Removed {
+        left,
+        goal: rm.goal,
+        n: rm.n,
+        worktree: rm.worktree,
+        patch,
+        actor: rm.actor,
+    })
+}
+
+/// The merged branch and its commits that the merge doesn't have, if any. Against the head the PR merged at, or, when
+/// someone else pushed that one, against what this checkout last pushed. Neither known: the branch is kept.
+async fn left_out(rm: &Removal) -> Option<(String, String)> {
+    let pushed = format!("refs/remotes/origin/{}", rm.branch);
+    for seen in [rm.merged.as_str(), &pushed] {
+        if seen.is_empty() {
+            continue;
+        }
+        let range = format!("{seen}..refs/heads/{}", rm.branch);
+        if let Ok(commits) = git_text(&rm.cwd, &["log", "--format=- %h %s", &range]).await {
+            return (!commits.is_empty()).then(|| (rm.branch.clone(), commits));
+        }
+    }
+    Some((
+        rm.branch.clone(),
+        "- (Anvil couldn't read which commits the merge has)".into(),
+    ))
+}
+
+/// Each of `removals`, in turn, off the loop.
+pub(super) async fn remove_worktrees(removals: Vec<Removal>, data: PathBuf) -> Vec<Removed> {
+    let mut removed = vec![];
+    for rm in removals {
+        removed.extend(remove_worktree(rm, data.clone()).await);
+    }
+    removed
+}
+
+/// The worktree's files: its uncommitted work saved as a patch (returned), then the worktree removed. `None`: kept
+/// (nothing to remove, or its work couldn't be saved, or git failed).
+async fn remove_worktree_files(rm: &Removal, data: &Path) -> Option<String> {
+    let (cwd, worktree) = (rm.cwd.as_str(), rm.worktree.as_str());
     if worktree.is_empty() {
-        return;
+        return None;
     }
     let mut patch = String::new();
     let removed = if Path::new(worktree).is_dir() {
         // From HEAD: the committed work is on the branch already, so only what isn't committed goes in the patch.
         let r = Running {
-            goal: goal.to_owned(),
-            n,
+            goal: rm.goal.clone(),
+            n: rm.n,
             worktree: worktree.to_owned(),
             base: "HEAD".into(),
             branch: String::new(),
             cwd: cwd.to_owned(),
         };
-        match save_patch(&r, &data).await {
+        match save_patch(&r, data).await {
             Ok(p) => patch = p,
             Err(e) => {
                 eprintln!(
                     "anvil: saving {worktree}'s uncommitted work failed, so it is kept: {e:?}"
                 );
-                return;
+                return None;
             }
         }
         crate::local::git(cwd, &["worktree", "remove", "--force", worktree]).await
@@ -2045,91 +2452,16 @@ pub(super) async fn remove_worktree(
     };
     if let Err(e) = removed {
         eprintln!("anvil: removing the worktree {worktree} failed: {e:?}");
-        return;
+        return None;
     }
     prune_volumes(cwd);
-    let cleared = async {
-        let mut tx = crate::begin(pool).await?;
-        sqlx::query(
-            "UPDATE goal_groups SET worktree = '', patch_path = COALESCE(NULLIF(?, ''), patch_path) \
-             WHERE goal_id = ? AND n = ?",
-        )
-        .bind(&patch)
-        .bind(goal)
-        .bind(n)
-        .execute(&mut *tx)
-        .await?;
-        let change = group_change(
-            goal,
-            n,
-            "worktree",
-            json!({ "worktree": worktree }),
-            json!({ "worktree": "", "removed": true, "patch": patch }),
-        );
-        ledger::record(&mut tx, actor, change).await?;
-        let issue: Option<String> = sqlx::query_scalar(
-            "SELECT issue_id FROM goals WHERE id = ? AND issue_id IS NOT NULL AND issue_id != ''",
-        )
-        .bind(goal)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if let Some(issue) = issue.filter(|_| !patch.is_empty()) {
-            let body = format!(
-                "Group {n}'s worktree had uncommitted work when it was removed. It is saved as `{patch}`; \
-                 apply it with `git apply`. Its PR holds only the committed work."
-            );
-            let comment = Change {
-                subject: Subject::Issue,
-                id: &issue,
-                action: "comment",
-                from: serde_json::Value::Null,
-                to: json!({ "body": body }),
-            };
-            ledger::record(&mut tx, actor, comment).await?;
-        }
-        ledger.commit(tx).await
-    }
-    .await;
-    if let Err(e) = cleared {
-        eprintln!("anvil: forgetting the removed worktree {worktree} failed: {e:?}");
-    }
-}
-
-/// The last group done: the goal is done, in the same transaction as the group.
-async fn goal_done(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    actor: &Actor,
-    goal: &str,
-) -> Result<(), AppError> {
-    let done = sqlx::query(
-        "UPDATE goals SET progress = 'done', updated_ms = ? WHERE id = ? AND progress = 'ready' \
-         AND NOT EXISTS (SELECT 1 FROM goal_groups WHERE goal_id = ? AND state != 'done')",
-    )
-    .bind(now_ms())
-    .bind(goal)
-    .bind(goal)
-    .execute(&mut **tx)
-    .await?;
-    if done.rows_affected() > 0 {
-        let change = Change {
-            subject: Subject::Goal,
-            id: goal,
-            action: "progress",
-            from: json!({ "progress": "ready" }),
-            to: json!({ "progress": "done" }),
-        };
-        ledger::record(tx, actor, change).await?;
-        crate::itsaplan::mirror::enqueue(tx, goal, "goal_done", json!({})).await?;
-        close_issue(tx, actor, goal).await?;
-        crate::local::inbox::close_goal_threads(tx, actor, goal).await?;
-    }
-    Ok(())
+    Some(patch)
 }
 
 /// The goal is done: its issue, every issue it covers (`goal_covers`) and a lane goal's group issues left open (a
 /// group the reader marked done), still open or in progress, close with the goal's last PR as evidence (or, with no
 /// PR, a note that every group is done).
-async fn close_issue(
+pub(super) async fn close_issue(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     actor: &Actor,
     goal: &str,
@@ -2158,7 +2490,7 @@ async fn close_issue(
 
 /// A lane goal's group `n` merged: the lane issues it names (`goal_group_issues`), still open or in progress, close
 /// with its PR as evidence.
-async fn close_group_issues(
+pub(super) async fn close_group_issues(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     actor: &Actor,
     goal: &str,
@@ -2238,247 +2570,95 @@ async fn close_one(
 
 /// A closed group with a PR, waiting for it to merge.
 #[derive(sqlx::FromRow)]
-struct Waiting {
-    n: i64,
-    pr_number: i64,
-    pr_url: String,
-    branch: String,
-    worktree: String,
-    cwd: String,
+pub struct Waiting {
+    pub(super) n: i64,
+    pub(super) pr_number: i64,
+    pub(super) pr_url: String,
+    pub(super) branch: String,
+    pub(super) worktree: String,
+    pub(super) cwd: String,
 }
 
-/// Checks `goal`'s closed groups' PRs for merges: a merged PR marks its group done, and the goal done once its last
-/// group is. GetGoal and a closed issue's goal ending both run it. The PRs it could not read (signed out, unreachable),
-/// by count: those groups are neither merged nor known unmerged.
-pub(super) async fn check_goal_merged(
-    pool: SqlitePool,
-    forges: Handle<Forges>,
-    ledger: Ledger,
-    goal: String,
-    data: PathBuf,
-) -> Result<usize, AppError> {
-    let rows: Vec<Waiting> = sqlx::query_as(
+/// `goal`'s closed groups waiting for their PRs to merge.
+pub(super) async fn waiting(pool: &SqlitePool, goal: &str) -> Result<Vec<Waiting>, AppError> {
+    Ok(sqlx::query_as(
         "SELECT gg.n, gg.pr_number, gg.pr_url, gg.branch, gg.worktree, g.cwd FROM goal_groups gg \
          JOIN goals g ON g.id = gg.goal_id \
          WHERE gg.goal_id = ? AND gg.state = 'closed' AND gg.pr_number IS NOT NULL",
     )
-    .bind(&goal)
-    .fetch_all(&pool)
-    .await?;
-    let Some(cwd) = rows.first().map(|w| w.cwd.clone()) else {
-        return Ok(0);
-    };
-    check_merged(pool, forges, ledger, goal, cwd, rows, data).await
+    .bind(goal)
+    .fetch_all(pool)
+    .await?)
 }
 
-/// The merged check off the loop: each closed group whose PR merged is done (`done_by = merge`) and its branch
-/// deleted in the main checkout. Each row's PR is read where its url says (one goal may hold PRs of both homes); a
-/// Forgejo PR is skipped quietly while signed out.
-async fn check_merged(
+/// What a waiting group's PR is, read where it lives.
+pub enum PrRead {
+    /// At this head.
+    Merged(String),
+    /// Closed without a merge.
+    Closed,
+    Open,
+    /// Couldn't be read (signed out, unreachable, deleted): neither merged nor known unmerged.
+    Unread,
+}
+
+/// A waiting group's PR as read off the loop, and who the change is by (its forge).
+pub struct MergeRead {
+    pub(super) w: Waiting,
+    pub(super) by: Actor,
+    pub(super) read: PrRead,
+}
+
+/// The merge check's read, off the loop: each waiting group's PR, read where its url says (one goal may hold PRs of
+/// both homes). The loop applies it (`GoalsServer::apply_merges`).
+pub(super) async fn read_merges(
     pool: SqlitePool,
     forges: Handle<Forges>,
-    ledger: Ledger,
-    goal: String,
-    cwd: String,
     waiting: Vec<Waiting>,
-    data: PathBuf,
-) -> Result<usize, AppError> {
-    let mut unread = 0;
-    for Waiting {
-        n,
-        pr_number: number,
-        pr_url,
-        branch,
-        worktree,
-        ..
-    } in waiting
+) -> Vec<MergeRead> {
+    let mut reads = vec![];
+    for w in waiting {
+        let (by, read) = read_one(&pool, &forges, &w.pr_url).await;
+        reads.push(MergeRead { w, by, read });
+    }
+    reads
+}
+
+async fn read_one(pool: &SqlitePool, forges: &Handle<Forges>, url: &str) -> (Actor, PrRead) {
+    let unread = (Actor::System("anvil"), PrRead::Unread);
+    let (home, at) = match crate::local::issues::stored_pr(pool, url).await {
+        Ok(StoredPr::Found(home, at)) => (home, at),
+        Ok(StoredPr::SignedOut) => return unread,
+        Err(e) => {
+            eprintln!("anvil: reading the PR {url} failed: {e:?}");
+            return unread;
+        }
+    };
+    let by = match home {
+        PrHome::Forgejo(_) => Actor::System("forgejo"),
+        PrHome::Local(_) => Actor::System("anvil"),
+    };
+    let repo = home.key();
+    let forge = match forge_for(forges, &repo).await {
+        Ok(forge) => forge,
+        Err(e) => {
+            eprintln!("anvil: no forge for {url}: {e:?}");
+            return unread;
+        }
+    };
+    // One unreadable PR (deleted, a renamed repository) doesn't hold up the others.
+    match forge
+        .pull(&repo, at, anvil_core::workbench::Role::Author)
+        .await
     {
-        let (home, at) = match crate::local::issues::stored_pr(&pool, &pr_url).await {
-            Ok(StoredPr::Found(home, at)) => (home, at),
-            Ok(StoredPr::SignedOut) => {
-                unread += 1;
-                continue;
-            }
-            Err(e) => {
-                eprintln!("anvil: reading the PR {pr_url} failed: {e:?}");
-                unread += 1;
-                continue;
-            }
-        };
-        let repo = home.key();
-        let pr = match forge_for(&forges, &repo).await {
-            Ok(forge) => {
-                forge
-                    .pull(&repo, at, anvil_core::workbench::Role::Author)
-                    .await
-            }
-            Err(e) => {
-                eprintln!("anvil: no forge for {pr_url}: {e:?}");
-                unread += 1;
-                continue;
-            }
-        };
-        // One unreadable PR (deleted, a renamed repository) doesn't hold up the others.
-        let pr = match pr {
-            Ok(pr) => pr,
-            Err(e) => {
-                eprintln!("anvil: reading {pr_url} failed: {e:?}");
-                unread += 1;
-                continue;
-            }
-        };
-        let forgejo = match home {
-            PrHome::Forgejo(_) => Actor::System("forgejo"),
-            PrHome::Local(_) => Actor::System("anvil"),
-        };
-        if !pr.merged {
-            // Closed without a merge: no later group commits to it (one still running drops it, so its Close opens a new
-            // PR), and it is no longer watched; the group keeps its link. Its worktree goes once no group of the goal
-            // needs it; the branch stays, as the group does, for the reader.
-            if pr.state == anvil_core::workbench::PrState::Closed {
-                sqlx::query(
-                    "UPDATE goal_groups SET pr_number = NULL, \
-                     pr_url = CASE WHEN state IN ('running', 'not_started') THEN '' ELSE pr_url END \
-                     WHERE goal_id = ? AND pr_number = ?",
-                )
-                .bind(&goal)
-                .bind(number)
-                .execute(&pool)
-                .await?;
-            }
-            if pr.state == anvil_core::workbench::PrState::Closed
-                && !goal_continues(&pool, &goal, n).await?
-            {
-                remove_worktree(
-                    &pool,
-                    &ledger,
-                    &forgejo,
-                    (&goal, n),
-                    (&cwd, &worktree, data.clone()),
-                )
-                .await;
-            }
-            continue;
-        }
-        let mut tx = crate::begin(&pool).await?;
-        let done = sqlx::query(
-            "UPDATE goal_groups SET state = 'done', done_by = 'merge' WHERE goal_id = ? AND n = ? \
-             AND state = 'closed'",
-        )
-        .bind(&goal)
-        .bind(n)
-        .execute(&mut *tx)
-        .await?;
-        // A group still on the goal's branch had this PR too: merged, it is finished, so that group's Close opens a
-        // new one.
-        sqlx::query(
-            "UPDATE goal_groups SET pr_number = NULL, pr_url = '' WHERE goal_id = ? AND pr_number = ? \
-             AND state IN ('running', 'not_started')",
-        )
-        .bind(&goal)
-        .bind(number)
-        .execute(&mut *tx)
-        .await?;
-        if done.rows_affected() > 0 {
-            let change = group_change(
-                &goal,
-                n,
-                "group",
-                json!({ "state": "closed" }),
-                json!({ "state": "done", "by": "merge", "pr": number }),
-            );
-            ledger::record(&mut tx, &forgejo, change).await?;
-            crate::itsaplan::mirror::enqueue(&mut tx, &goal, "subtask_done", json!({ "n": n }))
-                .await?;
-            close_group_issues(&mut tx, &forgejo, &goal, n, &pr_url).await?;
-            goal_done(&mut tx, &forgejo, &goal).await?;
-        }
-        ledger.commit(tx).await?;
-        // The goal's worktree and branch stay until its last group is done.
-        if goal_continues(&pool, &goal, n).await? {
-            continue;
-        }
-        // The worktree first: git won't delete a branch a worktree has checked out.
-        remove_worktree(
-            &pool,
-            &ledger,
-            &forgejo,
-            (&goal, n),
-            (&cwd, &worktree, data.clone()),
-        )
-        .await;
-        // Squashed (always on Local, often on Forgejo), so `-D`: git can't see the merge locally.
-        if !branch.is_empty()
-            && let Err(e) = crate::local::git(&cwd, &["branch", "-D", &branch]).await
-        {
-            eprintln!("anvil: deleting merged branch {branch} failed: {e:?}");
+        Ok(pr) if pr.merged => (by, PrRead::Merged(pr.head_sha)),
+        Ok(pr) if pr.state == anvil_core::workbench::PrState::Closed => (by, PrRead::Closed),
+        Ok(_) => (by, PrRead::Open),
+        Err(e) => {
+            eprintln!("anvil: reading {url} failed: {e:?}");
+            unread
         }
     }
-    Ok(unread)
-}
-
-/// A group's PR, opened: kept on the group, and linked to the goal's issue (never its text). The goal's done closes
-/// the issue: an earlier group's merge must not.
-/// `pr`: its repository, number and url.
-async fn store_pr(
-    pool: &SqlitePool,
-    ledger: &Ledger,
-    actor: &Actor,
-    goal: &str,
-    n: i64,
-    (repo, number, url): (&str, i64, &str),
-) -> Result<(), AppError> {
-    let mut tx = crate::begin(pool).await?;
-    sqlx::query("UPDATE goal_groups SET pr_number = ?, pr_url = ? WHERE goal_id = ? AND n = ?")
-        .bind(number)
-        .bind(url)
-        .bind(goal)
-        .bind(n)
-        .execute(&mut *tx)
-        .await?;
-    let change = group_change(
-        goal,
-        n,
-        "pr",
-        Value::Null,
-        json!({ "pr": number, "url": url }),
-    );
-    ledger::record(&mut tx, actor, change).await?;
-    // The goal's issue keeps the link (never the PR's text); the goal's done closes the issue, not the PR's merge.
-    let issue: Option<String> = sqlx::query_scalar("SELECT issue_id FROM goals WHERE id = ?")
-        .bind(goal)
-        .fetch_one(&mut *tx)
-        .await?;
-    // A lane's goal has no issue of its own: its groups' issues close with their PRs.
-    if let Some(issue) = issue {
-        sqlx::query(
-            "INSERT INTO issue_links (issue_id, repo, number, url, added_ms, by_goal) VALUES (?, ?, ?, ?, ?, 1) \
-             ON CONFLICT DO UPDATE SET by_goal = 1",
-        )
-        .bind(&issue)
-        .bind(repo)
-        .bind(number)
-        .bind(url)
-        .bind(now_ms())
-        .execute(&mut *tx)
-        .await?;
-        let linked = Change {
-            subject: Subject::Issue,
-            id: &issue,
-            action: "linked",
-            from: Value::Null,
-            to: json!({ "repo": repo, "pr": number, "url": url, "goal": goal, "group": n }),
-        };
-        ledger::record(&mut tx, actor, linked).await?;
-    }
-    ledger.commit(tx).await
-}
-
-/// What `publish` did: the PR's home when the group has commits on it (its CI to wait for), and whether the branch
-/// went to origin (never on Local).
-pub(super) struct Published {
-    pub(super) home: Option<PrHome>,
-    pub(super) pushed: bool,
 }
 
 /// The group's commits on the goal's PR: its text written (the PR opened when the goal has none, into the default
@@ -2489,9 +2669,8 @@ async fn publish(
     r: &Running,
     pool: &SqlitePool,
     forges: &Handle<Forges>,
-    ledger: &Ledger,
     pr: &Pr,
-) -> Result<Published, AppError> {
+) -> Result<Closed, AppError> {
     let (opened, url): (Option<i64>, Option<String>) =
         sqlx::query_as("SELECT pr_number, pr_url FROM goal_groups WHERE goal_id = ? AND n = ?")
             .bind(&r.goal)
@@ -2506,7 +2685,7 @@ async fn publish(
     let home = match &url {
         Some(url) => match crate::local::issues::stored_pr(pool, url).await? {
             // The goal's PR is updated, never a second one opened: its title before the push, only if it changed, so
-            // the PR's CI runs once, for the push. Its description stays the placeholder until the describe session.
+            // the PR's CI runs once, for the push. Its description stays the placeholder until write_pr_description.
             StoredPr::Found(home, number) => {
                 sync_pr(forges, &home.key(), number, pr).await?;
                 Some(home)
@@ -2517,6 +2696,7 @@ async fn publish(
         None => None,
     };
     let pushed = ahead && matches!(home, Some(PrHome::Forgejo(_)));
+    let mut opened = None;
     if pushed {
         // Anvil's git: the reader's pre-push hooks don't run.
         crate::local::git(&r.worktree, &["push", "--quiet", "-u", "origin", &r.branch]).await?;
@@ -2529,8 +2709,7 @@ async fn publish(
         let forge = forge_for(forges, &repo).await?;
         let into = pr_target(pool, &r.goal, &r.cwd, &r.base).await?;
         let base = into.strip_prefix("origin/").unwrap_or(&into);
-        let (number, url) = forge
-            .create_pull(&repo, &r.branch, base, &pr.title, &pr.body)
+        let (number, url) = open_pull(&forge, &repo, &r.branch, base, pr)
             .await
             .map_err(|e| {
                 AppError::Precondition(match home {
@@ -2540,57 +2719,56 @@ async fn publish(
                     PrHome::Local(_) => format!("Anvil could not open the Local PR: {e}"),
                 })
             })?;
-        store_pr(
-            pool,
-            ledger,
-            &Actor::Reader,
-            &r.goal,
-            r.n,
-            (&repo, number, &url),
-        )
-        .await?;
+        opened = Some((repo, number, url));
     }
-    Ok(Published {
-        home: home.filter(|_| ahead),
-        pushed,
-    })
+    Ok(Closed { pushed, opened })
+}
+
+/// What Close did off the loop, for the loop to record: whether the branch went to origin (never on Local), and the PR
+/// it opened (its repository, number and url).
+pub struct Closed {
+    pub(super) pushed: bool,
+    pub(super) opened: Option<(String, i64, String)>,
+}
+
+/// Who waits for a Close running off the loop, and its group.
+pub(super) struct Closing {
+    to: ReplyTo<Result<(), AppError>>,
+    r: Running,
+}
+
+/// Who waits for a step's verify running off the loop: its group, step and who asked.
+pub(super) struct Verifying {
+    to: ReplyTo<Result<(bool, String), AppError>>,
+    r: Running,
+    id: String,
+    actor: Actor,
 }
 
 /// Close off the loop: the checks; when origin is on the configured Forgejo, the push and the PR. The worktree stays,
-/// with its build, so a CI fix is made there; it goes when the group is done or its PR is closed (`remove_worktree`).
+/// with its build, so a later fix is made there; it goes when the group is done or its PR is closed (`remove_worktree`).
+/// The loop records it (`GoalsServer::close_running`).
 async fn close(
     r: Running,
     pool: SqlitePool,
     forges: Handle<Forges>,
-    ledger: Ledger,
     pr: Pr,
     finished: String,
-) -> Result<(), AppError> {
-    on_branch(&r.worktree, &r.branch).await?;
+) -> Result<Closed, AppError> {
+    on_branch(&r.worktree, &r.branch, "group_close").await?;
     check_commits(&r.worktree, &r.base).await?;
     if git_text(&r.worktree, &["rev-parse", "HEAD"]).await? != finished {
         return Err(AppError::Precondition(
             "There are commits since finish_group passed: the session calls finish_group again first.".into(),
         ));
     }
-    let publish = publish(&r, &pool, &forges, &ledger, &pr).await?.pushed;
-    let mut tx = crate::begin(&pool).await?;
-    sqlx::query("UPDATE goal_groups SET state = 'closed' WHERE goal_id = ? AND n = ?")
-        .bind(&r.goal)
-        .bind(r.n)
-        .execute(&mut *tx)
-        .await?;
-    let change = group_change(
-        &r.goal,
-        r.n,
-        "group",
-        json!({ "state": "running" }),
-        json!({ "state": "closed", "pushed": publish }),
-    );
-    ledger::record(&mut tx, &Actor::Reader, change).await?;
-    ledger.commit(tx).await?;
-    spans::end_group(&pool, &r.goal, r.n, spans::GroupEnd::Closed).await;
-    Ok(())
+    let pushing = spans::now_ms();
+    let closed = publish(&r, &pool, &forges, &pr).await?;
+    let span = spans::Span::Push {
+        local: !closed.pushed,
+    };
+    spans::ran(&pool, span, &r.goal, r.n, &finished, pushing).await;
+    Ok(closed)
 }
 
 /// When no group of the goal is still to run and its PR is out of `WIP:` (its description written, or no PR), each
@@ -2600,6 +2778,7 @@ pub(super) async fn ready_to_merge(
     pool: &SqlitePool,
     inbox: &crate::local::inbox::Inbox,
     goal: &str,
+    missing: &str,
 ) -> Result<(), AppError> {
     let left: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM goal_groups WHERE goal_id = ? AND state IN ('not_started', 'running'))",
@@ -2628,12 +2807,11 @@ pub(super) async fn ready_to_merge(
     });
     let body = match named {
         Some(pr) => format!(
-            "The last group of **{title}** closed, each group's review checked its facts and CI ran: {pr} is ready \
-             to merge."
+            "The final gate of **{title}** passed and its description is written: {pr} is ready to merge once its CI \
+             passes. It is out of `WIP:`, so CI, where the repository has any, starts now.{missing}"
         ),
         None => format!(
-            "The last group of **{title}** closed and each group's review checked its facts. The goal has no pull \
-             request: its branch is ready."
+            "The final gate of **{title}** passed. The goal has no pull request: its branch is ready.{missing}"
         ),
     };
     let message = crate::local::inbox::Message {
@@ -2703,121 +2881,77 @@ async fn rewind_remote(
     }
 }
 
-/// Cancels one running group off the actor loop: stops its review/finish wait, ends its plan and group sessions
-/// (never a repository's own session), then runs the existing cancel reset. A problem after the reset comes back
-/// as an error; the group is reset either way.
+/// Cancels one running group's I/O off the actor loop: stops its review/finish wait, ends its work session when cancel
+/// removes the worktree it runs in (no other group shares it), then runs cancel's I/O. What it did comes back for the
+/// loop to apply.
 #[allow(clippy::too_many_arguments)]
 async fn cancel_group_now(
     pool: &SqlitePool,
     terminals: &Terminals,
     inbox: &Inbox,
-    pr: &Handle<PrActor>,
-    checks: &Handle<LocalChecks>,
     forges: &Handle<Forges>,
-    ledger: &Ledger,
     data: PathBuf,
     r: Running,
     review: Option<finish::ActiveReview>,
     wait_active: bool,
-) -> Result<(), AppError> {
-    let sessions: Vec<String> = sqlx::query_scalar(
-        "SELECT session_id FROM goal_groups WHERE goal_id = ? AND n = ? AND session_id != '' \
-         UNION SELECT driver FROM goal_groups WHERE goal_id = ? AND n = ? AND driver != ''",
+) -> Result<Cancelled, AppError> {
+    let session: String =
+        sqlx::query_scalar("SELECT session_id FROM goal_groups WHERE goal_id = ? AND n = ?")
+            .bind(&r.goal)
+            .bind(r.n)
+            .fetch_one(pool)
+            .await?;
+    let shared: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM goal_groups WHERE goal_id = ? AND n != ? AND worktree = ?)",
     )
     .bind(&r.goal)
     .bind(r.n)
-    .bind(&r.goal)
-    .bind(r.n)
-    .fetch_all(pool)
+    .bind(&r.worktree)
+    .fetch_one(pool)
     .await?;
     if (review.is_some() || wait_active)
-        && let Err(e) = finish::finish_stop(
-            pool,
-            terminals,
-            inbox,
-            pr,
-            checks,
-            review,
-            wait_active,
-            false,
-        )
-        .await
+        && let Err(e) =
+            finish::finish_stop(pool, terminals, inbox, review, wait_active, false).await
     {
         eprintln!("anvil: stopping the group's finish/review failed: {e:?}");
     }
-    for session in sessions {
-        if let Some((purpose, state)) = terminals.purpose_session_state(&session).await?
-            && matches!(purpose, Purpose::Plan | Purpose::Group)
-            && state.live()
-        {
-            terminals.end(&session, "cancelled").await?;
-        }
+    // The session first, then its worktree: a live CLI never loses its folder.
+    if !shared {
+        super::end_live_work_session(terminals, &session, SessionState::Cancelled).await?;
     }
-    cancel(r, pool.clone(), forges.clone(), ledger.clone(), data).await
+    cancel(r, pool.clone(), forges.clone(), data).await
 }
 
-/// Cancels every running group of `goal` off the actor loop. A group's cancel problems are logged and the next
-/// group still goes; ending the goal never waits on them.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+/// Cancels the I/O of each of a goal's running groups (`running`, read in the loop before its end) off the actor loop,
+/// one after another: every group goes, whatever an earlier one's problems.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn cancel_goal_groups(
     pool: &SqlitePool,
     terminals: &Terminals,
     inbox: &Inbox,
-    pr: &Handle<PrActor>,
-    checks: &Handle<LocalChecks>,
     forges: &Handle<Forges>,
-    ledger: &Ledger,
     data: PathBuf,
-    goal: &str,
+    running: Vec<Running>,
+    review: Option<finish::ActiveReview>,
     wait_active: bool,
-) {
-    let rows: Result<Vec<(String, i64, String, String, String, String)>, sqlx::Error> =
-        sqlx::query_as(
-            "SELECT gg.goal_id, gg.n, gg.worktree, gg.base, gg.branch, g.cwd FROM goal_groups gg \
-             JOIN goals g ON g.id = gg.goal_id WHERE gg.goal_id = ? AND gg.state = 'running' ORDER BY gg.n",
-        )
-        .bind(goal)
-        .fetch_all(pool)
-        .await;
-    let rows = match rows {
-        Ok(rows) => rows,
-        Err(e) => {
-            eprintln!("anvil: reading goal {goal}'s running groups to cancel failed: {e:?}");
-            return;
-        }
-    };
-    let review = finish::review_for_goal(pool, terminals, goal)
-        .await
-        .ok()
-        .flatten();
-    for (goal, n, worktree, base, branch, cwd) in rows {
-        let r = Running {
-            goal,
-            n,
-            worktree,
-            base,
-            branch,
-            cwd,
-        };
-        let goal_id = r.goal.clone();
-        if let Err(e) = cancel_group_now(
-            pool,
-            terminals,
-            inbox,
-            pr,
-            checks,
-            forges,
-            ledger,
-            data.clone(),
-            r,
-            review.clone(),
-            wait_active,
-        )
-        .await
-        {
-            eprintln!("anvil: cancelling goal {goal_id}'s running group {n} failed: {e:?}");
-        }
+) -> Vec<Result<Cancelled, AppError>> {
+    let mut out = vec![];
+    for r in running {
+        out.push(
+            cancel_group_now(
+                pool,
+                terminals,
+                inbox,
+                forges,
+                data.clone(),
+                r,
+                review.clone(),
+                wait_active,
+            )
+            .await,
+        );
     }
+    out
 }
 
 /// Closes the goal's PR at `url` where it lives; closing a closed PR is no change. Signed out of its Forgejo: refused,
@@ -2843,15 +2977,25 @@ async fn close_pr(pool: &SqlitePool, forges: &Handle<Forges>, url: &str) -> Resu
         .map_err(|e| e.to_string())
 }
 
-/// Cancel off the loop: the work is saved as a patch, the worktree and branch go, and the group is not started
-/// again. Work that cannot be saved keeps its worktree; the group is reset either way, and what went wrong returned.
+/// What a group's cancel did off the loop, for the loop to record (`GoalsServer::apply_cancel`): the patch its work was
+/// saved to, the worktree it kept ('' when removed), whether the worktree is shared with the goal's earlier groups, and
+/// what went wrong.
+pub struct Cancelled {
+    pub(super) r: Running,
+    pub(super) patch: String,
+    pub(super) kept: String,
+    pub(super) shared: bool,
+    pub(super) problems: Vec<String>,
+}
+
+/// Cancel's I/O, off the loop: the work is saved as a patch, the worktree and branch go. Work that cannot be saved
+/// keeps its worktree. Writes no goal state: the loop applies what it returns.
 async fn cancel(
     r: Running,
     pool: SqlitePool,
     forges: Handle<Forges>,
-    ledger: Ledger,
     data: PathBuf,
-) -> Result<(), AppError> {
+) -> Result<Cancelled, AppError> {
     let mut problems = vec![];
     // A finish_group told to stop may still hold the worktree, checked out at the base: its `Ending` puts the branch
     // back, then clears `finishing`. Until then the worktree's diff and branch would read as the base's.
@@ -2884,29 +3028,8 @@ async fn cancel(
     .await?;
     // A Close that failed after its push left the branch on origin (and maybe a PR): a restart starts from the base
     // again, so the old branch would refuse its push.
-    if !shared
-        && !r.branch.is_empty()
-        && !crate::local::issues::repo_of(&pool, &r.cwd)
-            .await
-            .is_empty()
-    {
-        match git_text(&r.cwd, &["ls-remote", "--heads", "origin", &r.branch]).await {
-            Ok(found) if found.is_empty() => {}
-            Ok(_) => {
-                if let Err(e) = crate::local::git(
-                    &r.cwd,
-                    &["push", "--quiet", "origin", "--delete", &r.branch],
-                )
-                .await
-                {
-                    problems.push(format!(
-                        "deleting branch {} on origin failed: {e:?}",
-                        r.branch
-                    ));
-                }
-            }
-            Err(e) => problems.push(format!("reading origin's branches failed: {e:?}")),
-        }
+    if !shared && let Err(e) = delete_on_origin(&pool, &r.cwd, &r.branch).await {
+        problems.push(e);
     }
     let opened: Option<(i64, String)> = sqlx::query_as(
         "SELECT pr_number, pr_url FROM goal_groups WHERE goal_id = ? AND n = ? AND pr_number IS NOT NULL",
@@ -2985,52 +3108,20 @@ async fn cancel(
             }
         }
     }
-    let mut tx = crate::begin(&pool).await?;
-    sqlx::query(
-        "UPDATE goal_groups SET state = 'not_started', patch_path = ?, worktree = ?, notes = '', \
-         pr_number = CASE WHEN ? THEN pr_number END, pr_url = CASE WHEN ? THEN pr_url ELSE '' END, \
-         finished_head = '', finishing = '', base_fails = '[]', skips = '[]' WHERE goal_id = ? AND n = ?",
-    )
-    .bind(&patch)
-    .bind(&kept)
-    .bind(shared)
-    .bind(shared)
-    .bind(&r.goal)
-    .bind(r.n)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query(
-        "UPDATE goal_steps SET done_ms = NULL, output = '', ticked_reason = '', ticked_by = '', \
-         ticked_command = '' WHERE goal_id = ? AND group_n = ? AND replaced_ms IS NULL",
-    )
-    .bind(&r.goal)
-    .bind(r.n)
-    .execute(&mut *tx)
-    .await?;
-    let change = group_change(
-        &r.goal,
-        r.n,
-        "group",
-        json!({ "state": "running" }),
-        json!({ "state": "not_started", "cancelled": true, "patch": patch, "kept": kept }),
-    );
-    ledger::record(&mut tx, &Actor::Reader, change).await?;
-    ledger.commit(tx).await?;
-    spans::end_group(&pool, &r.goal, r.n, spans::GroupEnd::Cancelled).await;
-    if !problems.is_empty() {
-        return Err(AppError::Precondition(format!(
-            "The group is cancelled, but {}.",
-            problems.join("; ")
-        )));
-    }
-    Ok(())
+    Ok(Cancelled {
+        r,
+        patch,
+        kept,
+        shared,
+        problems,
+    })
 }
 
 impl HandleCall<goal::AdoptGroup> for GoalsServer {
     async fn handle_call(
         &mut self,
         m: goal::AdoptGroup,
-        _: &Ctx<Self>,
+        me: &Ctx<Self>,
     ) -> Reply<Self, goal::AdoptGroup> {
         let cwd: Result<Option<String>, sqlx::Error> =
             sqlx::query_scalar("SELECT cwd FROM goals WHERE id = ?")
@@ -3042,32 +3133,139 @@ impl HandleCall<goal::AdoptGroup> for GoalsServer {
             Ok(None) => return Reply::now(Err(AppError::Invalid("No such goal.".into()))),
             Err(e) => return Reply::now(Err(e.into())),
         };
-        // Reading the PR on Forgejo is slow: off the loop.
-        let (pool, forges, ledger) = (self.pool.clone(), self.forges.clone(), self.ledger.clone());
-        Reply::then(async move {
-            let adopted = adopt_group(pool, forges, ledger, cwd, m).await;
-            move |_: &mut GoalsServer| adopted
+        if self.adopts.contains_key(&m.goal_id) {
+            return Reply::now(Err(AppError::Precondition(
+                "A group of this goal is being adopted: try again in a moment.".into(),
+            )));
+        }
+        // Reading the PR on Forgejo is slow: off the loop; the loop records the adoption.
+        let task = tokio::spawn(read_adopted(
+            self.pool.clone(),
+            self.forges.clone(),
+            cwd,
+            m.pr_url.clone(),
+        ));
+        let goal = m.goal_id.clone();
+        me.monitor(task, {
+            let goal = goal.clone();
+            move |got| work::Info::Adopted {
+                goal,
+                read: got.map_err(|e| e.to_string()),
+            }
+        });
+        Reply::hold(move |s: &mut GoalsServer, to| {
+            s.adopts.insert(goal, Adopting { to, m });
         })
     }
 }
 
-/// group_adopt: a group of a ready goal, not started, done outside the recorded flow by its PR, which must be merged
-/// and in the goal's repository. The PR is linked to the goal's issue as Close's would be.
-async fn adopt_group(
+/// How long a work session that adopted its goal's last group has to read the answer before it ends.
+const ADOPTED_READS: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Who waits for a group_adopt whose PR is read off the loop, and what it asked.
+pub(super) struct Adopting {
+    to: ReplyTo<Result<(), AppError>>,
+    m: goal::AdoptGroup,
+}
+
+impl GoalsServer {
+    /// A group_adopt's PR, read off the loop: the adoption recorded, and the caller answered.
+    pub(super) async fn adopted(
+        &mut self,
+        goal: &str,
+        read: Result<Result<(String, i64), AppError>, String>,
+    ) {
+        let Some(Adopting { to, m }) = self.adopts.remove(goal) else {
+            eprintln!("anvil: goal {goal}'s adoption came back with nobody waiting for it");
+            return;
+        };
+        let read = match read {
+            Err(e) => Err(AppError::Precondition(format!(
+                "Reading the PR stopped: {e}"
+            ))),
+            Ok(read) => read,
+        };
+        let (repo, number) = match read {
+            Ok(read) => read,
+            Err(e) => return to.reply(Err(e)),
+        };
+        // Group 1 done elsewhere before it started: the PR its goal's approval opened has no group to build on it.
+        let unused = self.unstarted_pr(goal).await;
+        let adopted = self.adopt_group(&m, &repo, number).await;
+        if m.n == 1
+            && adopted.is_ok()
+            && let Ok(Some((cwd, url))) = unused
+        {
+            self.withdraw_unused(goal, cwd, url);
+        }
+        let ended = match adopted {
+            Ok(ended) => ended,
+            Err(e) => return to.reply(Err(e)),
+        };
+        to.reply(Ok(()));
+        let Some(work) = ended else {
+            return;
+        };
+        if work != m.session {
+            if let Err(e) = self.after_end(goal, &GoalEnd::Done, &work).await {
+                eprintln!(
+                    "anvil: ending goal {goal}'s work session after its adoption failed: {e:?}"
+                );
+            }
+            return;
+        }
+        // The work session itself asked: it reads the answer before it ends.
+        let terminals = self.terminals.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(ADOPTED_READS).await;
+            if let Err(e) =
+                super::end_live_work_session(&terminals, &work, SessionState::Closed).await
+            {
+                eprintln!("anvil: ending the adopting work session failed: {e:?}");
+            }
+        });
+    }
+
+    /// `withdraw_pr` off the loop, for a goal that goes on without its group 1.
+    fn withdraw_unused(&self, goal: &str, cwd: String, url: String) {
+        let worktree = worktree_path(&self.data_dir(), goal, 1, &cwd);
+        let (pool, forges) = (self.pool.clone(), self.forges.clone());
+        tokio::spawn(withdraw_pr(pool, forges, cwd, worktree, url));
+    }
+
+    /// The PR a start of group 1 opens, with the goal's folder: only when it has none, because Cancel closed it or it
+    /// failed to open at the plan's approval.
+    async fn missing_pr(&self, goal: &str, n: i64) -> Result<Option<(String, Pr)>, AppError> {
+        let cwd: Option<String> = sqlx::query_scalar(
+            "SELECT g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
+             WHERE gg.goal_id = ? AND gg.n = ? AND gg.n = 1 AND gg.pr_url = ''",
+        )
+        .bind(goal)
+        .bind(n)
+        .fetch_optional(self.pool())
+        .await?;
+        Ok(match cwd {
+            Some(cwd) => Some((cwd, self.pr_text(goal).await?)),
+            None => None,
+        })
+    }
+}
+
+/// group_adopt's read, off the loop: the PR, which must be merged and in the goal's repository (`cwd`). Its
+/// repository and number.
+async fn read_adopted(
     pool: SqlitePool,
     forges: Handle<Forges>,
-    ledger: Ledger,
     cwd: String,
-    m: goal::AdoptGroup,
-) -> Result<(), AppError> {
-    let url = m.pr_url.trim().trim_end_matches('/');
+    pr_url: String,
+) -> Result<(String, i64), AppError> {
+    let url = pr_url.trim().trim_end_matches('/');
     let (home, number) = match crate::local::issues::stored_pr(&pool, url).await {
         Ok(StoredPr::Found(home, n)) => (home, n),
         Ok(StoredPr::SignedOut) => return Err(crate::local::issues::sign_in_for(url)),
         Err(_) => {
             return Err(AppError::Invalid(format!(
-                "{:?} is not a pull request's page.",
-                m.pr_url
+                "{pr_url:?} is not a pull request's page."
             )));
         }
     };
@@ -3080,8 +3278,7 @@ async fn adopt_group(
     };
     if !matches!(&home, PrHome::Forgejo(r) | PrHome::Local(r) if *r == ours) {
         return Err(AppError::Invalid(format!(
-            "{:?} is not a pull request of {ours}.",
-            m.pr_url
+            "{pr_url:?} is not a pull request of {ours}."
         )));
     }
     let repo = home.key();
@@ -3095,130 +3292,62 @@ async fn adopt_group(
             "{repo}#{number} isn't merged: a group is adopted by its merged PR."
         )));
     }
-    let number = number as i64;
-    let actor = Actor::Session(m.session.clone());
-    let mut tx = crate::begin(&pool).await?;
-    let was: Option<String> =
-        sqlx::query_scalar("SELECT state FROM goal_groups WHERE goal_id = ? AND n = ?")
-            .bind(&m.goal_id)
-            .bind(m.n)
-            .fetch_optional(&mut *tx)
-            .await?;
-    // Not started, or this session's own running group whose work merged outside its Close (no finish running).
-    let done = sqlx::query(
-        "UPDATE goal_groups SET state = 'done', done_by = 'merge' \
-         WHERE goal_id = ? AND n = ? \
-         AND (state = 'not_started' OR (state = 'running' AND session_id = ? AND finishing = '')) \
-         AND EXISTS (SELECT 1 FROM goals WHERE id = ? AND progress = 'ready')",
-    )
-    .bind(&m.goal_id)
-    .bind(m.n)
-    .bind(&m.session)
-    .bind(&m.goal_id)
-    .execute(&mut *tx)
-    .await?;
-    if done.rows_affected() == 0 {
-        return Err(AppError::Precondition(format!(
-            "Group {} of this goal can't be adopted: the goal must be ready (its plan approved and closed) and the \
-             group not started, or running in this session with no finish_group in flight.",
-            m.n
-        )));
-    }
-    let change = group_change(
-        &m.goal_id,
-        m.n,
-        "group",
-        json!({ "state": was }),
-        json!({ "state": "done", "by": "adopted", "pr": number }),
-    );
-    ledger::record(&mut tx, &actor, change).await?;
-    crate::itsaplan::mirror::enqueue(&mut tx, &m.goal_id, "subtask_done", json!({ "n": m.n }))
-        .await?;
-    close_group_issues(&mut tx, &actor, &m.goal_id, m.n, &m.pr_url).await?;
-    ledger.commit(tx).await?;
-    // Linked as Close links its PR; then the goal may be done, closing its issue with the PR as evidence.
-    store_pr(
-        &pool,
-        &ledger,
-        &actor,
-        &m.goal_id,
-        m.n,
-        (&repo, number, &m.pr_url),
-    )
-    .await?;
-    let mut tx = crate::begin(&pool).await?;
-    goal_done(&mut tx, &actor, &m.goal_id).await?;
-    ledger.commit(tx).await
+    Ok((repo, number as i64))
 }
 
 impl HandleCall<goal::StartGroup> for GoalsServer {
     async fn handle_call(
         &mut self,
         m: goal::StartGroup,
-        _: &Ctx<Self>,
+        me: &Ctx<Self>,
     ) -> Reply<Self, goal::StartGroup> {
-        if let Some(session) = &m.driver {
-            let driving: Result<Option<(String, i64)>, sqlx::Error> = sqlx::query_as(
-                // A session waiting for its group's plan is that group's `driver`, not yet its `session_id`.
-                "SELECT g.slug, gg.n FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
-                 WHERE (gg.session_id = ?1 OR gg.driver = ?1) AND gg.state = 'running' LIMIT 1",
-            )
-            .bind(session)
-            .fetch_optional(self.pool())
-            .await;
-            match driving {
-                Ok(None) => {}
-                Ok(Some((slug, n))) => {
-                    return Reply::now(Err(AppError::Precondition(format!(
-                        "This session is working on group {n} of {slug} already: close it (group_close) or the \
-                         reader Cancels it first."
-                    ))));
-                }
-                Err(e) => return Reply::now(Err(e.into())),
-            }
-        }
-        let job = match self.prepare_start(&m).await {
+        let mut job = match self.prepare_start(&m).await {
             Ok(j) => j,
             Err(e) => return Reply::now(Err(e)),
         };
-        // The goal's description, written once when its PR opens.
-        let described = if m.n == 1 {
-            match self.pr_text(&m.goal_id).await {
-                Ok(pr) => pr.body,
-                Err(e) => return Reply::now(Err(e)),
-            }
-        } else {
-            String::new()
+        let missing = match self.missing_pr(&m.goal_id, m.n).await {
+            Ok(pr) => pr,
+            Err(e) => return Reply::now(Err(e)),
         };
+        // Checked once the start is valid, so a refused start resumes nothing.
+        if let Some((session, relaunched)) = match self.work_driver(&m.goal_id).await {
+            Ok(d) => d,
+            Err(e) => return Reply::now(Err(e)),
+        } {
+            job.driver = Some(session);
+            // Relaunched, a session that waited for this start's answer (finish_group's) lost it: it is always told.
+            job.tell = m.tell || relaunched;
+        }
         // Marked busy in the loop, so a second Start (or a Close) is refused while the worktree is made.
         self.busy.insert(m.goal_id.clone());
-        let n = m.n;
-        let (pool, ledger, terminals, goal) = (
+        let goal = m.goal_id;
+        let (pool, terminals, forges) = (
             self.pool.clone(),
-            self.ledger.clone(),
             self.terminals.clone(),
-            m.goal_id,
+            self.forges.clone(),
         );
-        let forges = self.forges.clone();
-        let first = (n == 1).then(|| (job.title.clone(), described));
-        Reply::then(async move {
-            let started = job.run(pool.clone(), ledger.clone(), terminals).await;
-            if started.is_ok() {
-                spans::begin_group(&pool, &goal, n).await;
+        let task = tokio::spawn(async move {
+            let mut started = job.run(pool.clone(), terminals).await?;
+            if let Some((cwd, pr)) = missing {
+                let (wt, base, branch) = (&started.worktree, &started.base, &started.branch);
+                match open_pr_at_start(&pool, &forges, &cwd, wt, base, branch, &pr).await {
+                    Ok(opened) => started.opened = Some(opened),
+                    Err(e) => {
+                        eprintln!(
+                            "anvil: opening the goal's PR at its start failed, Close opens it: {e:?}"
+                        )
+                    }
+                }
             }
-            // The goal's one PR, as `WIP:` until its last group: a failure only waits for Close to open it.
-            if started.is_ok()
-                && let Some((title, body)) = first
-                && let Err(e) = open_goal_pr(&pool, &forges, &ledger, &goal, &title, &body).await
-            {
-                eprintln!(
-                    "anvil: opening goal {goal}'s PR at its start failed, Close opens it: {e:?}"
-                );
-            }
-            move |s: &mut GoalsServer| {
-                s.busy.remove(&goal);
-                started
-            }
+            Ok(started)
+        });
+        let waited = goal.clone();
+        me.monitor(task, move |got| work::Info::GroupStarted {
+            goal: waited,
+            started: got.map_err(|e| e.to_string()),
+        });
+        Reply::hold(move |s: &mut GoalsServer, from| {
+            s.starts.insert(goal, Starting::Group(from));
         })
     }
 }
@@ -3254,7 +3383,7 @@ const OLD_PLACEHOLDER: &str = "Opened when the goal's first group started; its g
 const OLD_GOAL_BODY: &str = "The goal **";
 
 /// The goal's PR brought to `pr`'s title. Its description is written only while it has none of its own (empty, an
-/// older PR's placeholder or goal body), so the description Group 2's describe session writes is never overwritten.
+/// older PR's placeholder or goal body), so the description the work session writes at the end is never overwritten.
 /// Forgejo is read first and only what differs is written.
 pub(super) async fn sync_pr(
     forges: &Handle<Forges>,
@@ -3285,160 +3414,353 @@ pub(super) async fn sync_pr(
         .map_err(|e| AppError::Precondition(format!("Forgejo refused the PR's title: {e}")))
 }
 
-/// When group 1 starts on a repository on Forgejo: the goal's PR, unless the group has one.
+/// The goal's PR at its plan's approval, off the loop: from the goal's worktree and branch, into the default branch.
 async fn open_goal_pr(
-    pool: &SqlitePool,
-    forges: &Handle<Forges>,
-    ledger: &Ledger,
-    goal: &str,
-    title: &str,
-    body: &str,
-) -> Result<(), AppError> {
-    let (cwd, opened): (String, Option<i64>) = sqlx::query_as(
-        "SELECT g.cwd, gg.pr_number FROM goals g JOIN goal_groups gg ON gg.goal_id = g.id WHERE g.id = ? AND gg.n = 1",
-    )
-    .bind(goal)
-    .fetch_one(pool)
-    .await?;
-    if opened.is_some() || crate::local::issues::repo_of(pool, &cwd).await.is_empty() {
-        return Ok(());
-    }
-    open_pr_at_start(pool, forges, ledger, goal, title, body).await
+    pool: SqlitePool,
+    forges: Handle<Forges>,
+    goal: String,
+    cwd: String,
+    worktree: PathBuf,
+    pr: Pr,
+) -> Result<(String, i64, String), AppError> {
+    let worktree = worktree.to_string_lossy();
+    let branch = git_text(&worktree, &["branch", "--show-current"]).await?;
+    let (base, _) = start_branch(&pool, &goal, &cwd).await?;
+    open_pr_at_start(&pool, &forges, &cwd, &worktree, &base, &branch, &pr).await
 }
 
-/// Open PR at start (One-shot): the new branch, with an empty start commit as the reader when it has none (Forgejo
-/// opens no PR without one), pushed and opened as a PR with the issue's title.
+/// Opens `head`'s PR into `base`, or takes the one open already: Anvil stopped, or the forge's answer never came, after
+/// it was opened and before it was recorded. A second one is refused every time, and the group could never close.
+async fn open_pull(
+    forge: &impl Forge,
+    repo: &str,
+    head: &str,
+    base: &str,
+    pr: &Pr,
+) -> Result<(i64, String), crate::forge::ForgeError> {
+    let refused = match forge
+        .create_pull(repo, head, base, &pr.title, &pr.body)
+        .await
+    {
+        Ok(opened) => return Ok(opened),
+        Err(e) => e,
+    };
+    let open = forge.list_open_prs(repo).await.unwrap_or_default();
+    open.into_iter()
+        .find(|m| {
+            m.head_branch == head
+                && m.base_branch == base
+                && m.head_repo.as_deref().is_none_or(|r| r == repo)
+        })
+        .map(|m| (m.number as i64, m.url))
+        .ok_or(refused)
+}
+
+/// A new branch's PR, on the repository's own home. On Forgejo the branch gets an empty start commit as the reader when
+/// it has none (Forgejo opens no PR without one) and is pushed; a Local PR needs neither. Its repository, number and
+/// url, for the loop to record.
 async fn open_pr_at_start(
     pool: &SqlitePool,
     forges: &Handle<Forges>,
-    ledger: &Ledger,
-    goal: &str,
-    title: &str,
-    body: &str,
-) -> Result<(), AppError> {
-    let (worktree, base, branch, cwd): (String, String, String, String) = sqlx::query_as(
-        "SELECT gg.worktree, gg.base, gg.branch, g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
-         WHERE gg.goal_id = ? AND gg.n = 1",
-    )
-    .bind(goal)
-    .fetch_one(pool)
-    .await?;
-    let repo = crate::local::issues::repo_of(pool, &cwd).await;
-    if git_text(&worktree, &["rev-list", &format!("{base}..HEAD")])
-        .await?
-        .is_empty()
-    {
-        let message = format!("Start: {title}");
-        crate::local::git(
-            &worktree,
-            &["commit", "--quiet", "--allow-empty", "-m", &message],
-        )
-        .await?;
+    cwd: &str,
+    worktree: &str,
+    base: &str,
+    branch: &str,
+    pr: &Pr,
+) -> Result<(String, i64, String), AppError> {
+    let home = crate::local::issues::pr_home(pool, cwd).await?;
+    if matches!(home, PrHome::Forgejo(_)) {
+        if git_text(worktree, &["rev-list", &format!("{base}..HEAD")])
+            .await?
+            .is_empty()
+        {
+            let message = format!("Start: {}", pr.title.trim_start_matches("WIP: "));
+            crate::local::git(
+                worktree,
+                &["commit", "--quiet", "--allow-empty", "-m", &message],
+            )
+            .await?;
+        }
+        crate::local::git(worktree, &["push", "--quiet", "-u", "origin", branch]).await?;
     }
-    crate::local::git(&worktree, &["push", "--quiet", "-u", "origin", &branch]).await?;
+    let repo = home.key();
     let forge = forge_for(forges, &repo).await?;
-    let into = base.strip_prefix("origin/").unwrap_or(&base);
-    let (number, url) =
-        // A draft until Close: Forgejo's `WIP:` prefix keeps the empty start commit from looking ready to merge.
-        forge.create_pull(&repo, &branch, into, &format!("WIP: {title}"), body)
-            .await
-            .map_err(|e| AppError::Precondition(format!("Forgejo refused the PR: {e}")))?;
-    store_pr(pool, ledger, &Actor::Reader, goal, 1, (&repo, number, &url)).await
+    let into = base.strip_prefix("origin/").unwrap_or(base);
+    let (number, url) = open_pull(&forge, &repo, branch, into, pr)
+        .await
+        .map_err(|e| AppError::Precondition(format!("The goal's PR could not be opened: {e}")))?;
+    Ok((repo, number, url))
+}
+
+impl GoalsServer {
+    /// Opens the goal's one PR off the loop, its plan just approved, and answers once that is over (`pr_opened`). The
+    /// goal is busy meanwhile, so group 1 starts on it.
+    pub(super) async fn opens_pr<M>(&mut self, goal: String, me: &Ctx<Self>) -> Reply<Self, M>
+    where
+        M: Request<Self, Out = Result<(), AppError>>,
+    {
+        let read = async {
+            let pr = self.pr_text(&goal).await?;
+            Ok::<_, AppError>((pr, self.goal(&goal).await?.cwd))
+        };
+        let (pr, cwd) = match read.await {
+            Ok(got) => got,
+            // The plan is approved whatever becomes of its PR.
+            Err(e) => {
+                eprintln!("anvil: reading goal {goal} for its PR failed, Close opens it: {e:?}");
+                return Reply::now(Ok(()));
+            }
+        };
+        self.busy.insert(goal.clone());
+        let task = tokio::spawn(open_goal_pr(
+            self.pool.clone(),
+            self.forges.clone(),
+            goal.clone(),
+            cwd.clone(),
+            worktree_path(&self.data_dir(), &goal, 1, &cwd),
+            pr,
+        ));
+        let waited = goal.clone();
+        me.monitor(task, move |got| work::Info::PrOpened {
+            goal: waited,
+            opened: got.map_err(|e| e.to_string()),
+        });
+        Reply::hold(move |s: &mut GoalsServer, from| {
+            s.openings.insert(goal, from);
+        })
+    }
+
+    /// The goal's PR, back from off the loop: kept on group 1, whose start leaves it. One that failed to open is only
+    /// logged: Close opens it.
+    pub(super) async fn pr_opened(
+        &mut self,
+        goal: &str,
+        opened: Result<Result<(String, i64, String), AppError>, String>,
+    ) {
+        self.busy.remove(goal);
+        let recorded = match opened {
+            Err(e) => Err(AppError::Precondition(format!("The opening stopped: {e}"))),
+            Ok(Err(e)) => Err(e),
+            Ok(Ok((repo, number, url))) => {
+                async {
+                    let mut tx = crate::begin(self.pool()).await?;
+                    let pr = (repo.as_str(), number, url.as_str());
+                    self.store_pr(&mut tx, &Actor::System("anvil"), goal, 1, pr)
+                        .await?;
+                    self.ledger.commit(tx).await
+                }
+                .await
+            }
+        };
+        if let Err(e) = recorded {
+            eprintln!(
+                "anvil: opening goal {goal}'s PR at its plan's approval failed, Close opens it: {e:?}"
+            );
+        }
+        if let Some(to) = self.openings.remove(goal) {
+            to.reply(Ok(()));
+        }
+    }
 }
 
 impl HandleCall<goal::OneShot> for GoalsServer {
-    async fn handle_call(&mut self, m: goal::OneShot, _: &Ctx<Self>) -> Reply<Self, goal::OneShot> {
-        let (id, started) = match self.one_shot_goal(&m.issue_id, &m.kind, m.open_pr).await {
-            Ok(made) => made,
+    async fn handle_call(
+        &mut self,
+        m: goal::OneShot,
+        me: &Ctx<Self>,
+    ) -> Reply<Self, goal::OneShot> {
+        let id = match self
+            .one_shot_goal(&m.issue_id, &m.kind, "", m.open_pr)
+            .await
+        {
+            Ok(id) => id,
             Err(e) => return Reply::now(Err(e)),
         };
         let start = goal::StartGroup {
             goal_id: id.clone(),
             n: 1,
             kind: m.kind,
-            driver: None,
+            tell: false,
         };
-        let prepared =
-            async { Ok((self.prepare_start(&start).await?, self.goal(&id).await?)) }.await;
-        let (pool, ledger) = (self.pool.clone(), self.ledger.clone());
-        let (job, goal) = match prepared {
+        let prepared = async {
+            let job = self.prepare_start(&start).await?;
+            let goal = self.goal(&id).await?;
+            let described = match m.open_pr {
+                true => self.pr_text(&id).await?.body,
+                false => String::new(),
+            };
+            Ok::<_, AppError>((job, goal, described))
+        }
+        .await;
+        let (job, goal, described) = match prepared {
             Ok(p) => p,
             Err(e) => {
-                let why = format!("{e:?}");
-                if let Err(u) = setup_failed(
-                    &pool,
-                    &ledger,
-                    &id,
-                    &Owner::Issue(m.issue_id.clone()),
-                    started,
-                    &why,
-                )
-                .await
-                {
-                    eprintln!("anvil: marking a one-shot that never started failed: {u:?}");
-                }
+                self.one_shot_failed(&id, &e).await;
                 return Reply::now(Err(e));
             }
         };
-        let described = match m.open_pr {
-            true => match self.pr_text(&id).await {
-                Ok(pr) => pr.body,
-                Err(e) => return Reply::now(Err(e)),
-            },
-            false => String::new(),
-        };
         self.busy.insert(id.clone());
-        let (terminals, forges) = (self.terminals.clone(), self.forges.clone());
+        let (pool, terminals, forges) = (
+            self.pool.clone(),
+            self.terminals.clone(),
+            self.forges.clone(),
+        );
         let (cwd, worktree) = (job.cwd.clone(), job.path());
+        let branch = format!("{}{}-1", job.prefix, job.slug);
         let open_pr = m.open_pr;
-        Reply::then(async move {
-            let branch = format!("{}{}-1", job.prefix, job.slug);
-            let started_run = job
-                .run(pool.clone(), ledger.clone(), terminals.clone())
-                .await;
-            if started_run.is_ok() {
-                spans::begin_group(&pool, &id, 1).await;
-            }
-            let run = match started_run {
-                Ok(session) if open_pr => {
-                    match open_pr_at_start(&pool, &forges, &ledger, &id, &goal.title, &described)
+        let title = goal.title.clone();
+        let (undo_cwd, undo_worktree, undo_branch) =
+            (cwd.clone(), worktree.clone(), branch.clone());
+        let pr_cwd = cwd.clone();
+        let task = tokio::spawn(async move {
+            let run = async {
+                let mut started = job.run(pool.clone(), terminals.clone()).await?;
+                if open_pr {
+                    let Started {
+                        worktree,
+                        base,
+                        branch,
+                        ..
+                    } = &started;
+                    let text = Pr {
+                        title: format!("WIP: {title}"),
+                        body: described,
+                    };
+                    match open_pr_at_start(&pool, &forges, &pr_cwd, worktree, base, branch, &text)
                         .await
                     {
-                        Ok(()) => Ok(session),
+                        Ok(opened) => started.opened = Some(opened),
                         Err(e) => {
-                            if let Err(u) = terminals.end(&session, "cancelled").await {
+                            if let Err(u) = terminals.end(&started.session, "cancelled").await {
                                 eprintln!("anvil: ending a one-shot whose PR failed: {u:?}");
                             }
-                            Err(e)
+                            return Err(e);
                         }
                     }
                 }
-                run => run,
-            };
-            if let Err(e) = &run {
-                // A worktree made before the failure (the session refused, say) would refuse the retry's branch.
-                if worktree.is_dir() {
-                    undo_start(&cwd, &worktree, &branch, open_pr).await;
-                }
-                let why = format!("{e:?}");
-                if let Err(u) = setup_failed(
-                    &pool,
-                    &ledger,
-                    &id,
-                    &Owner::Issue(m.issue_id.clone()),
-                    started,
-                    &why,
-                )
-                .await
-                {
-                    eprintln!("anvil: marking a one-shot that never started failed: {u:?}");
-                }
+                Ok(started)
             }
-            move |s: &mut GoalsServer| {
-                s.busy.remove(&id);
-                run.map(|session| (goal, session))
+            .await;
+            // A worktree made before the failure (the session refused, say) would refuse the retry's branch.
+            if run.is_err() && undo_worktree.is_dir() {
+                undo_start(&undo_cwd, &undo_worktree, &undo_branch, open_pr).await;
             }
+            run
+        });
+        let waited = id.clone();
+        me.monitor(task, move |got| work::Info::GroupStarted {
+            goal: waited,
+            started: got.map_err(|e| e.to_string()),
+        });
+        Reply::hold(move |s: &mut GoalsServer, to| {
+            s.starts.insert(
+                id,
+                Starting::OneShot {
+                    to,
+                    goal: Box::new(goal),
+                    cwd,
+                    worktree,
+                    branch,
+                    pushed: open_pr,
+                },
+            );
         })
+    }
+}
+
+impl GoalsServer {
+    /// A group's start, back from off the loop (`Err`: its task stopped): recorded, and whoever waits is answered. A
+    /// start that can't be recorded ends its session (a session no group knows could never be closed); a one-shot's
+    /// also undoes its branch and worktree, and the goal is `setup_failed`.
+    pub(super) async fn group_started(
+        &mut self,
+        goal: &str,
+        started: Result<Result<Started, AppError>, String>,
+    ) {
+        self.busy.remove(goal);
+        let Some(waiter) = self.starts.remove(goal) else {
+            eprintln!("anvil: goal {goal}'s start came back with nobody waiting for it");
+            return;
+        };
+        // A stopped task may have left a worktree behind; a failed one undid its own.
+        let mut undo = started.is_err();
+        let recorded = match started {
+            Err(e) => Err(AppError::Precondition(format!("The start stopped: {e}"))),
+            Ok(Err(e)) => Err(e),
+            Ok(Ok(s)) => match self.start_running(goal, &s).await {
+                Ok(()) => {
+                    spans::begin_group(self.pool(), goal, s.n).await;
+                    if s.tell {
+                        let slug = self.goal(goal).await.map(|g| g.slug).unwrap_or_default();
+                        tell(
+                            self.terminals.clone(),
+                            s.session.clone(),
+                            format!(
+                                "[Anvil] Group {} of {slug} started: read .anvil-goals/{slug}/brief.md, plan it, then \
+                                 propose its plan (propose_steps).",
+                                s.n
+                            ),
+                        );
+                    }
+                    Ok(s.session)
+                }
+                Err(e) => {
+                    // The write's error is the one returned. A live session the start was given is not its to end.
+                    if s.fresh
+                        && let Err(u) = self.terminals.end(&s.session, "cancelled").await
+                    {
+                        eprintln!("anvil: ending an unlinked group session failed: {u:?}");
+                    }
+                    undo = true;
+                    Err(e)
+                }
+            },
+        };
+        match waiter {
+            Starting::Group(to) => to.reply(recorded),
+            Starting::OneShot {
+                to,
+                goal: made,
+                cwd,
+                worktree,
+                branch,
+                pushed,
+            } => {
+                if let Err(e) = &recorded {
+                    if undo {
+                        tokio::spawn(async move {
+                            undo_start(&cwd, &worktree, &branch, pushed).await;
+                        });
+                    }
+                    self.one_shot_failed(goal, e).await;
+                }
+                to.reply(recorded.map(|session| (*made, session)));
+            }
+            // `busy` keeps a goal's start and a group's start apart: a group's result can't answer a goal's start.
+            Starting::Work { to, .. } => {
+                eprintln!(
+                    "anvil: goal {goal}'s group start came back while the goal itself starts"
+                );
+                if let Some(to) = to {
+                    to.reply(Err(AppError::Precondition(
+                        "The goal's start was lost: try again.".into(),
+                    )));
+                }
+            }
+        }
+    }
+
+    /// A one-shot that never started is kept as `setup_failed`, and its issue is open again.
+    async fn one_shot_failed(&self, goal: &str, e: &AppError) {
+        let why = format!("{e:?}");
+        match self
+            .transition(goal, GoalEnd::SetupFailed { why }, &Actor::Reader)
+            .await
+        {
+            Ok(Some(_)) => {}
+            Ok(None) => eprintln!("anvil: one-shot goal {goal} started already: not marked failed"),
+            Err(u) => eprintln!("anvil: marking a one-shot that never started failed: {u:?}"),
+        }
     }
 }
 
@@ -3455,8 +3777,25 @@ impl GoalsServer {
         .fetch_optional(self.pool())
         .await?;
         let Some((goal, n)) = row else {
-            return Ok(None);
+            return self.gate_owed(session).await;
         };
+        let planned: Option<i64> =
+            sqlx::query_scalar("SELECT planned_ms FROM goal_groups WHERE goal_id = ? AND n = ?")
+                .bind(&goal)
+                .bind(n)
+                .fetch_one(self.pool())
+                .await?;
+        if planned.is_none() {
+            // Its plan waits for a decision: nothing is owed until it's answered.
+            if self.board.get(session).await?.is_some() {
+                return Ok(None);
+            }
+            return Ok(Some(OwedItem {
+                owed: Owed::ProposeSteps,
+                goal,
+                group: n,
+            }));
+        }
         let next: Option<(String, Option<i64>)> = sqlx::query_as(
             "SELECT id, asked_ms FROM goal_steps WHERE goal_id = ? AND group_n = ? AND done_ms IS NULL \
              AND replaced_ms IS NULL \
@@ -3493,9 +3832,9 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
     async fn handle_call(
         &mut self,
         m: goal::CompleteStep,
-        _: &Ctx<Self>,
+        me: &Ctx<Self>,
     ) -> Reply<Self, goal::CompleteStep> {
-        let r = match self.running(&m.session).await {
+        let r = match self.building(&m.session).await {
             Ok(r) => r,
             Err(e) => return Reply::now(Err(e)),
         };
@@ -3511,8 +3850,8 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
                     .is_ok_and(|s| s.is_some()) => {}
             Ok(_) => {
                 return Reply::now(Err(AppError::Precondition(
-                    "The group's plan is not approved in Anvil yet: its plan session proposes it with \
-                     propose_steps; wait for the reader."
+                    "The group's plan is not approved in Anvil yet: propose it with propose_steps and wait \
+                     for the decision."
                         .into(),
                 )));
             }
@@ -3554,8 +3893,7 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
                 };
                 match contact {
                     Err(e) => return Reply::now(Err(e.into())),
-                    // The contact's own ask is the reader's.
-                    Ok(Some(contact)) if !m.ask.trim().is_empty() && contact != m.session => {
+                    Ok(Some(contact)) if !m.ask.trim().is_empty() => {
                         return Reply::now(Err(AppError::Precondition(format!(
                             "Step {id} is manual, and the point of contact answers in the reader's place: ask it with \
                              inbox_send, tagging {contact}, do what it says, then call complete_step again with \
@@ -3584,7 +3922,7 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
             }
             Ok(Some((_, Some(v)))) => v,
         };
-        if let Err(e) = self.refuse_ending(&r.goal) {
+        if let Err(e) = self.refuse_finished(&r.goal).await {
             return Reply::now(Err(e));
         }
         if !self.busy.insert(r.goal.clone()) {
@@ -3592,74 +3930,127 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
                 "A verify is running already: wait for its result.".into(),
             )));
         }
-        let (pool, ledger, id) = (
-            self.pool.clone(),
-            self.ledger.clone(),
-            m.id.trim().to_owned(),
-        );
+        let id = m.id.trim().to_owned();
         let actor = Actor::Session(m.session.clone());
         // The page says "Checking…" on this step meanwhile, and the reader can't tick it.
-        let marked = async {
-            let mut tx = crate::begin(&pool).await?;
-            verifying(&mut tx, &r.goal, r.n, &id).await?;
-            let change = group_change(
-                &r.goal,
-                r.n,
-                "verifying",
-                Value::Null,
-                json!({ "step": id }),
-            );
-            ledger::record(&mut tx, &actor, change).await?;
-            ledger.commit(tx).await
-        };
-        if let Err(e) = marked.await {
+        if let Err(e) = self.mark_verifying(&r.goal, r.n, &id, &actor).await {
             self.busy.remove(&r.goal);
             return Reply::now(Err(e));
         }
-        Reply::then(async move {
+        let (pool, worktree, goal, n, step) = (
+            self.pool.clone(),
+            r.worktree.clone(),
+            r.goal.clone(),
+            r.n,
+            id.clone(),
+        );
+        let task = tokio::spawn(async move {
             let ran_at = spans::now_ms();
-            let (ran, output) = run_verify(&r.worktree, &verify, VERIFY_LIMIT).await;
-            let passed = ran.passed();
-            let span = spans::Span::Verify { passed };
-            spans::ran(&pool, span, &r.goal, r.n, &id, ran_at).await;
-            let written = async {
-                let mut tx = crate::begin(&pool).await?;
-                sqlx::query(
-                    "UPDATE goal_steps SET output = ?, done_ms = ? WHERE goal_id = ? AND id = ? AND done_ms IS NULL AND replaced_ms IS NULL",
-                )
-                .bind(&output)
-                .bind(passed.then(now_ms))
-                .bind(&r.goal)
-                .bind(&id)
-                .execute(&mut *tx)
-                .await?;
-                if passed {
-                    crate::itsaplan::mirror::enqueue(&mut tx, &r.goal, "tick", json!({ "step": id }))
-                        .await?;
-                }
-                let change = group_change(
-                    &r.goal,
-                    r.n,
-                    "step",
-                    Value::Null,
-                    json!({ "step": id, "done": passed, "verified": true }),
-                );
-                ledger::record(&mut tx, &actor, change).await?;
-                // The result and the end of "Checking…" are one change.
-                verifying(&mut tx, &r.goal, r.n, "").await?;
-                ledger.commit(tx).await
+            let (ran, output) = run_verify(&worktree, &verify, VERIFY_LIMIT).await;
+            let span = spans::Span::Verify {
+                passed: ran.passed(),
+            };
+            spans::ran(&pool, span, &goal, n, &step, ran_at).await;
+            (ran, output)
+        });
+        let goal = r.goal.clone();
+        me.monitor(task, {
+            let goal = goal.clone();
+            move |got| work::Info::StepVerified {
+                goal: goal.clone(),
+                ran: got.map_err(|e| e.to_string()),
             }
-            .await;
-            move |s: &mut GoalsServer| {
-                s.busy.remove(&r.goal);
-                s.container_ran(&r.cwd, ran, &output);
-                written.map(|_| (passed, output))
-            }
+        });
+        Reply::hold(move |s: &mut GoalsServer, to| {
+            s.verifies.insert(goal, Verifying { to, r, id, actor });
         })
     }
 }
 
 impl GoalsServer {
+    /// A step's verify, run off the loop, recorded: its output, its tick when it passed, and the end of "Checking…",
+    /// in one change. A verify that stopped only ends "Checking…".
+    pub(super) async fn step_verified(&mut self, goal: &str, ran: Result<(Ran, String), String>) {
+        self.busy.remove(goal);
+        let Some(Verifying { to, r, id, actor }) = self.verifies.remove(goal) else {
+            eprintln!("anvil: goal {goal}'s verify came back with nobody waiting for it");
+            return;
+        };
+        let (ran, output) = match ran {
+            Ok(got) => got,
+            Err(e) => {
+                let cleared = self.clear_verifying(&r.goal, r.n, &actor).await;
+                to.reply(cleared.and(Err(AppError::Precondition(format!(
+                    "The verify stopped: {e}"
+                )))));
+                return;
+            }
+        };
+        let passed = ran.passed();
+        let written = async {
+            let mut tx = crate::begin(self.pool()).await?;
+            sqlx::query(
+                "UPDATE goal_steps SET output = ?, done_ms = ? WHERE goal_id = ? AND id = ? AND done_ms IS NULL AND replaced_ms IS NULL",
+            )
+            .bind(&output)
+            .bind(passed.then(now_ms))
+            .bind(&r.goal)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+            if passed {
+                crate::itsaplan::mirror::enqueue(&mut tx, &r.goal, "tick", json!({ "step": id }))
+                    .await?;
+            }
+            let change = group_change(
+                &r.goal,
+                r.n,
+                "step",
+                Value::Null,
+                json!({ "step": id, "done": passed, "verified": true }),
+            );
+            ledger::record(&mut tx, &actor, change).await?;
+            // The result and the end of "Checking…" are one change.
+            self.verifying(&mut tx, &r.goal, r.n, "").await?;
+            self.ledger.commit(tx).await
+        }
+        .await;
+        self.container_ran(&r.cwd, ran, &output);
+        to.reply(written.map(|_| (passed, output)));
+    }
+
+    /// A Close, run off the loop, recorded: the group closed and its PR stored, then, off the loop again, what follows
+    /// a goal's last close (`gate::waits`), and the caller answered.
+    pub(super) async fn group_closed(
+        &mut self,
+        goal: &str,
+        closed: Result<Result<Closed, AppError>, String>,
+    ) {
+        self.busy.remove(goal);
+        let Some(Closing { to, r }) = self.closes.remove(goal) else {
+            eprintln!("anvil: goal {goal}'s close came back with nobody waiting for it");
+            return;
+        };
+        let closed = match closed {
+            Err(e) => Err(AppError::Precondition(format!("The close stopped: {e}"))),
+            Ok(closed) => closed,
+        };
+        let recorded = match closed {
+            Ok(c) => self.close_running(&r, &c).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = recorded {
+            to.reply(Err(e));
+            return;
+        }
+        spans::end_group(self.pool(), &r.goal, r.n, spans::GroupEnd::Closed).await;
+        let (pool, inbox, goal) = (self.pool.clone(), self.inbox.clone(), goal.to_owned());
+        let terminals = self.terminals.clone();
+        tokio::spawn(async move {
+            to.reply(super::gate::waits(&pool, &terminals, &inbox, &goal).await);
+        });
+    }
+
     /// After a verify or run_tests: the first run that finds the repository's container down tells the reader, once
     /// until a run reaches it again.
     fn container_ran(&mut self, cwd: &str, ran: Ran, output: &str) {
@@ -3695,9 +4086,9 @@ impl HandleCall<goal::RunTests> for GoalsServer {
     async fn handle_call(
         &mut self,
         m: goal::RunTests,
-        _: &Ctx<Self>,
+        me: &Ctx<Self>,
     ) -> Reply<Self, goal::RunTests> {
-        let r = match self.running(&m.session).await {
+        let r = match self.running_or_at_gate(&m.session).await {
             Ok(r) => r,
             Err(e) => return Reply::now(Err(e)),
         };
@@ -3710,7 +4101,7 @@ impl HandleCall<goal::RunTests> for GoalsServer {
                 "This repository has no {CONTAINER}: run_tests runs only in its container."
             ))));
         }
-        if let Err(e) = self.refuse_ending(&r.goal) {
+        if let Err(e) = self.refuse_finished(&r.goal).await {
             return Reply::now(Err(e));
         }
         if !self.busy.insert(r.goal.clone()) {
@@ -3730,7 +4121,9 @@ impl HandleCall<goal::RunTests> for GoalsServer {
         }
         let (tx, mut stop) = tokio::sync::watch::channel(false);
         self.stops.insert(r.goal.clone(), tx);
-        let (pool, ledger) = (self.pool.clone(), self.ledger.clone());
+        // The run's end frees the goal through FinishEnd, in the loop, as finish_group's does.
+        let server = me.handle();
+        let session = m.session;
         Reply::then(async move {
             // Dropping the run on Stop kills everything it started.
             let ran = tokio::select! {
@@ -3739,22 +4132,19 @@ impl HandleCall<goal::RunTests> for GoalsServer {
                     "Stopped by the reader: run_tests ended.".into(),
                 )),
             };
-            let cleared = finish::write_finishing(
-                &pool,
-                &ledger,
-                &actor,
-                &r.goal,
-                r.n,
-                finish::Finishing::Nothing,
-            )
-            .await;
+            let end = goal::FinishEnd {
+                session,
+                goal: r.goal.clone(),
+                n: r.n,
+            };
+            if let Err(e) = server.send(end).await {
+                eprintln!("anvil: ending run_tests failed: {e:?}");
+            }
+            // FinishEnd freed `busy` and `stops`; another run may hold them by now.
             move |s: &mut GoalsServer| {
-                s.busy.remove(&r.goal);
-                s.stops.remove(&r.goal);
                 if let Ok((ran, output)) = &ran {
                     s.container_ran(&r.cwd, *ran, output);
                 }
-                cleared?;
                 ran.map(|(ran, output)| (ran.passed(), output))
             }
         })
@@ -3811,17 +4201,144 @@ impl HandleCall<goal::CheckMerged> for GoalsServer {
     async fn handle_call(
         &mut self,
         m: goal::CheckMerged,
-        _: &Ctx<Self>,
+        me: &Ctx<Self>,
     ) -> Reply<Self, goal::CheckMerged> {
-        let check = check_goal_merged(
-            self.pool.clone(),
-            self.forges.clone(),
-            self.ledger.clone(),
-            m.id,
-            self.data_dir(),
-        );
+        // A check in flight answers this one too.
+        if !self.merges.contains_key(&m.id) {
+            match self.check_merges(&m.id, me).await {
+                Ok(true) => {}
+                Ok(false) => return Reply::now(Ok(())),
+                Err(e) => return Reply::now(Err(e)),
+            }
+        }
         // The page shows the groups as they are: a PR it couldn't read is checked on the next GetGoal.
-        Reply::off(async move { check.await.map(drop) })
+        Reply::hold(move |s: &mut GoalsServer, to| {
+            s.merges.entry(m.id).or_default().waiting.push(to);
+        })
+    }
+}
+
+/// A goal's merge check in flight (its read, then its worktree removals): who waits for it, and whether its closed
+/// issue ends the goal after it.
+#[derive(Default)]
+pub(super) struct MergeCheck {
+    pub(super) waiting: Vec<ReplyTo<Result<(), AppError>>>,
+    pub(super) end: bool,
+}
+
+impl GoalsServer {
+    /// Starts `goal`'s merge check off the loop (`Info::MergesRead` brings the reads back), with an empty `MergeCheck`.
+    /// `false`: no group waits on a merge, so nothing started.
+    pub(super) async fn check_merges(
+        &mut self,
+        goal: &str,
+        me: &Ctx<Self>,
+    ) -> Result<bool, AppError> {
+        let rows = waiting(self.pool(), goal).await?;
+        if rows.is_empty() {
+            return Ok(false);
+        }
+        let task = tokio::spawn(read_merges(self.pool.clone(), self.forges.clone(), rows));
+        let id = goal.to_owned();
+        me.monitor(task, move |got| work::Info::MergesRead {
+            goal: id,
+            reads: got.map_err(|e| e.to_string()),
+        });
+        self.merges.insert(goal.to_owned(), MergeCheck::default());
+        Ok(true)
+    }
+
+    /// A merge check's reads, applied; the worktrees they free are removed off the loop (`Info::WorktreesRemoved`),
+    /// or with none the check is over.
+    pub(super) async fn merges_read(
+        &mut self,
+        goal: &str,
+        reads: Result<Vec<MergeRead>, String>,
+        me: &Ctx<Self>,
+    ) {
+        let applied = match reads {
+            Ok(reads) => self.apply_merges(goal, reads).await,
+            Err(e) => Err(AppError::Precondition(format!(
+                "Reading the PRs stopped: {e}"
+            ))),
+        };
+        match applied {
+            Ok((removals, unread)) if !removals.is_empty() => {
+                let task = tokio::spawn(remove_worktrees(removals, self.data_dir()));
+                let id = goal.to_owned();
+                me.monitor(task, move |got| work::Info::WorktreesRemoved {
+                    goal: id,
+                    removed: got.map_err(|e| e.to_string()),
+                    unread,
+                });
+            }
+            Ok((_, unread)) => self.merges_checked(goal, Ok(unread), me).await,
+            Err(e) => self.merges_checked(goal, Err(e), me).await,
+        }
+    }
+
+    /// A merge check's worktree removals, recorded; the check is over.
+    pub(super) async fn worktrees_removed(
+        &mut self,
+        goal: &str,
+        removed: Result<Vec<Removed>, String>,
+        unread: usize,
+        me: &Ctx<Self>,
+    ) {
+        self.forget_worktrees(removed).await;
+        self.merges_checked(goal, Ok(unread), me).await;
+    }
+
+    /// Records the worktrees a removal off the loop took away; a failure is logged (the group's state doesn't wait on
+    /// it).
+    pub(super) async fn forget_worktrees(&self, removed: Result<Vec<Removed>, String>) {
+        match removed {
+            Ok(removed) => {
+                for r in removed {
+                    if let Err(e) = self.forget_worktree(&r).await {
+                        eprintln!(
+                            "anvil: forgetting the removed worktree {} failed: {e:?}",
+                            r.worktree
+                        );
+                    }
+                }
+            }
+            Err(e) => eprintln!("anvil: removing worktrees stopped: {e}"),
+        }
+    }
+
+    /// A merge check is over (`unread`: the PRs it couldn't read): whoever waits is answered, and a closed issue's
+    /// goal with every PR read is ended (a PR that couldn't be read may have merged: the next pass checks again).
+    async fn merges_checked(
+        &mut self,
+        goal: &str,
+        unread: Result<usize, AppError>,
+        me: &Ctx<Self>,
+    ) {
+        let check = self.merges.remove(goal).unwrap_or_default();
+        let failed = unread.as_ref().err().map(|e| format!("{e:?}"));
+        for to in check.waiting {
+            to.reply(match &failed {
+                Some(e) => Err(AppError::Precondition(format!(
+                    "Checking the goal's merges failed: {e}"
+                ))),
+                None => Ok(()),
+            });
+        }
+        match unread {
+            // A start, verify, close or cleanup under way is waited out: the next pass ends the goal after it.
+            Ok(0)
+                if check.end
+                    && !self.cleanups.contains_key(goal)
+                    && !self.busy_unstoppable(goal) =>
+            {
+                if let Err(e) = self.end_closed(goal, me).await {
+                    eprintln!("anvil: ending goal {goal} whose issue closed failed: {e:?}");
+                }
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("anvil: checking goal {goal}'s merges failed: {e:?}"),
+        }
     }
 }
 
@@ -3829,9 +4346,8 @@ impl HandleCall<goal::CloseGroup> for GoalsServer {
     async fn handle_call(
         &mut self,
         m: goal::CloseGroup,
-        ctx: &Ctx<Self>,
+        me: &Ctx<Self>,
     ) -> Reply<Self, goal::CloseGroup> {
-        let me = ctx.handle();
         let r = match self.running(&m.session).await {
             Ok(r) => r,
             Err(e) => return Reply::now(Err(e)),
@@ -3865,7 +4381,7 @@ impl HandleCall<goal::CloseGroup> for GoalsServer {
             Err(e) => return Reply::now(Err(e.into())),
             Ok(h) if h.is_empty() => {
                 return Reply::now(Err(AppError::Precondition(
-                    "finish_group has not passed: the session runs it after its last step (CI and a review), then Close."
+                    "finish_group has not passed: the session runs it after its last step (the touched tests and a review), then Close."
                         .into(),
                 )));
             }
@@ -3875,7 +4391,7 @@ impl HandleCall<goal::CloseGroup> for GoalsServer {
             Ok(pr) => pr,
             Err(e) => return Reply::now(Err(e)),
         };
-        if let Err(e) = self.refuse_ending(&r.goal) {
+        if let Err(e) = self.refuse_finished(&r.goal).await {
             return Reply::now(Err(e));
         }
         if !self.busy.insert(r.goal.clone()) {
@@ -3883,17 +4399,23 @@ impl HandleCall<goal::CloseGroup> for GoalsServer {
                 "This goal's group is busy (a verify or a start): try again in a moment.".into(),
             )));
         }
-        let (pool, ledger, goal) = (self.pool.clone(), self.ledger.clone(), r.goal.clone());
-        let (inbox, forges) = (self.inbox.clone(), self.forges.clone());
-        Reply::then(async move {
-            let closed = match close(r, pool.clone(), forges, ledger, pr, finished).await {
-                Ok(()) => super::describe::after_close(&pool, &inbox, &goal, me).await,
-                Err(e) => Err(e),
-            };
-            move |s: &mut GoalsServer| {
-                s.busy.remove(&goal);
-                closed
+        let goal = r.goal.clone();
+        let task = tokio::spawn(close(
+            r.clone(),
+            self.pool.clone(),
+            self.forges.clone(),
+            pr,
+            finished,
+        ));
+        me.monitor(task, {
+            let goal = goal.clone();
+            move |got| work::Info::GroupClosed {
+                goal: goal.clone(),
+                closed: got.map_err(|e| e.to_string()),
             }
+        });
+        Reply::hold(move |s: &mut GoalsServer, to| {
+            s.closes.insert(goal, Closing { to, r });
         })
     }
 }
@@ -3902,43 +4424,64 @@ impl HandleCall<goal::CancelGroup> for GoalsServer {
     async fn handle_call(
         &mut self,
         m: goal::CancelGroup,
-        _: &Ctx<Self>,
+        me: &Ctx<Self>,
     ) -> Reply<Self, goal::CancelGroup> {
         let r = match self.running(&m.session).await {
             Ok(r) => r,
-            // A session waiting for the plan of a group it drives cancels that group, and its plan session ends.
-            Err(e) => match self.planned_by(&m.session).await {
-                Ok(Some((_, r))) => r,
-                Ok(None) => return Reply::now(Err(e)),
-                Err(e) => return Reply::now(Err(e)),
-            },
+            Err(e) => return Reply::now(Err(e)),
         };
-        Reply::off(self.cancel_group_off_loop(r).await)
+        if self.cleanups.contains_key(&r.goal) {
+            return Reply::now(Err(AppError::Precondition(
+                "This goal is being cancelled or ended already.".into(),
+            )));
+        }
+        let goal = r.goal.clone();
+        let work = self.cancel_group_off_loop(r).await;
+        self.clean_up(
+            &goal,
+            async move {
+                CleanedUp {
+                    cancels: vec![work.await],
+                    removed: vec![],
+                }
+            },
+            me,
+        );
+        Reply::hold(move |s: &mut Self, from| {
+            s.cleanups.insert(goal, Cleanup::Group(from));
+        })
     }
 }
 
-/// Marks `step` as the group's step whose verify runs now ('' when none), in the caller's transaction (it records the
-/// change).
-async fn verifying(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    goal: &str,
-    n: i64,
-    step: &str,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE goal_groups SET verifying = ? WHERE goal_id = ? AND n = ?")
-        .bind(step)
-        .bind(goal)
-        .bind(n)
-        .execute(&mut **tx)
-        .await
-        .map(|_| ())
+/// Types `line` into session `id` once it is ready (a resumed CLI is still starting), off the actor loop: retried while
+/// the reader's prompt holds unsent text, given up when the session goes.
+pub(super) fn tell(terminals: Terminals, id: String, line: String) {
+    tokio::spawn(async move {
+        if !terminals
+            .wait_ready(&id, Duration::from_secs(2), Duration::from_secs(3600))
+            .await
+        {
+            eprintln!("anvil: session {id} ended before it could be told: {line}");
+            return;
+        }
+        loop {
+            match terminals.type_line(&id, &line).await {
+                TypeOutcome::Typed => return,
+                TypeOutcome::Gone => {
+                    eprintln!("anvil: telling session {id} failed: the session is gone");
+                    return;
+                }
+                TypeOutcome::Waiting => tokio::time::sleep(Duration::from_millis(500)).await,
+            }
+        }
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         CONTAINER, GoalIssue, Ran, issue_ref, locked, pr_text, prune_volumes, run_verify,
-        verify_command, what_is_built,
+        verify_command,
     };
     use crate::proto::anvil::v1::{GetGoalResponse, Goal, GoalGroup};
     use anvil_core::local::goal::Progress;
@@ -3973,10 +4516,14 @@ mod tests {
             },
             ..Default::default()
         };
-        let one = pr_text(&got, "Cache the diffs.", &forge(Some("#7"), ""));
+        let one = pr_text(
+            &got,
+            "# Plan: Speed up\n\nCache the diffs.\n",
+            &forge(Some("#7"), ""),
+        );
         assert_eq!(
             one.body,
-            "**Speed up reviews**\n\nCache the diffs.\n\nPart of #7\n"
+            "**Speed up reviews**\n\n# Plan: Speed up\n\nCache the diffs.\n\nPart of #7\n"
         );
         for no in ["## Groups", "## Facts", "Part 1", "Notes of", "Refs", "ANV"] {
             assert!(!one.body.contains(no), "{no} in {}", one.body);
@@ -3994,6 +4541,15 @@ mod tests {
             pr_text(&single, "", &forge(None, "")).body,
             "**Speed up reviews**\n"
         );
+        // No goal plan (a one-shot): the issue's first line.
+        let bare = GoalIssue {
+            body: "\n\nReviews are slow.\nMore.\n".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            pr_text(&single, "", &bare).body,
+            "**Speed up reviews**\n\nReviews are slow.\n"
+        );
         // A keyed issue: the Anvil key, after the forge line; never its itsaplan key, in the body or the title.
         let keyed = pr_text(&single, "", &forge(Some("#7"), "ANVIL-12"));
         assert_eq!(
@@ -4005,19 +4561,6 @@ mod tests {
             "{}",
             keyed.body
         );
-    }
-
-    #[test]
-    fn what_is_built_takes_the_approachs_first_sentence_else_the_issues_first_line() {
-        let plan =
-            "# Plan: Speed up\n\nCache the diffs\nby head. Then the rest.\n\n## Group 1: Cache\n";
-        assert_eq!(what_is_built(plan, "Ignored"), "Cache the diffs by head.");
-        let bare = "# Plan: Speed up\n\n## Group 1: Cache\n";
-        assert_eq!(
-            what_is_built(bare, "\n\nReviews are slow.\nMore.\n"),
-            "Reviews are slow."
-        );
-        assert_eq!(what_is_built("", ""), "");
     }
 
     #[test]
@@ -4215,7 +4758,7 @@ mod tests {
         let g = groups(&["not_started", "not_started"]);
         assert_eq!(locked(Some(Progress::Ready), &g, 1), "");
         assert!(locked(Some(Progress::Ready), &g, 2).contains("when group 1 closes"));
-        assert!(locked(Some(Progress::FactsAccepted), &g, 1).contains("facts accepted"));
+        assert!(locked(Some(Progress::SetupFailed), &g, 1).contains("setup failed"));
         let g = groups(&["running", "not_started"]);
         assert!(locked(Some(Progress::Ready), &g, 2).starts_with("Group 1 is running"));
         // A closed group's PR needn't merge first.

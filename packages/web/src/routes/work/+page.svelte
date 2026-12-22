@@ -110,7 +110,6 @@
 		[WorkControl.STOPPED, 'Stop'],
 		[WorkControl.STOPPING, 'Stop after the current goal']
 	] as const;
-	const AHEAD: Record<string, string> = { setup: 'setting up', facts_accepted: 'facts accepted' };
 	/** The queued items only: `to` counts among them (the running one is first and stays). */
 	const queuedOf = (r: WorkRepository) => r.items.filter((i) => i.state === WorkState.QUEUED);
 </script>
@@ -245,11 +244,6 @@
 							{#if assistant()}<span class={tag}>running</span>{/if}
 							{#if item.goalId && assistant()}<a class="text-[length:var(--type-control)]" href="{resolve('/local/goal')}?id={item.goalId}">Goal</a>{/if}
 						{:else}
-							<!-- Its goal set up ahead of its turn: its setup runs, or its facts wait for the turn. -->
-							{#if item.goalProgress in AHEAD && assistant()}
-								<span class={tag}>{AHEAD[item.goalProgress]}</span>
-								<a class="text-[length:var(--type-control)]" href="{resolve('/local/goal')}?id={item.goalId}">Goal</a>
-							{/if}
 							<IconButton icon="arrow-up" label="Move {item.title} up" disabled={at === 0} onclick={() => act(() => work.moveWork({ ...which, to: at - 1 }))} />
 							<IconButton icon="arrow-down" label="Move {item.title} down" disabled={at === queued.length - 1} onclick={() => act(() => work.moveWork({ ...which, to: at + 1 }))} />
 							<IconButton icon="trash" label="Remove {item.title} from the queue" onclick={() => act(() => work.removeWork(which))} />

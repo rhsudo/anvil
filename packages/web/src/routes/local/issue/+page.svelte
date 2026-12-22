@@ -158,7 +158,9 @@
 	});
 
 	// A goal being set up or worked on hides the split button (Anvil refuses a second one).
-	const live = $derived(goals.some((g) => ['setup', 'facts_accepted', 'ready'].includes(g.progress)));
+	const live = $derived(goals.some((g) => ['setup', 'ready'].includes(g.progress)));
+	// The work queue takes only a goal whose plan the reader approved; a one-shot needs none.
+	const approved = $derived(goals.some((g) => g.progress === 'ready'));
 	const startable = $derived(!!got?.issue && (got.issue.progress === 'saved' || got.issue.progress === 'filed') && (got.issue.state === 'open' || got.issue.state === 'in_progress') && !live);
 
 	// The split button's choices: set up a goal or one-shot it, with which CLI, and (one-shot only) a PR at start.
@@ -499,9 +501,11 @@
 								<div class="flex flex-wrap items-center gap-1.5">
 									{#if !i.ready}<button type="button" class={btn('secondary')} onclick={() => markReady(true)}>Mark ready for work</button>{/if}
 									{#if (i.ready || place >= 0) && place < 0}
-										<button type="button" class={btn('secondary')} onclick={() => enqueue(false)}>Queue</button>
-										<button type="button" class={btn('ghost')} onclick={() => enqueue(true)}>Queue next</button>
-										<!-- A goal set up already runs as it is when its turn comes. -->
+										<!-- An approved goal runs as it is when its turn comes. -->
+										{#if approved}
+											<button type="button" class={btn('secondary')} onclick={() => enqueue(false)}>Queue</button>
+											<button type="button" class={btn('ghost')} onclick={() => enqueue(true)}>Queue next</button>
+										{/if}
 										{#if !live && assistant()}<button type="button" class={btn('ghost')} title="One group, no interview or facts" onclick={() => enqueue(false, true)}>Queue as one-shot</button>{/if}
 									{/if}
 									{#if i.ready}<button type="button" class={btn('ghost')} title="Only an issue marked ready can be queued" onclick={() => markReady(false)}>Not ready</button>{/if}

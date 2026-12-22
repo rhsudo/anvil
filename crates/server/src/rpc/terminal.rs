@@ -1,5 +1,5 @@
 use super::*;
-use crate::local::terminals::{Purpose, StartSession};
+use crate::local::terminals::{Purpose, SessionState, StartSession};
 
 pub struct TerminalSvc {
     pub terminals: crate::local::terminals::Terminals,
@@ -23,11 +23,12 @@ impl TerminalSvc {
     async fn purpose_in(
         &self,
         id: &str,
-        states: &[&str],
+        states: &[SessionState],
         why: &str,
     ) -> Result<Purpose, ConnectError> {
         let (purpose, state) = self.purpose_state(id).await?;
-        if purpose == Purpose::Ordinary || !states.contains(&state.as_str()) {
+        let state = SessionState::parse(&state);
+        if purpose == Purpose::Ordinary || !state.is_some_and(|s| states.contains(&s)) {
             return Err(app_error(AppError::Precondition(why.into())));
         }
         Ok(purpose)
@@ -82,8 +83,8 @@ impl TerminalService for TerminalSvc {
         let purpose = Purpose::parse(&r.purpose).ok_or_else(|| {
             app_error(AppError::Invalid(format!("Unknown purpose: {}", r.purpose)))
         })?;
-        // A plan or group session needs its worktree and goal: only Start group (GoalService) makes one.
-        if matches!(purpose, Purpose::Plan | Purpose::Group) {
+        // A work session needs its worktree and goal: only Start group or Start goal (GoalService) makes one.
+        if purpose == Purpose::Work {
             return Err(app_error(AppError::Invalid(
                 "Start a group from its goal's page.".into(),
             )));
@@ -107,6 +108,8 @@ impl TerminalService for TerminalSvc {
                 model: String::new(),
                 size,
                 purpose,
+                // The reader's own session.
+                driver: crate::local::terminals::Driver::Steered,
                 issue_type: r.issue_type,
                 resume: r.resume,
             })
@@ -193,8 +196,13 @@ impl TerminalService for TerminalSvc {
         request: ServiceRequest<'_, PauseSessionRequest>,
     ) -> ServiceResult<PauseSessionResponse> {
         let id = request.to_owned_message().id;
-        self.purpose_in(&id, &["running"], "Only a running session can be paused.")
-            .await?;
+        // One at rest is paused too: a wake then waits for its Resume.
+        self.purpose_in(
+            &id,
+            &[SessionState::Running, SessionState::Awaiting],
+            "Only a running session can be paused.",
+        )
+        .await?;
         self.end(&id, "paused").await?;
         Response::ok(PauseSessionResponse::default())
     }
@@ -219,11 +227,19 @@ impl TerminalService for TerminalSvc {
     ) -> ServiceResult<ResumeSessionResponse> {
         let id = request.to_owned_message().id;
         let (purpose, state) = self.purpose_state(&id).await?;
-        // A repository session also comes back after Cancel ended it: it's the repository's, not one piece of work's.
+        // A repository session also comes back after Cancel ended it: it's the repository's, not one piece of work's. So does
+        // a goal's work session while its goal goes on, which `resume_work` checks.
         let repo = purpose == Purpose::Repo;
-        if purpose == Purpose::Ordinary || !(state == "paused" || repo && state == "cancelled") {
+        let work = purpose == Purpose::Work;
+        let resumable = match SessionState::parse(&state) {
+            Some(SessionState::Paused | SessionState::Awaiting | SessionState::Crashing) => true,
+            Some(SessionState::Cancelled) => repo || work,
+            Some(SessionState::Closed) => work,
+            Some(SessionState::Running) | None => false,
+        };
+        if purpose == Purpose::Ordinary || !resumable {
             return Err(app_error(AppError::Precondition(
-                "Only a paused session, or an ended repository session, can be resumed.".into(),
+                "Only a session that is paused, at rest or keeps exiting, or an ended repository or goal session, can be resumed.".into(),
             )));
         }
         if repo {
@@ -231,7 +247,7 @@ impl TerminalService for TerminalSvc {
             let live: Option<String> = sqlx::query_scalar(
                 "SELECT kind FROM terminals WHERE purpose = 'repo' AND id != ?1 \
                  AND (cwd, kind) = (SELECT cwd, kind FROM terminals WHERE id = ?1) \
-                 AND state IN ('running', 'paused', 'crashing') LIMIT 1",
+                 AND state IN ('running', 'paused', 'awaiting', 'crashing') LIMIT 1",
             )
             .bind(&id)
             .fetch_optional(&self.pool)
@@ -244,10 +260,13 @@ impl TerminalService for TerminalSvc {
                 ))));
             }
         }
-        self.terminals
-            .resume_purpose(&id)
-            .await
-            .map_err(app_error)?;
+        // A work session resumes driven as the goals actor decides: the reader's, unless the queue runs its goal.
+        let resumed = if purpose == Purpose::Work {
+            self.goals.resume_work(&id).await
+        } else {
+            self.terminals.resume_purpose(&id).await
+        };
+        resumed.map_err(app_error)?;
         Response::ok(ResumeSessionResponse::default())
     }
 
@@ -258,11 +277,7 @@ impl TerminalService for TerminalSvc {
     ) -> ServiceResult<CancelSessionResponse> {
         let id = request.to_owned_message().id;
         let purpose = self
-            .purpose_in(
-                &id,
-                &["running", "paused", "crashing"],
-                "That session has already ended.",
-            )
+            .purpose_in(&id, &SessionState::LIVE, "That session has already ended.")
             .await?;
         if purpose == Purpose::Review {
             // The review's console tab: one Goals action ends the review session and its finish_group wait together
@@ -270,32 +285,26 @@ impl TerminalService for TerminalSvc {
             self.goals.stop_review(&id).await.map_err(app_error)?;
             return Response::ok(CancelSessionResponse::default());
         }
-        if purpose == Purpose::Repo {
-            // Cancel drops the work the repository session drives and the session goes on; with none, it ends.
+        if purpose == Purpose::Work {
+            // Cancel drops the group the work session builds (the session ends with the worktree, when that goes);
+            // with none, it ends, and its goal still in setup is cancelled with it.
             match crate::local::goals::driving(&self.pool, &id)
                 .await
                 .map_err(app_error)?
             {
-                Some(crate::local::goals::Driving::Setup) => {
-                    self.goals.cancel_setup(&id).await.map_err(app_error)?
-                }
                 Some(crate::local::goals::Driving::Group) => {
                     self.goals.cancel_group(&id).await.map_err(app_error)?
                 }
-                None => self.end(&id, "cancelled").await?,
+                None => {
+                    self.end(&id, "cancelled").await?;
+                    self.goals.cancel_setup(&id).await.map_err(app_error)?;
+                }
             }
             return Response::ok(CancelSessionResponse::default());
         }
         self.end(&id, "cancelled").await?;
-        match purpose {
-            Purpose::Issue => self.issues.discard(&id).await.map_err(app_error)?,
-            Purpose::Setup => self.goals.cancel_setup(&id).await.map_err(app_error)?,
-            // A group's plan is its first stage: cancelling it cancels the group.
-            Purpose::Plan | Purpose::Group => {
-                self.goals.cancel_group(&id).await.map_err(app_error)?
-            }
-            Purpose::Describe => self.goals.describe_ended(&id).await.map_err(app_error)?,
-            _ => {}
+        if purpose == Purpose::Issue {
+            self.issues.discard(&id).await.map_err(app_error)?;
         }
         Response::ok(CancelSessionResponse::default())
     }
@@ -307,11 +316,7 @@ impl TerminalService for TerminalSvc {
     ) -> ServiceResult<CloseSessionResponse> {
         let id = request.to_owned_message().id;
         let purpose = self
-            .purpose_in(
-                &id,
-                &["running", "paused", "crashing"],
-                "That session has already ended.",
-            )
+            .purpose_in(&id, &SessionState::LIVE, "That session has already ended.")
             .await?;
         if purpose == Purpose::Issue {
             let issue = self.issues.of_session(&id).await.map_err(app_error)?;
@@ -328,42 +333,26 @@ impl TerminalService for TerminalSvc {
             // Saved before the session ends, so a failure leaves everything as it was.
             self.issues.save(&issue).await.map_err(app_error)?;
         }
-        if purpose == Purpose::Setup {
-            self.goals.close_setup(&id).await.map_err(app_error)?;
-        }
-        // Its plan's approval ends it; closing it first would leave its group with no session.
-        if purpose == Purpose::Plan {
+        if purpose == Purpose::Repo {
             return Err(app_error(AppError::Precondition(
-                "A plan session ends once its plan is approved: decide it, or Cancel to drop the group.".into(),
+                "A repository session builds no group: End it instead.".into(),
             )));
         }
-        if purpose == Purpose::Group {
-            self.goals.close_group(&id).await.map_err(app_error)?;
-        }
-        if purpose == Purpose::Repo {
-            // Close finishes the work the repository session drives; the session goes on.
+        if purpose == Purpose::Work {
+            // Close finishes the group the work session builds, or its setup once its plan is approved; the session
+            // goes on.
             match crate::local::goals::driving(&self.pool, &id)
                 .await
                 .map_err(app_error)?
             {
-                Some(crate::local::goals::Driving::Setup) => {
-                    self.goals.close_setup(&id).await.map_err(app_error)?
-                }
                 Some(crate::local::goals::Driving::Group) => {
                     self.goals.close_group(&id).await.map_err(app_error)?;
                 }
-                None => {
-                    return Err(app_error(AppError::Precondition(
-                        "This repository session has no goal setup or group to close.".into(),
-                    )));
-                }
+                None => self.goals.close_setup(&id).await.map_err(app_error)?,
             }
             return Response::ok(CloseSessionResponse::default());
         }
         self.end(&id, "closed").await?;
-        if purpose == Purpose::Describe {
-            self.goals.describe_ended(&id).await.map_err(app_error)?;
-        }
         Response::ok(CloseSessionResponse::default())
     }
 

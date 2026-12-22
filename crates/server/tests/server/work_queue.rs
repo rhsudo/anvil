@@ -102,7 +102,7 @@ async fn add_next_move_and_remove_keep_each_repositorys_order_and_the_list_is_li
     let add = |id: &str, next: bool| {
         a.ok(
             "WorkService/AddWork",
-            json!({ "issueId": id, "next": next }),
+            json!({ "issueId": id, "next": next, "oneShot": true }),
         )
     };
     for id in [&one, &two, &three, &other] {
@@ -150,17 +150,23 @@ async fn work_queue_refuses_an_unsaved_issue_a_second_add_and_an_unknown_item() 
     let a = setup().await;
     let unsaved = issue(&a, false).await;
     let r = a
-        .refused("WorkService/AddWork", json!({ "issueId": unsaved }))
+        .refused(
+            "WorkService/AddWork",
+            json!({ "issueId": unsaved, "oneShot": true }),
+        )
         .await;
     assert!(r.contains("Save the issue"), "{r}");
     let saved = issue(&a, true).await;
     ready(&a, &saved).await;
-    a.ok("WorkService/AddWork", json!({ "issueId": saved }))
-        .await;
+    a.ok(
+        "WorkService/AddWork",
+        json!({ "issueId": saved, "oneShot": true }),
+    )
+    .await;
     let r = a
         .refused(
             "WorkService/AddWork",
-            json!({ "issueId": saved, "next": true }),
+            json!({ "issueId": saved, "next": true, "oneShot": true }),
         )
         .await;
     assert!(r.contains("in the queue already"), "{r}");
@@ -177,7 +183,11 @@ async fn the_live_list_follows_an_issues_edits_and_a_move_is_in_its_history() {
     let [one, two] = [issue(&a, true).await, issue(&a, true).await];
     for id in [&one, &two] {
         ready(&a, id).await;
-        a.ok("WorkService/AddWork", json!({ "issueId": id })).await;
+        a.ok(
+            "WorkService/AddWork",
+            json!({ "issueId": id, "oneShot": true }),
+        )
+        .await;
     }
     // Any recorded change to an issue (here a comment, after its title changed) reaches the open queue page.
     sqlx::query("UPDATE issues SET title = 'Renamed' WHERE id = ?")
@@ -224,6 +234,7 @@ async fn issue_in(a: &Anvil, dir: &std::path::Path) -> String {
         .execute(&a.pool().await)
         .await
         .unwrap();
+    committed(a, &id).await;
     id
 }
 
@@ -295,17 +306,16 @@ async fn group_one(a: &Anvil, goal: &str) -> (String, String) {
         .unwrap()
 }
 
+/// A queued one-shot's group 1 runs with its agent's model, with no Start of its own; a goal the reader set up and
+/// approved but didn't queue waits for the reader's Start.
 #[tokio::test]
-async fn plan_starts_group_one_of_a_queued_goal_and_only_of_a_queued_one() {
+async fn group_one_starts_for_a_queued_item_and_only_for_a_queued_one() {
     let a = setup().await;
     crate::goals::repository(&a);
     agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
     let queued = issue(&a, true).await;
     queue(&a, &queued).await;
     let (_, goal, _) = item_until(&a, &queued, |i| i.0 == "running").await;
-    let (setup_session, _) = setup_argv(&a, &goal).await;
-    through_plan_with(&a, &setup_session, "DECISION_APPROVE", crate::goals::GROUPS).await;
-    // No Start: group 1 runs with the goal's agent and model.
     let mut started = group_one(&a, &goal).await;
     for _ in 0..300 {
         if started.0 == "running" {
@@ -341,7 +351,7 @@ async fn one_per_repository_the_next_starts_when_the_last_group_closes_and_repos
         issue_in(&a, here.path()).await,
     ];
     let other = issue_in(&a, elsewhere.path()).await;
-    // The other repository's issue first: queued before it, the second would be set up ahead on the free agent.
+    // The other repository's issue between them: it takes the free agent while the second waits for the first.
     for i in [&first, &other, &second] {
         queue(&a, i).await;
     }
@@ -372,13 +382,11 @@ async fn one_per_repository_the_next_starts_when_the_last_group_closes_and_repos
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query(
-        "INSERT INTO goal_groups (goal_id, n, title, state) VALUES (?, 1, 'One', 'closed')",
-    )
-    .bind(&goal)
-    .execute(&pool)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE goal_groups SET state = 'closed' WHERE goal_id = ? AND n = 1")
+        .bind(&goal)
+        .execute(&pool)
+        .await
+        .unwrap();
     // A recorded change wakes the runner, as the close's does.
     a.ok(
         "IssueService/AddIssueComment",
@@ -406,7 +414,11 @@ async fn a_goal_set_up_for_a_later_queued_issue_doesnt_hold_the_head() {
     through_plan_with(&a, &session, "DECISION_APPROVE", crate::goals::GROUPS).await;
     for id in [&first, &later] {
         ready(&a, id).await;
-        a.ok("WorkService/AddWork", json!({ "issueId": id })).await;
+        a.ok(
+            "WorkService/AddWork",
+            json!({ "issueId": id, "oneShot": true }),
+        )
+        .await;
     }
     control(&a, &first, "WORK_CONTROL_STARTED").await;
     assert_eq!(
@@ -423,6 +435,7 @@ async fn a_goal_the_reader_set_up_is_adopted_when_its_issue_comes_up() {
     crate::goals::repository(&a);
     let mine = issue(&a, true).await;
     let (goal, session) = start_setup(&a, &mine).await;
+    through_plan_with(&a, &session, "DECISION_APPROVE", crate::goals::GROUPS).await;
     queue(&a, &mine).await;
     let (_, adopted, agent) = item_until(&a, &mine, |i| i.0 == "running").await;
     assert_eq!((adopted.as_str(), agent), (goal.as_str(), None));
@@ -431,8 +444,7 @@ async fn a_goal_the_reader_set_up_is_adopted_when_its_issue_comes_up() {
         .fetch_one(&a.pool().await)
         .await
         .unwrap();
-    assert_eq!(goals, 1, "no second setup");
-    through_plan_with(&a, &session, "DECISION_APPROVE", crate::goals::GROUPS).await;
+    assert_eq!(goals, 1, "no second goal");
     let mut started = group_one(&a, &goal).await;
     for _ in 0..300 {
         if started.0 == "running" {
@@ -461,17 +473,6 @@ async fn a_one_shot_runs_its_group_and_lets_the_next_issue_start_once_it_closes(
     queue(&a, &second).await;
     let (_, goal, agent) = item_until(&a, &first, |i| i.0 == "running").await;
     assert_eq!(agent, Some(0));
-    let (progress, setup): (String, String) =
-        sqlx::query_as("SELECT progress, session_id FROM goals WHERE id = ?")
-            .bind(&goal)
-            .fetch_one(&a.pool().await)
-            .await
-            .unwrap();
-    assert_eq!(
-        (progress.as_str(), setup.as_str()),
-        ("ready", ""),
-        "no setup"
-    );
     let mut started = group_one(&a, &goal).await;
     for _ in 0..300 {
         if started.0 == "running" {
@@ -481,6 +482,14 @@ async fn a_one_shot_runs_its_group_and_lets_the_next_issue_start_once_it_closes(
         started = group_one(&a, &goal).await;
     }
     assert_eq!(started.0, "running", "{started:?}");
+    // No setup: the goal is ready, and its work session is group 1's.
+    let (progress, work): (String, String) =
+        sqlx::query_as("SELECT progress, session_id FROM goals WHERE id = ?")
+            .bind(&goal)
+            .fetch_one(&a.pool().await)
+            .await
+            .unwrap();
+    assert_eq!((progress.as_str(), work), ("ready", started.1.clone()));
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     assert_eq!(item(&a, &second).await.0, "queued");
 
@@ -618,20 +627,6 @@ async fn skip_a_pi_agent_whose_model_host_doesnt_answer() {
     .await;
 }
 
-#[tokio::test]
-async fn skip_an_agent_whose_session_keeps_exiting() {
-    let a = setup().await;
-    crate::goals::repository(&a);
-    // pi exits at once, every time it starts.
-    commands(&a, FAKE, "false").await;
-    skipped(
-        &a,
-        ("AGENT_KIND_PI", ""),
-        "its session kept exiting right after it started",
-    )
-    .await;
-}
-
 /// Inbox threads with this subject, once the inbox has settled for a moment (or after 5 s of changes, which a
 /// thread posted on every pass would make).
 pub(crate) async fn threads(a: &Anvil, subject: &str) -> Vec<serde_json::Value> {
@@ -693,40 +688,21 @@ async fn skip_is_told_once_while_the_agent_still_cant_run() {
 }
 
 #[tokio::test]
-async fn skip_a_start_that_fails_keeps_the_issue_queued() {
-    let a = setup().await;
-    agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
-    let gone = tempfile::tempdir().unwrap();
-    let queued = issue_in(&a, gone.path()).await;
-    drop(gone);
-    queue(&a, &queued).await;
-    passes(&a, &queued).await;
-    // The session couldn't start in a folder that's gone: the issue stays, for when it can.
-    assert_eq!(item(&a, &queued).await.0, "queued");
-}
-
-#[tokio::test]
 async fn skip_a_group_one_that_fails_to_start_is_sent_once_and_told() {
     let a = setup().await;
     crate::goals::repository(&a);
     agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
     let queued = issue(&a, true).await;
-    queue(&a, &queued).await;
-    let (_, goal, _) = item_until(&a, &queued, |i| i.0 == "running").await;
-    let (session, _) = setup_argv(&a, &goal).await;
-    // Group 1's branch exists already: its worktree can't be made, every time.
-    let slug: String = sqlx::query_scalar("SELECT slug FROM goals WHERE id = ?")
-        .bind(&goal)
-        .fetch_one(&a.pool().await)
-        .await
-        .unwrap();
-    let made = std::process::Command::new("git")
-        .args(["branch", &format!("{slug}-1")])
-        .current_dir(a.work.path())
-        .status()
-        .unwrap();
-    assert!(made.success());
+    let (goal, session) = start_setup(&a, &queued).await;
     through_plan_with(&a, &session, "DECISION_APPROVE", crate::goals::GROUPS).await;
+    // The setup's worktree is gone and its branch stays: group 1's worktree can't be made, every time.
+    let wt = crate::goals::worktree(&a, &goal, 1);
+    crate::goals::git(
+        a.work.path(),
+        &["worktree", "remove", "--force", wt.to_str().unwrap()],
+    );
+    queue(&a, &queued).await;
+    item_until(&a, &queued, |i| i.0 == "running").await;
     passes(&a, &queued).await;
     assert_eq!(group_one(&a, &goal).await.0, "not_started");
     let told = threads(&a, "A queued goal's group 1 didn't start").await;
@@ -804,8 +780,6 @@ async fn stops_reach_the_inbox_when_a_queued_goals_group_session_crashes() {
     let queued = issue(&a, true).await;
     queue(&a, &queued).await;
     let (_, goal, _) = item_until(&a, &queued, |i| i.0 == "running").await;
-    let (session, _) = setup_argv(&a, &goal).await;
-    through_plan_with(&a, &session, "DECISION_APPROVE", crate::goals::GROUPS).await;
     let mut group = group_one(&a, &goal).await;
     for _ in 0..300 {
         if group.0 == "running" {
@@ -839,8 +813,6 @@ async fn stops_reach_the_inbox_not_for_a_session_the_reader_cancelled() {
     let queued = issue(&a, true).await;
     queue(&a, &queued).await;
     let (_, goal, _) = item_until(&a, &queued, |i| i.0 == "running").await;
-    let (session, _) = setup_argv(&a, &goal).await;
-    through_plan_with(&a, &session, "DECISION_APPROVE", crate::goals::GROUPS).await;
     let mut group = group_one(&a, &goal).await;
     for _ in 0..300 {
         if group.0 == "running" {
@@ -864,35 +836,6 @@ async fn stops_reach_the_inbox_not_for_a_session_the_reader_cancelled() {
     );
 }
 
-#[tokio::test]
-async fn a_follow_up_that_cant_be_queued_is_told() {
-    let a = setup().await;
-    crate::goals::repository(&a);
-    let (goal, _) = start_setup(&a, &issue(&a, true).await).await;
-    // A follow-up session's issue closed before the runner looked (one with a goal of its own is queued and adopted).
-    let follow = issue(&a, true).await;
-    let pool = a.pool().await;
-    let session: String = sqlx::query_scalar("SELECT session_id FROM issues WHERE id = ?")
-        .bind(&follow)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE issues SET state = 'closed' WHERE id = ?")
-        .bind(&follow)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO work_follow_ups (session_id, goal_id) VALUES (?, ?)")
-        .bind(&session)
-        .bind(&goal)
-        .execute(&pool)
-        .await
-        .unwrap();
-    passes(&a, &follow).await;
-    let told = threads(&a, "A follow-up wasn't queued").await;
-    assert_eq!(told.len(), 1, "{told:?}");
-}
-
 /// Only an issue the reader marked ready for work joins the queue; clearing the mark leaves a queued item where it is,
 /// and it still starts.
 #[tokio::test]
@@ -903,14 +846,21 @@ async fn only_a_ready_issue_is_queued_and_clearing_the_mark_keeps_it_queued() {
     let id = issue(&a, true).await;
     unready(&a, &id).await;
     let r = a
-        .refused("WorkService/AddWork", json!({ "issueId": id }))
+        .refused(
+            "WorkService/AddWork",
+            json!({ "issueId": id, "oneShot": true }),
+        )
         .await;
     assert!(
         r.contains("isn't marked ready for work, and only the reader grooms an issue"),
         "{r}"
     );
     ready(&a, &id).await;
-    a.ok("WorkService/AddWork", json!({ "issueId": id })).await;
+    a.ok(
+        "WorkService/AddWork",
+        json!({ "issueId": id, "oneShot": true }),
+    )
+    .await;
     a.ok(
         "IssueService/SetIssueReady",
         json!({ "id": id, "ready": false }),
@@ -930,15 +880,19 @@ async fn unready(a: &Anvil, issue: &str) {
     .await;
 }
 
-/// A follow-up the reader approved is groomed, so it joins the head of the queue, queued as Anvil's.
+/// A follow-up the reader approved and saved doesn't join the queue (it has no approved goal): the inbox says to set
+/// up its goal or queue it as a one-shot.
 #[tokio::test]
-async fn a_follow_up_the_reader_approved_joins_the_head_as_anvils() {
+async fn a_saved_follow_up_is_not_queued_and_the_inbox_says_what_to_do() {
     let a = setup().await;
     crate::goals::repository(&a);
     let (goal, _) = start_setup(&a, &issue(&a, true).await).await;
     let waiting = issue(&a, true).await;
-    a.ok("WorkService/AddWork", json!({ "issueId": waiting }))
-        .await;
+    a.ok(
+        "WorkService/AddWork",
+        json!({ "issueId": waiting, "oneShot": true }),
+    )
+    .await;
     let follow = issue(&a, true).await;
     let pool = a.pool().await;
     let session: String = sqlx::query_scalar("SELECT session_id FROM issues WHERE id = ?")
@@ -959,45 +913,14 @@ async fn a_follow_up_the_reader_approved_joins_the_head_as_anvils() {
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(order, [follow.clone(), waiting], "the follow-up leads");
-    assert_eq!(
-        crate::goals::last_actor(&a, &follow, "queued").await,
-        ("system".to_owned(), "anvil".to_owned())
-    );
-}
-
-/// A follow-up whose mark the reader cleared isn't queued, and the inbox says why.
-#[tokio::test]
-async fn a_follow_up_not_marked_ready_is_not_queued_and_is_told_why() {
-    let a = setup().await;
-    crate::goals::repository(&a);
-    let (goal, _) = start_setup(&a, &issue(&a, true).await).await;
-    let follow = issue(&a, true).await;
-    unready(&a, &follow).await;
-    let pool = a.pool().await;
-    let session: String = sqlx::query_scalar("SELECT session_id FROM issues WHERE id = ?")
-        .bind(&follow)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO work_follow_ups (session_id, goal_id) VALUES (?, ?)")
-        .bind(&session)
-        .bind(&goal)
-        .execute(&pool)
-        .await
-        .unwrap();
-    passes(&a, &follow).await;
-    let told = threads(&a, "A follow-up wasn't queued").await;
+    assert_eq!(order, [waiting], "the follow-up isn't queued");
+    let told = threads(&a, "A follow-up is saved").await;
     assert_eq!(told.len(), 1, "{told:?}");
     let body = told[0]["messages"][0]["body"].as_str().unwrap();
-    assert!(body.contains("isn't marked ready for work"), "{body}");
-    let queued: Option<String> =
-        sqlx::query_scalar("SELECT state FROM work_queue WHERE issue_id = ?")
-            .bind(&follow)
-            .fetch_optional(&pool)
-            .await
-            .unwrap();
-    assert_eq!(queued, None);
+    assert!(
+        body.contains(&follow) && body.contains("Set up its goal") && body.contains("one-shot"),
+        "{body}"
+    );
 }
 
 /// Main's CI as the watcher records it (`base_ci`) for the repository at `dir`, then any recorded change, which runs
@@ -1072,7 +995,7 @@ async fn a_red_mains_fix_runs_while_the_queue_holds_even_behind_another_item() {
     ready(&a, &other).await;
     a.ok(
         "WorkService/AddWork",
-        json!({ "issueId": other, "next": true }),
+        json!({ "issueId": other, "next": true, "oneShot": true }),
     )
     .await;
     control(&a, &fix, "WORK_CONTROL_STARTED").await;
@@ -1473,8 +1396,11 @@ async fn queue_control_is_stopped_by_default_and_set_work_control_shows_on_the_l
 /// Queues `issue` without touching its repository's control.
 async fn add(a: &Anvil, issue: &str) {
     ready(a, issue).await;
-    a.ok("WorkService/AddWork", json!({ "issueId": issue }))
-        .await;
+    a.ok(
+        "WorkService/AddWork",
+        json!({ "issueId": issue, "oneShot": true }),
+    )
+    .await;
 }
 
 /// Whether a goal's setup session still runs.
@@ -1529,7 +1455,10 @@ async fn queue_control_kept_after_a_restart() {
     .await
     .unwrap();
     first
-        .call("WorkService/AddWork", json!({ "issueId": "kept" }))
+        .call(
+            "WorkService/AddWork",
+            json!({ "issueId": "kept", "oneShot": true }),
+        )
         .await;
     first
         .call(
@@ -1616,378 +1545,6 @@ async fn queue_control_stopping_with_none_running_stops_at_once() {
     assert_eq!(item(&a, &one).await.0, "queued");
 }
 
-#[tokio::test]
-async fn queue_control_stopped_starts_no_setup_ahead() {
-    let a = setup().await;
-    agents(
-        &a,
-        &[("AGENT_KIND_CLAUDE", "opus"), ("AGENT_KIND_PI", "qwen")],
-    )
-    .await;
-    let [first, second] = [issue(&a, true).await, issue(&a, true).await];
-    queue(&a, &first).await;
-    item_until(&a, &first, |i| i.0 == "running").await;
-    control(&a, &first, "WORK_CONTROL_STOPPED").await;
-    // A free agent and a running item: a started queue would set the next issue up ahead.
-    add(&a, &second).await;
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    assert_eq!(
-        item(&a, &second).await,
-        ("queued".into(), String::new(), None)
-    );
-}
-
-// Ahead (goal "Queued goals: interview and facts ahead"): while a repository runs a goal, its next queued issues get
-// their setup started, one at a time.
-
-async fn progress(a: &Anvil, goal: &str) -> String {
-    sqlx::query_scalar("SELECT progress FROM goals WHERE id = ?")
-        .bind(goal)
-        .fetch_one(&a.pool().await)
-        .await
-        .unwrap()
-}
-
-#[tokio::test]
-async fn ahead_the_next_queued_issue_gets_a_setup_while_the_repository_runs_a_goal() {
-    let a = setup().await;
-    agents(&a, &[("AGENT_KIND_CLAUDE", ""); 3]).await;
-    let here = tempfile::tempdir().unwrap();
-    let mut issues = vec![];
-    for _ in 0..5 {
-        issues.push(issue_in(&a, here.path()).await);
-    }
-    queue(&a, &issues[0]).await;
-    assert_eq!(
-        item_until(&a, &issues[0], |i| i.0 == "running").await.2,
-        Some(0)
-    );
-    for i in &issues[1..] {
-        queue(&a, i).await;
-    }
-    // The next queued issue is set up ahead on a free agent, and stays queued.
-    let (state, ahead, agent) = item_until(&a, &issues[1], |i| !i.1.is_empty()).await;
-    assert_eq!((state.as_str(), agent), ("queued", Some(1)));
-    let (session, argv) = setup_argv(&a, &ahead).await;
-    assert!(argv.contains("ahead of its turn"), "{argv}");
-    assert_eq!(turn(&a).await, 1, "an ahead start leaves the heads' turn");
-    // One ahead session per repository, though an agent is free.
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    assert_eq!(item(&a, &issues[2]).await.1, "");
-
-    // The reader cancels it: that issue is not set up again, and the next one is.
-    let mut cancelled = vec![(issues[1].clone(), ahead)];
-    let mut session = session;
-    for next in &issues[2..4] {
-        a.ok("TerminalService/CancelSession", json!({ "id": session }))
-            .await;
-        let (state, ahead, agent) = item_until(&a, next, |i| !i.1.is_empty()).await;
-        assert_eq!(state, "queued");
-        assert!(agent.is_some());
-        session = setup_argv(&a, &ahead).await.0;
-        cancelled.push((next.clone(), ahead));
-    }
-    a.ok("TerminalService/CancelSession", json!({ "id": session }))
-        .await;
-    // Only the next 3: the fifth issue (the fourth queued) is never set up ahead.
-    tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
-    assert_eq!(item(&a, &issues[4]).await.1, "");
-    for (issue, goal) in &cancelled {
-        assert_eq!(
-            &item(&a, issue).await.1,
-            goal,
-            "it keeps its cancelled goal"
-        );
-        assert_eq!(progress(&a, goal).await, "setup_cancelled");
-    }
-}
-
-#[tokio::test]
-async fn ahead_accepted_facts_end_the_session_and_leave_the_goal_facts_accepted_holding_nothing() {
-    let a = setup().await;
-    agents(&a, &[("AGENT_KIND_CLAUDE", ""); 2]).await;
-    let here = tempfile::tempdir().unwrap();
-    let mut issues = vec![];
-    for _ in 0..4 {
-        issues.push(issue_in(&a, here.path()).await);
-    }
-    queue(&a, &issues[0]).await;
-    let (_, running, _) = item_until(&a, &issues[0], |i| i.0 == "running").await;
-    for i in &issues[1..] {
-        queue(&a, i).await;
-    }
-    let (_, ahead, _) = item_until(&a, &issues[1], |i| !i.1.is_empty()).await;
-    let session = setup_argv(&a, &ahead).await.0;
-
-    // No plan ahead: it is written at the issue's turn.
-    let refused = a
-        .tool(&session, "propose_plan", json!({ "markdown": PLAN }))
-        .await
-        .unwrap();
-    assert!(refused.contains("turn"), "{refused}");
-    let f = a.tool(&session, "propose_facts", json!({ "facts": facts() }));
-    waiting(&a, &session, "facts").await;
-    decide(
-        &a,
-        &session,
-        "DECISION_APPROVE_WITH_FEEDBACK",
-        "Keep the spinner.",
-        accepted(),
-    )
-    .await;
-    assert!(f.await.unwrap().starts_with("accepted"));
-    // Accepted, the ahead session ends, and its goal waits as facts accepted.
-    session_until(&a.base, &session, |s| s["state"] == "closed").await;
-    assert_eq!(progress(&a, &ahead).await, "facts_accepted");
-    assert_eq!(
-        get_goal(&a, &ahead).await["goal"]["progress"],
-        "facts_accepted"
-    );
-    let (from, to): (String, String) = sqlx::query_as(
-        "SELECT from_json, to_json FROM events WHERE subject = 'goal' AND subject_id = ? AND action = 'progress'",
-    )
-    .bind(&ahead)
-    .fetch_one(&a.pool().await)
-    .await
-    .unwrap();
-    assert_eq!(
-        (from.as_str(), to.as_str()),
-        (
-            r#"{"progress":"setup"}"#,
-            r#"{"progress":"facts_accepted"}"#
-        )
-    );
-    assert_eq!(item(&a, &issues[1]).await.0, "queued");
-
-    // It holds no agent: the freed one sets up the next queued issue ahead.
-    let (_, next, agent) = item_until(&a, &issues[2], |i| !i.1.is_empty()).await;
-    assert_eq!(agent, Some(1));
-    assert_eq!(progress(&a, &next).await, "setup");
-
-    // Goals set up ahead don't make the repository busy: once its running goal stops, the head starts at once.
-    a.ok(
-        "WorkService/MoveWork",
-        json!({ "issueId": issues[3], "to": 0 }),
-    )
-    .await;
-    let first = setup_argv(&a, &running).await.0;
-    a.ok("TerminalService/CancelSession", json!({ "id": first }))
-        .await;
-    assert_eq!(
-        item_until(&a, &issues[3], |i| i.0 == "running").await.2,
-        Some(0)
-    );
-    assert_eq!(
-        item(&a, &issues[1]).await.0,
-        "queued",
-        "it waits for its turn"
-    );
-}
-
-async fn issue_state(a: &Anvil, issue: &str) -> String {
-    sqlx::query_scalar("SELECT state FROM issues WHERE id = ?")
-        .bind(issue)
-        .fetch_one(&a.pool().await)
-        .await
-        .unwrap()
-}
-
-#[tokio::test]
-async fn ahead_removing_a_queued_issue_stops_its_ahead_session_and_cancels_its_goal() {
-    let a = setup().await;
-    agents(&a, &[("AGENT_KIND_CLAUDE", ""); 2]).await;
-    let here = tempfile::tempdir().unwrap();
-    let mut issues = vec![];
-    for _ in 0..3 {
-        issues.push(issue_in(&a, here.path()).await);
-    }
-    queue(&a, &issues[0]).await;
-    item_until(&a, &issues[0], |i| i.0 == "running").await;
-    for i in &issues[1..] {
-        queue(&a, i).await;
-    }
-    // Set up ahead, then removed: its session ends, its goal is cancelled and its issue open again.
-    let (_, ahead, _) = item_until(&a, &issues[1], |i| !i.1.is_empty()).await;
-    let session = setup_argv(&a, &ahead).await.0;
-    assert_eq!(issue_state(&a, &issues[1]).await, "in_progress");
-    a.ok("WorkService/RemoveWork", json!({ "issueId": issues[1] }))
-        .await;
-    session_until(&a.base, &session, |s| s["state"] == "cancelled").await;
-    assert_eq!(progress(&a, &ahead).await, "setup_cancelled");
-    assert_eq!(issue_state(&a, &issues[1]).await, "open");
-
-    // Its facts accepted, then removed: cancelled too, from facts accepted.
-    let (_, ahead, _) = item_until(&a, &issues[2], |i| !i.1.is_empty()).await;
-    let session = setup_argv(&a, &ahead).await.0;
-    let f = a.tool(&session, "propose_facts", json!({ "facts": facts() }));
-    waiting(&a, &session, "facts").await;
-    decide(&a, &session, "DECISION_APPROVE", "", accepted()).await;
-    f.await.unwrap();
-    session_until(&a.base, &session, |s| s["state"] == "closed").await;
-    a.ok("WorkService/RemoveWork", json!({ "issueId": issues[2] }))
-        .await;
-    assert_eq!(progress(&a, &ahead).await, "setup_cancelled");
-    assert_eq!(issue_state(&a, &issues[2]).await, "open");
-    let from: String = sqlx::query_scalar(
-        "SELECT from_json FROM events WHERE subject = 'goal' AND subject_id = ? AND action = 'progress' \
-         ORDER BY id DESC LIMIT 1",
-    )
-    .bind(&ahead)
-    .fetch_one(&a.pool().await)
-    .await
-    .unwrap();
-    assert_eq!(from, r#"{"progress":"facts_accepted"}"#);
-}
-
-#[tokio::test]
-async fn ahead_at_its_turn_a_fresh_session_writes_the_plan_from_the_accepted_facts() {
-    let a = setup().await;
-    crate::goals::repository(&a);
-    agents(
-        &a,
-        &[
-            ("AGENT_KIND_CLAUDE", "opus"),
-            ("AGENT_KIND_CLAUDE", "sonnet"),
-        ],
-    )
-    .await;
-    let (first, later) = (issue(&a, true).await, issue(&a, true).await);
-    queue(&a, &first).await;
-    let (_, running, _) = item_until(&a, &first, |i| i.0 == "running").await;
-    queue(&a, &later).await;
-    let (_, goal, _) = item_until(&a, &later, |i| !i.1.is_empty()).await;
-    let ahead = setup_argv(&a, &goal).await.0;
-
-    // Ahead: the interview answered, the facts accepted; the session ends.
-    let q = a.tool(
-        &ahead,
-        "propose_interview",
-        json!({ "questions": [{ "id": "q1", "prompt": "Which tab?", "options": [{ "id": "c", "label": "Changes" }],
-                                "recommended": ["c"] }] }),
-    );
-    waiting(&a, &ahead, "interview").await;
-    decide(
-        &a,
-        &ahead,
-        "DECISION_APPROVE",
-        "",
-        json!({ "answers": [{ "questionId": "q1", "prompt": "Which tab?", "answer": "Changes", "note": "big diffs only" }] }),
-    )
-    .await;
-    q.await.unwrap();
-    let f = a.tool(&ahead, "propose_facts", json!({ "facts": facts() }));
-    waiting(&a, &ahead, "facts").await;
-    decide(&a, &ahead, "DECISION_APPROVE", "", accepted()).await;
-    f.await.unwrap();
-    session_until(&a.base, &ahead, |s| s["state"] == "closed").await;
-    assert_eq!(progress(&a, &goal).await, "facts_accepted");
-
-    // Its turn: the running goal stops, and a fresh session sets the same goal up from its accepted facts.
-    let first_session = setup_argv(&a, &running).await.0;
-    a.ok(
-        "TerminalService/CancelSession",
-        json!({ "id": first_session }),
-    )
-    .await;
-    let (_, same, agent) = item_until(&a, &later, |i| i.0 == "running").await;
-    assert_eq!(same, goal, "the goal is kept");
-    let (turn, argv) = setup_argv(&a, &goal).await;
-    assert_ne!(turn, ahead, "a fresh session");
-    for want in [
-        "The Changes tab scrolls smoothly.",
-        "The reader sees a progress bar.",
-        "Changes",
-        "big diffs only",
-    ] {
-        assert!(argv.contains(want), "{want:?} missing: {argv}");
-    }
-    assert!(!argv.contains("ahead of its turn"), "{argv}");
-    assert_eq!(progress(&a, &goal).await, "setup");
-    let (kind, model): (String, String) =
-        sqlx::query_as("SELECT kind, model FROM goals WHERE id = ?")
-            .bind(&goal)
-            .fetch_one(&a.pool().await)
-            .await
-            .unwrap();
-    let want = ["opus", "sonnet"][agent.unwrap() as usize];
-    assert_eq!((kind.as_str(), model.as_str()), ("claude", want));
-
-    // Re-proposed facts are decided, and the session goes on to the plan.
-    let f = a.tool(&turn, "propose_facts", json!({ "facts": facts() }));
-    waiting(&a, &turn, "facts").await;
-    decide(&a, &turn, "DECISION_APPROVE", "", accepted()).await;
-    assert!(f.await.unwrap().starts_with("accepted"));
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    assert_eq!(
-        session_until(&a.base, &turn, |_| true).await["state"],
-        "running"
-    );
-    // The plan waits for a decision: Anvil never approves it.
-    let p = a.tool(
-        &turn,
-        "propose_plan",
-        json!({ "markdown": crate::goals::GROUPS }),
-    );
-    waiting(&a, &turn, "plan").await;
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    assert_eq!(progress(&a, &goal).await, "setup");
-    decide(&a, &turn, "DECISION_APPROVE", "", serde_json::Value::Null).await;
-    p.await.unwrap();
-    assert_eq!(progress(&a, &goal).await, "ready");
-    session_until(&a.base, &turn, |s| s["state"] == "closed").await;
-    let mut one = group_one(&a, &goal).await;
-    for _ in 0..300 {
-        if one.0 == "running" {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        one = group_one(&a, &goal).await;
-    }
-    assert_eq!(one.0, "running", "{one:?}");
-}
-
-#[tokio::test]
-async fn ahead_at_its_turn_an_issue_closed_meanwhile_cancels_its_goal_and_leaves_the_queue() {
-    let a = setup().await;
-    // The inbox thread needs a repository.
-    crate::goals::repository(&a);
-    agents(&a, &[("AGENT_KIND_CLAUDE", ""); 2]).await;
-    let (first, later) = (issue(&a, true).await, issue(&a, true).await);
-    queue(&a, &first).await;
-    let (_, running, _) = item_until(&a, &first, |i| i.0 == "running").await;
-    queue(&a, &later).await;
-    let (_, goal, _) = item_until(&a, &later, |i| !i.1.is_empty()).await;
-    let ahead = setup_argv(&a, &goal).await.0;
-    let f = a.tool(&ahead, "propose_facts", json!({ "facts": facts() }));
-    waiting(&a, &ahead, "facts").await;
-    decide(&a, &ahead, "DECISION_APPROVE", "", accepted()).await;
-    f.await.unwrap();
-    session_until(&a.base, &ahead, |s| s["state"] == "closed").await;
-
-    // Closed while it waited: at its turn the issue can't start, so its goal is cancelled and it leaves the queue.
-    sqlx::query("UPDATE issues SET state = 'closed' WHERE id = ?")
-        .bind(&later)
-        .execute(&a.pool().await)
-        .await
-        .unwrap();
-    let first_session = setup_argv(&a, &running).await.0;
-    a.ok(
-        "TerminalService/CancelSession",
-        json!({ "id": first_session }),
-    )
-    .await;
-    assert_eq!(item_until(&a, &later, |i| i.0 == "done").await.1, goal);
-    assert_eq!(progress(&a, &goal).await, "ended");
-    let titles: Vec<String> = sqlx::query_scalar("SELECT subject FROM inbox_threads")
-        .fetch_all(&a.pool().await)
-        .await
-        .unwrap();
-    assert!(
-        titles.iter().any(|t| t == "A queued issue couldn't start"),
-        "{titles:?}"
-    );
-}
-
 // Named agents (group 2): an issue's own pick from the pool, kept as a copy.
 
 /// The live list's named agent of `issue`, once it is `want` (`Value::Null`: none).
@@ -2034,7 +1591,7 @@ async fn named_agent_pick_is_a_copy_shown_on_the_list_and_cleared() {
     ready(&a, &one).await;
     a.ok(
         "WorkService/AddWork",
-        json!({ "issueId": one, "agent": pi }),
+        json!({ "issueId": one, "agent": pi, "oneShot": true }),
     )
     .await;
     listed_agent(&mut rx, &one, pi.clone()).await;
@@ -2054,7 +1611,7 @@ async fn named_agent_pick_is_a_copy_shown_on_the_list_and_cleared() {
     let unqueued = issue(&a, true).await;
     a.refused(
         "WorkService/AddWork",
-        json!({ "issueId": unqueued, "agent": pi }),
+        json!({ "issueId": unqueued, "agent": pi, "oneShot": true }),
     )
     .await;
     let sonnet = json!({ "kind": "AGENT_KIND_CLAUDE", "model": "sonnet" });
@@ -2081,7 +1638,7 @@ async fn add_named(a: &Anvil, issue: &str, agent: (&str, &str)) {
     ready(a, issue).await;
     a.ok(
         "WorkService/AddWork",
-        json!({ "issueId": issue, "agent": { "kind": agent.0, "model": agent.1 } }),
+        json!({ "issueId": issue, "agent": { "kind": agent.0, "model": agent.1 }, "oneShot": true }),
     )
     .await;
 }
@@ -2336,24 +1893,6 @@ async fn named_agent_waits_for_a_pool_start_in_the_same_pass() {
     assert_eq!(item(&a, &picked).await.0, "queued");
 }
 
-#[tokio::test]
-async fn named_agent_whose_session_keeps_exiting_falls_to_the_pool_and_is_told_once() {
-    let a = setup().await;
-    crate::goals::repository(&a);
-    commands(&a, FAKE, "false").await;
-    agents(&a, &[("AGENT_KIND_CLAUDE", ""), ("AGENT_KIND_PI", "")]).await;
-    let named = issue(&a, true).await;
-    add_named(&a, &named, ("AGENT_KIND_PI", "")).await;
-    control(&a, &named, "WORK_CONTROL_STARTED").await;
-    // Its pi session keeps exiting: requeued, then the pool's Claude Code takes it.
-    let (_, _, agent) = item_until(&a, &named, |i| i.0 == "running" && i.2.is_some()).await;
-    assert_eq!(agent, Some(0));
-    assert_eq!(pick(&a, &named).await, (String::new(), String::new()));
-    let told = threads(&a, "A picked agent was passed over").await;
-    assert_eq!(told.len(), 1, "{told:?}");
-    assert!(told[0].to_string().contains("kept exiting"), "{}", told[0]);
-}
-
 /// The `work_queue` tool's answer to `session`, once `ok` holds (the list is republished after each pass).
 async fn tool_until(a: &Anvil, session: &str, ok: impl Fn(&str) -> bool) -> String {
     let mut last = String::new();
@@ -2398,7 +1937,10 @@ async fn work_queue_tool_shows_states_agents_and_the_control() {
         "{text}"
     );
     for id in [&one, &two, &three] {
-        assert!(line(&text, id).starts_with("- queued · goal · "), "{text}");
+        assert!(
+            line(&text, id).starts_with("- queued · one-shot · "),
+            "{text}"
+        );
     }
     assert!(
         line(&text, &two).ends_with("agent: pi qwen (named)"),
@@ -2893,8 +2435,11 @@ async fn a_lane_item_behind_an_issue_waits_its_turn() {
     let (lane, _) = lane_ready(&a).await;
     let first = issue(&a, true).await;
     ready(&a, &first).await;
-    a.ok("WorkService/AddWork", json!({ "issueId": first }))
-        .await;
+    a.ok(
+        "WorkService/AddWork",
+        json!({ "issueId": first, "oneShot": true }),
+    )
+    .await;
     a.ok("WorkService/AddWork", json!({ "laneId": lane })).await;
     start_queue(&a).await;
     item_until(&a, &first, |i| i.0 == "running").await;
@@ -2916,8 +2461,11 @@ async fn a_lane_item_counts_once_against_the_open_pr_limit() {
     a.ok("WorkService/AddWork", json!({ "laneId": lane })).await;
     let next = issue(&a, true).await;
     ready(&a, &next).await;
-    a.ok("WorkService/AddWork", json!({ "issueId": next }))
-        .await;
+    a.ok(
+        "WorkService/AddWork",
+        json!({ "issueId": next, "oneShot": true }),
+    )
+    .await;
     let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
     start_queue(&a).await;
     let cwd = a.work.path().to_string_lossy().into_owned();
@@ -3169,32 +2717,6 @@ async fn status_picked_agent_busy() {
 }
 
 #[tokio::test]
-async fn status_setup_ahead() {
-    let a = setup().await;
-    agents(&a, &[("AGENT_KIND_CLAUDE", ""); 2]).await;
-    let here = tempfile::tempdir().unwrap();
-    let (first, second) = (
-        issue_in(&a, here.path()).await,
-        issue_in(&a, here.path()).await,
-    );
-    queue(&a, &first).await;
-    item_until(&a, &first, |i| i.0 == "running").await;
-    queue(&a, &second).await;
-    let (_, ahead, _) = item_until(&a, &second, |i| !i.1.is_empty()).await;
-    let (session, _) = setup_argv(&a, &ahead).await;
-    // The running item ends: the next head's own setup still runs.
-    end_item(&a, &first).await;
-    let st = status_of(&a, here.path(), "SETUP_AHEAD").await;
-    assert_eq!(st["text"], "Its goal is being set up ahead", "{st}");
-    assert_eq!(st["sessionId"], session.as_str(), "{st}");
-    assert_eq!(st["goalId"], ahead.as_str(), "{st}");
-    a.ok("TerminalService/CancelSession", json!({ "id": session }))
-        .await;
-    item_until(&a, &second, |i| i.0 == "running").await;
-    status_of(&a, here.path(), "RUNNING").await;
-}
-
-#[tokio::test]
 async fn status_running_names_its_title_and_group() {
     let a = setup().await;
     crate::goals::repository(&a);
@@ -3202,77 +2724,15 @@ async fn status_running_names_its_title_and_group() {
     let queued = issue(&a, true).await;
     queue(&a, &queued).await;
     let (_, goal, _) = item_until(&a, &queued, |i| i.0 == "running").await;
-    let (setup_session, _) = setup_argv(&a, &goal).await;
     let dir = cwd_of(&a, &queued).await;
-    let st = status_of(&a, &dir, "RUNNING").await;
-    assert_eq!(st["text"], "Running: Speed up reviews (setting up)", "{st}");
-    assert_eq!(st["sessionId"], setup_session.as_str(), "{st}");
-    assert_eq!(st["goalId"], goal.as_str(), "{st}");
-    through_plan_with(&a, &setup_session, "DECISION_APPROVE", crate::goals::GROUPS).await;
     let st = status_until(&a, &dir, |s| {
-        s["text"] == "Running: Speed up reviews (group 1 of 2)"
+        s["text"] == "Running: Speed up reviews (group 1 of 1)"
     })
     .await;
     let (state, session) = group_one(&a, &goal).await;
     assert_eq!(state, "running");
     assert_eq!(st["sessionId"], session.as_str(), "{st}");
     assert_eq!(st["goalId"], goal.as_str(), "{st}");
-}
-
-#[tokio::test]
-async fn status_running_waits_on_its_plan() {
-    let a = setup().await;
-    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
-    let queued = issue(&a, true).await;
-    queue(&a, &queued).await;
-    let (_, goal, _) = item_until(&a, &queued, |i| i.0 == "running").await;
-    let (session, _) = setup_argv(&a, &goal).await;
-    let dir = cwd_of(&a, &queued).await;
-    let f = a.tool(&session, "propose_facts", json!({ "facts": facts() }));
-    waiting(&a, &session, "facts").await;
-    decide(&a, &session, "DECISION_APPROVE", "", accepted()).await;
-    f.await.unwrap();
-    let _plan = a.tool(
-        &session,
-        "propose_plan",
-        json!({ "markdown": crate::goals::GROUPS }),
-    );
-    waiting(&a, &session, "plan").await;
-    status_until(&a, &dir, |s| {
-        s["text"] == "Running: Speed up reviews (setting up), waits on you: its plan"
-    })
-    .await;
-    // Orchestrate on: the point of contact answers it.
-    sqlx::query("INSERT INTO orchestration (cwd, session_id, on_ms) VALUES (?, 'contact', 0)")
-        .bind(dir.to_string_lossy().as_ref())
-        .execute(&a.pool().await)
-        .await
-        .unwrap();
-    a.ok(
-        "IssueService/AddIssueComment",
-        json!({ "id": queued, "body": "on" }),
-    )
-    .await;
-    status_until(&a, &dir, |s| {
-        s["text"]
-            == "Running: Speed up reviews (setting up), waits on the point of contact: its plan"
-    })
-    .await;
-    // Decided: it waits on no one.
-    decide(
-        &a,
-        &session,
-        "DECISION_APPROVE",
-        "",
-        serde_json::Value::Null,
-    )
-    .await;
-    status_until(&a, &dir, |s| {
-        s["text"]
-            .as_str()
-            .is_some_and(|t| t.starts_with("Running: ") && !t.contains("waits on"))
-    })
-    .await;
 }
 
 #[tokio::test]
@@ -3356,7 +2816,11 @@ async fn a_queued_issue_shows_its_anvil_key_not_its_itsaplan_key() {
         .unwrap();
     ready(&a, &id).await;
     let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
-    a.ok("WorkService/AddWork", json!({ "issueId": id })).await;
+    a.ok(
+        "WorkService/AddWork",
+        json!({ "issueId": id, "oneShot": true }),
+    )
+    .await;
     let mut last = String::new();
     let wait = async {
         while let Some(v) = rx.recv().await {
@@ -3375,4 +2839,329 @@ async fn a_queued_issue_shows_its_anvil_key_not_its_itsaplan_key() {
     {
         panic!("the queued issue's key never became WQ-1; last {last:?}");
     }
+}
+
+/// ANVIL-365 fact 3: AddWork and queue_add refuse an issue with no goal and one whose goal plan waits on the reader;
+/// once approved it queues. At its turn group 1's driver is the goal's work session, which builds the group once its
+/// plan is approved; no other work session exists, and a second queued goal starts nothing before its turn.
+#[tokio::test]
+async fn the_queue_takes_only_goals_with_an_approved_plan() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "agents": { "contact": "AGENT_KIND_CLAUDE", "contactDecides": true } } }),
+    )
+    .await;
+    let contact = a
+        .ok(
+            "WorkService/SetOrchestration",
+            json!({ "cwd": a.work.path(), "on": true }),
+        )
+        .await["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let queue_add = |issue: &str| {
+        let (socket, token, contact) = (a.socket(), a.token(), contact.clone());
+        let args = json!({ "issue": issue });
+        async move { mcp(&socket, &token, &contact, "queue_add", args).await }
+    };
+
+    let bare = issue(&a, true).await;
+    ready(&a, &bare).await;
+    let why = a
+        .refused("WorkService/AddWork", json!({ "issueId": bare }))
+        .await;
+    assert!(why.contains("goal"), "{why}");
+    let why = queue_add(&bare).await;
+    assert!(!why.starts_with("queued") && why.contains("goal"), "{why}");
+
+    let first = issue(&a, true).await;
+    ready(&a, &first).await;
+    let (goal, work) = start_setup(&a, &first).await;
+    let f = a.tool(&work, "propose_facts", json!({ "facts": facts() }));
+    waiting(&a, &work, "facts").await;
+    decide(&a, &work, "DECISION_APPROVE", "", accepted()).await;
+    f.await.unwrap();
+    let p = a.tool(
+        &work,
+        "propose_plan",
+        json!({ "markdown": crate::goals::GROUPS }),
+    );
+    waiting(&a, &work, "plan").await;
+    let why = a
+        .refused("WorkService/AddWork", json!({ "issueId": first }))
+        .await;
+    assert!(why.contains("plan"), "{why}");
+    decide(&a, &work, "DECISION_APPROVE", "", serde_json::Value::Null).await;
+    p.await.unwrap();
+
+    let second = issue(&a, true).await;
+    let (other, other_work) = start_setup(&a, &second).await;
+    through_plan_with(&a, &other_work, "DECISION_APPROVE", crate::goals::GROUPS).await;
+
+    queue(&a, &first).await;
+    queue(&a, &second).await;
+    item_until(&a, &first, |i| i.0 == "running").await;
+    let mut started = group_one(&a, &goal).await;
+    for _ in 0..300 {
+        if started.0 == "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        started = group_one(&a, &goal).await;
+    }
+    assert_eq!(started.0, "running", "{started:?}");
+    // group 1 is planned and built by the goal's work session.
+    let builder = crate::goals::approve_planned(&a, &goal, 1).await;
+    assert_eq!(builder, work);
+
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(item(&a, &second).await.0, "queued");
+    assert_eq!(group_one(&a, &other).await.0, "not_started");
+    let works: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM terminals WHERE purpose = 'work' ORDER BY id")
+            .fetch_all(&a.pool().await)
+            .await
+            .unwrap();
+    let mut want = vec![work, other_work];
+    want.sort();
+    assert_eq!(works, want, "one work session per goal, none started ahead");
+}
+
+/// A one-shot's group plan, as its work session writes it: one step, no accepted fact.
+const ONE_SHOT_PLAN: &str = "## Context\n\nThe issue as saved.\n\n## Facts\n\n\
+    - The issue says what to change — source: README:1\n\n## Steps\n\n\
+    - [ ] Change it — verify: evidence\n\n## Risks\n\nNone.\n";
+
+/// Group 1 of a queued one-shot `goal`: one work session, linked to the goal, plans it; its plan waits, no step can be
+/// ticked before the decision, and the same session builds it. No other session starts.
+async fn plans_and_builds_in_one_session(a: &Anvil, goal: &str) {
+    let mut started = group_one(a, goal).await;
+    for _ in 0..300 {
+        if started.0 == "running" && !started.1.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        started = group_one(a, goal).await;
+    }
+    let session = started.1;
+    session_until(&a.base, &session, |s| s["purpose"] == "work").await;
+    let pool = a.pool().await;
+    let linked: String = sqlx::query_scalar("SELECT session_id FROM goals WHERE id = ?")
+        .bind(goal)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(linked, session, "the goal's work session");
+    let early = a
+        .tool(
+            &session,
+            "complete_step",
+            json!({ "id": "1.1", "evidence": "x" }),
+        )
+        .await
+        .unwrap();
+    assert!(early.contains("plan"), "refused before the plan: {early}");
+    let mut call = a.tool(
+        &session,
+        "propose_steps",
+        json!({ "markdown": ONE_SHOT_PLAN }),
+    );
+    tokio::select! {
+        _ = waiting(a, &session, "draft") => {}
+        reply = &mut call => panic!("a one-shot's plan waits: {}", reply.unwrap()),
+    }
+    decide(a, &session, "DECISION_APPROVE", "", serde_json::Value::Null).await;
+    let reply = call.await.unwrap();
+    assert!(reply.starts_with("approved"), "{reply}");
+    assert_eq!(
+        group_one(a, goal).await.1,
+        session,
+        "the same session builds"
+    );
+    let done = a
+        .tool(
+            &session,
+            "complete_step",
+            json!({ "id": "1.1", "evidence": "changed" }),
+        )
+        .await
+        .unwrap();
+    assert!(done.starts_with("passed"), "{done}");
+    // The issue's own New issue session made it, before the queue.
+    let others: Vec<(String, String)> = sqlx::query_as(
+        "SELECT purpose, COALESCE(state, '') FROM terminals WHERE purpose NOT IN ('', 'issue') AND id != ?",
+    )
+    .bind(&session)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(others, [], "no other session");
+}
+
+/// ANVIL-365 fact 4: a queued one-shot, and a red main's fix, start a work session at the group plan; the plan waits.
+#[tokio::test]
+async fn a_one_shot_starts_its_work_session_at_the_group_plan() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
+    let first = issue(&a, true).await;
+    ready(&a, &first).await;
+    a.ok(
+        "WorkService/AddWork",
+        json!({ "issueId": first, "oneShot": true }),
+    )
+    .await;
+    control(&a, &first, "WORK_CONTROL_STARTED").await;
+    let (_, goal, _) = item_until(&a, &first, |i| i.0 == "running").await;
+    plans_and_builds_in_one_session(&a, &goal).await;
+
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
+    let repo = tempfile::tempdir().unwrap();
+    let fix = issue_in(&a, repo.path()).await;
+    base_ci(&a, repo.path(), &fix, "failed").await;
+    ready(&a, &fix).await;
+    a.ok(
+        "WorkService/AddWork",
+        json!({ "issueId": fix, "oneShot": true }),
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) \
+         VALUES (0, 'system', 'anvil', 'ci', 'o/r:main', 'base_fix', 'null', ?)",
+    )
+    .bind(json!({ "cwd": repo.path().to_string_lossy(), "sha": "m1", "issue": fix }).to_string())
+    .execute(&a.pool().await)
+    .await
+    .unwrap();
+    control(&a, &fix, "WORK_CONTROL_STARTED").await;
+    let (_, goal, _) = item_until(&a, &fix, |i| i.0 == "running").await;
+    plans_and_builds_in_one_session(&a, &goal).await;
+}
+
+/// Who drives a session, as its row says.
+async fn driver(a: &Anvil, session: &str) -> String {
+    sqlx::query_scalar("SELECT driver FROM terminals WHERE id = ?")
+        .bind(session)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap()
+}
+
+/// Who drives `session` once it reads `want`, waited for.
+async fn driver_until(a: &Anvil, session: &str, want: &str) {
+    for _ in 0..300 {
+        if driver(a, session).await == want {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(driver(a, session).await, want);
+}
+
+/// ANVIL-365 group 4: the reader's work session is steered (it may read the web). Queued, its goal runs unattended:
+/// the queue relaunches the session so before group 1 starts in it; a group already under way is relaunched so too,
+/// and told to go on. The conversation stays the same, and the reader's Resume steers it again once the queue is done.
+#[tokio::test]
+async fn the_queue_takes_a_steered_session_over_as_unattended() {
+    for under_way in [false, true] {
+        let a = setup().await;
+        crate::goals::repository(&a);
+        agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+        printing_cli(&a).await;
+        let first = issue(&a, true).await;
+        let (goal, work) = start_setup(&a, &first).await;
+        through_plan_with(&a, &work, "DECISION_APPROVE", crate::goals::GROUPS).await;
+        assert_eq!(driver(&a, &work).await, "steered", "the reader's setup");
+        let conversation = conversation(&a, &work).await;
+        if under_way {
+            assert_eq!(crate::goals::start_group(&a, &goal, 1).await, work);
+            assert_eq!(driver(&a, &work).await, "steered", "the reader's start");
+        }
+
+        queue(&a, &first).await;
+        item_until(&a, &first, |i| i.0 == "running").await;
+        driver_until(&a, &work, "unattended").await;
+        let s = session_until(&a.base, &work, |s| s["state"] == "running").await;
+        assert_eq!(s["state"], "running", "{s}");
+        let mut started = group_one(&a, &goal).await;
+        for _ in 0..300 {
+            if started.0 == "running" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            started = group_one(&a, &goal).await;
+        }
+        assert_eq!(
+            started,
+            ("running".to_owned(), work.clone()),
+            "in the same session"
+        );
+        // Relaunched in the same conversation, and told what to do there.
+        assert_eq!(self::conversation(&a, &work).await, conversation);
+        shows(&a, &work, &format!("--resume|{conversation}|")).await;
+        let told = if under_way {
+            "go on with group 1"
+        } else {
+            "[Anvil] Group 1 of"
+        };
+        shows(&a, &work, told).await;
+
+        // The queue done with the goal: the reader's Resume steers the session again.
+        control(&a, &first, "WORK_CONTROL_STOPPED").await;
+        sqlx::query("UPDATE work_queue SET state = 'done' WHERE issue_id = ?")
+            .bind(&first)
+            .execute(&a.pool().await)
+            .await
+            .unwrap();
+        a.ok("TerminalService/PauseSession", json!({ "id": work }))
+            .await;
+        a.ok("TerminalService/ResumeSession", json!({ "id": work }))
+            .await;
+        assert_eq!(driver(&a, &work).await, "steered", "the reader's Resume");
+    }
+}
+
+/// The CLI's own conversation id for a session.
+async fn conversation(a: &Anvil, session: &str) -> String {
+    sqlx::query_scalar("SELECT agent_session_id FROM terminals WHERE id = ?")
+        .bind(session)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap()
+}
+
+/// ANVIL-365 fact 17: a session at rest counts for nothing, and one woken while two of its CLI work waits for a slot,
+/// shown as waiting to wake. Another CLI's sessions have their own two.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wake_over_the_limit_waits_for_a_slot() {
+    use crate::terminals::{start_work, start_work_on};
+    let a = setup().await;
+    printing_cli(&a).await;
+    let (t, cwd) = (&a.terminals, a.work.path());
+    let third = start_work(t, cwd).await;
+    assert!(t.rest(&third).await.unwrap());
+    let pi = start_work_on(t, cwd, "pi").await;
+    assert!(t.rest(&pi).await.unwrap());
+    let (one, _two) = (start_work(t, cwd).await, start_work(t, cwd).await);
+    let at_rest = |s: &serde_json::Value| s["state"] == "awaiting" && s["running"] != true;
+    let s = session_until(&a.base, &third, at_rest).await;
+    assert!(s.get("waking").is_none(), "{s}");
+    session_until(&a.base, &pi, at_rest).await;
+
+    t.wake(&third, "[Anvil] look at it.").await.unwrap();
+    t.wake(&pi, "[Anvil] look at it.").await.unwrap();
+    session_until(&a.base, &pi, |s| s["state"] == "running").await;
+    tokio::time::sleep(std::time::Duration::from_millis(4500)).await;
+    let s = session_until(&a.base, &third, |_| true).await;
+    assert!(at_rest(&s) && s["waking"] == true, "{s}");
+
+    assert!(t.rest(&one).await.unwrap());
+    shows(&a, &third, "[Anvil] look at it.").await;
+    let s = session_until(&a.base, &third, |s| s["state"] == "running").await;
+    assert!(s.get("waking").is_none(), "{s}");
 }
