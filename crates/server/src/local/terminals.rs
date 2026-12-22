@@ -776,11 +776,11 @@ impl Terminals {
             .map_err(down)?
     }
 
-    /// Stops a live stalled session's pane and reopens its conversation in the same row and id (resume flag), keeping
-    /// it running and supervised.
-    pub async fn restart_stalled(&self, id: &str) -> Result<(), AppError> {
+    /// Stops a running purpose session's CLI (the reader's Restart, or a stalled model's) and reopens its conversation
+    /// in the same row and id (resume flag), keeping it running and supervised.
+    pub async fn restart_cli(&self, id: &str) -> Result<(), AppError> {
         self.server
-            .send(RestartStalled(id.to_owned()))
+            .send(RestartCli(id.to_owned()))
             .await
             .map_err(down)?
     }
@@ -823,7 +823,7 @@ pub struct SetStall {
     pub id: String,
     pub state: StallState,
 }
-pub struct RestartStalled(pub String);
+pub struct RestartCli(pub String);
 
 pub struct StartSession {
     pub kind: String,
@@ -887,7 +887,7 @@ requests!(TerminalsServer, Call {
     QuietResume => Result<(), AppError>, timeout = INFINITY;
     StallCandidates => Result<Vec<StallCandidate>, AppError>, timeout = INFINITY;
     SetStall => Result<(), AppError>, timeout = INFINITY;
-    RestartStalled => Result<(), AppError>, timeout = INFINITY;
+    RestartCli => Result<(), AppError>, timeout = INFINITY;
 });
 
 /// A supervised session's worker asks for its CLI: adopted if it runs, else its conversation is resumed.
@@ -1097,13 +1097,13 @@ impl HandleCall<SetStall> for TerminalsServer {
     }
 }
 
-impl HandleCall<RestartStalled> for TerminalsServer {
+impl HandleCall<RestartCli> for TerminalsServer {
     async fn handle_call(
         &mut self,
-        RestartStalled(id): RestartStalled,
+        RestartCli(id): RestartCli,
         _: &Ctx<Self>,
-    ) -> Reply<Self, RestartStalled> {
-        let r = self.restart_stalled(&id).await;
+    ) -> Reply<Self, RestartCli> {
+        let r = self.restart_cli(&id).await;
         self.publish().await;
         Reply::now(r)
     }
@@ -1765,19 +1765,22 @@ impl TerminalsServer {
                 return;
             }
         };
-        // Stall timestamps and waiting wakes, read beside Row (which is at sqlx's 16-column tuple limit).
+        // Stall timestamps, waiting wakes and the group a work session builds, read beside Row (which is at sqlx's
+        // 16-column tuple limit).
         // And whether a purpose session can be resumed though it isn't paused: it keeps exiting, or ended while its goal goes on.
-        let beside: HashMap<String, (i64, bool, bool)> = match sqlx::query_as::<_, (String, Option<i64>, bool, bool)>(
+        let beside: HashMap<String, (i64, bool, bool, i64)> = match sqlx::query_as::<_, (String, Option<i64>, bool, bool, i64)>(
             "SELECT id, stall_since_ms, COALESCE(state = 'awaiting', 0) AND wake != '', \
              COALESCE(state = 'crashing' OR purpose = 'work' AND state IN ('cancelled', 'closed') AND EXISTS (\
-               SELECT 1 FROM goals g WHERE g.session_id = terminals.id AND g.progress = 'ready'), 0) FROM terminals",
+               SELECT 1 FROM goals g WHERE g.session_id = terminals.id AND g.progress = 'ready'), 0), \
+             CASE purpose WHEN 'work' THEN COALESCE((SELECT gg.n FROM goal_groups gg \
+               WHERE gg.session_id = terminals.id AND gg.state = 'running' LIMIT 1), 0) ELSE 0 END FROM terminals",
         )
         .fetch_all(&self.shared.pool)
         .await
         {
             Ok(r) => r
                 .into_iter()
-                .map(|(id, since, waking, back)| (id, (since.unwrap_or(0), waking, back)))
+                .map(|(id, since, waking, back, group)| (id, (since.unwrap_or(0), waking, back, group)))
                 .collect(),
             Err(e) => {
                 eprintln!("anvil: reading terminal stalls and wakes failed: {e}");
@@ -1831,7 +1834,7 @@ impl TerminalsServer {
                     reviewed,
                 )| {
                     let activity = live.get(&id);
-                    let (stall_since_ms, waking, back) =
+                    let (stall_since_ms, waking, back, group) =
                         beside.get(&id).copied().unwrap_or_default();
                     // Ended only once recorded: an open row not listed yet (a just-restarted Anvil, a helper from
                     // another version) is still running, not resumable or dismissible.
@@ -1868,6 +1871,7 @@ impl TerminalsServer {
                         title,
                         stall_since_ms,
                         waking,
+                        group: group as i32,
                         goal_id,
                         finishing,
                         verifying,
@@ -2244,10 +2248,10 @@ impl TerminalsServer {
         Ok(())
     }
 
-    /// Stops a live stalled session's helper pane, waits until the helper reports it ended (consuming that event so
+    /// Stops a running purpose session's helper pane, waits until the helper reports it ended (consuming that event so
     /// the next sync does not mark the reopened row ended), then reopens the same row/id with the CLI's resume flag.
     /// The row stays `running`, and the session stays supervised under the same id.
-    async fn restart_stalled(&mut self, id: &str) -> Result<(), AppError> {
+    async fn restart_cli(&mut self, id: &str) -> Result<(), AppError> {
         let row: Option<RestartRow> = sqlx::query_as(
             "SELECT kind, cwd, agent_session_id, purpose, model, state, driver FROM terminals WHERE id = ?",
         )
@@ -2269,7 +2273,7 @@ impl TerminalsServer {
             Kind::parse(&kind).ok_or_else(|| AppError::Invalid("Unknown terminal kind.".into()))?;
         if kind == Kind::Shell {
             return Err(AppError::Invalid(
-                "A shell session has no model to restart.".into(),
+                "A shell session has no conversation to restart.".into(),
             ));
         }
         let purpose = Purpose::parse(&purpose)
@@ -2325,7 +2329,7 @@ impl TerminalsServer {
         }
         if !stopped {
             return Err(AppError::Precondition(
-                "The stalled session did not stop in time.".into(),
+                "The session did not stop in time.".into(),
             ));
         }
         self.live.remove(id);

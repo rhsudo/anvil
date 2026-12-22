@@ -12,6 +12,7 @@
 	import { ConnectError } from '@connectrpc/connect';
 	import { btn, Checkbox, Icon, iconBtn, Menu, SelectField, tabItem, tabs, type MenuItemData } from '@anvil/design-system';
 	import { local, terminal } from './api.ts';
+	import CancelSession from './CancelSession.svelte';
 	import Terminal from './Terminal.svelte';
 	import SessionPanels from './SessionPanels.svelte';
 	import NewTerminal from './NewTerminal.svelte';
@@ -241,10 +242,11 @@
 		{#if s.purpose === 'review' || s.purpose === 'council'}
 			{#if isLive(s)}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.cancelSession({ id: s.id }))}>Stop</button>{/if}
 		{:else}
-			{#if s.state === 'running'}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.pauseSession({ id: s.id }))}>Pause</button>{/if}
+			{#if s.state === 'running'}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.pauseSession({ id: s.id }))}>Pause</button>
+				<button type="button" class={btn('ghost')} title="Ends the CLI and reopens the same conversation. A group it builds stays as it is." disabled={busy} onclick={() => act(() => terminal.restartSession({ id: s.id }))}>Restart</button>{/if}
 			{#if s.state === 'paused' || s.state === 'awaiting' || s.resumable}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.resumeSession({ id: s.id }))}>Resume</button>{/if}
 			{#if s.purpose === 'repo'}<Checkbox class="gap-1.5" title="Anvil types one line into the session when its group's CI, AI review or PR changes" checked={s.notify} disabled={busy} onchange={(on: boolean) => act(() => terminal.setSessionNotify({ id: s.id, on }))}>PR updates</Checkbox>{/if}
-			{#if isLive(s)}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.cancelSession({ id: s.id }))}>Cancel</button>{/if}
+			{#if isLive(s)}<CancelSession {s} {act} variant="ghost" disabled={busy} />{/if}
 		{/if}
 		{#if s.canClose}<button type="button" class={btn('primary')} disabled={busy} onclick={() => act(() => terminal.closeSession({ id: s.id }))}>Close</button>{/if}
 	{:else}

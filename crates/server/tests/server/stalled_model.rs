@@ -158,7 +158,7 @@ async fn restarting_a_stalled_session_reuses_its_id_keeps_it_running_and_leaves_
             .unwrap();
     assert!(!before_argv.contains("--resume"), "{before_argv}");
 
-    a.terminals.restart_stalled(&session).await.unwrap();
+    a.terminals.restart_cli(&session).await.unwrap();
 
     let rows: Vec<(String, String, Option<i64>, i64, String)> =
         sqlx::query_as("SELECT id, state, ended_ms, started_ms, argv FROM terminals WHERE id = ?")

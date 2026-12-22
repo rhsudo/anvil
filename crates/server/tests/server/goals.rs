@@ -3,6 +3,7 @@
 //! plan's groups; End, Continue and corrections work on the stored goal. JSON-RPC through `anvil mcp`, as a CLI sends it.
 
 use crate::support;
+use anvil_server::local::terminals::StallState;
 
 use std::path::Path;
 use std::time::Duration;
@@ -11880,6 +11881,86 @@ async fn a_goals_work_session_comes_back_while_its_goal_goes_on() {
     .await;
     let why = a.refused("TerminalService/ResumeSession", id).await;
     assert!(why.contains("goal is over"), "{why}");
+}
+
+/// Restart ends a building session's CLI and resumes its conversation; the group, its ticks, its branch and its unsaved
+/// files stay.
+#[tokio::test]
+async fn restarting_a_session_keeps_its_running_group() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let wt = worktree(&a, &goal, 1);
+    std::fs::write(wt.join("unsaved.txt"), "mine\n").unwrap();
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    session_until(&a.base, &session, |s| s["running"] == true).await;
+    let argv = async || -> String {
+        sqlx::query_scalar("SELECT argv FROM terminals WHERE id = ?")
+            .bind(&session)
+            .fetch_one(&a.pool().await)
+            .await
+            .unwrap()
+    };
+    assert!(!argv().await.contains("--resume"));
+
+    // Anvil had given up on its stalled model: the reader's Restart starts that count afresh, as Pause and Resume do.
+    let gave_up = StallState {
+        since_ms: Some(1),
+        retries: 2,
+        gave_up: true,
+        retry_ms: Some(1),
+    };
+    a.terminals.set_stall(&session, gave_up).await.unwrap();
+
+    let id = json!({ "id": session });
+    a.ok("TerminalService/RestartSession", id.clone()).await;
+    let stall: (Option<i64>, i64, i64) = sqlx::query_as(
+        "SELECT stall_since_ms, stall_retries, stall_gave_up FROM terminals WHERE id = ?",
+    )
+    .bind(&session)
+    .fetch_one(&a.pool().await)
+    .await
+    .unwrap();
+    assert_eq!(stall, (None, 0, 0));
+    assert!(argv().await.contains("--resume"), "the same conversation");
+    let s = session_until(&a.base, &session, |_| true).await;
+    assert!(s["state"] == "running" && s["running"] == true, "{s}");
+    let g = group(&get_goal(&a, &goal).await, 1);
+    assert_eq!(g["state"], "running", "{g}");
+    assert_eq!(g["sessionId"], session);
+    for step in g["steps"].as_array().unwrap() {
+        assert!(step["doneMs"].is_string(), "its ticks stay: {g}");
+    }
+    assert_eq!(git(&wt, &["rev-parse", "HEAD"]), head);
+    assert!(wt.join("unsaved.txt").exists());
+
+    a.ok("TerminalService/PauseSession", id.clone()).await;
+    let why = a.refused("TerminalService/RestartSession", id).await;
+    assert!(why.contains("Only a running session"), "{why}");
+}
+
+/// Cancel drops the group the reader was asked about, never one that started, or another that took its place, since.
+#[tokio::test]
+async fn cancel_drops_only_the_group_it_names() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let wt = worktree(&a, &goal, 1);
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    session_until(&a.base, &session, |s| s["group"] == 1).await;
+    let cancel = |n: i32| json!({ "id": session, "group": n });
+    for n in [0, 2] {
+        let why = a.refused("TerminalService/CancelSession", cancel(n)).await;
+        assert!(why.contains("group 1"), "{why}");
+        assert_eq!(group(&get_goal(&a, &goal).await, 1)["state"], "running");
+        assert_eq!(git(&wt, &["rev-parse", "HEAD"]), head);
+    }
+    a.ok("TerminalService/CancelSession", cancel(1)).await;
+    assert_eq!(group(&get_goal(&a, &goal).await, 1)["state"], "not_started");
+    let s = session_until(&a.base, &session, |s| s["state"] == "cancelled").await;
+    assert!(s.get("group").is_none(), "it builds none now: {s}");
 }
 
 /// A goal's fact is the reader's to change: the point of contact can't accept a correction that rewords one.

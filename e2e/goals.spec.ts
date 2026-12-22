@@ -722,6 +722,66 @@ test('with origin on Forgejo, one PR and one session run both groups, each with 
 	}
 });
 
+// ANVIL-369: the reader who only wants to restart the CLI has Restart, which leaves the group alone. Dropping the group is
+// named for it and asks first, on the session's page and in the console.
+test('Restart keeps a running group, and Cancel group asks first', async ({ page }) => {
+	test.setTimeout(150_000);
+	await setCommands(page, fake);
+	const dir = repo(GROUPS);
+	const sessions: string[] = [];
+	try {
+		await setUpGoal(page, dir, sessions);
+		await startGoal(page, sessions);
+		const goal = await goalOf(page);
+		await buildApprovedPlan(page, 1, ['1'], ['- [ ] Make made.txt — verify: `test -f made.txt`', '- [ ] Look at it — verify: evidence']);
+		await say(page, 'make made.txt');
+		await say(page, 'commit Add made.txt');
+		await expect(screen(page)).toContainText('committed');
+		await say(page, 'step 1.1');
+		await expect(screen(page)).toContainText('answer: passed');
+		const steps = page.getByRole('complementary', { name: 'Steps' });
+		await expect(steps.getByLabel('done')).toHaveCount(1);
+		const groupState = async () => (await (await api(page, 'GoalService/GetGoal', { id: goal })).json()).groups[0].state;
+
+		// The session's page: the conversation comes back in the same view, the step still ticked.
+		await page.getByRole('button', { name: 'Restart', exact: true }).click();
+		await expect(screen(page)).toContainText('--resume|');
+		await say(page, 'still here');
+		await expect(screen(page)).toContainText('you said: still here');
+		await expect(steps.getByLabel('done')).toHaveCount(1);
+		expect(await groupState()).toBe('running');
+
+		await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0);
+		const sheet = page.getByRole('dialog', { name: 'Cancel group 1?' });
+		await page.getByRole('button', { name: 'Cancel group 1' }).click();
+		await expect(sheet).toContainText('every commit and uncommitted change');
+		await expect(sheet).toContainText('its ticked steps (1 of 2)');
+		await sheet.getByRole('button', { name: 'Keep group' }).click();
+		await expect(sheet).toBeHidden();
+		expect(await groupState()).toBe('running');
+
+		// The console.
+		await page.goto('/local');
+		const dock = page.getByTestId('repo-side-panel');
+		const opener = page.getByRole('button', { name: 'Open the console' });
+		await expect(dock.filter({ visible: true }).or(opener)).toBeVisible();
+		if (await opener.isVisible()) await opener.click();
+		await expect(screen(page)).toContainText('still here');
+		await dock.getByRole('button', { name: 'Restart', exact: true }).click();
+		await expect(screen(page)).not.toContainText('still here');
+		await expect(screen(page)).toContainText('--resume|');
+		expect(await groupState()).toBe('running');
+		await dock.getByRole('button', { name: 'Cancel group 1' }).click();
+		await sheet.getByRole('button', { name: 'Cancel group 1' }).click();
+		await expect.poll(groupState).toBe('not_started');
+	} finally {
+		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });
+		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+		await setCommands(page, '');
+	}
+});
+
 test('a repository session\'s PR updates (history typed into it) can be turned off and stay off', async ({ page }) => {
 	await setCommands(page, fake);
 	const dir = repo();

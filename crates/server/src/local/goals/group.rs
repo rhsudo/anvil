@@ -4435,6 +4435,12 @@ impl HandleCall<goal::CancelGroup> for GoalsServer {
             Ok(r) => r,
             Err(e) => return Reply::now(Err(e)),
         };
+        if m.asked.is_some_and(|n| n != r.n) {
+            return Reply::now(Err(AppError::Precondition(format!(
+                "This session builds group {} now: nothing was cancelled.",
+                r.n
+            ))));
+        }
         if self.cleanups.contains_key(&r.goal) {
             return Reply::now(Err(AppError::Precondition(
                 "This goal is being cancelled or ended already.".into(),

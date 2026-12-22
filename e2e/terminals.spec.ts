@@ -769,7 +769,7 @@ test("a split pane with a long cwd keeps its title and its buttons", async ({
 
 // #188 made a narrow pane's header scroll sideways so its buttons never spill under the next pane's. The guard must
 // not let a long title push those buttons out of sight: the title truncates, and the buttons stay inside the pane.
-// The pane's session is a running issue session: its title is the saved issue's title, and its header has Pause and Cancel.
+// The pane's session is a running issue session: its title is the saved issue's title, and its header has Pause, Restart and Cancel.
 test("a split pane with a long title keeps its buttons in the pane", async ({ page }) => {
   test.setTimeout(120_000);
   await setCommands(page, fake);
@@ -831,7 +831,11 @@ test("a split pane with a long title keeps its buttons in the pane", async ({ pa
     const pane = dock.getByRole("region", { name: long });
     await expect(pane).toBeVisible();
     // A button scrolled out of the pane is still "visible" to Playwright: the check is its box, inside the pane's.
-    for (const name of ["Pause", "Cancel"]) {
+    // A session building a group has the longest label here: "Cancel group 1".
+    await pane
+      .getByRole("button", { name: "Cancel" })
+      .evaluate((b) => (b.textContent = "Cancel group 1"));
+    for (const name of ["Pause", "Restart", "Cancel group 1"]) {
       const button = pane.getByRole("button", { name });
       await expect(button).toBeVisible();
       await expect

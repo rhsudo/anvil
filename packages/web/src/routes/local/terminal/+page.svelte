@@ -1,8 +1,8 @@
 <!--
 	One terminal session at full width (agent terminals): opened from the session list or expanded from a review's
 	panel. Back to the review returns to that panel with the same session. An ended one shows its last screen, and an
-	agent's conversation can be resumed from here. A New issue session has Pause/Resume, Cancel and Close (once its
-	issue is approved; Close saves it) instead of Stop, and restarts by itself when its CLI exits. A goal setup session
+	agent's conversation can be resumed from here. A New issue session has Pause/Resume, Restart, Cancel and Close (once
+	its issue is approved; Close saves it) instead of Stop, and restarts by itself when its CLI exits. A goal setup session
 	shows its interview, facts or plan beside the terminal; Close (once the plan is approved) stores the goal. A group
 	session shows its group's steps beside the terminal, live, and what its finish_group runs (the touched tests, the
 	review) with Stop; a passing finish_group closes the group itself, and Close is there when that close refused.
@@ -11,6 +11,7 @@
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import { goal, terminal } from '#lib/api.ts';
+	import CancelSession from '#lib/CancelSession.svelte';
 	import Terminal from '#lib/Terminal.svelte';
 	import SessionPanels from '#lib/SessionPanels.svelte';
 	import { isLive, stateLabel } from '#lib/consoleLayout.ts';
@@ -68,10 +69,11 @@
 			{#if s.purpose === 'review' || s.purpose === 'council'}
 				{#if live}<button type="button" class={btn()} onclick={() => act(() => terminal.cancelSession({ id }))}>Stop</button>{/if}
 			{:else}
-				{#if s.state === 'running'}<button type="button" class={btn()} onclick={() => act(() => terminal.pauseSession({ id }))}>Pause</button>{/if}
+				{#if s.state === 'running'}<button type="button" class={btn()} onclick={() => act(() => terminal.pauseSession({ id }))}>Pause</button>
+					<button type="button" class={btn()} title="Ends the CLI and reopens the same conversation. A group it builds stays as it is." onclick={() => act(() => terminal.restartSession({ id }))}>Restart</button>{/if}
 				{#if s.state === 'paused' || s.state === 'awaiting' || s.resumable}<button type="button" class={btn()} onclick={() => act(() => terminal.resumeSession({ id }))}>Resume</button>{/if}
 				{#if s.purpose === 'repo'}<Checkbox class="gap-1.5 text-[13px]" title="Anvil types one line into the session when its group's CI, AI review or PR changes" checked={s.notify} onchange={(on: boolean) => act(() => terminal.setSessionNotify({ id, on }))}>PR updates</Checkbox>{/if}
-				{#if live}<button type="button" class={btn()} onclick={() => act(() => terminal.cancelSession({ id }))}>Cancel</button>{/if}
+				{#if live}<CancelSession {s} {act} />{/if}
 			{/if}
 			{#if s.canClose}<button type="button" class={btn('primary')} onclick={() => act(() => terminal.closeSession({ id }))}>Close</button>{/if}
 		{:else}
