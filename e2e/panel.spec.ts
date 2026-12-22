@@ -12,14 +12,15 @@ const fake = `node ${JSON.stringify(join(import.meta.dirname, '../tests/fake-cli
 const FORGE = 'https://forge.example';
 const api = (page: Page, method: string, data: object) => page.request.post(`/api/anvil.v1.${method}`, { data });
 
-function repo(prefix: string): string {
+/** A repository on the forge, or, without `origin`, one Anvil can start a goal in: a start fetches origin, and FORGE isn't there. */
+function repo(prefix: string, origin = true): string {
 	const dir = scratch(prefix);
 	const git = (...args: string[]) =>
 		execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'init.defaultBranch=main', ...args], { cwd: dir });
 	git('init', '-q');
 	git('config', 'core.excludesFile', '/dev/null');
 	git('commit', '-q', '--allow-empty', '-m', 'base');
-	git('remote', 'add', 'origin', `${FORGE}/rh/${basename(dir)}.git`);
+	if (origin) git('remote', 'add', 'origin', `${FORGE}/rh/${basename(dir)}.git`);
 	return dir;
 }
 
@@ -43,14 +44,16 @@ test('the repository session starts from the page, stays across pages, resumes, 
 	await page.goto('/?section=forgejo');
 	const before = await page.getByLabel('Forgejo base URL').inputValue();
 	await settings(page, fake, FORGE);
-	const a = repo('panel-a-');
+	const a = repo('panel-a-', false);
 	const b = repo('panel-b-');
 	const c = repo('panel-c-');
 	const sessions: string[] = [];
 	try {
 		for (const path of [a, b]) expect((await api(page, 'LocalService/AddRepo', { path })).ok()).toBe(true);
 		const issue = await (await api(page, 'IssueService/CreateIssue', { cwd: a, type: 'work', title: 'Panel issue', body: 'b' })).json();
-		const setup = await (await api(page, 'GoalService/StartSetup', { issueId: issue.issue.id, kind: 'claude' })).json();
+		const started = await api(page, 'GoalService/StartSetup', { issueId: issue.issue.id, kind: 'claude' });
+		expect(started.ok(), await started.text()).toBe(true);
+		const setup = await started.json();
 		sessions.push(setup.sessionId);
 
 		// Closed until the reader opens it; then it's the review's repository, with no session yet.
