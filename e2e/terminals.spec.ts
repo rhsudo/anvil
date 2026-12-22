@@ -6,12 +6,14 @@ import { chmodSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { basename, join } from "node:path";
 import { scratch } from "./scratch.ts";
+import { toSessionPage } from "./dock.ts";
 import {
   api,
   buildApprovedPlan,
   repo as goalRepo,
   say as goalSay,
   screen as goalScreen,
+  sessionId,
   setCommands as goalSetCommands,
   setUpGoal,
   startGoal,
@@ -24,8 +26,8 @@ import {
 // Quoted: the server splits the command like a shell, and the checkout's path may hold a space.
 const fake = `node ${JSON.stringify(join(import.meta.dirname, "../tests/fake-cli/fake-cli.mjs"))}`;
 
-function repo(): string {
-  const dir = scratch("term-");
+function repo(prefix = "term-"): string {
+  const dir = scratch(prefix);
   const git = (...args: string[]) =>
     execFileSync(
       "git",
@@ -94,6 +96,19 @@ async function say(page: Page, text: string) {
   await page.getByTestId("terminal").click();
   await page.keyboard.type(text);
   await page.keyboard.press("Enter");
+}
+
+/** Stops every running session and dismisses all of them, so the next test starts with an empty dock. */
+async function stopAllAndDismiss(page: Page) {
+  const dock = page.getByTestId("repo-side-panel");
+  const opener = page.getByRole("button", { name: "Open the console" });
+  await expect(dock.filter({ visible: true }).or(opener)).toBeVisible();
+  if (await opener.isVisible()) await opener.click();
+  await dock.getByRole("button", { name: "Switch session" }).click();
+  await page.getByRole("menuitem", { name: "All sessions" }).click();
+  const stopAll = dock.getByRole("button", { name: "Stop all" });
+  if (await stopAll.isVisible()) await stopAll.click();
+  await dismissAll(page);
 }
 
 test("an agent terminal runs in the dock, survives a reload and a second tab, and stops", async ({
@@ -686,5 +701,158 @@ Facts: 1, 2
       await api(page, "TerminalService/CancelSession", { id });
     await api(page, "LocalService/RemoveRepo", { path: dir });
     await goalSetCommands(page, "");
+  }
+});
+
+// A stateless session's pane shows its cwd beside the title: a long folder path must truncate both, never collapse
+// the title to nothing nor push Stop and the pane buttons out of the pane's box.
+test("a split pane with a long cwd keeps its title and its buttons", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await setCommands(page, fake);
+  try {
+    // A repository folder whose name alone is wider than a pane.
+    const dir = repo(`term-${"l".repeat(90)}`);
+    await page.setViewportSize({ width: 1100, height: 800 });
+    await page.goto("/local");
+    await page.getByRole("button", { name: "+ Repository" }).click();
+    await page.getByLabel("Repository folder").fill(dir);
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    // A plain agent session: no state, so its header shows the cwd as well as the title.
+    await page
+      .getByRole("region", { name: basename(dir), exact: true })
+      .getByRole("button", { name: "New session in main" })
+      .click();
+    await page.getByRole("button", { name: "Start" }).click();
+    await expect(screen(page)).toContainText("ready");
+    const dock = page.getByTestId("repo-side-panel");
+    await dock.getByRole("button", { name: "New session" }).click();
+    await dock.getByLabel("Shell").check();
+    await dock.getByRole("button", { name: "Start", exact: true }).click();
+    const tabsRow = dock.getByRole("tablist", { name: "Running sessions" });
+    await expect(tabsRow.getByRole("tab")).toHaveCount(2);
+    await expect
+      .poll(async () => {
+        // The Shell shares this folder, so both names carry it: the agent tab is the Claude Code one.
+        const tab = tabsRow.getByRole("tab", { name: /^Claude Code/ });
+        if ((await tab.getAttribute("aria-selected")) === "true") return true;
+        await tab.click();
+        return false;
+      })
+      .toBe(true);
+    await dock.getByRole("button", { name: "Split right" }).click();
+    await page.getByRole("menuitem", { name: /Shell/ }).click();
+    await dock.getByRole("button", { name: "Expand the console" }).click();
+    const pane = dock.getByRole("region", { name: /^Claude Code/ });
+    // The title keeps a width of its own: Playwright calls a zero-box element invisible.
+    await expect(pane.getByTestId("pane-title")).toBeVisible();
+    // And the buttons stay inside the pane.
+    const stop = pane.getByRole("button", { name: "Stop" });
+    await expect(stop).toBeVisible();
+    await expect
+      .poll(async () => {
+        const box = await pane.boundingBox();
+        const b = await stop.boundingBox();
+        return !!box && !!b && b.x >= box.x && b.x + b.width <= box.x + box.width;
+      })
+      .toBe(true);
+  } finally {
+    await page
+      .getByRole("button", { name: "Restore the console" })
+      .click({ timeout: 2_000 })
+      .catch(() => {});
+    await stopAllAndDismiss(page).catch(() => {});
+    await setCommands(page, "");
+  }
+});
+
+// #188 made a narrow pane's header scroll sideways so its buttons never spill under the next pane's. The guard must
+// not let a long title push those buttons out of sight: the title truncates, and the buttons stay inside the pane.
+// The pane's session is a running issue session: its title is the saved issue's title, and its header has Pause and Cancel.
+test("a split pane with a long title keeps its buttons in the pane", async ({ page }) => {
+  test.setTimeout(120_000);
+  await setCommands(page, fake);
+  let issue = "";
+  try {
+    const dir = repo();
+    await page.setViewportSize({ width: 1100, height: 800 });
+    await page.goto("/local");
+    await page.getByRole("button", { name: "+ Repository" }).click();
+    await page.getByLabel("Repository folder").fill(dir);
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    // A running issue session whose saved issue's title is long enough to eat a whole pane (the server never cuts it).
+    const long =
+      "Setup: AI off, one switch in Settings hides every AI feature, and the whole loop still works";
+    await page
+      .getByRole("region", { name: basename(dir), exact: true })
+      .getByRole("button", { name: `New issue in ${basename(dir)}` })
+      .click();
+    await page.getByTestId("editor").locator(".monaco-editor").click();
+    await page.keyboard.type("file it");
+    await page.getByRole("button", { name: "Start with Claude Code" }).click();
+    await toSessionPage(page);
+    issue = sessionId(page);
+    await expect(screen(page)).toContainText("ready");
+    await say(page, `propose ${long}`);
+    await page
+      .getByRole("region", { name: "Proposed issue" })
+      .getByRole("button", { name: "Approve", exact: true })
+      .click();
+    const approved = page.getByRole("complementary", { name: "Approved issue" });
+    await approved.getByRole("button", { name: "Save" }).click();
+    await expect(approved.getByTestId("issue-progress")).toHaveText(
+      "Saved in Anvil, not filed.",
+    );
+    // Back to Local with a second, short-named session: split right, the long one becomes a pane in a group.
+    await page.goto("/local");
+    const dock = page.getByTestId("repo-side-panel");
+    const opener = page.getByRole("button", { name: "Open the console" });
+    await expect(dock.filter({ visible: true }).or(opener)).toBeVisible();
+    if (await opener.isVisible()) await opener.click();
+    await dock.getByRole("button", { name: "New session" }).click();
+    await dock.getByLabel("Shell").check();
+    await dock.getByRole("button", { name: "Start", exact: true }).click();
+    const tabsRow = dock.getByRole("tablist", { name: "Running sessions" });
+    await expect(tabsRow.getByRole("tab")).toHaveCount(2);
+    // The Shell's Start can still take the shown tab while it joins: click the long one until it stays selected.
+    await expect
+      .poll(async () => {
+        const tab = tabsRow.getByRole("tab", { name: long });
+        if ((await tab.getAttribute("aria-selected")) === "true") return true;
+        await tab.click();
+        return false;
+      })
+      .toBe(true);
+    await dock.getByRole("button", { name: "Split right" }).click();
+    await page.getByRole("menuitem", { name: /Shell/ }).click();
+    // The expanded console gives each pane half the window: room for its buttons, not for its title and its buttons.
+    await dock.getByRole("button", { name: "Expand the console" }).click();
+    const pane = dock.getByRole("region", { name: long });
+    await expect(pane).toBeVisible();
+    // A button scrolled out of the pane is still "visible" to Playwright: the check is its box, inside the pane's.
+    for (const name of ["Pause", "Cancel"]) {
+      const button = pane.getByRole("button", { name });
+      await expect(button).toBeVisible();
+      await expect
+        .poll(async () => {
+          const box = await pane.boundingBox();
+          const b = await button.boundingBox();
+          return !!box && !!b && b.x >= box.x && b.x + b.width <= box.x + box.width;
+        })
+        .toBe(true);
+    }
+    // The truncated title is still all there, in its title.
+    await expect(pane.getByTestId("pane-title")).toHaveAttribute(
+      "title",
+      new RegExp(`^\\w+: ${long}$`),
+    );
+  } finally {
+    // A failed assertion can leave the console expanded, covering the Settings fields setCommands fills.
+    await page.getByRole("button", { name: "Restore the console" }).click({ timeout: 2_000 }).catch(() => {});
+    if (issue) await api(page, "TerminalService/CancelSession", { id: issue });
+    // The Shell stays running beside the cancelled issue: leave the dock empty for the specs after this one.
+    await stopAllAndDismiss(page).catch(() => {});
+    await setCommands(page, "");
   }
 });
