@@ -300,10 +300,10 @@
 					</div>
 					<PairPane repo={n.key} />
 				{:else if s}
-					<!-- A narrow pane scrolls its header sideways: its buttons never spill under the next pane's. -->
-					<div class="flex h-[29px] min-w-0 flex-none items-center gap-2 overflow-x-auto border-b border-[var(--ds-line)] px-2 text-[length:var(--type-control)] [scrollbar-width:none] [&>*]:shrink-0">
+					<!-- A long title or cwd truncates so the buttons are always shown; the header scrolls only when the pane cannot fit even them. -->
+					<div class="flex h-[29px] min-w-0 flex-none items-center gap-2 overflow-x-auto border-b border-[var(--ds-line)] px-2 text-[length:var(--type-control)] [scrollbar-width:none] [&>*]:shrink-0 [&>.truncate]:shrink">
 						{#if !isPane(t.root)}
-							<span class="min-w-0 truncate font-semibold">{sessionName(s)}</span>
+							<span class="min-w-0 truncate font-semibold" data-testid="pane-title" title={sessionName(s)}>{sessionName(s)}</span>
 							<span class="flex-none font-mono text-[11px] text-muted-foreground">{purposeOf(s)}</span>
 						{/if}
 						{@render actions(s)}
