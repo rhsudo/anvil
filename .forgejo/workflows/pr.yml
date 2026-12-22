@@ -2,11 +2,13 @@
 name: Checks (light)
 on:
   pull_request:
-    # No `edited`: a title or description edit changes no code, so it starts no run.
-    types: [opened, synchronize, reopened]
+    # `edited`: taking `WIP:` off the title starts the run.
+    types: [opened, synchronize, reopened, edited]
 
 jobs:
   checks:
+    # Not while the PR is WIP: Anvil's finish_group ran the touched tests, and CI runs once the prefix comes off.
+    if: ${{ !startsWith(github.event.pull_request.title, 'WIP:') && !startsWith(github.event.pull_request.title, '[WIP]') }}
     runs-on: self-hosted
     # JS actions (checkout, cache) need node in the job container; Rust comes from scripts/ci-setup.sh.
     container:
@@ -18,18 +20,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      # A commit already checked in this mode is not checked again: an edit of a ready PR's description (each group's
-      # finish makes one) would queue the same run behind the others. Draft and full checks keep separate markers, so
-      # removing WIP: still runs the full ones.
-      - id: mode
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-        run: echo "mode=$(scripts/ci-mode.sh)" >> "$GITHUB_OUTPUT"
+      # A commit already checked is not checked again: an edit of a ready PR's description starts a run too.
       - id: passed
         uses: actions/cache/restore@v4
         with:
           path: .ci-passed
-          key: ci-passed-${{ steps.mode.outputs.mode }}-${{ github.event.pull_request.head.sha }}
+          key: ci-passed-light-${{ github.event.pull_request.head.sha }}
           lookup-only: true
       # Test what will land: the branch merged with its base as the base is now, not the branch alone. A branch made
       # before other PRs merged otherwise passes here and breaks main (#115 after #112–#114, 2026-12-10).
@@ -65,19 +61,16 @@ jobs:
           key: node-${{ hashFiles('package-lock.json', 'packages/web/package-lock.json', 'packages/design-system/package-lock.json') }}
           restore-keys: node-
       # The workbench's server is a Forgejo package that needs a token to read (packages: read).
-      # The title and base reach the script through the environment, never pasted into the shell line.
       - if: steps.passed.outputs.cache-hit != 'true'
         env:
           FORGEJO_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          BASE_REF: ${{ github.base_ref }}
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
-          scripts/ci.sh "$(scripts/ci-mode.sh)"
+          scripts/ci.sh light
       - if: steps.passed.outputs.cache-hit != 'true'
         run: touch .ci-passed
       - if: steps.passed.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: .ci-passed
-          key: ci-passed-${{ steps.mode.outputs.mode }}-${{ github.event.pull_request.head.sha }}
+          key: ci-passed-light-${{ github.event.pull_request.head.sha }}

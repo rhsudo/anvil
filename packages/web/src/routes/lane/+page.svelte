@@ -67,7 +67,7 @@
 	}
 
 	// Set up goal: shown while the lane isn't archived and no goal of its own is being set up or worked on.
-	const LIVE = ['setup', 'facts_accepted', 'ready'];
+	const LIVE = ['setup', 'ready'];
 	const canSetUp = $derived(!!got?.lane && !got.lane.archived && !live.some((g) => String(g.laneId) === id && LIVE.includes(g.progress)));
 	// Add to queue: once the lane's goal is ready (its plan approved); Anvil refuses a second add with its reason.
 	const canQueue = $derived(!!got?.lane && !got.lane.archived && live.some((g) => String(g.laneId) === id && g.progress === 'ready'));

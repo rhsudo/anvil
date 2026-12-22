@@ -15,6 +15,7 @@ use anvil_core::local::checks::{
     CheckState, HeadChecks, JobSummary, RunState, act_args, act_container, head_checks,
     parse_act_line,
 };
+use anvil_core::pr::actions::wip_title;
 use anvil_core::workbench::ms_iso;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1093,7 +1094,7 @@ impl LocalChecks {
         });
     }
 
-    /// Runs each still-watched head whose commit has no run, or an interrupted one; then the poll is done.
+    /// Runs each still-watched head of a PR that isn't WIP whose commit has no run, or an interrupted one; then the poll is done.
     async fn heads(
         &mut self,
         heads: Vec<((String, u64), String)>,
@@ -1104,6 +1105,10 @@ impl LocalChecks {
             let Some((head, base, title)) = self.watched.get(&key) else {
                 continue;
             };
+            // A `WIP:` PR isn't ready for CI: its checks run once the prefix comes off.
+            if wip_title(title, false) != *title {
+                continue;
+            }
             let newest: Option<String> = sqlx::query_scalar(
                 "SELECT state FROM local_check_runs WHERE repo_path = ? AND sha = ? ORDER BY id DESC LIMIT 1",
             )

@@ -238,6 +238,9 @@ impl LocalForge {
             true => Some(merges_cleanly(pr).await),
             false => None,
         };
+        let reviews = self.reviews(pr).await?;
+        // An approval's words ask for nothing.
+        let said = |r: &&StoredReview| r.event != ReviewEvent::Approve && !r.body.trim().is_empty();
         let (additions, deletions, files) = match head_sha.is_empty() || base_sha.is_empty() {
             true => (None, None, None),
             false => numstat(&pr.repo, &base_sha, &head_sha).await,
@@ -268,6 +271,13 @@ impl LocalForge {
             additions,
             deletions,
             changed_file_count: files,
+            comment_count: Some(reviews.iter().filter(said).count() as u64),
+            review_comment_count: Some(
+                reviews
+                    .iter()
+                    .map(|r| r.comments.as_array().map_or(0, Vec::len) as u64)
+                    .sum(),
+            ),
             ..Default::default()
         })
     }

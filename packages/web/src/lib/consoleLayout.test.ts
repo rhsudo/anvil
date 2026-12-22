@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SEARCH_PANE_KEY, detach, insert, isPairPane, keepsTab, newTab, pairPane, paneIdsOf, parseTabs, searchPane, sessionPane, sessionsOf, settle, type Node } from './consoleLayout.ts';
+import { SEARCH_PANE_KEY, detach, insert, isLive, isPairPane, keepsTab, newTab, pairPane, paneIdsOf, parseTabs, searchPane, sessionPane, sessionsOf, settle, stateLabel, type Node } from './consoleLayout.ts';
 
 const p = (session: string): Node => sessionPane(session);
 
@@ -52,6 +52,16 @@ void test('a crashing or paused session keeps its tab without a process; a cance
 	assert.equal(keepsTab({ running: true, state: 'cancelled' }), false);
 	assert.equal(keepsTab({ running: true, state: '' }), true);
 	assert.equal(keepsTab({ running: false, state: '' }), false);
+});
+
+void test('a session at rest keeps its tab and says what it waits for', () => {
+	assert.equal(keepsTab({ running: false, state: 'awaiting' }), true);
+	assert.equal(isLive({ state: 'awaiting' }), true);
+	assert.equal(isLive({ state: 'closed' }), false);
+	assert.equal(stateLabel({ state: 'awaiting', waking: false }), 'waiting on its pull request');
+	assert.equal(stateLabel({ state: 'awaiting', waking: true }), 'waiting to wake');
+	assert.equal(stateLabel({ state: 'crashing', waking: false }), 'keeps exiting');
+	assert.equal(stateLabel({ state: 'paused', waking: false }), 'paused');
 });
 
 

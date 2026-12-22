@@ -15,8 +15,8 @@
 
 	let { proposal }: { proposal: Proposal } = $props();
 
-	type Fact = { id: string; text: string; automated?: boolean };
-	type Item = { id: string; text: string; automated: boolean; accepted: boolean; removed: boolean; comment: string; mark: '' | 'new' | 'changed' | 'kept'; editing: boolean; draft: string; commenting: boolean };
+	type Fact = { id: string; text: string; automated?: boolean; test?: string };
+	type Item = { id: string; text: string; test: string; automated: boolean; accepted: boolean; removed: boolean; comment: string; mark: '' | 'new' | 'changed' | 'kept'; editing: boolean; draft: string; commenting: boolean };
 
 	let items = $state<Item[]>([]);
 	let sending = $state<'pending' | 'failed' | ''>('');
@@ -32,7 +32,7 @@
 		items = (j.facts ?? []).map((f) => {
 			const old = previous.find((p) => p.id === f.id);
 			const mark = !previous.length ? '' : !old ? 'new' : old.text.trim() === f.text.trim() ? 'kept' : 'changed';
-			return { id: f.id, text: f.text, automated: !!f.automated, accepted: mark === 'kept', removed: false, comment: '', mark, editing: false, draft: '', commenting: false };
+			return { id: f.id, text: f.text, test: f.test ?? '', automated: !!f.automated, accepted: mark === 'kept', removed: false, comment: '', mark, editing: false, draft: '', commenting: false };
 		});
 	});
 
@@ -48,7 +48,7 @@
 					.map((i) => `- Fact ${i.id} (“${i.text}”): ${i.comment.trim() || 'not accepted yet'}`)
 					.join('\n')}`
 			: '';
-		const facts = items.map(({ id, text, automated, accepted, removed, comment }) => ({ id, text, automated, accepted, removed, comment }));
+		const facts = items.map(({ id, text, test, automated, accepted, removed, comment }) => ({ id, text, test, automated, accepted, removed, comment }));
 		startRequest(
 			() => goal.decideGoalProposal({ sessionId: proposal.sessionId, decision: revise ? Decision.DENY : Decision.APPROVE, feedback, json: JSON.stringify({ facts }) }),
 			(state, e) => {
@@ -120,6 +120,7 @@
 					{:else}
 						<p class="m-0 text-[13.5px] leading-snug"><span class="mr-1 font-mono text-[11px] text-muted-foreground">{f.id}</span>{f.text}</p>
 					{/if}
+					{#if f.test}<p class="m-0 mt-0.5 font-mono text-[11px] text-muted-foreground" data-testid="fact-test">{f.test}</p>{/if}
 					<div class="mt-1 flex flex-wrap gap-1.5 empty:hidden">
 						{#if f.automated}<span class="inline-flex items-center gap-1 text-[11px] text-primary"><Icon name="flask" size={12} />auto-verify</span>{/if}
 						{#if f.mark}<span class="text-[11px] text-muted-foreground">{f.mark}</span>{/if}

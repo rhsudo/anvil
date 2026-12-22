@@ -294,7 +294,12 @@ async fn queue(s: &Setup, id: &str) {
     )
     .await;
     assert_eq!(status, 200, "{r}");
-    let (status, r) = call(&s.base, "WorkService/AddWork", json!({ "issueId": id })).await;
+    let (status, r) = call(
+        &s.base,
+        "WorkService/AddWork",
+        json!({ "issueId": id, "oneShot": true }),
+    )
+    .await;
     assert_eq!(status, 200, "{r}");
     queue_until(s, id, true).await;
 }

@@ -1,5 +1,5 @@
 // The research extension's reading of ANVIL_RESEARCH_MCP (run by `cd packages/web && npm test`; not installed with the
-// extension): a plan session registers the servers Anvil passed, and anything else registers none.
+// extension): a steered work session registers the servers Anvil passed, and anything else registers none.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import register, { servers } from './anvil-research.ts';

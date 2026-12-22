@@ -98,7 +98,12 @@ async fn quiet_mode_refuses_group_start() {
         .unwrap()
         .0
         .to_owned();
-    through_plan_with(&a, &repo, "DECISION_APPROVE", crate::goals::GROUPS).await;
+    // The goal's own work session sets it up, in the goal's worktree.
+    let work = crate::support::goals::get_goal(&a, &goal).await["goal"]["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    through_plan_with(&a, &work, "DECISION_APPROVE", crate::goals::GROUPS).await;
 
     assert_eq!(set_mode(&a.base, "MODE_QUIET").await.0, 200);
     let (socket, token) = (a.socket(), a.token());
@@ -113,14 +118,19 @@ async fn quiet_mode_refuses_group_start() {
     };
     let r = group_start().await;
     assert!(r.contains("Quiet mode"), "{r}");
-    assert!(
-        !crate::goals::worktree(&a, &goal, 1).exists(),
-        "nothing started"
+    // The goal's worktree was made at its start; refused, group 1 is not started.
+    let g = crate::support::goals::get_goal(&a, &goal).await;
+    assert_eq!(
+        g["groups"][0]["state"], "not_started",
+        "nothing started: {g}"
     );
 
     assert_eq!(set_mode(&a.base, "MODE_ASSISTANT").await.0, 200);
     let r = group_start().await;
-    assert!(r.starts_with("started group 1's plan session"), "{r}");
+    assert!(
+        r.starts_with("started group 1: the goal's work session"),
+        "{r}"
+    );
 }
 
 /// A chat on the fake pi, mid-reply (pi answers after `FAKE_PI_DELAY_MS`): its id.

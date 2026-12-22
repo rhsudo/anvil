@@ -1,9 +1,8 @@
 <!--
 	One goal (goals/group-sessions): its state and links, Start goal (Resume goal once a group has run) for its next
 	group while none runs, its groups with their steps (Open session or why it is locked, and Group done for any group
-	not done and not waiting on an open PR; Anvil decides), "All groups complete" with the PR once every group is in, what its finish_group runs and whether it passed, Skip
-	for a red test that fails on the base too, your corrections, End goal here and Continue as new goal, and each stage
-	(interview, facts, plan, a group's plan and its checkpoint: commits, CI, review and verdicts) as markdown. Copy as Markdown copies the
+	not done and not waiting on an open PR; Anvil decides), "All groups complete" with the PR once every group is in, what its finish_group or the final gate runs, your corrections, End goal here and Continue as new goal, and each stage
+	(interview, facts, plan, a group's plan and its checkpoint: commits, CI, review and verdicts; the final gate) as markdown. Copy as Markdown copies the
 	whole goal.
 -->
 <script lang="ts">
@@ -19,6 +18,7 @@
 	import Stats from '#lib/Stats.svelte';
 	import { STAGE_TONES, STAGE_WORDS } from '#lib/goalStages.ts';
 	import { stallLabel } from '#lib/stall.ts';
+	import { FINISHING, ranBy } from '#lib/finishing.ts';
 	import { btn, Copyable, EmptyState, fieldLabel, IconButton, PanelSection, pill, PRTabs, SegmentedControl, SplitButton, tag, toneText, toolbar, toolbarSpacer, type Tone } from '@anvil/design-system';
 	import Editor from '#lib/Editor.svelte';
 	import { assistant, mode } from '#lib/mode.svelte.ts';
@@ -44,7 +44,7 @@
 	let replaces = $state('');
 	/** The Corrections form shows when asked for. */
 	let adding = $state(false);
-	const PROGRESS: Record<string, Tone> = { setup: 'info', facts_accepted: 'info', setup_cancelled: 'warn', ready: 'ok', ended: 'muted', done: 'merged' };
+	const PROGRESS: Record<string, Tone> = { setup: 'info', setup_cancelled: 'warn', ready: 'ok', ended: 'muted', done: 'merged' };
 	const GROUP: Record<string, Tone> = { not_started: 'muted', running: 'info', closed: 'warn', done: 'ok', carried: 'muted' };
 	const propLabel = 'text-[13px] text-muted-foreground';
 	const propRow = 'grid min-h-8 grid-cols-[76px_minmax(0,1fr)] items-center gap-x-3 text-[13px]';
@@ -65,7 +65,7 @@
 	const picked = $derived(got?.groups.find((x) => x.n === pickedN));
 	/** The picked group's summary, whole. */
 	let more = $state(false);
-	const KINDS: Record<string, string> = { interview: 'Interview', facts: 'Facts', plan: 'Plan', groups: 'Groups', draft: 'Group plans', review: 'Checkpoints' };
+	const KINDS: Record<string, string> = { interview: 'Interview', facts: 'Facts', council: 'Council', plan: 'Plan', groups: 'Groups', draft: 'Group plans', review: 'Checkpoints', final: 'Final gate' };
 	/** The record's kinds, in the order they first happened, then Corrections. */
 	const kinds = $derived([...new Set((got?.stages ?? []).map((s) => s.stage))]);
 	let kind = $state('');
@@ -93,7 +93,7 @@
 		return kinds.flatMap((kind) => {
 			const decided = (got?.proposals ?? []).filter((p) => p.groupN === n && p.kind === kind && p.decision);
 			if (!decided.length) return [];
-			const by = decided.map((p) => `${p.decision.replaceAll('_', ' ')} by ${p.decidedBy === 'contact' ? 'the point of contact' : 'you'}`);
+			const by = decided.map((p) => `${p.decision.replaceAll('_', ' ')} by ${p.decidedBy === 'contact' ? 'the point of contact' : p.decidedBy === 'anvil' ? 'Anvil' : 'you'}`);
 			return [`${KIND_WORDS[kind]}: ${by.join(', ')}`];
 		});
 	}
@@ -108,15 +108,8 @@
 			...(c.important || c.nit || c.preExisting ? [`${c.important} important · ${c.nit} nit · ${c.preExisting} pre-existing`] : [])
 		];
 	}
-	/** The reason typed for skipping each red test command, by group and command. */
-	let skipReason = $state<Record<string, string>>({});
-	const finishing: Record<string, string> = {
-		push: "pushing to the goal's PR",
-		ci: 'waiting for CI and the review',
-		ci_left: "review done · waiting for the PR's CI",
-		review_left: 'CI done · waiting for the review',
-		tests: 'running tests in the container'
-	};
+	/** The final gate as last kept (crates/server/src/local/goals/gate.rs), once its first call found something or passed. */
+	const gate = $derived(JSON.parse(got?.stages.find((s) => s.stage === 'final')?.json || '{}') as { passed?: string; described?: string });
 
 	async function act(work: () => Promise<unknown>) {
 		busy = true;
@@ -142,13 +135,7 @@
 		return () => clearInterval(timer);
 	});
 
-	// A group running: read again every 5 s, so a step's verify (Checking…) and its result show as they happen.
 	const working = $derived(got?.groups.some((x) => x.state === 'running') ?? false);
-	$effect(() => {
-		if (!working) return;
-		const timer = setInterval(() => void act(async () => {}), 5_000);
-		return () => clearInterval(timer);
-	});
 
 	// The inbox thread the goal waits on: the server's rule, the one goal_status uses.
 	const asked = $derived(got?.waitsOnThread ? inboxList.threads.find((t) => t.id === got?.waitsOnThread) : undefined);
@@ -188,10 +175,21 @@
 			? got.groups.findLast((x) => x.state === 'closed' && x.prOpen)
 			: undefined,
 	);
+	// A group running, or the final gate after the last one: read again every 5 s, so a step's verify (Checking…), what
+	// the gate runs and their results show as they happen.
+	const moving = $derived(working || (got?.groups.some((x) => x.finishing) ?? false) || (!!ready && !gate.described));
+	$effect(() => {
+		if (!moving) return;
+		const timer = setInterval(() => void act(async () => {}), 5_000);
+		return () => clearInterval(timer);
+	});
 	const goalLink = (other: string) => `${resolve('/local/goal')}?id=${encodeURIComponent(other)}`;
 	function decision(stage: string, json: string) {
 		const j = JSON.parse(json || '{}') as { decision?: string; group?: number };
 		if (stage === 'review') return `group ${j.group}`;
+		// The council reports; no one decides it.
+		if (stage === 'council') return 'report';
+		if (stage === 'final') return gate.passed ? 'passed' : 'open';
 		return (j.decision ?? 'not decided').replaceAll('_', ' ');
 	}
 	/** Group `n`'s plan: its plan session's, once approved in Anvil (or, from before the plan stage, a session's recorded one). */
@@ -279,9 +277,9 @@
 								{/if}
 								{#if ready}
 									<div class={nextRow}>
-										<div class={nextWords}><span class="text-[12px] text-muted-foreground">Ready for review</span>
+										<div class={nextWords}><span class="text-[12px] text-muted-foreground">{gate.described ? 'Ready for review' : 'Final gate'}</span>
 											<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the goal's PR on Forgejo -->
-											<p class="m-0 text-[15px]" data-testid="goal-ready">All groups complete: {#if localPr(ready.prUrl)}<a class="text-[var(--ds-brand)] underline" href={prHref(ready.prUrl, resolve('/local/pr'))}>Local PR {prLabel(ready.prUrl)}</a>{:else}<a class="text-[var(--ds-brand)] underline" href={ready.prUrl} target="_blank" rel="noreferrer">PR {prLabel(ready.prUrl)}</a>{/if} is ready for your review.</p>
+											<p class="m-0 text-[15px]" data-testid="goal-ready">All groups complete: {#if localPr(ready.prUrl)}<a class="text-[var(--ds-brand)] underline" href={prHref(ready.prUrl, resolve('/local/pr'))}>Local PR {prLabel(ready.prUrl)}</a>{:else}<a class="text-[var(--ds-brand)] underline" href={ready.prUrl} target="_blank" rel="noreferrer">PR {prLabel(ready.prUrl)}</a>{/if}{gate.described ? ' is ready for your review.' : gate.passed ? " passed the final gate; its description comes next." : ' goes through the final gate next, in the goal\'s session.'}</p>
 											{#if g.stallSinceMs}<p class="m-0 text-[13px]" data-testid="goal-stall" role="status">{stallLabel(false, g.stallSinceMs)}</p>{/if}
 										</div>
 									</div>
@@ -473,7 +471,7 @@
 												{#if x.finishing || x.reviewActive}
 													<div class="flex flex-wrap items-center gap-2" data-testid="finish-status">
 														{#if x.finishing}
-															<p class="m-0 text-[13px]" role="status">finish_group: {finishing[x.finishing] ?? x.finishing}…</p>
+															<p class="m-0 text-[13px]" role="status">{ranBy(x.finishing)}: {FINISHING[x.finishing] ?? x.finishing}…</p>
 														{:else}
 															<p class="m-0 text-[13px]" role="status">review running in the background…</p>
 														{/if}
@@ -482,25 +480,6 @@
 												{:else if x.finished && x.state === 'running'}
 													<p class="m-0 text-[13px]" data-testid="finished">finish_group passed, but its close refused (the session says why): fix it, then Close.</p>
 												{/if}
-												{#each x.skippable as command (command)}
-													<form
-														class="flex flex-wrap items-end gap-2"
-														aria-label="Skip {command}"
-														onsubmit={(e) => {
-															e.preventDefault();
-															void act(() => goal.skipTest({ goalId: id, n: x.n, command, reason: skipReason[`${x.n} ${command}`] ?? '' }));
-														}}
-													>
-														<div class="flex min-w-0 flex-1 flex-col gap-1">
-															<span class={fieldLabel}><code>{command}</code> fails on the base too. Why may it be skipped?</span>
-															<Editor bind:value={() => skipReason[`${x.n} ${command}`] ?? '', (v) => (skipReason[`${x.n} ${command}`] = v)} label="Why {command} may be skipped" height={70} autofocus={false} />
-														</div>
-														<button type="submit" class={btn()} disabled={busy || !skipReason[`${x.n} ${command}`]?.trim()}>Skip</button>
-													</form>
-												{/each}
-												{#each x.skips as skip (skip)}
-													<p class="m-0 {caption}">Skipped: {skip}</p>
-												{/each}
 												{#if x.notes}<p class="m-0 text-[13px]">Notes: {x.notes}</p>{/if}
 												{#if x.patchPath}<p class="m-0 {caption}">Unsaved work saved as {x.patchPath}</p>{/if}
 												{#each got.deviations.filter((d) => d.groupN === x.n) as d (d.createdMs)}

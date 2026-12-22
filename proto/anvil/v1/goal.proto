@@ -35,9 +35,6 @@ service GoalService {
   rpc AcceptCorrection(AcceptCorrectionRequest) returns (AcceptCorrectionResponse);
   // Marks a closed group done without a merge: the next group starts from its branch.
   rpc GroupDone(GroupDoneRequest) returns (GroupDoneResponse);
-  // Skips a touched test command that failed on the group's branch and on its base too, with the reader's reason:
-  // finish_group then counts it as passed.
-  rpc SkipTest(SkipTestRequest) returns (SkipTestResponse);
   // Stops a running finish_group's tests or review (invariant 6).
   rpc StopFinish(StopFinishRequest) returns (StopFinishResponse);
   // One-shot: a saved issue becomes a one-group goal (no setup session) and that group's session starts, in plan mode.
@@ -59,7 +56,7 @@ message Goal {
   string cwd = 9;
   // claude | pi
   string kind = 10;
-  // setup | setup_failed | setup_cancelled | facts_accepted | ready | ended | done
+  // setup | setup_failed | setup_cancelled | ready | ended | done
   string progress = 11;
   string ended_reason = 12;
   int64 created_ms = 13;
@@ -73,7 +70,7 @@ message Goal {
 }
 
 message GoalStage {
-  // interview | facts | plan | groups
+  // interview | facts | council (the plan council's report) | plan | groups | draft | review
   string stage = 1;
   int32 n = 2;
   string markdown = 3;
@@ -121,15 +118,13 @@ message GoalGroup {
   string notes = 11;
   // merge | reader (Group done); empty until done.
   string done_by = 12;
-  // What finish_group or run_tests runs now: push | ci | ci_left (review done) | review_left (CI done) | tests;
-  // empty when nothing.
+  // What finish_group, run_tests or, on the goal's last group, final_gate runs now: touched (the tests its commits
+  // touch) | review | tests (run_tests) | goal_verify | final_review; empty when nothing.
   string finishing = 13;
   // finish_group passed: the group may Close (at the commit it passed on).
   bool finished = 14;
-  // The red touched-test commands that also failed on the base, not skipped yet: the reader may skip them.
-  repeated string skippable = 15;
-  // The reader's skips: "<command> — <reason>".
-  repeated string skips = 16;
+  reserved 15, 16;
+  reserved "skippable", "skips";
   // The step whose verify the agent is running now; empty when none.
   string verifying = 17;
   // Its PR is open and watched: its merge makes the group done. False once the PR merged or was closed unmerged
@@ -173,7 +168,7 @@ message GoalProposal {
   int64 decided_ms = 5;
   // approved | approved_with_feedback | denied; empty while undecided.
   string decision = 6;
-  // reader | contact (the point of contact); empty while undecided.
+  // reader | contact (the point of contact) | anvil (a group plan that is the goal plan's own); empty while undecided.
   string decided_by = 7;
 }
 
@@ -386,15 +381,6 @@ message GroupDoneRequest {
 }
 
 message GroupDoneResponse {}
-
-message SkipTestRequest {
-  string goal_id = 1;
-  int32 n = 2;
-  string command = 3;
-  string reason = 4;
-}
-
-message SkipTestResponse {}
 
 message StopFinishRequest {
   string goal_id = 1;

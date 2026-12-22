@@ -75,15 +75,17 @@ export function deniedCommand(command: string, patterns: string[]): string | nul
 	return null;
 }
 
-/** Why `tool` is refused in a session for `purpose`: a setup or review session changes no files, as Claude Code's denies Edit and Write. */
+/** The read-only purposes (cli_dirs.rs `read_only`), each with the tool it reports through. */
+const READ_ONLY = new Map([
+	["review", "record_review"],
+	["council", "record_council"]
+]);
+
+/** Why `tool` is refused in a session for `purpose`: a read-only session changes no files, as Claude Code's denies Edit and Write. */
 export function refusedTool(purpose: string | undefined, tool: string): string | null {
-	if (purpose === "setup" && (tool === "write" || tool === "edit"))
-		return "A goal setup session changes no files: write and edit are refused. Propose through Anvil's tools instead.";
-	if (purpose === "plan" && (tool === "write" || tool === "edit"))
-		return "A plan session changes no files: write and edit are refused. Propose the plan with propose_steps.";
-	if (purpose === "review" && (tool === "write" || tool === "edit"))
-		return "A review session changes no files: write and edit are refused. Report with record_review.";
-	return null;
+	const report = READ_ONLY.get(purpose ?? "");
+	if (report === undefined || (tool !== "write" && tool !== "edit")) return null;
+	return `This ${purpose} session changes no files: write and edit are refused. Report with ${report}.`;
 }
 
 /** The paths ANVIL_SANDBOX's `filesystem.denyRead` names (the reader's credentials, cli_dirs.rs `credential_paths`). */

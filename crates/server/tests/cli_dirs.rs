@@ -9,7 +9,7 @@ use std::path::Path;
 
 use anvil_core::local::terminal::Kind;
 use anvil_server::local::cli_dirs::CliDirs;
-use anvil_server::local::terminals::Purpose;
+use anvil_server::local::terminals::{Driver, Purpose};
 use serde_json::{Value, json};
 
 /// The process's HOME: a temporary folder, set once before any test here reads it. Tests run in parallel, so one that
@@ -20,9 +20,20 @@ fn home() -> &'static Path {
         let home = tempfile::tempdir().unwrap();
         // SAFETY: every test calls `home()` first, so no test reads the environment while it is set.
         unsafe { std::env::set_var("HOME", home.path()) };
+        // The reader's own MCP servers, as their CLIs configure them: a research server and one that isn't.
+        let config =
+            json!({ "mcpServers": { "sift-agent": sift(), "mail": { "command": "/bin/mail" } } });
+        std::fs::write(home.path().join(".claude.json"), config.to_string()).unwrap();
+        std::fs::create_dir_all(home.path().join(".pi/agent")).unwrap();
+        std::fs::write(home.path().join(".pi/agent/mcp.json"), config.to_string()).unwrap();
         home
     });
     HOME.path()
+}
+
+/// The reader's research server in their CLI config (`home`).
+fn sift() -> Value {
+    json!({ "command": "/bin/sift-agent", "args": ["serve"] })
 }
 
 fn files_under(dir: &Path) -> Vec<String> {
@@ -54,9 +65,23 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
     // A space and a quote in both paths: the Stop hook is a shell command.
     let bin = "/Apps/Anvil's app/anvil-app";
     anvil_server::local::terminals::use_helper_bin(bin);
+    let root = data.path().join("cli");
+    // What an earlier Anvil installed and this one doesn't: the group planner's skill and the `/finish` command.
+    let stale = [
+        root.join("claude/skills/group-planner/SKILL.md"),
+        root.join("pi/skills/group-planner/SKILL.md"),
+        root.join("terminal/anvil-repo-plugin/commands/finish.md"),
+    ];
+    for file in &stale {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "old").unwrap();
+    }
     cli.write(Path::new("/data/Application Support/a.sock"))
         .unwrap();
-    let root = data.path().join("cli");
+    for file in &stale {
+        assert!(!file.exists(), "{}", file.display());
+    }
+    assert!(!root.join("claude/skills/group-planner").exists());
 
     for kind in ["claude", "pi"] {
         let skill =
@@ -80,15 +105,13 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
         let reviewer =
             std::fs::read_to_string(root.join(kind).join("skills/reviewer/SKILL.md")).unwrap();
         assert!(
-            reviewer.contains("name: reviewer") && reviewer.contains("record_review"),
+            reviewer.contains("name: reviewer")
+                && reviewer.contains("record_review")
+                // The brief has the steps' output, never the touched tests'.
+                && reviewer.contains("their output is not in the message"),
             "{kind}"
         );
-        let describer =
-            std::fs::read_to_string(root.join(kind).join("skills/describer/SKILL.md")).unwrap();
-        assert!(
-            describer.contains("name: describer") && describer.contains("write_pr_description"),
-            "{kind}"
-        );
+        assert!(!root.join(kind).join("skills/describer").exists(), "{kind}");
         assert!(!root.join(kind).join("skills/verifier").exists(), "{kind}");
     }
     // pi's plan mode for group sessions (`--plan`), which pi has only from an extension.
@@ -296,7 +319,7 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
 }
 
 /// The commands only name Anvil's tools, and the flow they walk stays complete without them: each of its steps is a
-/// tool a repository session has (goal "One session per repository", fact 7).
+/// tool a repository session has (goal "One session per repository", fact 7); a goal's setup is its work session's.
 #[test]
 fn commands_name_existing_tools() {
     home();
@@ -319,15 +342,8 @@ fn commands_name_existing_tools() {
     for step in [
         "issue_create",
         "goal_create",
-        "propose_interview",
-        "propose_facts",
-        "propose_plan",
         "goal_status",
         "group_start",
-        "complete_step",
-        "finish_group",
-        "record_verdicts",
-        "group_close",
         "goal_end",
         "goal_continue",
     ] {
@@ -453,14 +469,14 @@ fn prompts_send_the_agent_to_the_inbox() {
 }
 
 #[test]
-fn a_pi_purpose_session_gets_its_sandbox_with_the_checkout_denied_only_in_setup() {
+fn a_pi_purpose_session_gets_its_sandbox_with_the_checkout_denied_only_where_it_changes_nothing() {
     home();
     let data = tempfile::tempdir().unwrap();
     let cli = CliDirs::open(data.path()).unwrap();
     let repo = tempfile::tempdir().unwrap();
     std::fs::create_dir(repo.path().join(".git")).unwrap();
     let get = |purpose: Purpose| {
-        let env = cli.env(Kind::Pi, purpose, repo.path(), "s1");
+        let env = cli.env(Kind::Pi, purpose, Driver::Unattended, repo.path(), "s1");
         let var = |name: &str| {
             env.iter()
                 .find(|(k, _)| k == name)
@@ -479,13 +495,7 @@ fn a_pi_purpose_session_gets_its_sandbox_with_the_checkout_denied_only_in_setup(
         (var("ANVIL_PURPOSE"), sandbox)
     };
     let checkout = json!(repo.path());
-    for (purpose, setup) in [
-        (Purpose::Setup, true),
-        (Purpose::Plan, true),
-        (Purpose::Review, true),
-        (Purpose::Describe, true),
-        (Purpose::Group, false),
-    ] {
+    for (purpose, setup) in [(Purpose::Work, false), (Purpose::Review, true)] {
         let (named, sandbox) = get(purpose);
         assert_eq!(named, purpose.as_str());
         let denied = sandbox["filesystem"]["denyWrite"].as_array().unwrap();
@@ -506,7 +516,13 @@ fn a_pi_purpose_session_gets_its_sandbox_with_the_checkout_denied_only_in_setup(
         assert_eq!(sandbox["network"]["allowLocalBinding"], true);
     }
     // Claude Code gets its sandbox in its settings, not its environment.
-    let claude = cli.env(Kind::Claude, Purpose::Group, repo.path(), "s1");
+    let claude = cli.env(
+        Kind::Claude,
+        Purpose::Work,
+        Driver::Unattended,
+        repo.path(),
+        "s1",
+    );
     assert!(!claude.iter().any(|(k, _)| k == "ANVIL_SANDBOX"));
 }
 
@@ -521,7 +537,12 @@ fn a_review_session_is_fenced_and_gets_no_build_folders() {
     std::fs::create_dir(repo.path().join(".git")).unwrap();
     let checkout = json!(repo.path());
 
-    let args = cli.purpose_args(Kind::Claude, Purpose::Review, repo.path());
+    let args = cli.purpose_args(
+        Kind::Claude,
+        Purpose::Review,
+        Driver::Unattended,
+        repo.path(),
+    );
     let settings: Value = serde_json::from_str(&args[1]).unwrap();
     let deny = settings["permissions"]["deny"].as_array().unwrap();
     for tool in ["Edit", "Write", "NotebookEdit", "AskUserQuestion"] {
@@ -538,13 +559,59 @@ fn a_review_session_is_fenced_and_gets_no_build_folders() {
     }
     assert!(settings["env"].is_null(), "no build folders: {settings}");
 
-    let env = cli.env(Kind::Pi, Purpose::Review, repo.path(), "s1");
+    let env = cli.env(
+        Kind::Pi,
+        Purpose::Review,
+        Driver::Unattended,
+        repo.path(),
+        "s1",
+    );
     let var = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
     assert_eq!(var("ANVIL_PURPOSE").as_deref(), Some("review"));
     let sandbox: Value = serde_json::from_str(&var("ANVIL_SANDBOX").unwrap()).unwrap();
     let writable = sandbox["filesystem"]["allowWrite"].as_array().unwrap();
     assert!(!writable.contains(&checkout), "{sandbox}");
     assert!(var("CARGO_TARGET_DIR").is_none() && var("ANVIL_BUILD_OUT").is_none());
+}
+
+/// A work session sets its goal up and builds its groups in the goal's worktree: Claude Code keeps its file tools, and
+/// its shell commands may write that worktree and the repository's .git (a worktree commits there), never the main
+/// checkout. pi gets the same sandbox through its environment.
+#[test]
+fn a_work_session_writes_its_worktree_and_not_the_checkout() {
+    home();
+    let data = tempfile::tempdir().unwrap();
+    let cli = CliDirs::open(data.path()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, tree) = (dir.path().join("repo"), dir.path().join("tree"));
+    std::fs::create_dir(&repo).unwrap();
+    let git = |cwd: &Path, args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(cwd)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    git(&repo, &["worktree", "add", "-q", tree.to_str().unwrap()]);
+
+    let args = cli.purpose_args(Kind::Claude, Purpose::Work, Driver::Unattended, &tree);
+    let settings: Value = serde_json::from_str(&args[1]).unwrap();
+    let deny = settings["permissions"]["deny"].as_array().unwrap();
+    for tool in ["Edit", "Write", "NotebookEdit"] {
+        assert!(!deny.contains(&json!(tool)), "{tool}: {settings}");
+    }
+    let env = cli.env(Kind::Pi, Purpose::Work, Driver::Unattended, &tree, "s1");
+    let var = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+    let sandbox: Value = serde_json::from_str(&var("ANVIL_SANDBOX").unwrap()).unwrap();
+    let writable = sandbox["filesystem"]["allowWrite"].as_array().unwrap();
+    assert!(writable.contains(&json!(tree)), "{sandbox}");
+    assert!(writable.contains(&json!(repo.join(".git"))), "{sandbox}");
+    assert!(!writable.contains(&json!(repo)), "{sandbox}");
 }
 
 /// No purpose session reads the reader's credentials (issue 087b41f0): tea's config, which holds the Forgejo token,
@@ -561,15 +628,11 @@ fn no_purpose_session_reads_the_readers_credentials() {
     let db = anvil_server::startup::db_path(std::env::var_os("ANVIL_DB"))
         .to_string_lossy()
         .into_owned();
-    for purpose in [
-        Purpose::Setup,
-        Purpose::Plan,
-        Purpose::Group,
-        Purpose::Review,
-        Purpose::Issue,
-    ] {
-        let settings: Value =
-            serde_json::from_str(&cli.purpose_args(Kind::Claude, purpose, repo.path())[1]).unwrap();
+    for purpose in [Purpose::Work, Purpose::Review, Purpose::Issue] {
+        let settings: Value = serde_json::from_str(
+            &cli.purpose_args(Kind::Claude, purpose, Driver::Unattended, repo.path())[1],
+        )
+        .unwrap();
         let deny = settings["permissions"]["deny"].as_array().unwrap();
         // Where a purpose session may start at all (`purpose_ready`: an OS sandbox), it has no escape from it.
         if cli.purpose_ready(Kind::Claude).is_ok() {
@@ -590,7 +653,7 @@ fn no_purpose_session_reads_the_readers_credentials() {
                 unreadable.contains(&json!(tea)) && unreadable.contains(&json!(db)),
                 "{purpose:?}"
             );
-            let env = cli.env(Kind::Pi, purpose, repo.path(), "s1");
+            let env = cli.env(Kind::Pi, purpose, Driver::Unattended, repo.path(), "s1");
             let raw = &env.iter().find(|(k, _)| k == "ANVIL_SANDBOX").unwrap().1;
             let pi: Value = serde_json::from_str(raw).unwrap();
             assert!(
@@ -646,21 +709,21 @@ fn no_purpose_session_reaches_docker() {
         }
     };
     for purpose in [
-        Purpose::Setup,
-        Purpose::Plan,
-        Purpose::Group,
+        Purpose::Work,
         Purpose::Review,
         Purpose::Issue,
         Purpose::Repo,
     ] {
-        let settings: Value =
-            serde_json::from_str(&cli.purpose_args(Kind::Claude, purpose, repo.path())[1]).unwrap();
+        let settings: Value = serde_json::from_str(
+            &cli.purpose_args(Kind::Claude, purpose, Driver::Unattended, repo.path())[1],
+        )
+        .unwrap();
         // Without an OS sandbox (Linux without bwrap) no purpose session starts at all.
         if cli.purpose_ready(Kind::Claude).is_ok() {
             assert!(settings["sandbox"].is_object(), "{purpose:?}: no sandbox");
         }
         check(purpose, "claude", &settings["sandbox"]);
-        let env = cli.env(Kind::Pi, purpose, repo.path(), "s1");
+        let env = cli.env(Kind::Pi, purpose, Driver::Unattended, repo.path(), "s1");
         if let Some((_, raw)) = env.iter().find(|(k, _)| k == "ANVIL_SANDBOX") {
             check(purpose, "pi", &serde_json::from_str(raw).unwrap());
         }
@@ -677,19 +740,16 @@ fn unattended_sessions_ask_through_the_inbox_not_a_terminal_dialog() {
     let cli = CliDirs::open(data.path()).unwrap();
     let repo = tempfile::tempdir().unwrap();
     let denies = |purpose: Purpose| {
-        let settings: Value =
-            serde_json::from_str(&cli.purpose_args(Kind::Claude, purpose, repo.path())[1]).unwrap();
+        let settings: Value = serde_json::from_str(
+            &cli.purpose_args(Kind::Claude, purpose, Driver::Unattended, repo.path())[1],
+        )
+        .unwrap();
         settings["permissions"]["deny"]
             .as_array()
             .unwrap()
             .contains(&json!("AskUserQuestion"))
     };
-    for purpose in [
-        Purpose::Setup,
-        Purpose::Plan,
-        Purpose::Group,
-        Purpose::Review,
-    ] {
+    for purpose in [Purpose::Work, Purpose::Review] {
         assert!(denies(purpose), "{purpose:?}");
     }
     assert!(!denies(Purpose::Issue));
@@ -705,14 +765,8 @@ fn no_purpose_session_starts_in_plan_mode_and_plan_exit_goes_through_anvil() {
     let cli = CliDirs::open(data.path()).unwrap();
     cli.write(Path::new("/data/a.sock")).unwrap();
     let repo = tempfile::tempdir().unwrap();
-    for purpose in [
-        Purpose::Issue,
-        Purpose::Setup,
-        Purpose::Plan,
-        Purpose::Group,
-        Purpose::Review,
-    ] {
-        let args = cli.purpose_args(Kind::Claude, purpose, repo.path());
+    for purpose in [Purpose::Issue, Purpose::Work, Purpose::Review] {
+        let args = cli.purpose_args(Kind::Claude, purpose, Driver::Unattended, repo.path());
         assert!(
             !args.iter().any(|a| a == "--permission-mode" || a == "plan"),
             "{purpose:?}: {args:?}"
@@ -737,4 +791,132 @@ fn no_purpose_session_starts_in_plan_mode_and_plan_exit_goes_through_anvil() {
             .contains(" hook plan "),
         "{pre}"
     );
+}
+
+/// A git checkout to start sessions in.
+fn checkout() -> tempfile::TempDir {
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::create_dir(repo.path().join(".git")).unwrap();
+    repo
+}
+
+/// The research servers a session's launch gives it: Claude Code's `--mcp-config`, and pi's `ANVIL_RESEARCH_MCP`.
+fn research(
+    cli: &CliDirs,
+    purpose: Purpose,
+    driver: Driver,
+    cwd: &Path,
+) -> (Option<Value>, Option<Value>) {
+    let args = cli.purpose_args(Kind::Claude, purpose, driver, cwd);
+    let claude = args
+        .iter()
+        .position(|a| a == "--mcp-config")
+        .map(|at| serde_json::from_str(&args[at + 1]).unwrap());
+    let env = cli.env(Kind::Pi, purpose, driver, cwd, "s1");
+    let pi = env
+        .iter()
+        .find(|(k, _)| k == "ANVIL_RESEARCH_MCP")
+        .map(|(_, v)| serde_json::from_str(v).unwrap());
+    (claude, pi)
+}
+
+/// ANVIL-365 fact 19: an unattended work session's CLI gets no research servers, nor does any other purpose session.
+#[test]
+fn an_unattended_work_session_has_no_research_servers() {
+    home();
+    let data = tempfile::tempdir().unwrap();
+    let cli = CliDirs::open(data.path()).unwrap();
+    let repo = checkout();
+    assert_eq!(
+        research(&cli, Purpose::Work, Driver::Unattended, repo.path()),
+        (None, None)
+    );
+    assert_eq!(
+        research(&cli, Purpose::Review, Driver::Steered, repo.path()),
+        (None, None)
+    );
+}
+
+/// ANVIL-365 fact 19: a steered work session gets the reader's research server, and only it; the same session, its
+/// launch decided again as unattended (the queue took it over), loses it.
+#[test]
+fn research_servers_follow_who_drives_the_work_session() {
+    home();
+    let data = tempfile::tempdir().unwrap();
+    let cli = CliDirs::open(data.path()).unwrap();
+    let repo = checkout();
+    let steered = research(&cli, Purpose::Work, Driver::Steered, repo.path());
+    assert_eq!(
+        steered,
+        (
+            Some(json!({ "mcpServers": { "sift-agent": sift() } })),
+            Some(json!({ "sift-agent": sift() }))
+        )
+    );
+    assert_eq!(
+        research(&cli, Purpose::Work, Driver::Unattended, repo.path()),
+        (None, None)
+    );
+}
+
+/// ANVIL-365 fact 5: the plan council only reads. On both CLIs its file tools are denied and its sandbox may not write
+/// the checkout, it gets no research servers whoever drives the goal, and its skill is installed.
+#[test]
+fn a_council_session_is_fenced_like_a_review() {
+    home();
+    assert_eq!(Purpose::parse("council"), Some(Purpose::Council));
+    let data = tempfile::tempdir().unwrap();
+    let cli = CliDirs::open(data.path()).unwrap();
+    cli.write(Path::new("/data/a.sock")).unwrap();
+    let repo = checkout();
+    let tree = json!(repo.path());
+
+    let of = |purpose| -> Value {
+        serde_json::from_str(
+            &cli.purpose_args(Kind::Claude, purpose, Driver::Unattended, repo.path())[1],
+        )
+        .unwrap()
+    };
+    let settings = of(Purpose::Council);
+    let deny = settings["permissions"]["deny"].as_array().unwrap();
+    for tool in ["Edit", "Write", "NotebookEdit", "AskUserQuestion"] {
+        assert!(deny.contains(&json!(tool)), "{tool}: {settings}");
+    }
+    assert_eq!(settings, of(Purpose::Review), "a review's settings");
+
+    let env = cli.env(
+        Kind::Pi,
+        Purpose::Council,
+        Driver::Unattended,
+        repo.path(),
+        "s1",
+    );
+    let var = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+    assert_eq!(var("ANVIL_PURPOSE").as_deref(), Some("council"));
+    let sandbox: Value = serde_json::from_str(&var("ANVIL_SANDBOX").unwrap()).unwrap();
+    let fs = &sandbox["filesystem"];
+    assert!(
+        fs["denyWrite"].as_array().unwrap().contains(&tree),
+        "{sandbox}"
+    );
+    assert!(
+        !fs["allowWrite"].as_array().unwrap().contains(&tree),
+        "{sandbox}"
+    );
+    assert_eq!(
+        research(&cli, Purpose::Council, Driver::Steered, repo.path()),
+        (None, None)
+    );
+    for kind in ["claude", "pi"] {
+        let skill = data
+            .path()
+            .join("cli")
+            .join(kind)
+            .join("skills/council/SKILL.md");
+        let skill = std::fs::read_to_string(skill).unwrap();
+        assert!(
+            skill.contains("name: council") && skill.contains("record_council"),
+            "{kind}"
+        );
+    }
 }

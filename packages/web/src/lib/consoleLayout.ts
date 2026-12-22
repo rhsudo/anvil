@@ -53,11 +53,17 @@ export function insert(node: Node, target: string, add: Node, side: Side): Node 
 	return { ...node, a: insert(node.a, target, add, side), b: insert(node.b, target, add, side) };
 }
 
-/**
- * A session keeps its tab while it is live: a purpose session by its state (paused, or crashing between restarts,
- * has no process; cancelled or closed leaves at once), a plain session while its process runs.
- */
-export const keepsTab = (s: { running: boolean; state: string }) => (s.state ? ['running', 'paused', 'crashing'].includes(s.state) : s.running);
+/** A purpose session that isn't over: paused, at rest, or crashing between restarts, it has no process. */
+export const isLive = (s: { state: string }) => ['running', 'paused', 'awaiting', 'crashing'].includes(s.state);
+
+/** A purpose session's state in words. */
+export function stateLabel(s: { state: string; waking: boolean }): string {
+	if (s.state === 'awaiting') return s.waking ? 'waiting to wake' : 'waiting on its pull request';
+	return s.state === 'crashing' ? 'keeps exiting' : s.state;
+}
+
+/** A session keeps its tab while it is live: a purpose session by its state, a plain session while its process runs. */
+export const keepsTab = (s: { running: boolean; state: string }) => (s.state ? isLive(s) : s.running);
 
 let made = 0;
 export const newTab = (root: Node): Tab => ({ key: `t${Date.now().toString(36)}${(made++).toString(36)}`, root, focus: paneIdsOf(root)[0] ?? '' });

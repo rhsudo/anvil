@@ -68,7 +68,7 @@ test('an issue runs as a one-shot to a Local PR with local checks, merged locall
 		await page.goto('/work');
 		await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: 'Start', exact: true }).click();
 
-		// The one-shot's group 1 plans, then builds.
+		// The one-shot's work session plans group 1, then builds it.
 		let goal = '';
 		let plan = '';
 		await expect
@@ -85,8 +85,7 @@ test('an issue runs as a one-shot to a Local PR with local checks, merged locall
 			.not.toBe('');
 		sessions.push(plan);
 		await page.goto(`/local/terminal?id=${encodeURIComponent(plan)}`);
-		sessions.push(await buildApprovedPlan(page, 1, [], ['- [ ] Make made.txt — verify: `test -f made.txt`']));
-		await expect(screen(page)).toContainText('Use the group-session skill');
+		expect(await buildApprovedPlan(page, 1, [], ['- [ ] Make made.txt — verify: `test -f made.txt`'])).toBe(plan);
 		await say(page, 'make made.txt');
 		await say(page, 'commit Add made.txt');
 		await expect(screen(page)).toContainText('committed');
@@ -94,17 +93,16 @@ test('an issue runs as a one-shot to a Local PR with local checks, merged locall
 		await expect(screen(page)).toContainText('answer: passed');
 		await finishThroughAnvil(page);
 
-		// Its Local PR: the repository's own workflow ran as a local check, and passed.
+		// Its Local PR, marked ready: the repository's own workflow then runs as a local check, and passes.
 		await page.goto(`/local/goal?id=${encodeURIComponent(goal)}`);
 		await page.getByTestId('group').first().getByRole('link', { name: /^Local PR / }).click();
+		const side = page.getByTestId('pr-sidebar');
+		await side.getByRole('button', { name: 'Mark ready for review' }).click();
 		await page.getByRole('navigation', { name: 'Pull request' }).getByRole('link', { name: /^Checks/ }).click();
 		const check = page.getByTestId('checks-list').getByTestId('check-row').filter({ hasText: 'build' });
 		await expect(check).toHaveAttribute('data-state', 'passed', { timeout: 30_000 });
 
-		// Ready, approved and merged, all in Anvil.
-		await page.getByRole('link', { name: 'Summary' }).click();
-		const side = page.getByTestId('pr-sidebar');
-		await side.getByRole('button', { name: 'Mark ready for review' }).click();
+		// Approved and merged, all in Anvil.
 		await page.getByRole('link', { name: /^Changes/ }).click();
 		await page.getByTestId('review-button').click();
 		await page.getByRole('radio', { name: /Approve/ }).check();

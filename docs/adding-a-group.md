@@ -230,6 +230,24 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
   passes silently.
 - **Perf**: `e2e/perf.spec.ts`, on request only; see `docs/continuous-integration.md`, Performance.
 
+### CI in another repository Anvil works on
+
+Anvil keeps a goal's PR as `WIP:` until the goal is done, and `finish_group` runs `scripts/test-changed.sh <base>` when
+the repository has one. So its CI should skip a `WIP:` PR and run when the prefix comes off. In its pull request
+workflow:
+
+```yaml
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+jobs:
+  checks:
+    if: ${{ !startsWith(github.event.pull_request.title, 'WIP:') && !startsWith(github.event.pull_request.title, '[WIP]') }}
+```
+
+Every job of the workflow needs the `if`. Without these lines CI runs on each group's push: slower, never wrong.
+
 ## 5. UI
 
 1. One line in `packages/web/src/lib/api.ts` (`queue`, `:13`).

@@ -1,7 +1,7 @@
 // Anvil's plan mode for pi (goals/group-sessions): `--plan` starts pi read-only. No edit or write, and bash only for
-// reading, until the agent calls exit_plan_mode with its plan and the reader approves it. In a group session the plan
-// waits for the reader in Anvil, as the group's draft (goals/workflow-in-app, the draft gate); Anvil unreachable keeps
-// plan mode. Elsewhere the reader approves it in this terminal. A restart resumes without `--plan`, so an approved
+// reading, until the agent calls exit_plan_mode with its plan and the reader approves it. Anvil lets an unattended
+// session's plan through (a work session's gate is propose_steps); Anvil unreachable keeps plan mode. Elsewhere the
+// reader approves it in this terminal. A restart resumes without `--plan`, so an approved
 // plan is not asked again. Installed by Anvil, which fills in its socket; edits are overwritten.
 //
 // The bash filter is best-effort (an allowlist cannot know every command's side effects, nor a repository's git
@@ -36,7 +36,7 @@ export function readOnly(command: string): boolean {
 	return false;
 }
 
-/** The reader's decision on `plan` in Anvil, as the tool's answer; `null` when Anvil has no gate for this session. */
+/** Anvil's answer on `plan`, as the tool's; `null` when this session's plan is the reader's to approve here. */
 export async function fromAnvil(socket: string, env: Record<string, string | undefined>, plan: string): Promise<{ approved: boolean; text: string } | null> {
 	const token = env.ANVIL_MCP_TOKEN;
 	const session = env.ANVIL_SESSION;
@@ -53,7 +53,7 @@ export async function fromAnvil(socket: string, env: Record<string, string | und
 	if (answer.decision === undefined) return null;
 	const feedback = answer.feedback?.trim() ? `\n\n# Feedback\n\n${answer.feedback.trim()}` : "";
 	return answer.decision === "approved"
-		? { approved: true, text: `approved: the reader approved the plan in Anvil. Plan mode is off; start the work.${feedback}` }
+		? { approved: true, text: `approved: Anvil lets this session's plan through. Plan mode is off; start the work.${feedback}` }
 		: { approved: false, text: `not approved: revise the plan with the reader's feedback and call exit_plan_mode again.${feedback}` };
 }
 

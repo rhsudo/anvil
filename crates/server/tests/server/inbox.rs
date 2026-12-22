@@ -1661,9 +1661,10 @@ async fn a_message_names_its_sender_shortly_with_its_goal() {
                 .to_owned()
         }
     };
-    // Start group starts the group's plan session first.
+    // Start group starts the group's plan session first. A work session is only ever Anvil's to start: an issue
+    // session stands in for it, given the purpose below.
     let (setup_s, group_s, review_s, repo_s) = (
-        start("setup").await,
+        start("issue").await,
         a.ok(
             "GoalService/StartGroup",
             json!({ "goalId": goal, "n": 1, "kind": "claude" }),
@@ -1677,6 +1678,11 @@ async fn a_message_names_its_sender_shortly_with_its_goal() {
     );
     // The setup and review sessions, as Anvil links them when it starts each.
     let pool = a.pool().await;
+    sqlx::query("UPDATE terminals SET purpose = 'work' WHERE id = ?")
+        .bind(&setup_s)
+        .execute(&pool)
+        .await
+        .unwrap();
     for (sql, s) in [
         ("UPDATE goals SET session_id = ? WHERE id = ?", &setup_s),
         (
@@ -1725,8 +1731,8 @@ async fn a_message_names_its_sender_shortly_with_its_goal() {
         got,
         vec![
             (Value::Null, Value::Null, Value::Null),
-            with_goal("Setup session"),
-            with_goal("Group 1 plan"),
+            with_goal("Work session"),
+            with_goal("Work session"),
             with_goal("Group 1 review"),
             (
                 json!(format!("Repository: {folder}")),
@@ -1739,8 +1745,8 @@ async fn a_message_names_its_sender_shortly_with_its_goal() {
 
     let read = tool(&a, &repo_s, "inbox_read", json!({ "thread": thread })).await;
     for line in [
-        format!("Setup session · {title} (goal {goal}) ({setup_s})"),
-        format!("Group 1 plan · {title} (goal {goal}) ({group_s})"),
+        format!("Work session · {title} (goal {goal}) ({setup_s})"),
+        format!("Work session · {title} (goal {goal}) ({group_s})"),
         format!("Group 1 review · {title} (goal {goal}) ({review_s})"),
     ] {
         assert!(read.contains(&line), "{line:?} missing: {read}");
@@ -1748,7 +1754,7 @@ async fn a_message_names_its_sender_shortly_with_its_goal() {
     // The reader writes the short name a header shows: it tags that session, as its title would.
     a.ok(
         "InboxService/SendMessage",
-        json!({ "threadId": thread, "body": "@Group 1 plan look at this", "tags": [] }),
+        json!({ "threadId": thread, "body": "@Group 1 review look at this", "tags": [] }),
     )
     .await;
     // A session that names itself in its own message is not tagged by it.
@@ -1761,7 +1767,7 @@ async fn a_message_names_its_sender_shortly_with_its_goal() {
     .await;
     let inbox = inbox_until(&a, |i| messages(i, &thread).len() == 7).await;
     let all = messages(&inbox, &thread);
-    assert_eq!(all[5]["tags"][0]["sessionId"], json!(group_s), "{inbox}");
+    assert_eq!(all[5]["tags"][0]["sessionId"], json!(review_s), "{inbox}");
     assert!(
         all[6]["tags"].as_array().is_none_or(|t| t.is_empty()),
         "{inbox}"
@@ -1892,46 +1898,6 @@ async fn a_done_goal_closes_the_threads_its_sessions_started() {
     .await
     .unwrap();
     assert_eq!(closed, 1);
-}
-
-/// A repository session that runs a goal's group itself (group_start): the threads it starts are the goal's, and close
-/// with it.
-#[tokio::test]
-async fn a_done_goal_closes_the_threads_a_repository_session_running_its_group_started() {
-    let a = setup().await;
-    let (goal, _) = crate::goals::ready_groups(&a).await;
-    let repo = a.work.path().canonicalize().unwrap().display().to_string();
-    let s = a
-        .ok(
-            "TerminalService/StartTerminal",
-            json!({ "kind": "claude", "cwd": repo, "prompt": "", "purpose": "repo" }),
-        )
-        .await["session"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let r = tool(&a, &s, "group_start", json!({ "goal": goal, "n": 1 })).await;
-    assert!(r.starts_with("started group 1"), "{r}");
-    let sent = tool(
-        &a,
-        &s,
-        "inbox_send",
-        json!({ "subject": "From the repository session", "body": "A question." }),
-    )
-    .await;
-    let thread = thread_of(&sent);
-    let inbox = inbox_until(&a, |i| !messages(i, &thread).is_empty()).await;
-    assert_eq!(
-        messages(&inbox, &thread)[0]["goalId"],
-        json!(goal),
-        "{inbox}"
-    );
-
-    for n in [1, 2] {
-        a.ok("GoalService/GroupDone", json!({ "goalId": goal, "n": n }))
-            .await;
-    }
-    inbox_until(&a, |i| thread_in(i, &thread)["closed"] == true).await;
 }
 
 /// Seeds, in `repo`, a goal with a running group whose manual step 1.1 the session asked the reader to tick, and a
@@ -2126,33 +2092,13 @@ async fn inbox_read_never_shows_a_token_or_a_key() {
     asked.abort();
 }
 
-/// A repository session setting a goal up itself (goal_create): the threads it starts are that goal's, so the goal's
-/// done closes them.
+/// A goal's work session, setting it up: the threads it starts are that goal's, so the goal's done closes them.
 #[tokio::test]
-async fn a_repository_session_setting_a_goal_up_starts_the_goals_threads() {
+async fn a_work_session_setting_a_goal_up_starts_the_goals_threads() {
     let a = setup().await;
     crate::goals::repository(&a);
     let issue = support::goals::issue(&a, true).await;
-    let repo = a.work.path().canonicalize().unwrap().display().to_string();
-    let s = a
-        .ok(
-            "TerminalService/StartTerminal",
-            json!({ "kind": "claude", "cwd": repo, "prompt": "", "purpose": "repo" }),
-        )
-        .await["session"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let r = tool(&a, &s, "goal_create", json!({ "issue": issue })).await;
-    assert!(r.starts_with("created goal"), "{r}");
-    let goal = r
-        .split_once('(')
-        .unwrap()
-        .1
-        .split_once(')')
-        .unwrap()
-        .0
-        .to_owned();
+    let (goal, s) = support::goals::start_setup(&a, &issue).await;
     let sent = tool(
         &a,
         &s,
@@ -2350,74 +2296,6 @@ async fn a_reply_reaches_the_session_that_started_the_thread() {
     );
 }
 
-/// Ahead (goal "Queued goals: interview and facts ahead"): a queued issue set up ahead proposes its interview and facts
-/// to the inbox like any setup, and the point of contact that decides answers them; its accepted facts end the session.
-#[tokio::test]
-async fn an_ahead_sessions_interview_and_facts_wait_in_the_inbox_and_the_contact_decides_them() {
-    use support::goals::{facts, issue, item_until, mcp, queue, session_until, waiting};
-    let a = setup().await;
-    repo(&a);
-    let agent = json!({ "kind": "AGENT_KIND_CLAUDE", "model": "" });
-    a.ok(
-        "SettingsService/UpdateSettings",
-        json!({ "settings": { "agents": { "agents": [agent, agent], "contact": "AGENT_KIND_CLAUDE",
-                                          "contactDecides": true } } }),
-    )
-    .await;
-    let contact = crate::goals::start_repo(&a, "claude", a.work.path()).await;
-    let (first, second) = (issue(&a, true).await, issue(&a, true).await);
-    queue(&a, &first).await;
-    item_until(&a, &first, |i| i.0 == "running").await;
-    queue(&a, &second).await;
-    let (_, goal, _) = item_until(&a, &second, |i| !i.1.is_empty()).await;
-    let session: String = sqlx::query_scalar("SELECT session_id FROM goals WHERE id = ?")
-        .bind(&goal)
-        .fetch_one(&a.pool().await)
-        .await
-        .unwrap();
-    let decide = |args: Value| {
-        let (socket, token, contact) = (a.socket(), a.token(), contact.clone());
-        async move { mcp(&socket, &token, &contact, "decide", args).await }
-    };
-
-    let q = a.tool(
-        &session,
-        "propose_interview",
-        json!({ "questions": [{ "id": "q1", "prompt": "Which tab?", "options": [{ "id": "c", "label": "Changes" }],
-                                "recommended": ["c"] }] }),
-    );
-    waiting(&a, &session, "interview").await;
-    let listed = tool(&a, &contact, "inbox_read", json!({})).await;
-    assert!(listed.contains(&format!("session {session})")), "{listed}");
-    let got = decide(json!({ "session": session, "decision": "approve",
-                             "answers": [{ "question": "q1", "answer": "Changes" }] }))
-    .await;
-    assert!(got.starts_with("decided"), "{got}");
-    assert!(q.await.unwrap().contains("Changes"));
-
-    let f = a.tool(&session, "propose_facts", json!({ "facts": facts() }));
-    waiting(&a, &session, "facts").await;
-    let listed = tool(&a, &contact, "inbox_read", json!({})).await;
-    assert!(listed.contains(&format!("session {session})")), "{listed}");
-    let got = decide(
-        json!({ "session": session, "decision": "approve", "feedback": "Each fact is checkable." }),
-    )
-    .await;
-    assert!(got.starts_with("decided"), "{got}");
-    assert!(f.await.unwrap().starts_with("accepted"));
-    session_until(&a.base, &session, |s| s["state"] == "closed").await;
-    let progress: String = sqlx::query_scalar("SELECT progress FROM goals WHERE id = ?")
-        .bind(&goal)
-        .fetch_one(&a.pool().await)
-        .await
-        .unwrap();
-    assert_eq!(progress, "facts_accepted");
-    assert_eq!(
-        crate::goals::last_actor(&a, &goal, "decided").await,
-        ("session".to_owned(), contact.clone())
-    );
-}
-
 /// A session's info message (a report, a pick) asks the reader nothing: its thread waits on no one, in the badge,
 /// inbox_read and Since you left.
 #[tokio::test]
@@ -2540,4 +2418,119 @@ async fn info_is_never_held() {
     assert!(!fourth.contains("waits"), "{fourth}");
     let inbox = inbox_until(&a, |i| messages(i, &thread).len() == 4).await;
     assert!(messages(&inbox, &thread)[3]["held"].is_null(), "{inbox}");
+}
+
+/// A message wakes a goal's work session at rest: tagged, named in the text, a reply in a thread it started, an answer to
+/// its question. It hears it from its hook, as a running one does. One the reader paused hears it at its Resume.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_inbox_message_wakes_an_awaiting_work_session() {
+    let a = setup().await;
+    let repo = repo(&a);
+    support::goals::printing_cli(&a).await;
+    let s = crate::terminals::start_work(&a.terminals, a.work.path()).await;
+    let asked = tool(
+        &a,
+        &s,
+        "inbox_send",
+        json!({ "subject": "Which tab?", "body": "Pick one.",
+                "questions": [{ "id": "tab", "prompt": "Tab", "options": [
+                    { "id": "c", "label": "Changes" }, { "id": "f", "label": "Files" }] }] }),
+    )
+    .await;
+    let thread = thread_of(&asked);
+    let inbox = inbox_until(&a, |i| messages(i, &thread).len() == 1).await;
+    let question = messages(&inbox, &thread)[0]["id"].clone();
+    let rests = async || {
+        assert!(a.terminals.rest(&s).await.unwrap());
+        support::goals::session_until(&a.base, &s, |s| {
+            s["state"] == "awaiting" && s["running"] != true
+        })
+        .await;
+    };
+    // Resumed and typed the fixed line, never the message; the hook hands that over.
+    let wakes = async |said: &str| {
+        support::goals::shows(&a, &s, "A message waits for you in Anvil's inbox").await;
+        let got = inbox_hook(&a, &s, "PostToolUse").await.to_string();
+        assert!(got.contains(said), "{got}");
+        support::goals::session_until(&a.base, &s, |s| s["state"] == "running").await;
+    };
+
+    rests().await;
+    a.ok(
+        "InboxService/AnswerQuestions",
+        json!({ "messageId": question, "answers": [{ "questionId": "tab", "optionIds": ["f"] }] }),
+    )
+    .await;
+    wakes("Tab: Files").await;
+
+    rests().await;
+    a.ok(
+        "InboxService/SendMessage",
+        json!({ "threadId": thread, "body": "The left one.", "tags": [] }),
+    )
+    .await;
+    wakes("The left one.").await;
+
+    rests().await;
+    let start = |body: &str, tags: Value| json!({ "repo": repo, "subject": "New", "body": body, "tags": tags });
+    a.ok("InboxService/StartThread", start("Rename it.", json!([s])))
+        .await;
+    wakes("Rename it.").await;
+
+    rests().await;
+    a.ok(
+        "InboxService/StartThread",
+        start("@Goal work: once more.", json!([])),
+    )
+    .await;
+    wakes("once more.").await;
+
+    a.ok("TerminalService/PauseSession", json!({ "id": s }))
+        .await;
+    support::goals::session_until(&a.base, &s, |s| s["running"] != true).await;
+    a.ok("InboxService/StartThread", start("Hello?", json!([s])))
+        .await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let state = a.terminals.purpose_state(&s).await.unwrap().unwrap().1;
+    assert_eq!(state, "paused", "a message never resumes it");
+    a.ok("TerminalService/ResumeSession", json!({ "id": s }))
+        .await;
+    wakes("Hello?").await;
+}
+
+/// A message Anvil hadn't told its session of when it stopped is told at the next start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_not_yet_told_outlives_a_restart() {
+    let a = setup().await;
+    let repo = repo(&a);
+    support::goals::printing_cli(&a).await;
+    let s = crate::terminals::start_work(&a.terminals, a.work.path()).await;
+    // As the last run left it: stored and tagged, its line never typed.
+    let pool = a.pool().await;
+    for sql in [
+        "INSERT INTO inbox_threads (id, repo, subject, created_ms, updated_ms) VALUES ('t', ?1, 'Left over', 1, 1)",
+        "INSERT INTO inbox_messages (id, thread_id, at_ms, author, author_session, author_name, body, questions_json, \
+         answers_json, held) VALUES ('m', 't', 1, 'reader', '', '', ?1, '[]', '{}', 0)",
+        "INSERT INTO inbox_tags (message_id, session_id, session_name, delivered_ms) VALUES ('m', ?2, 'Work', NULL)",
+    ] {
+        sqlx::query(sql)
+            .bind(&repo)
+            .bind(&s)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let restarted = anvil_server::local::inbox::Inbox::default();
+    let _root = anvil_server::otp::Root::start(
+        anvil_server::ROOT_FLAGS,
+        vec![restarted.child_spec(pool.clone(), Default::default(), a.terminals.clone())],
+    )
+    .await
+    .unwrap();
+    support::goals::shows(
+        &a,
+        &s,
+        "A message waits for you in Anvil's inbox: thread Left over",
+    )
+    .await;
 }

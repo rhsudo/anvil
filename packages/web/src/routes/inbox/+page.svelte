@@ -21,7 +21,7 @@
 	import { goal, inbox, issue, local } from '#lib/api.ts';
 	import { inboxList } from '#lib/inbox.svelte.ts';
 	import { assistant } from '#lib/mode.svelte.ts';
-	import { mentionAt, mentionCandidates, stillShut, tagLabel } from '#lib/mentions.ts';
+	import { mentionAt, mentionCandidates, reachable, stillShut, tagLabel } from '#lib/mentions.ts';
 	import { folderName, kindLabel, sessionName, sessions } from '#lib/terminals.svelte.ts';
 	import type { InboxMessage, InboxQuestion } from '../../client/anvil/v1/inbox_pb.ts';
 
@@ -107,8 +107,7 @@
 			})
 			.catch(() => {});
 	});
-	// Only running agent sessions can be tagged.
-	const taggable = $derived(sessions.list.filter((s) => s.running && s.kind !== 'shell'));
+	const taggable = $derived(sessions.list.filter(reachable));
 
 	onMount(() => {
 		void local.getLocal({}).then(

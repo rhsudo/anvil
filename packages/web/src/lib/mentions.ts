@@ -1,10 +1,12 @@
 // The composer's @ list (goals/inbox-read-shows-only-threads-agents-can, group 2): which sessions the reader can pick
 // while typing an @, and what they have typed after it. Pure, so it is tested without a page.
 
-/** The sessions an @ offers: the repository session and the goal sessions (setup, plan, group, review). */
-const AGENTS = ['repo', 'setup', 'plan', 'group', 'review'];
+import { isLive } from './consoleLayout.ts';
 
-export type Taggable = { id: string; running: boolean; kind: string; purpose: string; repo: string };
+/** The sessions an @ offers: the repository session and the goal sessions (setup, plan, group, review). */
+const AGENTS = ['repo', 'work', 'review'];
+
+export type Taggable = { id: string; running: boolean; kind: string; state: string; purpose: string; repo: string };
 
 /** The @ being typed at the end of `text`: where it is and what follows it, or null when the text ends in none. */
 export function mentionAt(text: string): { at: number; query: string } | null {
@@ -13,11 +15,14 @@ export function mentionAt(text: string): { at: number; query: string } | null {
 	return m ? { at: m.index + m[1].length, query: m[2] } : null;
 }
 
-/** The running agent sessions of `repo` whose name holds `query` (any case): the repository session first. */
+/** Whether an @ reaches it: a running agent session, or a goal's work session that isn't over. At rest, the message wakes it; paused, it is told at its Resume. */
+export const reachable = (s: { running: boolean; kind: string; state: string; purpose: string }) => (s.running || (s.purpose === 'work' && isLive(s))) && s.kind !== 'shell';
+
+/** The reachable agent sessions of `repo` whose name holds `query` (any case): the repository session first. */
 export function mentionCandidates<T extends Taggable>(sessions: T[], repo: string, query: string, name: (s: T) => string): T[] {
 	const q = query.trim().toLowerCase();
 	return sessions
-		.filter((s) => s.running && s.kind !== 'shell' && AGENTS.includes(s.purpose) && s.repo === repo && name(s).toLowerCase().includes(q))
+		.filter((s) => reachable(s) && AGENTS.includes(s.purpose) && s.repo === repo && name(s).toLowerCase().includes(q))
 		.sort((a, b) => Number(b.purpose === 'repo') - Number(a.purpose === 'repo') || name(a).localeCompare(name(b)));
 }
 

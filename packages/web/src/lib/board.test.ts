@@ -14,7 +14,6 @@ void test('an issue without a goal waits in the inbox, an idea too; a parked one
 
 void test('the goal moves it: setup shapes, ready builds, a closed group waits on review, done or ended is done', () => {
 	assert.equal(laneOf(issue(), goal('setup'), []), 'shaping');
-	assert.equal(laneOf(issue(), goal('facts_accepted'), []), 'shaping');
 	assert.equal(laneOf(issue(), goal('ready'), [{ state: 'not_started' }]), 'building');
 	assert.equal(laneOf(issue(), goal('ready'), [{ state: 'done' }, { state: 'closed' }]), 'review');
 	assert.equal(laneOf(issue(), goal('ready'), [{ state: 'closed' }, { state: 'running' }]), 'building');
@@ -65,6 +64,6 @@ void test('a search matches every word anywhere in the fields, case aside; an em
 });
 
 void test("an issue's running goals are its goals being set up or built, never ended, done or another issue's", () => {
-	const goals = ['setup', 'facts_accepted', 'ready', 'done', 'ended', 'setup_cancelled'].map((p) => goal(p));
-	assert.deepEqual(runningGoals([...goals, goal('ready', { issueId: 'other' })], 'i1').map((g) => g.progress), ['setup', 'facts_accepted', 'ready']);
+	const goals = ['setup', 'ready', 'done', 'ended', 'setup_cancelled'].map((p) => goal(p));
+	assert.deepEqual(runningGoals([...goals, goal('ready', { issueId: 'other' })], 'i1').map((g) => g.progress), ['setup', 'ready']);
 });

@@ -126,46 +126,81 @@ pub enum Purpose {
     Ordinary,
     /// A New issue session (goals/new-issue): its CLI gets Anvil's own config directory and MCP token.
     Issue,
-    /// A goal setup session (goals/group-sessions): Anvil's CLI directory, the goal-setup skill and its MCP tools.
-    Setup,
-    /// A group's plan session (.ai/plan-stage.md): the group's first stage, in its worktree, fenced like setup. It
-    /// reads the code and the web (the reader's research MCP servers) and proposes the group's plan with propose_steps.
-    Plan,
-    /// A goal's group session (goals/group-sessions): in the group's worktree, with the group-session skill and tools.
-    Group,
+    /// A goal's work session (docs/goal-spec-workflow.md): started with the goal in its own worktree, it sets the goal
+    /// up (interview, facts, plan, all the reader's) and then plans and builds each group there, with the
+    /// group-session skill and tools. Stored `plan` and `group` sessions became work sessions (migration 0079).
+    Work,
     /// A group's review session (.ai/review-session.md): started by finish_group in the group's worktree, fenced like
     /// setup (it changes no files and builds nothing), reviewing the group's own commits and facts.
     Review,
-    /// A goal's PR description session: started when its last group closes, in its worktree, fenced like review. It
-    /// reads the PR's whole diff and writes the description once, through write_pr_description.
-    Describe,
-    /// A repository's session: one per CLI per repository, started by the reader, driving goals and groups itself.
+    /// A goal's plan council (goals/council.rs): started by propose_plan in the goal's worktree, fenced like review. It
+    /// tries to break the goal plan before the reader sees it, and reports once, through record_council.
+    Council,
+    /// A repository's session: one per CLI per repository, started by the reader; it starts goals and groups, which
+    /// their work sessions build.
     Repo,
+}
+
+/// Who drives a session, kept as its `terminals.driver` text: the reader steering it, or no one watching (the queue's
+/// goal). Only a steered work session reads the web (the reader's research servers). Decided at a goal's start, a
+/// group's start and a Resume; a crash, a stall restart and Quiet mode keep the stored one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Driver {
+    Steered,
+    Unattended,
+}
+
+impl Driver {
+    pub const ALL: [Driver; 2] = [Driver::Steered, Driver::Unattended];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Driver::Steered => "steered",
+            Driver::Unattended => "unattended",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Driver> {
+        Driver::ALL.into_iter().find(|d| d.as_str() == s)
+    }
 }
 
 /// A purpose session's state, kept as its `terminals.state` text: parsed once where a row gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionState {
     Running,
+    /// Stopped by the reader, or by Quiet mode: only a Resume starts it again.
     Paused,
+    /// A work session at rest: nothing to do until its pull request needs it, or a message. A wake starts it again.
+    Awaiting,
     Crashing,
     Cancelled,
     Closed,
 }
 
 impl SessionState {
-    pub const ALL: [SessionState; 5] = [
+    pub const ALL: [SessionState; 6] = [
         SessionState::Running,
         SessionState::Paused,
+        SessionState::Awaiting,
         SessionState::Crashing,
         SessionState::Cancelled,
         SessionState::Closed,
+    ];
+
+    /// The states of a session that still holds its work.
+    pub const LIVE: [SessionState; 4] = [
+        SessionState::Running,
+        SessionState::Paused,
+        SessionState::Awaiting,
+        SessionState::Crashing,
     ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             SessionState::Running => "running",
             SessionState::Paused => "paused",
+            SessionState::Awaiting => "awaiting",
             SessionState::Crashing => "crashing",
             SessionState::Cancelled => "cancelled",
             SessionState::Closed => "closed",
@@ -180,22 +215,17 @@ impl SessionState {
 
     /// The session is still live (its CLI may be running or restarting).
     pub fn live(self) -> bool {
-        matches!(
-            self,
-            SessionState::Running | SessionState::Paused | SessionState::Crashing
-        )
+        SessionState::LIVE.contains(&self)
     }
 }
 
 impl Purpose {
-    pub const ALL: [Purpose; 8] = [
+    pub const ALL: [Purpose; 6] = [
         Purpose::Ordinary,
         Purpose::Issue,
-        Purpose::Setup,
-        Purpose::Plan,
-        Purpose::Group,
+        Purpose::Work,
         Purpose::Review,
-        Purpose::Describe,
+        Purpose::Council,
         Purpose::Repo,
     ];
 
@@ -203,11 +233,9 @@ impl Purpose {
         match self {
             Purpose::Ordinary => "",
             Purpose::Issue => "issue",
-            Purpose::Setup => "setup",
-            Purpose::Plan => "plan",
-            Purpose::Group => "group",
+            Purpose::Work => "work",
             Purpose::Review => "review",
-            Purpose::Describe => "describe",
+            Purpose::Council => "council",
             Purpose::Repo => "repo",
         }
     }
@@ -216,6 +244,19 @@ impl Purpose {
         Purpose::ALL.into_iter().find(|p| p.as_str() == s)
     }
 }
+
+/// A session's row as a respawn reads it: kind, cwd, agent session, ended, purpose, model, driver.
+type RespawnRow = (String, String, String, Option<i64>, String, String, String);
+/// A session's row as a stall restart reads it: kind, cwd, agent session, purpose, model, state, driver.
+type RestartRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+);
 
 /// A group session's step, for its aside: session, goal, id, text, verify, done, output, and what its group's
 /// finish_group runs now.
@@ -238,6 +279,10 @@ const CRASH_RESTARTS: usize = 2;
 const CRASH_PERIOD: Duration = Duration::from_secs(10);
 /// How often the server asks the helper what runs.
 const LIST_EVERY: Duration = Duration::from_secs(2);
+/// How many sessions of one CLI work at once: the queue starts no more, and a wake waits for one of them to rest or end.
+pub(crate) const CLI_RUNS: usize = 2;
+/// How long a CLI has printed nothing before a wake's lines are typed into it.
+const WAKE_QUIET: Duration = Duration::from_secs(2);
 
 /// What the terminals server and its handles share: fixed at start, or a channel.
 pub struct Shared {
@@ -497,6 +542,16 @@ impl Terminals {
         })
     }
 
+    /// Whether a message reaches this session: a running agent session, or a goal's work session that isn't over. One at rest
+    /// is woken by it; one the reader paused, or that keeps exiting, is told at its Resume.
+    pub async fn reachable(&self, id: &str) -> bool {
+        self.agent_session(id).await.is_some()
+            || matches!(
+                self.purpose_session_state(id).await,
+                Ok(Some((Purpose::Work, state))) if state.live()
+            )
+    }
+
     /// A session's purpose and parsed state: `None` when there is no such session.
     pub async fn purpose_session_state(
         &self,
@@ -517,7 +572,7 @@ impl Terminals {
         .transpose()
     }
 
-    /// Whether a purpose session exists and is still live (running, paused or crashing).
+    /// Whether a purpose session exists and is still live (running, paused, at rest or crashing).
     pub async fn purpose_live(&self, id: &str) -> Result<bool, AppError> {
         Ok(self
             .purpose_session_state(id)
@@ -599,9 +654,31 @@ impl Terminals {
     /// Resumes a paused purpose session: `running` again, supervised, and its CLI started.
     pub async fn resume_purpose(&self, id: &str) -> Result<(), AppError> {
         self.server
-            .send(ResumePurpose(id.to_owned()))
+            .send(ResumePurpose(id.to_owned(), None))
             .await
             .map_err(down)?
+    }
+
+    /// Resumes a paused purpose session driven by `driver` from now on: its launch gives what that driver gets.
+    pub async fn resume_as(&self, id: &str, driver: Driver) -> Result<(), AppError> {
+        self.server
+            .send(ResumePurpose(id.to_owned(), Some(driver)))
+            .await
+            .map_err(down)?
+    }
+
+    /// Who drives a session, as its row says.
+    pub async fn driver(&self, id: &str) -> Result<Option<Driver>, AppError> {
+        let driver: Option<String> =
+            sqlx::query_scalar("SELECT driver FROM terminals WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&self.shared.pool)
+                .await?;
+        driver
+            .map(|d| {
+                Driver::parse(&d).ok_or_else(|| AppError::Invalid(format!("Unknown driver: {d}")))
+            })
+            .transpose()
     }
 
     /// Ends a purpose session (`paused`, `cancelled`, `closed`): records the state, stops its supervisor, then hangs
@@ -611,6 +688,24 @@ impl Terminals {
             .send(End {
                 id: id.to_owned(),
                 state: state.to_owned(),
+            })
+            .await
+            .map_err(down)?
+    }
+
+    /// Puts a running work session with nothing to do at rest: its CLI stops and its conversation waits for a wake.
+    /// False when it was left as it is (not a work session, not running, or a wake already waits for it).
+    pub async fn rest(&self, id: &str) -> Result<bool, AppError> {
+        self.server.send(Rest(id.to_owned())).await.map_err(down)?
+    }
+
+    /// Has `line` typed into a work session once it is idle, resuming it first when it is at rest. A line already
+    /// waiting isn't added twice. One the reader paused, or Quiet mode, keeps it for its Resume.
+    pub async fn wake(&self, id: &str, line: &str) -> Result<(), AppError> {
+        self.server
+            .send(Wake {
+                id: id.to_owned(),
+                line: line.to_owned(),
             })
             .await
             .map_err(down)?
@@ -632,6 +727,11 @@ impl Terminals {
             .send(Dismiss(id.to_owned()))
             .await
             .map_err(down)?
+    }
+
+    /// Sends the session list again, read now: a goal just linked a session to itself.
+    pub fn relist(&self) -> Result<(), AppError> {
+        self.server.cast(Relist).map_err(down)
     }
 
     pub fn mark_seen(&self, id: &str) -> Result<(), AppError> {
@@ -728,6 +828,8 @@ pub struct StartSession {
     pub model: String,
     pub size: (u16, u16),
     pub purpose: Purpose,
+    /// Who drives it: what its launch gives it (`Driver`).
+    pub driver: Driver,
     pub issue_type: String,
     /// An agent session (ordinary, repository or review) that reopens this conversation of the CLI's, instead of
     /// starting one.
@@ -736,10 +838,16 @@ pub struct StartSession {
 /// The CLI conversation id a session's row holds (`agent_session_id`), empty when none.
 pub struct Conversation(pub String);
 pub struct Resume(pub String);
-pub struct ResumePurpose(pub String);
+/// A paused purpose session resumed: driven as before (`None`), or as decided again.
+pub struct ResumePurpose(pub String, pub Option<Driver>);
 pub struct End {
     pub id: String,
     pub state: String,
+}
+pub struct Rest(pub String);
+pub struct Wake {
+    pub id: String,
+    pub line: String,
 }
 pub struct Stop(pub String);
 pub struct StopAll;
@@ -760,6 +868,8 @@ requests!(TerminalsServer, Call {
     Resume => Result<(), AppError>, timeout = INFINITY;
     ResumePurpose => Result<(), AppError>, timeout = INFINITY;
     End => Result<(), AppError>, timeout = INFINITY;
+    Rest => Result<bool, AppError>, timeout = INFINITY;
+    Wake => Result<(), AppError>, timeout = INFINITY;
     Stop => Result<(), AppError>, timeout = INFINITY;
     StopAll => (), timeout = INFINITY;
     Dismiss => Result<(), AppError>, timeout = INFINITY;
@@ -777,8 +887,17 @@ requests!(TerminalsServer, Call {
 /// A supervised session's worker asks for its CLI: adopted if it runs, else its conversation is resumed.
 pub struct Ensure(pub String);
 pub struct MarkSeen(pub String);
+/// A goal linked a session: its listed repository and title are read again now, not at the next list.
+pub struct Relist;
 
-casts!(TerminalsServer, Cast { Ensure, MarkSeen });
+casts!(
+    TerminalsServer,
+    Cast {
+        Ensure,
+        MarkSeen,
+        Relist
+    }
+);
 
 pub enum Info {
     /// Ask the helper what runs.
@@ -878,16 +997,34 @@ impl HandleCall<Resume> for TerminalsServer {
 impl HandleCall<ResumePurpose> for TerminalsServer {
     async fn handle_call(
         &mut self,
-        ResumePurpose(id): ResumePurpose,
+        ResumePurpose(id, driver): ResumePurpose,
         me: &Ctx<Self>,
     ) -> Reply<Self, ResumePurpose> {
-        Reply::now(self.resume_purpose(&id, me).await)
+        Reply::now(self.resume_purpose(&id, driver, me).await)
     }
 }
 
 impl HandleCall<End> for TerminalsServer {
     async fn handle_call(&mut self, End { id, state }: End, _: &Ctx<Self>) -> Reply<Self, End> {
         Reply::now(self.end(&id, &state).await)
+    }
+}
+
+impl HandleCall<Rest> for TerminalsServer {
+    async fn handle_call(&mut self, Rest(id): Rest, _: &Ctx<Self>) -> Reply<Self, Rest> {
+        let r = self.rest(&id).await;
+        self.publish().await;
+        Reply::now(r)
+    }
+}
+
+impl HandleCall<Wake> for TerminalsServer {
+    async fn handle_call(&mut self, Wake { id, line }: Wake, me: &Ctx<Self>) -> Reply<Self, Wake> {
+        let r = self.wake(&id, &line).await;
+        if r.is_ok() {
+            self.sync(me).await;
+        }
+        Reply::now(r)
     }
 }
 
@@ -1002,6 +1139,13 @@ impl HandleCast<Ensure> for TerminalsServer {
     }
 }
 
+impl HandleCast<Relist> for TerminalsServer {
+    async fn handle_cast(&mut self, _: Relist, _: &Ctx<Self>) -> Flow {
+        self.publish().await;
+        Flow::Continue
+    }
+}
+
 impl HandleCast<MarkSeen> for TerminalsServer {
     async fn handle_cast(&mut self, MarkSeen(id): MarkSeen, _: &Ctx<Self>) -> Flow {
         self.mark_seen(&id).await;
@@ -1070,6 +1214,9 @@ impl TerminalsServer {
                     // What a quick Quiet → Assistant switch found still dying is relaunched once its exit is in.
                     if let Err(e) = self.relaunch_quiet_paused(me).await {
                         eprintln!("anvil: relaunching sessions after Quiet mode failed: {e:?}");
+                    }
+                    if let Err(e) = self.wake_due(me).await {
+                        eprintln!("anvil: waking the sessions at rest failed: {e:?}");
                     }
                 }
                 Ok(false) => {}
@@ -1195,7 +1342,7 @@ impl TerminalsServer {
         self.publish().await;
     }
 
-    /// Sets a purpose session's state (`running`, `paused`, `crashing`, `cancelled`, `closed`). Leaving running
+    /// Sets a purpose session's state (a `SessionState`'s text). Leaving running
     /// clears its stall episode.
     async fn set_state(&self, id: &str, state: &str) -> Result<(), sqlx::Error> {
         if state == "running" {
@@ -1229,6 +1376,132 @@ impl TerminalsServer {
         }
         if self.live.contains_key(id) {
             self.kill(id).await?;
+        }
+        Ok(())
+    }
+
+    async fn rest(&mut self, id: &str) -> Result<bool, AppError> {
+        let row: Option<(String, String, String)> =
+            sqlx::query_as("SELECT purpose, COALESCE(state, ''), wake FROM terminals WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&self.shared.pool)
+                .await?;
+        let idle = row.is_some_and(|(purpose, state, wake)| {
+            Purpose::parse(&purpose) == Some(Purpose::Work)
+                && SessionState::parse(&state) == Some(SessionState::Running)
+                && wake.is_empty()
+        });
+        if idle {
+            self.end(id, SessionState::Awaiting.as_str()).await?;
+        }
+        Ok(idle)
+    }
+
+    async fn wake(&self, id: &str, line: &str) -> Result<(), AppError> {
+        let row: Option<(String, String, String, String)> = sqlx::query_as(
+            "SELECT purpose, COALESCE(state, ''), cwd, wake FROM terminals WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.shared.pool)
+        .await?;
+        let Some((purpose, state, cwd, wake)) = row else {
+            return Err(AppError::Invalid("No such session.".into()));
+        };
+        if Purpose::parse(&purpose) != Some(Purpose::Work) {
+            return Err(AppError::Invalid(
+                "Only a goal's work session is woken.".into(),
+            ));
+        }
+        if !SessionState::parse(&state).is_some_and(SessionState::live) {
+            return Err(AppError::Precondition("That session is over.".into()));
+        }
+        if !Path::new(&cwd).is_dir() {
+            return Err(AppError::Invalid(format!("Its folder is gone: {cwd}")));
+        }
+        if wake.lines().any(|l| l == line) {
+            return Ok(());
+        }
+        let wake = if wake.is_empty() {
+            line.to_owned()
+        } else {
+            format!("{wake}\n{line}")
+        };
+        self.set_wake(id, &wake).await?;
+        Ok(())
+    }
+
+    async fn set_wake(&self, id: &str, wake: &str) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE terminals SET wake = ? WHERE id = ?")
+            .bind(wake)
+            .bind(id)
+            .execute(&self.shared.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Each waiting wake: a session at rest is resumed, driven as before; a running one is typed its lines once its CLI
+    /// has printed and gone quiet, and only then are they forgotten. While `CLI_RUNS` work sessions of its CLI run, one at
+    /// rest waits. Nothing in Pair or Quiet mode.
+    async fn wake_due(&mut self, me: &Ctx<Self>) -> Result<(), AppError> {
+        if self.shared.pauses_ai() {
+            return Ok(());
+        }
+        // The longest at rest first.
+        let rows: Vec<(String, String, String, String, Option<i64>, String)> = sqlx::query_as(
+            "SELECT id, kind, COALESCE(state, ''), cwd, ended_ms, wake FROM terminals WHERE wake != '' ORDER BY ended_ms",
+        )
+        .fetch_all(&self.shared.pool)
+        .await?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut runs: Vec<String> = sqlx::query_scalar(
+            "SELECT kind FROM terminals WHERE purpose = 'work' AND state = 'running'",
+        )
+        .fetch_all(&self.shared.pool)
+        .await?;
+        for (id, kind, state, cwd, ended, wake) in rows {
+            match SessionState::parse(&state) {
+                // Its CLI may still be going, from the rest a moment ago.
+                Some(SessionState::Awaiting) if ended.is_none() || self.live.contains_key(&id) => {}
+                Some(SessionState::Awaiting) if !Path::new(&cwd).is_dir() => {
+                    eprintln!("anvil: session {id} can't be woken, its folder is gone: {cwd}");
+                    self.set_wake(&id, "").await?;
+                }
+                Some(SessionState::Awaiting)
+                    if runs.iter().filter(|k| **k == kind).count() >= CLI_RUNS => {}
+                Some(SessionState::Awaiting) => match self.resume_purpose(&id, None, me).await {
+                    Ok(()) => runs.push(kind),
+                    Err(e) => eprintln!("anvil: waking session {id} failed: {e:?}"),
+                },
+                Some(SessionState::Running) => {
+                    let quiet = self.live.get(&id).is_some_and(|a| {
+                        a.last_output.is_some()
+                            && now_ms() - a.last_output.max(a.last_input).unwrap_or_default()
+                                >= WAKE_QUIET.as_millis() as i64
+                    });
+                    if !quiet {
+                        continue;
+                    }
+                    let request = Request::TypeLine {
+                        id: id.clone(),
+                        line: wake.replace('\n', " "),
+                    };
+                    // `Waiting` (the reader's unsent text) and a helper that didn't answer: the next round tries again.
+                    if let Ok(reply) = self.request(&request).await
+                        && reply.typed == Some(TypeOutcome::Typed)
+                    {
+                        self.set_wake(&id, "").await?;
+                    }
+                }
+                Some(
+                    SessionState::Paused
+                    | SessionState::Crashing
+                    | SessionState::Cancelled
+                    | SessionState::Closed,
+                )
+                | None => {}
+            }
         }
         Ok(())
     }
@@ -1301,7 +1574,7 @@ impl TerminalsServer {
                 .execute(&self.shared.pool)
                 .await?;
             let r = match (purpose.is_empty(), state.as_deref()) {
-                (false, Some("paused")) => self.resume_purpose(&id, me).await,
+                (false, Some("paused")) => self.resume_purpose(&id, None, me).await,
                 (true, _) => self.respawn(&id).await,
                 _ => Ok(()),
             };
@@ -1314,9 +1587,22 @@ impl TerminalsServer {
 
     /// Resumes a paused session: supervised again, and its CLI started here so a failure reaches the reader (the
     /// worker's own `Ensure` then finds it running).
-    async fn resume_purpose(&mut self, id: &str, me: &Ctx<Self>) -> Result<(), AppError> {
+    async fn resume_purpose(
+        &mut self,
+        id: &str,
+        driver: Option<Driver>,
+        me: &Ctx<Self>,
+    ) -> Result<(), AppError> {
         // Before `running` is set: a refused resume leaves the row as it was. Purpose sessions are all agents.
         self.shared.refuse_ai_start()?;
+        // Read by the launch `ensure` makes.
+        if let Some(driver) = driver {
+            sqlx::query("UPDATE terminals SET driver = ? WHERE id = ?")
+                .bind(driver.as_str())
+                .bind(id)
+                .execute(&self.shared.pool)
+                .await?;
+        }
         self.set_state(id, "running").await?;
         if !self.supervised.contains_key(id) {
             self.supervise_one(id.to_owned(), me).await;
@@ -1413,16 +1699,16 @@ impl TerminalsServer {
     async fn publish(&self) {
         let rows: Vec<Row> = match sqlx::query_as(
             "SELECT id, kind, cwd, prompt, agent_session_id, started_ms, ended_ms, exit_code, last_screen, \
-             purpose, state, state IN ('running', 'paused', 'crashing') AND (\
+             purpose, state, state IN ('running', 'paused', 'awaiting', 'crashing') AND (\
                purpose = 'issue' AND EXISTS (\
                  SELECT 1 FROM issues WHERE issues.session_id = terminals.id \
                  AND progress IN ('approved', 'saved', 'filed')) \
-               OR purpose IN ('setup', 'repo') AND EXISTS (\
+               OR purpose = 'work' AND EXISTS (\
                  SELECT 1 FROM goals g JOIN goal_stages s ON s.goal_id = g.id \
                  WHERE g.session_id = terminals.id AND g.progress = 'setup' AND s.stage = 'plan' \
                  AND s.n = (SELECT MAX(n) FROM goal_stages WHERE goal_id = g.id AND stage = 'plan') \
                  AND json_extract(s.json, '$.decision') IN ('approved', 'approved_with_feedback')) \
-               OR purpose IN ('group', 'repo') AND EXISTS (\
+               OR purpose = 'work' AND EXISTS (\
                  SELECT 1 FROM goal_groups gg WHERE gg.session_id = terminals.id AND gg.state = 'running' \
                  AND gg.finished_head != '' AND gg.finishing = '' \
                  AND EXISTS (SELECT 1 FROM goal_steps st WHERE st.goal_id = gg.goal_id AND st.group_n = gg.n \
@@ -1433,18 +1719,18 @@ impl TerminalsServer {
                WHEN 'issue' THEN (SELECT upper(substr(i.type, 1, 1)) || substr(i.type, 2) || ': ' || i.title \
                  FROM issues i WHERE i.session_id = terminals.id AND i.title <> '' \
                  ORDER BY i.created_ms DESC LIMIT 1) \
-               WHEN 'setup' THEN (SELECT 'Setup: ' || COALESCE(NULLIF(g.title, ''), i.title) \
-                 FROM goals g LEFT JOIN issues i ON i.id = g.issue_id WHERE g.session_id = terminals.id LIMIT 1) \
-               WHEN 'group' THEN (SELECT CASE WHEN gg.title = g.title THEN 'Group ' || gg.n \
-                 ELSE g.title || ' · group ' || gg.n END || ': ' || gg.title \
-                 FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id WHERE gg.session_id = terminals.id LIMIT 1) \
-                 WHEN 'plan' THEN (SELECT 'Plan: ' || g.title || ' · group ' || gg.n \
-                 FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id WHERE gg.plan_session_id = terminals.id LIMIT 1) \
+               WHEN 'work' THEN COALESCE((SELECT 'Work: ' || COALESCE(NULLIF(g.title, ''), i.title) \
+                 FROM goals g LEFT JOIN issues i ON i.id = g.issue_id WHERE g.session_id = terminals.id LIMIT 1), \
+                 (SELECT 'Work: ' || g.title FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
+                 WHERE gg.session_id = terminals.id OR gg.plan_session_id = terminals.id LIMIT 1)) \
                  WHEN 'review' THEN (SELECT 'Review: ' || g.title || ' · group ' || rs.n \
                  FROM review_sessions rs JOIN goals g ON g.id = rs.goal_id WHERE rs.session_id = terminals.id LIMIT 1) \
+                 WHEN 'council' THEN (SELECT 'Plan council: ' || COALESCE(NULLIF(g.title, ''), i.title) \
+                 FROM goal_stages s JOIN goals g ON g.id = s.goal_id LEFT JOIN issues i ON i.id = g.issue_id \
+                 WHERE s.stage = 'council' AND json_extract(s.json, '$.council') = terminals.id LIMIT 1) \
              END, CASE purpose WHEN 'issue' THEN 'New ' || COALESCE(NULLIF(issue_type, ''), 'issue') \
-               WHEN 'setup' THEN 'Goal setup' WHEN 'group' THEN 'Group' WHEN 'plan' THEN 'Group plan' WHEN 'review' THEN 'Review session' \
-               WHEN 'describe' THEN 'PR description' \
+               WHEN 'work' THEN 'Goal work' WHEN 'review' THEN 'Review session' \
+               WHEN 'council' THEN 'Plan council' \
                WHEN 'repo' THEN 'Repository: ' || replace(cwd, rtrim(cwd, replace(cwd, '/', '')), '') ELSE '' END) \
              , notify, \
              COALESCE((SELECT g.cwd FROM goals g WHERE g.session_id = terminals.id), \
@@ -1453,12 +1739,16 @@ impl TerminalsServer {
                (SELECT g.cwd FROM review_sessions rs JOIN goals g ON g.id = rs.goal_id \
                 WHERE rs.session_id = terminals.id LIMIT 1), \
                (SELECT g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
-                WHERE gg.plan_session_id = terminals.id LIMIT 1), cwd), \
+                WHERE gg.plan_session_id = terminals.id LIMIT 1), \
+               CASE purpose WHEN 'council' THEN (SELECT g.cwd FROM goal_stages s JOIN goals g ON g.id = s.goal_id \
+                WHERE s.stage = 'council' AND json_extract(s.json, '$.council') = terminals.id LIMIT 1) END, cwd), \
              COALESCE((SELECT rs.goal_id FROM review_sessions rs WHERE rs.session_id = terminals.id LIMIT 1), \
                (SELECT gg.goal_id FROM goal_groups gg WHERE gg.session_id = terminals.id \
                 ORDER BY gg.state = 'running' DESC, gg.n DESC LIMIT 1), \
                (SELECT gg.goal_id FROM goal_groups gg WHERE gg.plan_session_id = terminals.id LIMIT 1), \
-               (SELECT g.id FROM goals g WHERE g.session_id = terminals.id AND terminals.purpose = 'setup' LIMIT 1), \
+               (SELECT g.id FROM goals g WHERE g.session_id = terminals.id AND terminals.purpose = 'work' LIMIT 1), \
+               CASE purpose WHEN 'council' THEN (SELECT s.goal_id FROM goal_stages s \
+                WHERE s.stage = 'council' AND json_extract(s.json, '$.council') = terminals.id LIMIT 1) END, \
                '') \
              FROM terminals ORDER BY started_ms DESC",
         )
@@ -1471,19 +1761,22 @@ impl TerminalsServer {
                 return;
             }
         };
-        // Stall timestamps, read beside Row (which is at sqlx's 16-column tuple limit).
-        let stalls: HashMap<String, i64> = match sqlx::query_as::<_, (String, Option<i64>)>(
-            "SELECT id, stall_since_ms FROM terminals",
+        // Stall timestamps and waiting wakes, read beside Row (which is at sqlx's 16-column tuple limit).
+        // And whether a purpose session can be resumed though it isn't paused: it keeps exiting, or ended while its goal goes on.
+        let beside: HashMap<String, (i64, bool, bool)> = match sqlx::query_as::<_, (String, Option<i64>, bool, bool)>(
+            "SELECT id, stall_since_ms, COALESCE(state = 'awaiting', 0) AND wake != '', \
+             COALESCE(state = 'crashing' OR purpose = 'work' AND state IN ('cancelled', 'closed') AND EXISTS (\
+               SELECT 1 FROM goals g WHERE g.session_id = terminals.id AND g.progress = 'ready'), 0) FROM terminals",
         )
         .fetch_all(&self.shared.pool)
         .await
         {
             Ok(r) => r
                 .into_iter()
-                .map(|(id, since)| (id, since.unwrap_or(0)))
+                .map(|(id, since, waking, back)| (id, (since.unwrap_or(0), waking, back)))
                 .collect(),
             Err(e) => {
-                eprintln!("anvil: reading terminal stalls failed: {e}");
+                eprintln!("anvil: reading terminal stalls and wakes failed: {e}");
                 return;
             }
         };
@@ -1534,7 +1827,8 @@ impl TerminalsServer {
                     reviewed,
                 )| {
                     let activity = live.get(&id);
-                    let stall_since_ms = stalls.get(&id).copied().unwrap_or(0);
+                    let (stall_since_ms, waking, back) =
+                        beside.get(&id).copied().unwrap_or_default();
                     // Ended only once recorded: an open row not listed yet (a just-restarted Anvil, a helper from
                     // another version) is still running, not resumable or dismissible.
                     let running = activity.is_some() || ended.is_none();
@@ -1569,6 +1863,7 @@ impl TerminalsServer {
                     TerminalSession {
                         title,
                         stall_since_ms,
+                        waking,
                         goal_id,
                         finishing,
                         verifying,
@@ -1577,11 +1872,10 @@ impl TerminalsServer {
                         running,
                         folder_gone,
                         attention: activity.is_some_and(|a| attention(parsed, *a, now)),
-                        // A purpose session is resumed by its own buttons (ResumeSession), never as an ended one.
+                        // A purpose session is resumed with ResumeSession, never as an ordinary ended one.
                         resumable: !running
-                            && state.is_none()
-                            && parsed != Kind::Shell
-                            && !agent.is_empty()
+                            && (back
+                                || state.is_none() && parsed != Kind::Shell && !agent.is_empty())
                             && !folder_gone,
                         last_screen: if running { String::new() } else { screen },
                         id,
@@ -1624,6 +1918,7 @@ impl TerminalsServer {
             model,
             size,
             purpose,
+            driver,
             issue_type,
             resume,
         }: StartSession,
@@ -1670,7 +1965,7 @@ impl TerminalsServer {
                 // Paused counts: Pause ends its CLI (and so `ended_ms`), but Resume brings it back.
                 // One per CLI: each keeps its own conversations, so a Claude Code and a pi session run side by side.
                 "SELECT id FROM terminals WHERE purpose = 'repo' AND cwd = ? AND kind = ? \
-                 AND state IN ('running', 'paused', 'crashing')",
+                 AND state IN ('running', 'paused', 'awaiting', 'crashing')",
             )
             .bind(cwd)
             .bind(kind.as_str())
@@ -1729,9 +2024,9 @@ impl TerminalsServer {
         } else {
             resume_argv(kind, command, &model, resume).map_err(AppError::Invalid)?
         };
-        let argv = self.with_anvil(kind, purpose, Path::new(cwd), built);
+        let argv = self.with_anvil(kind, purpose, driver, Path::new(cwd), built);
         {
-            let env = self.env(kind, purpose, Path::new(cwd), &id)?;
+            let env = self.env(kind, purpose, driver, Path::new(cwd), &id)?;
             self.spawn(&id, &argv, cwd, size, env).await?;
             let agent_session = match (kind, resume) {
                 (Kind::Shell, _) => "",
@@ -1740,7 +2035,7 @@ impl TerminalsServer {
             };
             sqlx::query(
                 "INSERT INTO terminals (id, kind, cwd, argv, prompt, agent_session_id, started_ms, purpose, state, \
-                 issue_type, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 issue_type, model, driver) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&id)
             .bind(kind.as_str())
@@ -1753,6 +2048,7 @@ impl TerminalsServer {
             .bind((purpose != Purpose::Ordinary).then_some("running"))
             .bind(issue_type)
             .bind(model.trim())
+            .bind(driver.as_str())
             .execute(&self.shared.pool)
             .await?;
         }
@@ -1807,13 +2103,13 @@ impl TerminalsServer {
 
     /// Reopens an ended Claude Code or pi session's conversation in a new process, in the same row.
     async fn respawn(&mut self, id: &str) -> Result<(), AppError> {
-        let row: Option<(String, String, String, Option<i64>, String, String)> = sqlx::query_as(
-            "SELECT kind, cwd, agent_session_id, ended_ms, purpose, model FROM terminals WHERE id = ?",
+        let row: Option<RespawnRow> = sqlx::query_as(
+            "SELECT kind, cwd, agent_session_id, ended_ms, purpose, model, driver FROM terminals WHERE id = ?",
         )
         .bind(id)
         .fetch_optional(&self.shared.pool)
         .await?;
-        let Some((kind, cwd, agent, ended, purpose, model)) = row else {
+        let Some((kind, cwd, agent, ended, purpose, model, driver)) = row else {
             return Err(AppError::Invalid("No such session.".into()));
         };
         if ended.is_none() || self.live.contains_key(id) {
@@ -1828,14 +2124,17 @@ impl TerminalsServer {
         }
         let purpose = Purpose::parse(&purpose)
             .ok_or_else(|| AppError::Invalid(format!("Unknown purpose: {purpose}")))?;
+        let driver = Driver::parse(&driver)
+            .ok_or_else(|| AppError::Invalid(format!("Unknown driver: {driver}")))?;
         let command = command(&self.shared.pool, kind).await?;
         let argv = self.with_anvil(
             kind,
             purpose,
+            driver,
             Path::new(&cwd),
             resume_argv(kind, &command, &model, &agent).map_err(AppError::Precondition)?,
         );
-        let env = self.env(kind, purpose, Path::new(&cwd), id)?;
+        let env = self.env(kind, purpose, driver, Path::new(&cwd), id)?;
         self.spawn(id, &argv, &cwd, (0, 0), env).await?;
         sqlx::query(
             "UPDATE terminals SET ended_ms = NULL, exit_code = 0, argv = ?, started_ms = ? WHERE id = ?",
@@ -1896,7 +2195,7 @@ impl TerminalsServer {
         let rows: Vec<StallCandidateRow> = sqlx::query_as(
             "SELECT id, kind, purpose, agent_session_id, stall_since_ms, stall_retries, stall_gave_up, \
              stall_retry_ms FROM terminals WHERE state = 'running' AND ended_ms IS NULL \
-             AND purpose IN ('setup', 'plan', 'group', 'review', 'describe') ORDER BY started_ms",
+             AND purpose IN ('work', 'review', 'council') ORDER BY started_ms",
         )
         .fetch_all(&self.shared.pool)
         .await?;
@@ -1945,13 +2244,13 @@ impl TerminalsServer {
     /// the next sync does not mark the reopened row ended), then reopens the same row/id with the CLI's resume flag.
     /// The row stays `running`, and the session stays supervised under the same id.
     async fn restart_stalled(&mut self, id: &str) -> Result<(), AppError> {
-        let row: Option<(String, String, String, String, String, Option<String>)> = sqlx::query_as(
-            "SELECT kind, cwd, agent_session_id, purpose, model, state FROM terminals WHERE id = ?",
+        let row: Option<RestartRow> = sqlx::query_as(
+            "SELECT kind, cwd, agent_session_id, purpose, model, state, driver FROM terminals WHERE id = ?",
         )
         .bind(id)
         .fetch_optional(&self.shared.pool)
         .await?;
-        let Some((kind, cwd, agent_session, purpose, model, state)) = row else {
+        let Some((kind, cwd, agent_session, purpose, model, state, driver)) = row else {
             return Err(AppError::Invalid("No such session.".into()));
         };
         if state.as_deref() != Some("running") {
@@ -2029,14 +2328,17 @@ impl TerminalsServer {
             ));
         }
         self.live.remove(id);
+        let driver = Driver::parse(&driver)
+            .ok_or_else(|| AppError::Invalid(format!("Unknown driver: {driver}")))?;
         let command = command(&self.shared.pool, kind).await?;
         let argv = self.with_anvil(
             kind,
             purpose,
+            driver,
             Path::new(&cwd),
             resume_argv(kind, &command, &model, &agent_session).map_err(AppError::Precondition)?,
         );
-        let env = self.env(kind, purpose, Path::new(&cwd), id)?;
+        let env = self.env(kind, purpose, driver, Path::new(&cwd), id)?;
         self.spawn(id, &argv, &cwd, (0, 0), env).await?;
         sqlx::query(
             "UPDATE terminals SET argv = ?, started_ms = ?, ended_ms = NULL, exit_code = 0 WHERE id = ?",
@@ -2058,10 +2360,10 @@ impl TerminalsServer {
                 "Stop the session before dismissing it.".into(),
             ));
         }
-        // A paused or crashing purpose session still holds its conversation.
+        // A live purpose session (paused, at rest) still holds its conversation.
         if purpose_state(&self.shared.pool, id)
             .await?
-            .is_some_and(|(_, state)| matches!(state.as_str(), "running" | "paused" | "crashing"))
+            .is_some_and(|(_, state)| SessionState::parse(&state).is_some_and(SessionState::live))
         {
             return Err(AppError::Precondition(
                 "Cancel or Close the session before dismissing it.".into(),
@@ -2113,6 +2415,7 @@ impl TerminalsServer {
         &self,
         kind: Kind,
         purpose: Purpose,
+        driver: Driver,
         cwd: &Path,
         id: &str,
     ) -> Result<Vec<(String, String)>, AppError> {
@@ -2125,7 +2428,7 @@ impl TerminalsServer {
                     .cli
                     .purpose_ready(kind)
                     .map_err(AppError::Precondition)?;
-                self.shared.cli.env(kind, purpose, cwd, id)
+                self.shared.cli.env(kind, purpose, driver, cwd, id)
             }
         })
     }
@@ -2136,13 +2439,14 @@ impl TerminalsServer {
         &self,
         kind: Kind,
         purpose: Purpose,
+        driver: Driver,
         cwd: &Path,
         mut argv: Vec<String>,
     ) -> Vec<String> {
         let added = match purpose {
             Purpose::Ordinary => self.shared.cli.terminal_args(kind),
             Purpose::Repo => self.shared.cli.repo_args(kind),
-            _ => self.shared.cli.purpose_args(kind, purpose, cwd),
+            _ => self.shared.cli.purpose_args(kind, purpose, driver, cwd),
         };
         if !argv.is_empty() {
             let at = argv

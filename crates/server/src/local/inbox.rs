@@ -18,7 +18,7 @@ use tokio::sync::watch;
 use crate::actors::AppError;
 use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
 use crate::local::notify::{FLUSH_EVERY, IDLE};
-use crate::local::terminals::Terminals;
+use crate::local::terminals::{Purpose, SessionState, Terminals};
 use crate::otp::{CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, Reply};
 use crate::proto::anvil::v1::{
     InboxChoice, InboxCi, InboxFailure, InboxMessage, InboxQuestion, InboxStep, InboxTag,
@@ -426,13 +426,29 @@ impl GenServer for InboxServer {
         let steps = asked_steps(&pool).await.map_err(|e| format!("{e:?}"))?;
         let ci = ci_cards(&pool).await.map_err(|e| format!("{e:?}"))?;
         let closed = closed_threads(&pool).await.map_err(|e| format!("{e:?}"))?;
+        // The tags a stopped Anvil hadn't told their sessions of.
+        let untold: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT g.session_id, g.message_id, t.subject FROM inbox_tags g JOIN inbox_messages m ON m.id = g.message_id \
+             JOIN inbox_threads t ON t.id = m.thread_id WHERE g.delivered_ms IS NULL AND m.held != ?",
+        )
+        .bind(HELD)
+        .fetch_all(&pool)
+        .await
+        .map_err(|e| format!("reading the messages not handed over: {e}"))?;
+        let mut waking: HashMap<String, Vec<(String, String)>> = HashMap::new();
+        for (session, message, subject) in untold {
+            waking.entry(session).or_default().push((message, subject));
+        }
+        if !waking.is_empty() {
+            ctx.send_after(FLUSH_EVERY, Info::Wake);
+        }
         let me = Self {
             pool,
             forges,
             ledger,
             terminals,
             list,
-            waking: HashMap::new(),
+            waking,
             steps,
             ci,
             closed,
@@ -515,7 +531,7 @@ async fn closed_threads(pool: &SqlitePool) -> Result<String, AppError> {
     Ok(ids.unwrap_or_default())
 }
 
-/// A session's short sender name and the goal it works on, by its purpose: "Setup session", "Group 1 session" (the
+/// A session's short sender name and the goal it works on, by its purpose: "Work session", "Group 1 session" (the
 /// group it runs now), "Group 1 review" (a review session), "New issue session", a repository session's "Repository: anvil"; an ordinary one's
 /// `name`.
 async fn sender(
@@ -532,36 +548,20 @@ async fn sender(
     use crate::local::terminals::Purpose;
     Ok(
         match Purpose::parse(&purpose).unwrap_or(Purpose::Ordinary) {
-            Purpose::Setup => {
-                let id = goal("SELECT id FROM goals WHERE session_id = ? LIMIT 1")
+            Purpose::Work => {
+                let mut id = goal("SELECT id FROM goals WHERE session_id = ? LIMIT 1")
                     .fetch_optional(&mut *conn)
                     .await?;
-                ("Setup session".into(), id.unwrap_or_default())
-            }
-            Purpose::Group => {
-                let row: Option<(String, i64)> = sqlx::query_as(
-                    "SELECT goal_id, n FROM goal_groups WHERE session_id = ? \
-                 ORDER BY state = 'running' DESC, n DESC LIMIT 1",
-                )
-                .bind(session)
-                .fetch_optional(&mut *conn)
-                .await?;
-                match row {
-                    Some((id, n)) => (format!("Group {n} session"), id),
-                    None => ("Group session".into(), String::new()),
+                // A stored plan or group session, a work session since migration 0079, whose goal names another.
+                if id.is_none() {
+                    id = goal(
+                        "SELECT goal_id FROM goal_groups WHERE session_id = ?1 OR plan_session_id = ?1 \
+                         ORDER BY n DESC LIMIT 1",
+                    )
+                    .fetch_optional(&mut *conn)
+                    .await?;
                 }
-            }
-            Purpose::Plan => {
-                let row: Option<(String, i64)> = sqlx::query_as(
-                    "SELECT goal_id, n FROM goal_groups WHERE plan_session_id = ? LIMIT 1",
-                )
-                .bind(session)
-                .fetch_optional(&mut *conn)
-                .await?;
-                match row {
-                    Some((id, n)) => (format!("Group {n} plan"), id),
-                    None => ("Plan session".into(), String::new()),
-                }
+                ("Work session".into(), id.unwrap_or_default())
             }
             Purpose::Review => {
                 let row: Option<(String, i64)> =
@@ -574,17 +574,23 @@ async fn sender(
                     None => ("Review session".into(), String::new()),
                 }
             }
+            Purpose::Council => {
+                let id = goal(
+                    "SELECT goal_id FROM goal_stages WHERE stage = 'council' AND json_extract(json, '$.council') = ?",
+                )
+                .fetch_optional(&mut *conn)
+                .await?;
+                ("Plan council".into(), id.unwrap_or_default())
+            }
             Purpose::Issue => ("New issue session".into(), String::new()),
-            Purpose::Describe => ("PR description session".into(), String::new()),
-            // A repository session may drive a goal itself: the group it runs (group_start), else the goal it sets up
-            // (goal_create, continue_here).
+            // A work session: the group it runs, else the goal it sets up.
             _ => {
                 let mut id = goal(
-                "SELECT goal_id FROM goal_groups WHERE (session_id = ?1 OR driver = ?1) AND state = 'running' \
+                    "SELECT goal_id FROM goal_groups WHERE session_id = ? AND state = 'running' \
                  ORDER BY n DESC LIMIT 1",
-            )
-            .fetch_optional(&mut *conn)
-            .await?;
+                )
+                .fetch_optional(&mut *conn)
+                .await?;
                 if id.is_none() {
                     id = goal(
                     "SELECT id FROM goals WHERE session_id = ? AND progress IN ('setup', 'ready') \
@@ -714,7 +720,7 @@ impl InboxServer {
         format!("{cli} · {folder}")
     }
 
-    /// The tags as `(session id, name)`, each a running agent session; refused, naming the first that isn't. An
+    /// The tags as `(session id, name)`, each a running agent session or a work session at rest; refused, naming the first that isn't. An
     /// `@<name>` in `body` of a running agent session tags it too: the reader's two lost messages of 2026-12-13 typed
     /// `@Repository: anvil` and set no tag, so they reached no one.
     async fn tags(
@@ -729,11 +735,13 @@ impl InboxServer {
             let list = list.borrow();
             list.sessions
                 .iter()
-                .filter(|s| s.running)
+                .filter(|s| {
+                    s.running || SessionState::parse(&s.state).is_some_and(SessionState::live)
+                })
                 .map(|s| s.id.clone())
                 .collect()
         };
-        // Each running agent session but the writer's own, by both names the reader sees: its title (the tag
+        // Each reachable agent session but the writer's own, by both names the reader sees: its title (the tag
         // button) and its short sender (a message's header).
         let mut names = vec![];
         if body.contains('@') {
@@ -741,7 +749,7 @@ impl InboxServer {
             let mut agents = vec![];
             for id in running {
                 if !matches!(author, Actor::Session(me) if *me == id)
-                    && self.terminals.agent_session(&id).await.is_some()
+                    && self.terminals.reachable(&id).await
                 {
                     agents.push(id);
                 }
@@ -764,9 +772,9 @@ impl InboxServer {
                 continue;
             }
             let name = self.name(id);
-            if self.terminals.agent_session(id).await.is_none() {
+            if !self.terminals.reachable(id).await {
                 return Err(AppError::Precondition(format!(
-                    "{name} is not running: the inbox reaches only running agent sessions and never starts one."
+                    "{name} is not running: the inbox reaches only running agent sessions and goals' work sessions, and never starts one."
                 )));
             }
             out.push((id.to_owned(), name));
@@ -996,7 +1004,7 @@ impl InboxServer {
             !id.is_empty()
                 && !tags.iter().any(|(t, _)| t == id)
                 && !matches!(&m.actor, Actor::Session(me) if me == id)
-        }) && self.terminals.agent_session(&id).await.is_some()
+        }) && self.terminals.reachable(&id).await
         {
             let name = self.name(&id);
             tags.push((id, name));
@@ -1066,10 +1074,11 @@ impl InboxServer {
         if lines.is_empty() {
             return Err(AppError::Invalid("Choose an answer first.".into()));
         }
-        // The answers go back to the asking session, if it still runs; ended, it can read them in the thread.
-        let tags = match self.terminals.agent_session(&asker).await {
-            Some(_) => vec![(asker.clone(), self.name(&asker))],
-            None => vec![],
+        // The answers go back to the asking session, running, at rest or paused; ended, it can read them in the thread.
+        let tags = if self.terminals.reachable(&asker).await {
+            vec![(asker.clone(), self.name(&asker))]
+        } else {
+            vec![]
         };
         let mut tx = crate::begin(&self.pool).await?;
         sqlx::query("UPDATE inbox_messages SET answers_json = ? WHERE id = ?")
@@ -1347,17 +1356,14 @@ impl InboxServer {
     }
 
     /// Types the fixed wake line into each tagged session idle at its prompt, once per thread, for tags the hooks
-    /// haven't handed over meanwhile. Never the message: it reaches the agent only through its hooks.
+    /// haven't handed over meanwhile. A work session at rest is resumed to be typed it, a paused one is typed it at its Resume. Never the message: it reaches the agent only through its hooks.
     async fn wake(&mut self, me: &Ctx<Self>) {
         let now = now_ms();
         let mut left = HashMap::new();
         for (session, tags) in std::mem::take(&mut self.waking) {
-            // Ended: told nothing.
-            let Some(a) = self.terminals.activity(&session).await else {
-                continue;
-            };
-            let last = a.last_output.max(a.last_input).unwrap_or_default();
-            if now - last < IDLE.as_millis() as i64 {
+            let activity = self.terminals.activity(&session).await;
+            let last = activity.and_then(|a| a.last_output.max(a.last_input));
+            if activity.is_some() && now - last.unwrap_or_default() < IDLE.as_millis() as i64 {
                 left.insert(session, tags);
                 continue;
             }
@@ -1386,6 +1392,17 @@ impl InboxServer {
                 "A message waits for you in Anvil's inbox: {}",
                 threads.join("; ")
             );
+            if activity.is_none() {
+                // At rest, paused, or resumed a moment ago; any other session without its CLI ended, and is told nothing.
+                let state = self.terminals.purpose_session_state(&session).await;
+                if let Ok(Some((Purpose::Work, state))) = state
+                    && state.live()
+                    && let Err(e) = self.terminals.wake(&session, &line).await
+                {
+                    eprintln!("anvil: waking session {session} for its message failed: {e:?}");
+                }
+                continue;
+            }
             match self.terminals.type_line(&session, &line).await {
                 TypeOutcome::Typed | TypeOutcome::Gone => {}
                 // The reader has unsent text in the prompt: keep the tags queued for the next wake.

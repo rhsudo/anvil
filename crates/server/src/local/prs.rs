@@ -406,6 +406,11 @@ impl LocalPrs {
         .execute(&self.pool)
         .await?;
         self.changed();
+        // The checks learn the new title at once: taking `WIP:` off runs them.
+        let pr = self.get(&e.repo, e.number).await?;
+        if pr.state == LocalPrState::Open {
+            self.watch(&pr);
+        }
         Ok(())
     }
 

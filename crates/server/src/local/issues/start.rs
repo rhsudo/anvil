@@ -95,6 +95,7 @@ pub async fn start_work(
             model: String::new(),
             size: (0, 0),
             purpose: Purpose::Ordinary,
+            driver: crate::local::terminals::Driver::Steered,
             issue_type: String::new(),
             resume: String::new(),
         })

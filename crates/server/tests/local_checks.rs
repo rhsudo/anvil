@@ -571,6 +571,10 @@ const MAC: &str = r#"{"job":"CI/mac","level":"info","msg":"🚧  Skipping unsupp
 impl S {
     /// Opens a Local PR from `head` into main, approved at its head: its number.
     async fn open(&self, head: &str) -> u64 {
+        self.open_titled(head, "Feature").await
+    }
+
+    async fn open_titled(&self, head: &str, title: &str) -> u64 {
         let pr = self
             .actors
             .local_prs
@@ -578,7 +582,7 @@ impl S {
                 repo: self.repo(),
                 head: head.into(),
                 base: "main".into(),
-                title: "Feature".into(),
+                title: title.into(),
                 body: String::new(),
             })
             .await
@@ -693,6 +697,39 @@ async fn forge_the_merge_waits_when_the_checks_could_not_run() {
     std::fs::write(s.repo.join(".docker-down"), "").unwrap();
     let n = s.open("feature").await;
     refused(s.merge(n).await, "checks have not run at the head");
+}
+
+/// ANVIL-365 fact 14, on Local: a `WIP:` PR runs no checks; taking the prefix off starts one run, and putting it on and
+/// off again at the head that passed starts none.
+#[tokio::test]
+async fn local_checks_skip_a_wip_pr() {
+    use anvil_server::local::prs::Edit;
+    let s = setup().await;
+    let sha = s.act_branch("feature", BUILD_PASSES);
+    let n = s.open_titled("feature", "WIP: Feature").await;
+    let titled = async |title: &str| {
+        s.actors
+            .local_prs
+            .send(Edit {
+                repo: s.repo(),
+                number: n,
+                title: Some(title.into()),
+                body: None,
+            })
+            .await
+            .unwrap()
+            .unwrap();
+    };
+    // Longer than the 10 s poll.
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert!(s.runs(&sha).await.is_empty(), "a WIP PR's checks ran");
+    titled("Feature").await;
+    s.runs_reach(&sha, 1).await;
+    assert_eq!(s.ran(&sha).await, HeadChecks::Passed);
+    titled("WIP: Feature").await;
+    titled("Feature").await;
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert_eq!(s.runs(&sha).await.len(), 1);
 }
 
 #[tokio::test]

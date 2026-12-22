@@ -837,8 +837,11 @@ async fn overview_report_lists_the_whole_work_queue() {
         .execute(&a.actors.pool)
         .await
         .unwrap();
-        a.call("WorkService/AddWork", json!({ "issueId": id }))
-            .await;
+        a.call(
+            "WorkService/AddWork",
+            json!({ "issueId": id, "oneShot": true }),
+        )
+        .await;
     }
     let t = a
         .actors

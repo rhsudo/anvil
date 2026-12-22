@@ -1,10 +1,9 @@
 ---
-description: Set up a goal from an Anvil issue, through the reader's decisions
+description: Start a goal from an Anvil issue; its own work session sets it up with the reader
 ---
-Set up a goal from the issue below (its id; with none, ask the reader which saved issue).
+Start a goal from the issue below (its id; with none, ask the reader which saved issue).
 
-1. **goal_create** with the issue's id. Its reply names Anvil's goal-setup skill file: read it and follow it.
-2. **propose_interview**, **propose_facts** and **propose_plan**, in that order. Each waits for the reader on the goal page: their decision is the answer.
-3. When the plan is approved, the goal is ready: go on with /group.
+1. **goal_create** with the issue's id. Anvil makes the goal's worktree and starts its work session there; that session sets the goal up and the reader decides its interview, facts and plan.
+2. This session sets nothing up: tell the reader the goal's work session is running, and go on there.
 
 Issue: $ARGUMENTS

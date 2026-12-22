@@ -16,7 +16,7 @@ use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest};
 /// screen when the test types them. The line `exit` makes it exit with 0, as `/exit` does.
 const FAKE: &str = r#"sh -c 'stty -echo; printf "argv:"; printf "%s|" "$@"; printf "\nready\n"; while IFS= read -r l; do [ "$l" = exit ] && exit 0; printf "%s\n" "$l"; done' fake"#;
 
-type Socket =
+pub(crate) type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 /// Whether this process may open a PTY. A Claude Code session's sandbox denies `openpty` (EPERM) and has no setting
@@ -112,7 +112,7 @@ async fn open(
     tokio_tungstenite::connect_async(req).await.map(|(s, _)| s)
 }
 
-async fn view(base: &str, id: &str) -> Socket {
+pub(crate) async fn view(base: &str, id: &str) -> Socket {
     open(base, id, Some(base), Some(&token(base).await))
         .await
         .unwrap()
@@ -140,7 +140,7 @@ async fn read_until(s: &mut Socket, want: &str) -> String {
     seen
 }
 
-async fn type_in(s: &mut Socket, text: &str) {
+pub(crate) async fn type_in(s: &mut Socket, text: &str) {
     s.send(Message::Binary(text.as_bytes().to_vec().into()))
         .await
         .unwrap();
@@ -1154,7 +1154,7 @@ async fn a_repository_session_gets_the_commands() {
     .unwrap();
     assert_eq!(manifest["name"], "anvil");
     let ts = std::fs::read_to_string(&extension).unwrap();
-    for name in ["issue", "goal", "group", "finish"] {
+    for name in ["issue", "goal", "group"] {
         let text = std::fs::read_to_string(plugin.join(format!("commands/{name}.md"))).unwrap();
         assert!(text.starts_with("---\ndescription: "), "{name}: {text}");
         assert!(
@@ -1294,12 +1294,13 @@ async fn a_purpose_session_gets_the_readers_memory_and_the_os_sandbox() {
     );
 }
 
-/// A setup session plans and writes nothing: Claude Code's file tools are denied, and its shell commands may write the
-/// temp folders and the caches but not the checkout or its .git. Other purpose sessions keep their file tools.
+/// A review session reads and writes nothing: Claude Code's file tools are denied, and its shell commands may write the
+/// temp folders and the caches but not the checkout or its .git. Other purpose sessions keep their file tools. (A work
+/// session writes its worktree: cli_dirs.rs, `a_work_session_writes_its_worktree_and_not_the_checkout`.)
 #[tokio::test]
-async fn a_setup_session_can_change_no_files() {
+async fn a_review_session_can_change_no_files() {
     pty_or_skip!();
-    let (_dir, repo, tree, settings) = purpose_settings("setup").await;
+    let (_dir, repo, tree, settings) = purpose_settings("review").await;
     let deny = settings["permissions"]["deny"].as_array().unwrap();
     for tool in ["Edit", "Write", "NotebookEdit"] {
         assert!(deny.contains(&json!(tool)), "{settings}");
@@ -1335,7 +1336,7 @@ async fn a_setup_session_can_change_no_files() {
 async fn a_purpose_session_is_refused_disk_wide_searches() {
     pty_or_skip!();
     // A group session takes the same path (`with_anvil`), but starts only from its goal's page.
-    for purpose in ["setup", "issue"] {
+    for purpose in ["review", "issue"] {
         let (_dir, _repo, _tree, settings) = purpose_settings(purpose).await;
         let deny = settings["permissions"]["deny"].as_array().unwrap();
         for rule in [
@@ -1420,7 +1421,7 @@ async fn purpose_settings(
     (dir, repo, tree, settings)
 }
 
-/// The session list says what each running AI session is, its goal and when it started: a goal setup, a group and a
+/// The session list says what each running AI session is, its goal and when it started: a goal's work session, a group and a
 /// group's review session, for the status bar on every page.
 #[tokio::test]
 async fn each_running_ai_session_carries_its_purpose_goal_and_start() {
@@ -1430,7 +1431,7 @@ async fn each_running_ai_session_carries_its_purpose_goal_and_start() {
     let issue = issue(&a, true).await;
     let (setup_goal, setup_session) = start_setup(&a, &issue).await;
     let s = session_until(&a.base, &setup_session, |s| {
-        s["purpose"] == "setup" && s["goalId"] == setup_goal.as_str()
+        s["purpose"] == "work" && s["goalId"] == setup_goal.as_str()
     })
     .await;
     assert_eq!(
@@ -1465,7 +1466,8 @@ async fn each_running_ai_session_carries_its_purpose_goal_and_start() {
         review["startedAt"].as_str().is_some_and(|t| !t.is_empty()),
         "{review}"
     );
-    let group = list.iter().find(|s| s["purpose"] == "group").unwrap();
+    let group = list.iter().find(|s| s["id"] == session).unwrap();
+    assert_eq!(group["purpose"], "work", "{group}");
     assert_eq!(group["goalId"], goal.as_str(), "{group}");
     finishing.abort();
 }
@@ -1592,6 +1594,125 @@ async fn quiet_mode_switch_relaunches_only_what_it_paused() {
     assert!(r.get("running").is_none(), "{r}");
 }
 
+/// A Claude Code work session of `terminals`, as the queue drives one: its id.
+pub(crate) async fn start_work(
+    terminals: &anvil_server::local::terminals::Terminals,
+    cwd: &std::path::Path,
+) -> String {
+    start_work_on(terminals, cwd, "claude").await
+}
+
+/// `start_work`, on `kind`'s CLI.
+pub(crate) async fn start_work_on(
+    terminals: &anvil_server::local::terminals::Terminals,
+    cwd: &std::path::Path,
+    kind: &str,
+) -> String {
+    use anvil_server::local::terminals::{Driver, Purpose, StartSession};
+    terminals
+        .start_session(StartSession {
+            kind: kind.into(),
+            cwd: cwd.display().to_string(),
+            prompt: "build it".into(),
+            command: FAKE.into(),
+            model: String::new(),
+            size: (100, 30),
+            purpose: Purpose::Work,
+            driver: Driver::Unattended,
+            issue_type: String::new(),
+            resume: String::new(),
+        })
+        .await
+        .unwrap()
+        .id
+}
+
+/// ANVIL-365 fact 16: a work session at rest keeps its conversation with its CLI stopped. Quiet mode and back leaves it
+/// so; a wake resumes the same row and conversation and types its line once. One the reader paused keeps the wake for
+/// its Resume, a closed one takes none, and only a work session rests.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resting_session_wakes_in_its_conversation_and_quiet_mode_leaves_it() {
+    pty_or_skip!();
+    anvil_server::local::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
+    let dir = tempfile::tempdir().unwrap();
+    let (base, _, _, terminals) = support::serve_with(&dir.path().join("anvil.db"), None).await;
+    let commands = json!({ "terminals": { "claudeCommand": FAKE, "piCommand": FAKE } });
+    let ok = async |method: &str, body: Value| {
+        let (status, r) = call(&base, method, body).await;
+        assert_eq!(status, 200, "{r}");
+    };
+    ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": commands }),
+    )
+    .await;
+    let id = start_work(&terminals, dir.path()).await;
+    read_until(&mut view(&base, &id).await, "ready").await;
+    assert!(terminals.rest(&id).await.unwrap());
+    let at_rest = |s: &Value| s["state"] == "awaiting" && s["endedAt"].is_string();
+    session_until(&base, &id, at_rest).await;
+    assert!(!terminals.rest(&id).await.unwrap(), "at rest already");
+
+    for mode in ["MODE_QUIET", "MODE_ASSISTANT"] {
+        ok("SettingsService/SetMode", json!({ "mode": mode })).await;
+    }
+    tokio::time::sleep(Duration::from_millis(4500)).await;
+    let s = session_until(&base, &id, |_| true).await;
+    assert!(at_rest(&s) && s.get("running").is_none(), "{s}");
+
+    for _ in 0..2 {
+        terminals.wake(&id, "[Anvil] look at it.").await.unwrap();
+    }
+    assert!(!terminals.rest(&id).await.unwrap(), "its wake waits");
+    let mut s = until_resumed(&base, &id).await;
+    read_until(&mut s, "[Anvil] look at it.").await;
+    type_in(&mut s, "after\r").await;
+    let rest = read_until(&mut s, "after").await;
+    assert!(!rest.contains("look at it"), "typed once: {rest}");
+    session_until(&base, &id, |s| s["state"] == "running").await;
+
+    // The reader's pause wins over a wake.
+    ok("TerminalService/PauseSession", json!({ "id": id })).await;
+    terminals.wake(&id, "[Anvil] again.").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(4500)).await;
+    let s = session_until(&base, &id, |_| true).await;
+    assert!(s["state"] == "paused" && s.get("running").is_none(), "{s}");
+    ok("TerminalService/ResumeSession", json!({ "id": id })).await;
+    read_until(&mut until_resumed(&base, &id).await, "[Anvil] again.").await;
+
+    terminals.end(&id, "closed").await.unwrap();
+    assert!(terminals.wake(&id, "[Anvil] late.").await.is_err());
+    let other = start_issue(&base, dir.path()).await;
+    assert!(!terminals.rest(&other).await.unwrap(), "only work rests");
+    assert!(terminals.wake(&other, "[Anvil] no.").await.is_err());
+}
+
+/// A wake is kept in the database: an Anvil that starts with one resumes the session and types it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wake_survives_an_anvil_restart() {
+    pty_or_skip!();
+    anvil_server::local::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("anvil.db");
+    let pool = anvil_server::open_db(&db).await.unwrap();
+    sqlx::query("INSERT INTO settings (key, value) VALUES ('terminals', ?)")
+        .bind(json!({ "claude": FAKE, "pi": FAKE }).to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO terminals (id, kind, cwd, argv, prompt, agent_session_id, started_ms, ended_ms, purpose, state, wake) \
+         VALUES ('w1', 'claude', ?, '[]', 'p', 'w1', 1, 2, 'work', 'awaiting', '[Anvil] kept.')",
+    )
+    .bind(dir.path().display().to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+    let base = serve(&db).await;
+    read_until(&mut until_resumed(&base, "w1").await, "[Anvil] kept.").await;
+}
+
 /// Quiet then Assistant at once: the ordinary session Quiet mode killed is still dying when Assistant mode comes back,
 /// and is relaunched once its exit is in, not lost.
 #[tokio::test(flavor = "multi_thread")]
@@ -1632,4 +1753,59 @@ async fn quiet_mode_overlapping_switches_end_in_the_last_mode() {
     assert_eq!(status, 200, "{r}");
     let r = session_until(&base, &id, |s| s["state"] == "running").await;
     assert_eq!(r["state"], "running", "{r}");
+}
+
+/// ANVIL-365 group 4: a database whose plan and group sessions were stored before migration 0079 lists them as work
+/// sessions, each named by its goal through the group it planned or built.
+#[tokio::test]
+async fn stored_plan_and_group_sessions_are_work_sessions_after_the_migration() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("migrations");
+    std::fs::create_dir(&old).unwrap();
+    let all = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    for e in std::fs::read_dir(&all).unwrap() {
+        let name = e.unwrap().file_name().into_string().unwrap();
+        if name.ends_with(".sql") && name.as_str() < "0079" {
+            std::fs::copy(all.join(&name), old.join(&name)).unwrap();
+        }
+    }
+    let db = dir.path().join("anvil.db");
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&db)
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    sqlx::migrate::Migrator::new(old.as_path())
+        .await
+        .unwrap()
+        .run(&pool)
+        .await
+        .unwrap();
+    for sql in [
+        "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms) \
+         VALUES ('i', '/r', '', 'claude', 'Stats', 'x', 'saved', 0, 0)",
+        "INSERT INTO goals (id, issue_id, slug, title, cwd, kind, progress, created_ms, updated_ms, session_id) \
+         VALUES ('g', 'i', 'stats', 'Stats', '/r', 'claude', 'ready', 1, 2, 'w')",
+        "INSERT INTO goal_groups (goal_id, n, title, plan_session_id) VALUES ('g', 1, 'One', 'p')",
+        "INSERT INTO goal_groups (goal_id, n, title, session_id) VALUES ('g', 2, 'Two', 'q')",
+        "INSERT INTO terminals (id, kind, cwd, argv, prompt, agent_session_id, started_ms, ended_ms, purpose, state) \
+         VALUES ('p', 'claude', '/r', '[]', '', 'p', 1, 2, 'plan', 'closed'), \
+         ('q', 'claude', '/r', '[]', '', 'q', 3, 4, 'group', 'cancelled')",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    pool.close().await;
+
+    let base = serve(&db).await;
+    let l = list_until(&base, |l| l.len() == 2).await;
+    for id in ["p", "q"] {
+        let s = l.iter().find(|s| s["id"] == id).unwrap();
+        assert_eq!(
+            (s["purpose"].as_str(), s["title"].as_str()),
+            (Some("work"), Some("Work: Stats")),
+            "{s}"
+        );
+    }
 }

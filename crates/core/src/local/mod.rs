@@ -7,6 +7,7 @@ pub mod goal;
 pub mod issue;
 pub mod plan;
 pub mod pr;
+pub mod proof;
 pub mod remote;
 pub mod secrets;
 pub mod stall;

@@ -9,6 +9,7 @@
 	import { ConnectError } from '@connectrpc/connect';
 	import { terminal } from './api.ts';
 	import { dismissable, sessionName, sessionPlace, showInDock } from './terminals.svelte.ts';
+	import { stateLabel } from './consoleLayout.ts';
 	import { waiting } from './issues.svelte.ts';
 	import { btn, PaneTitle } from '@anvil/design-system';
 
@@ -57,7 +58,7 @@
 						{#if s.running}
 							{#if !s.state}<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" onclick={() => act(() => terminal.stopTerminal({ id: s.id }))}>Stop</button>{/if}
 						{:else}
-							{#if s.resumable}<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" onclick={() => act(() => terminal.resumeTerminal({ id: s.id }))}>Resume</button>{/if}
+							{#if s.resumable}<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" onclick={() => act(() => s.state ? terminal.resumeSession({ id: s.id }) : terminal.resumeTerminal({ id: s.id }))}>Resume</button>{/if}
 							{#if dismissable(s)}<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" onclick={() => act(() => terminal.dismissTerminal({ id: s.id }))}>Dismiss</button>{/if}
 						{/if}
 					</div>
@@ -66,8 +67,7 @@
 					<span class="font-sans text-[12px] text-muted-foreground">
 						{#if s.title}<span title={s.prompt || undefined}>{sessionPlace(s)} · </span>{/if}
 						{#if s.folderGone}<span class="text-[var(--ds-warning)]">folder gone · </span>{/if}
-						{#if s.state === 'crashing'}<span class="text-[var(--ds-warning)]">keeps exiting · </span>
-						{:else if s.state && s.state !== 'running'}{s.state} · {/if}
+						{#if s.state && s.state !== 'running'}<span class={s.state === 'crashing' ? 'text-[var(--ds-warning)]' : ''}>{stateLabel(s)} · </span>{/if}
 						{s.running ? `running since ${when(s.startedAt)}` : `ended ${when(s.endedAt)}${s.exitCode ? ` (exit ${s.exitCode})` : ''}`}
 					</span>
 				</li>

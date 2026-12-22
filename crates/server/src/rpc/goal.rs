@@ -133,7 +133,7 @@ impl GoalService for GoalSvc {
         let r = request.to_owned_message();
         let session_id = self
             .goals
-            .start_group(&r.goal_id, i64::from(r.n), &r.kind)
+            .start_group(&r.goal_id, i64::from(r.n), &r.kind, true)
             .await
             .map_err(app_error)?;
         Response::ok(StartGroupResponse {
@@ -149,7 +149,7 @@ impl GoalService for GoalSvc {
     ) -> ServiceResult<AcceptCorrectionResponse> {
         let r = request.to_owned_message();
         self.goals
-            .accept_correction(&r.goal_id, &r.issue_id, crate::local::ledger::Actor::Reader)
+            .accept_correction(&r.goal_id, &r.issue_id)
             .await
             .map_err(app_error)?;
         Response::ok(AcceptCorrectionResponse::default())
@@ -170,19 +170,6 @@ impl GoalService for GoalSvc {
             self.notify.ticked(&session, &r.step_id, false);
         }
         Response::ok(TickStepResponse::default())
-    }
-
-    async fn skip_test(
-        &self,
-        _: RequestContext,
-        request: ServiceRequest<'_, SkipTestRequest>,
-    ) -> ServiceResult<SkipTestResponse> {
-        let r = request.to_owned_message();
-        self.goals
-            .skip_test(&r.goal_id, i64::from(r.n), &r.command, &r.reason, None)
-            .await
-            .map_err(app_error)?;
-        Response::ok(SkipTestResponse::default())
     }
 
     async fn stop_finish(

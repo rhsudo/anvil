@@ -302,6 +302,9 @@ pub struct Activity {
     pub last_bell: Option<i64>,
     /// When the reader last opened or focused the session.
     pub seen: i64,
+    /// Its prompt holds text the reader hasn't sent. An older helper doesn't say.
+    #[serde(default)]
+    pub unsent: bool,
 }
 
 /// Whether a session wants the reader: it rang the bell, or (an agent CLI only: a shell idles after every command)

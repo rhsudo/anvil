@@ -1,5 +1,6 @@
-// The work queue (goal "A work queue…", group 2): an issue's page queues it (Queue at the end, Queue next at the
-// front); the Work queue page shows each repository's queue in order, live, and moves and removes items.
+// The work queue (goal "A work queue…", group 2): an issue's page queues it (as a one-shot with no approved goal; Queue
+// and Queue next once its goal's plan is approved); the Work queue page shows each repository's queue in order, live,
+// and moves and removes items.
 import { expect, test } from './anvil.ts';
 import { toSessionPage } from './dock.ts';
 import { api, fake, repo, say, screen, setCommands, setUpGoal } from './goal.ts';
@@ -12,7 +13,7 @@ import type { Page } from '@playwright/test';
 /** The reader's mark: only an issue marked ready for work can be queued. */
 const ready = (page: Page, id: string) => api(page, 'IssueService/SetIssueReady', { id, ready: true });
 
-test('Queue and Queue next on the issue page; the Work queue page keeps the order, moves and removes', async ({ page }) => {
+test('Queue as one-shot on the issue page; the Work queue page keeps the order, moves and removes', async ({ page }) => {
 	const errors: string[] = [];
 	page.on('pageerror', (e) => errors.push(e.message));
 	const dir = repo();
@@ -23,16 +24,15 @@ test('Queue and Queue next on the issue page; the Work queue page keeps the orde
 	};
 	const [first, second, urgent] = [await issue('Write the readme'), await issue('Add a licence'), await issue('Fix the build')];
 
-	for (const [id, button] of [
-		[first, 'Queue'],
-		[second, 'Queue'],
-		[urgent, 'Queue next']
-	] as const) {
+	for (const id of [first, second]) {
 		await page.goto(`/local/issue?id=${id}`);
-		await page.getByRole('button', { name: button, exact: true }).click();
+		await page.getByRole('button', { name: 'Queue as one-shot', exact: true }).click();
+		await expect(page.getByTestId('queued')).toBeVisible();
 	}
-	// The urgent one went to the front: the issue page says where it is.
-	await expect(page.getByTestId('queued')).toHaveText('Queued: next in its repository');
+	// No goal approved, so no Queue next on the page: the urgent one goes to the front through the API.
+	await api(page, 'WorkService/AddWork', { issueId: urgent, next: true, oneShot: true });
+	await page.goto(`/local/issue?id=${urgent}`);
+	await expect(page.getByTestId('queued')).toHaveText('Queued: next in its repository, as a one-shot');
 
 	await page.getByRole('link', { name: 'Work queue' }).click();
 	const items = page.getByTestId('work-item');
@@ -45,9 +45,9 @@ test('Queue and Queue next on the issue page; the Work queue page keeps the orde
 
 	// A queued issue can't be queued again; a removed one can.
 	await page.goto(`/local/issue?id=${first}`);
-	await expect(page.getByTestId('queued')).toHaveText('Queued: number 2 in its repository');
+	await expect(page.getByTestId('queued')).toHaveText('Queued: number 2 in its repository, as a one-shot');
 	await page.goto(`/local/issue?id=${urgent}`);
-	await expect(page.getByRole('button', { name: 'Queue next' })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Queue as one-shot' })).toBeVisible();
 	expect(errors).toEqual([]);
 });
 
@@ -64,25 +64,28 @@ test('a dropped queue stream shows its error only until it reconnects', async ({
 	await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
-test('an issue not ready shows only Mark ready for work; marked, the queue options and Not ready appear', async ({ page }) => {
+test('an issue not ready shows only Mark ready for work; marked, Queue as one-shot and Not ready appear, and Queue waits for an approved goal', async ({ page }) => {
 	const dir = repo();
 	const id = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Not yet ready', body: 'x' })).json()).issue.id as string;
 	// The reader's own issue starts ready; cleared, it is as one Anvil or an agent made.
 	await api(page, 'IssueService/SetIssueReady', { id, ready: false });
 	await page.goto(`/local/issue?id=${id}`);
 	const mark = page.getByRole('button', { name: 'Mark ready for work' });
-	const options = ['Queue', 'Queue next', 'Queue as one-shot', 'Not ready'].map((name) => page.getByRole('button', { name, exact: true }));
+	const options = ['Queue as one-shot', 'Not ready'].map((name) => page.getByRole('button', { name, exact: true }));
+	const goalOnly = ['Queue', 'Queue next'].map((name) => page.getByRole('button', { name, exact: true }));
 	await expect(mark).toBeVisible();
 	for (const o of options) await expect(o).toHaveCount(0);
 	await mark.click();
 	for (const o of options) await expect(o).toBeVisible();
+	// The queue takes a goal only once its plan is approved: with none, Queue and Queue next don't show.
+	for (const o of goalOnly) await expect(o).toHaveCount(0);
 	await expect(mark).toHaveCount(0);
 	await page.getByRole('button', { name: 'Not ready', exact: true }).click();
 	await expect(mark).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Queue', exact: true })).toHaveCount(0);
 	// Queued, then its mark cleared: it stays queued, and can be marked ready again from its page.
 	await mark.click();
-	await page.getByRole('button', { name: 'Queue', exact: true }).click();
+	await page.getByRole('button', { name: 'Queue as one-shot', exact: true }).click();
 	await page.getByRole('button', { name: 'Not ready', exact: true }).click();
 	await expect(page.getByTestId('queued')).toBeVisible();
 	await mark.click();
@@ -90,7 +93,7 @@ test('an issue not ready shows only Mark ready for work; marked, the queue optio
 	await api(page, 'WorkService/RemoveWork', { issueId: id });
 });
 
-test('Follow-up on a goal page: the issue the reader approved and saved joins the head of the queue', async ({ page }) => {
+test("Follow-up on a goal page: the saved issue doesn't join the queue, and the inbox says to set up its goal or queue it as a one-shot", async ({ page }) => {
 	test.setTimeout(120_000);
 	await setCommands(page, fake);
 	const dir = repo();
@@ -98,7 +101,7 @@ test('Follow-up on a goal page: the issue the reader approved and saved joins th
 	// Something already waits in this repository's queue.
 	const waiting = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Waiting already', body: 'x' })).json()).issue.id as string;
 	await ready(page, waiting);
-	await api(page, 'WorkService/AddWork', { issueId: waiting });
+	await api(page, 'WorkService/AddWork', { issueId: waiting, oneShot: true });
 
 	await page.getByRole('button', { name: 'Follow-up' }).click();
 	await toSessionPage(page);
@@ -109,9 +112,11 @@ test('Follow-up on a goal page: the issue the reader approved and saved joins th
 	await approved.getByRole('button', { name: 'Save' }).click();
 	await expect(approved.getByTestId('issue-progress')).toHaveText('Saved in Anvil, not filed.');
 
+	await page.goto('/inbox');
+	await expect(page.getByText('A follow-up is saved').first()).toBeVisible();
 	await page.goto('/work');
 	const queue = page.getByRole('region', { name: basename(dir), exact: true }).getByTestId('work-item');
-	await expect(queue).toHaveText([/Tidy the follow-up/, /Waiting already/]);
+	await expect(queue).toHaveText([/Waiting already/]);
 });
 
 test("Anvil's own issue shows automated on its page, on Issues and in the Work queue, and waits for the reader's mark", async ({ page }) => {
@@ -140,7 +145,7 @@ test("Anvil's own issue shows automated on its page, on Issues and in the Work q
 	await page.goto(`/local/issue?id=${id}`);
 	await page.getByRole('button', { name: 'Mark ready for work' }).click();
 	await expect(page.getByTestId('issue-groomed')).toHaveText('Ready for work: you marked it ready');
-	await page.getByRole('button', { name: 'Queue', exact: true }).click();
+	await page.getByRole('button', { name: 'Queue as one-shot', exact: true }).click();
 	await page.goto('/work');
 	const row = page.getByRole('region', { name: basename(dir), exact: true }).getByTestId('work-item');
 	await expect(row).toHaveText([/Fix main's CI at abc1234/]);
@@ -165,7 +170,7 @@ test('Orchestrate on the Work queue page: refused with no point of contact, then
 	const tidy = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Tidy the board', body: 'x' })).json()).issue.id as string;
 	// Queued, so the section shows the server's control; no pool agents yet, so nothing starts.
 	await ready(page, tidy);
-	await api(page, 'WorkService/AddWork', { issueId: tidy });
+	await api(page, 'WorkService/AddWork', { issueId: tidy, oneShot: true });
 	await page.goto('/work');
 	const section = page.getByRole('region', { name: basename(dir), exact: true });
 	await section.getByRole('button', { name: 'Orchestrate', exact: true }).click();
@@ -247,7 +252,7 @@ test('"merges PRs" in Settings, and the queue\'s "I merge this one" mark when ad
 	await ready(page, id);
 	await page.goto(`/local/issue?id=${id}`);
 	await page.getByRole('checkbox', { name: 'I merge this one' }).check();
-	await page.getByRole('button', { name: 'Queue', exact: true }).click();
+	await page.getByRole('button', { name: 'Queue as one-shot', exact: true }).click();
 	await expect(page.getByTestId('queued')).toBeVisible();
 	const mark = page.getByRole('checkbox', { name: 'I merge this one' });
 	await page.reload();
@@ -263,13 +268,14 @@ test('"merges PRs" in Settings, and the queue\'s "I merge this one" mark when ad
 	await api(page, 'WorkService/RemoveWork', { issueId: id });
 });
 
-test('"Since you left" on the Work page: an item that runs, then the same item done, with no PR yet', async ({ page }) => {
-	test.setTimeout(60_000);
+test('"Since you left" on the Work page: an item that runs, then the same item done, with its PR', async ({ page }) => {
+	test.setTimeout(120_000);
 	await setCommands(page, fake);
 	const dir = repo();
-	const id = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Overnight item', body: 'x' })).json()).issue.id as string;
-	// A goal set up already: the queue adopts it, with no agent of its own.
-	const setup = await (await api(page, 'GoalService/StartSetup', { issueId: id, kind: 'claude' })).json();
+	// A goal set up and approved already: the queue adopts it, with no agent of its own.
+	await setUpGoal(page, dir, []);
+	const goal = new URL(page.url()).searchParams.get('id')!;
+	const id = (await (await api(page, 'GoalService/GetGoal', { id: goal })).json()).goal.issueId as string;
 	await ready(page, id);
 	await api(page, 'WorkService/AddWork', { issueId: id });
 
@@ -277,27 +283,30 @@ test('"Since you left" on the Work page: an item that runs, then the same item d
 	// Queuing is not the go-ahead: Start is.
 	await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: 'Start', exact: true }).click();
 	const since = page.getByRole('region', { name: 'Since you left' });
-	const item = since.getByTestId('since-item').filter({ hasText: 'Overnight item' });
+	const item = since.getByTestId('since-item').filter({ hasText: 'Add the file' });
 	await expect(item).toContainText('running');
-	await expect(item).toContainText('no PR');
+	// Its PR opened when the goal's plan was approved.
+	await expect(item).toContainText('#1 open');
 
-	// Its goal stops: the item leaves the queue, and the report says why in plain words, live.
-	await api(page, 'TerminalService/CancelSession', { id: setup.sessionId });
-	await expect(item).toContainText('setup cancelled', { timeout: 15_000 });
-	await expect(page.getByTestId('work-item').filter({ hasText: 'Overnight item' })).toHaveCount(0);
+	// Its goal ends: the item leaves the queue, and the report says why in plain words, live. End waits out the
+	// start of group 1 the queue began.
+	await expect.poll(async () => (await api(page, 'GoalService/EndGoal', { id: goal, reason: 'not needed' })).ok(), { timeout: 30_000 }).toBe(true);
+	await expect(item).toContainText('ended', { timeout: 15_000 });
+	await expect(page.getByTestId('work-item').filter({ hasText: 'Add the file' })).toHaveCount(0);
 });
 
 test('Start, Stop and Stop after the current goal on a repository\'s queue; Move and Remove stay, and there is no Skip', async ({ page }) => {
 	test.setTimeout(60_000);
 	await setCommands(page, fake);
 	const dir = repo();
-	const create = async (title: string) => (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title, body: 'x' })).json()).issue.id as string;
-	const [first, second] = [await create('Adopted goal'), await create('Next in line')];
-	// A goal set up already: the queue adopts it once started, with no agent of its own.
-	const setup = await (await api(page, 'GoalService/StartSetup', { issueId: first, kind: 'claude' })).json();
-	for (const id of [first, second]) {
+	// A goal set up and approved already: the queue adopts it once started, with no agent of its own.
+	await setUpGoal(page, dir, []);
+	const goal = new URL(page.url()).searchParams.get('id')!;
+	const first = (await (await api(page, 'GoalService/GetGoal', { id: goal })).json()).goal.issueId as string;
+	const second = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Next in line', body: 'x' })).json()).issue.id as string;
+	for (const [id, oneShot] of [[first, false], [second, true]] as const) {
 		await ready(page, id);
-		await api(page, 'WorkService/AddWork', { issueId: id });
+		await api(page, 'WorkService/AddWork', { issueId: id, oneShot });
 	}
 
 	await page.goto('/work');
@@ -311,27 +320,27 @@ test('Start, Stop and Stop after the current goal on a repository\'s queue; Move
 	await expect(state).toHaveText('Stopped');
 	await expect(section.getByRole('button', { name: 'Stop', exact: true })).toBeDisabled();
 	await page.waitForTimeout(1000);
-	await expect(item('Adopted goal').getByText('running')).toHaveCount(0);
+	await expect(item('Add the file').getByText('running')).toHaveCount(0);
 
 	await press('Start');
 	await expect(state).toHaveText('Started');
-	await expect(item('Adopted goal').getByText('running')).toBeVisible();
+	await expect(item('Add the file').getByText('running')).toBeVisible();
 	// The runner's status names what runs.
-	await expect(section.getByTestId('work-status')).toContainText('Running: Adopted goal');
+	await expect(section.getByTestId('work-status')).toContainText('Running: Add the file');
 
 	// Stop starts nothing new; the running goal carries on.
 	await press('Stop');
 	await expect(state).toHaveText('Stopped');
 	await page.waitForTimeout(1000);
-	await expect(item('Adopted goal').getByText('running')).toBeVisible();
+	await expect(item('Add the file').getByText('running')).toBeVisible();
 
 	await press('Start');
 	await expect(state).toHaveText('Started');
 	await press('Stop after the current goal');
 	await expect(state).toHaveText('Stopping after the current goal');
 	// Its goal ends: the queue stops, and the next item waits.
-	await api(page, 'TerminalService/CancelSession', { id: setup.sessionId });
-	await expect(item('Adopted goal')).toHaveCount(0, { timeout: 15_000 });
+	await expect.poll(async () => (await api(page, 'GoalService/EndGoal', { id: goal, reason: 'not needed' })).ok(), { timeout: 30_000 }).toBe(true);
+	await expect(item('Add the file')).toHaveCount(0, { timeout: 15_000 });
 	await expect(state).toHaveText('Stopped');
 	await page.waitForTimeout(1000);
 	await expect(item('Next in line').getByText('running')).toHaveCount(0);
@@ -361,7 +370,8 @@ test('an issue names its agent: picked from the pool, shown on the Work queue, k
 		await expect(field).toHaveText("The pool's turn");
 		await field.click();
 		await page.getByRole('option', { name: 'pi · qwen' }).click();
-		await page.getByRole('button', { name: 'Queue', exact: true }).click();
+		// Only a one-shot takes a named agent: a goal runs in its own work session.
+		await page.getByRole('button', { name: 'Queue as one-shot', exact: true }).click();
 		await expect(page.getByTestId('queued')).toBeVisible();
 
 		const shown = page.getByTestId('work-item').filter({ hasText: 'Picked agent' }).getByTestId('work-agent');
@@ -419,7 +429,7 @@ test("the Work queue page's status: nothing queued, main's CI holding the head, 
 	try {
 		mainCi('pending');
 		await ready(page, id);
-		await api(page, 'WorkService/AddWork', { issueId: id });
+		await api(page, 'WorkService/AddWork', { issueId: id, oneShot: true });
 		await section.getByRole('button', { name: 'Start', exact: true }).click();
 		await expect(status).toContainText("Waiting for main's CI (pending)");
 		await expect(status.getByRole('link', { name: "main's run" })).toHaveAttribute('href', url);
@@ -427,83 +437,12 @@ test("the Work queue page's status: nothing queued, main's CI holding the head, 
 		// Green, then any recorded change runs the queue: the head starts, and the status names it.
 		mainCi('passed');
 		await api(page, 'IssueService/AddIssueComment', { id, body: 'main is green' });
-		await expect(status).toContainText('Running: Held by main (setting up)');
+		await expect(status).toContainText('Running: Held by main');
 	} finally {
-		// Its goal stops, so the next test's agents are free.
-		const goals = (await (await api(page, 'GoalService/ListGoals', {})).json()).goals as { issueId: string; sessionId: string }[];
+		// Its goal ends, so the next test's agents are free (End waits out a group start under way).
+		const goals = (await (await api(page, 'GoalService/ListGoals', {})).json()).goals as { id: string; issueId: string }[];
 		const goal = goals.find((g) => g.issueId === id);
-		if (goal) await api(page, 'TerminalService/CancelSession', { id: goal.sessionId });
-		await agents([]);
-	}
-});
-
-// Last in its file: it sets two agents, which would start the earlier tests' queued items.
-test('an ahead setup: its session is in the dock, its facts accepted show on the Work queue, and at its turn a new session writes the plan', async ({ page }) => {
-	test.setTimeout(120_000);
-	await setCommands(page, fake);
-	const agent = { kind: 'AGENT_KIND_CLAUDE', model: '' };
-	const agents = async (list: object[]) => {
-		const r = await api(page, 'SettingsService/UpdateSettings', { settings: { agents: { agents: list } } });
-		expect(r.ok()).toBe(true);
-	};
-	// The earlier tests' queued items leave first: with agents set, they would take them.
-	await page.goto('/work');
-	await expect(page.getByTestId('work-repository').or(page.getByText('Nothing queued')).first()).toBeVisible();
-	const remove = page.getByRole('button', { name: /^Remove .* from the queue$/ });
-	for (let n = await remove.count(); n > 0; n--) {
-		await remove.first().click();
-		await expect(remove).toHaveCount(n - 1);
-	}
-	await agents([agent, agent]);
-	try {
-		const dir = repo();
-		const issue = async (title: string) => (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title, body: 'x' })).json()).issue.id as string;
-		const [first, second] = [await issue('Runs now'), await issue('Set up ahead')];
-		for (const id of [first, second]) {
-			await ready(page, id);
-			await api(page, 'WorkService/AddWork', { issueId: id });
-		}
-		await api(page, 'WorkService/SetWorkControl', { cwd: dir, control: 'WORK_CONTROL_STARTED' });
-
-		await page.goto('/work');
-		const ahead = page.getByTestId('work-item').filter({ hasText: 'Set up ahead' });
-		await expect(ahead).toContainText('setting up', { timeout: 15_000 });
-		await ahead.getByRole('link', { name: 'Goal' }).click();
-		await page.getByRole('button', { name: 'Open the setup session' }).click();
-		// Beside the running goal's setup, in the dock's running sessions.
-		const tabs = page.getByRole('tablist', { name: 'Running sessions' });
-		await expect(tabs.locator('[title*="goal setup"]')).toHaveCount(2);
-
-		const aheadSession = await toSessionPage(page);
-		await expect(screen(page)).toContainText('ready');
-		await say(page, 'facts');
-		const facts = page.getByRole('region', { name: 'Facts' });
-		await facts.getByRole('button', { name: 'Accept all' }).click();
-		await facts.getByRole('button', { name: 'Accept facts' }).click();
-		await expect(screen(page)).toContainText('answer: accepted');
-		// Accepted, the ahead session ends itself.
-		await expect(page.getByRole('status').filter({ hasText: /^Closed/ })).toBeVisible();
-
-		await page.goto('/work');
-		await expect(ahead).toContainText('facts accepted');
-		await ahead.getByRole('link', { name: 'Goal' }).click();
-		await expect(page.getByTestId('goal-state')).toHaveText('facts accepted');
-
-		// Its turn: the running goal stops, and a new setup session writes the plan from the accepted facts.
-		const goals = (await (await api(page, 'GoalService/ListGoals', {})).json()).goals as { issueId: string; sessionId: string }[];
-		await api(page, 'TerminalService/CancelSession', { id: goals.find((g) => g.issueId === first)!.sessionId });
-		await page.goto('/work');
-		await expect(ahead).toContainText('running', { timeout: 15_000 });
-		await ahead.getByRole('link', { name: 'Goal' }).click();
-		await page.getByRole('button', { name: 'Open the setup session' }).click();
-		expect(await toSessionPage(page)).not.toBe(aheadSession);
-		await expect(screen(page)).toContainText('ready');
-		await say(page, 'plan plan.md');
-		await page.getByRole('region', { name: 'Proposed plan' }).getByRole('button', { name: 'Approve', exact: true }).click();
-		await expect(page.getByRole('status').filter({ hasText: /^Closed/ })).toBeVisible();
-		await page.getByRole('link', { name: 'Open the goal' }).click();
-		await expect(page.getByTestId('goal-state')).toHaveText('ready');
-	} finally {
+		if (goal) await expect.poll(async () => (await api(page, 'GoalService/EndGoal', { id: goal.id, reason: 'test over' })).ok(), { timeout: 30_000 }).toBe(true);
 		await agents([]);
 	}
 });

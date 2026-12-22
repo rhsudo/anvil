@@ -1,6 +1,5 @@
 import { expect, test } from './anvil.ts';
-import { toSessionPage } from './dock.ts';
-import { api, buildApprovedPlan, fake, goalOf, repo, say, screen, sessionId, setCommands, setUpGoal } from './goal.ts';
+import { api, buildApprovedPlan, fake, goalOf, repo, say, screen, setCommands, setUpGoal, startGoal } from './goal.ts';
 
 // A review whose model goes silent: the review session's log stops after its (stale) prompt, the goal actor's stall
 // tick retries it and types continue, and the stall label shows on the goal page, the review's console tab and its
@@ -34,11 +33,8 @@ test('a stalled review shows its stall on the goal page, its console tab and its
 	const label = /^review: no output since \d{2}:\d{2}$/;
 	try {
 		await setUpGoal(page, dir, sessions);
-		await page.getByRole('button', { name: 'Start goal with Claude Code' }).click();
-		await toSessionPage(page);
-		sessions.push(sessionId(page));
-		sessions.push(await buildApprovedPlan(page, 1, ['1', '2'], ['- [ ] Make made.txt — verify: `test -f made.txt`']));
-		await expect(screen(page)).toContainText('Use the group-session skill');
+		await startGoal(page, sessions);
+		await buildApprovedPlan(page, 1, ['1', '2'], ['- [ ] Make made.txt — verify: `test -f made.txt`']);
 		await say(page, 'make made.txt');
 		await say(page, 'commit Add made.txt');
 		await expect(screen(page)).toContainText('committed');

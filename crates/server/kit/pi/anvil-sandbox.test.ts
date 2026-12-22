@@ -95,17 +95,16 @@ test('no sandbox-runtime, or one that fails to start: every command is refused, 
 	}
 });
 
-test('setup, plan and review sessions refuse write and edit; other sessions and tools pass', () => {
-	assert.notEqual(refusedTool('setup', 'write'), null);
-	assert.notEqual(refusedTool('setup', 'edit'), null);
-	assert.equal(refusedTool('setup', 'bash'), null);
-	assert.equal(refusedTool('setup', 'read'), null);
-	assert.notEqual(refusedTool('review', 'write'), null);
-	assert.notEqual(refusedTool('review', 'edit'), null);
-	assert.equal(refusedTool('review', 'bash'), null);
-	assert.notEqual(refusedTool('plan', 'write'), null);
-	assert.notEqual(refusedTool('plan', 'edit'), null);
-	assert.equal(refusedTool('plan', 'read'), null);
+test('read-only sessions refuse write and edit; other sessions and tools pass', () => {
+	for (const purpose of ['review', 'council']) {
+		assert.notEqual(refusedTool(purpose, 'write'), null);
+		assert.notEqual(refusedTool(purpose, 'edit'), null);
+		assert.equal(refusedTool(purpose, 'bash'), null);
+		assert.equal(refusedTool(purpose, 'read'), null);
+	}
+	// A work session plans and builds in its own worktree: it writes.
+	assert.equal(refusedTool('work', 'write'), null);
+	assert.equal(refusedTool('work', 'edit'), null);
 	assert.equal(refusedTool('group', 'write'), null);
 	assert.equal(refusedTool(undefined, 'edit'), null);
 });
@@ -123,11 +122,11 @@ test("the temp folder commands get exists, even where Claude Code never made it"
 	}
 });
 
-test("if pi's bash can't be registered, bash is refused, and setup still refuses write and edit", async () => {
+test("if pi's bash can't be registered, bash is refused, and a council still refuses write and edit", async () => {
 	const handlers: ((e: { toolName: string }) => Promise<unknown>)[] = [];
 	const pi = { on: (_: string, h: (typeof handlers)[number]) => handlers.push(h), registerTool: () => {} };
 	process.env.ANVIL_SANDBOX = JSON.stringify(config([]));
-	process.env.ANVIL_PURPOSE = 'setup';
+	process.env.ANVIL_PURPOSE = 'council';
 	try {
 		await register(pi as never, () => Promise.reject(new Error('createBashTool is not exported')));
 	} finally {

@@ -57,13 +57,16 @@ message TerminalSession {
   bool attention = 9;
   // The first prompt it was started with, if any.
   string prompt = 10;
-  // Ended, an agent CLI with a conversation id, and its folder still there: Resume can reopen it.
+  // Resume can reopen it, its folder still there: an ended agent CLI with a conversation id (ResumeTerminal), or, with a
+  // state (ResumeSession), a session that keeps exiting or an ended goal session whose goal goes on.
   bool resumable = 11;
   // An ended session's last visible screen, as plain text; empty while it runs.
   string last_screen = 12;
-  // issue (New issue) | setup (goal setup) | group (a goal's group) | review (a group's review) | repo, else empty.
+  // issue (New issue) | work (a goal's setup and groups) | review (a group's review) | council (a goal plan's council) |
+  // repo, else empty.
   string purpose = 13;
-  // A purpose session's state: running | paused | crashing (it kept exiting) | cancelled | closed. Empty for an
+  // A purpose session's state: running | paused | awaiting (a work session at rest until its pull request or a message
+  // needs it) | crashing (it kept exiting) | cancelled | closed. Empty for an
   // ordinary session, which has Stop instead. A running one whose CLI exits is restarted in the same conversation.
   string state = 14;
   // Close is allowed now (New issue: the issue is approved). Decided by Anvil.
@@ -71,7 +74,8 @@ message TerminalSession {
   // A group or review session's goal; a group session's steps, live.
   string goal_id = 16;
   repeated GoalStep steps = 17;
-  // A group session's running finish_group: tests | base | review; empty when none. Stop is StopFinish.
+  // A work session's running finish_group, run_tests or final_gate: touched | review | tests | goal_verify |
+  // final_review; empty when none. Stop is StopFinish.
   string finishing = 18;
   // What it is for, said by Anvil: the issue, goal setup or group it works on, else its first prompt's first line.
   // Empty for a session with neither: name it by its CLI and folder.
@@ -87,6 +91,8 @@ message TerminalSession {
   string repo = 23;
   // A stalled model's first missed log entry, epoch ms; 0 when not stalled.
   int64 stall_since_ms = 24;
+  // An awaiting session with something to act on: it starts once fewer than 2 work sessions of its CLI run.
+  bool waking = 25;
 }
 
 message WatchTerminalsRequest {}

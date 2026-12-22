@@ -5,13 +5,15 @@
 // entry in Anvil's CLI directory, the token and session from its environment) and prints the answer. In a goal setup
 // session, `interview`, `facts` and `plan <file>` call `propose_interview`, `propose_facts` and `propose_plan` (the
 // plan read from <file> in its folder). In a group session, `status`, `step <id>`, `deviation <text>`, `finish <notes>`
-// and `verdicts <report>` call group_status, complete_step, record_deviation, finish_group and record_verdicts.
+// and `verdicts <report>` call group_status, complete_step, record_deviation, finish_group and record_verdicts; `gate`
+// calls final_gate.
 // `itsaplan <json>` calls propose_itsaplan with those arguments, in any session; `tool <name> <json>` calls any tool; `make
 // <file>` writes a file and
 // `commit <message>` commits everything, as the agent's work. `exitplan <plan>` leaves plan mode as Claude Code does:
 // it runs the PreToolUse hook Anvil installed for ExitPlanMode and prints its decision. `exit` exits. Started as a
 // review session (its brief opens with the reviewer skill), it records the fake pi's sample review at once, with
-// APPROVE for each of the group's facts, as a reviewer that read the diff would.
+// APPROVE for each of the group's facts, as a reviewer that read the diff would. Started as a plan council (its skill
+// first in the brief), it reports one challenge per `CHALLENGE: <text>` line of the plan, none without one.
 import { execFileSync, spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
@@ -42,10 +44,12 @@ const review =
 	args.includes('--resume') ||
 	(process.env.FAKE_CLI_REVIEW_HOLD === '1' && !args.includes('--'));
 const silentReview = process.env.FAKE_CLI_SILENT_REVIEW === '1' && review;
-// A held review prints its argv like any session but never records one, so a stop-and-resume can observe the new argv.
+// A held review prints its argv up to its brief (which would scroll the flags off the screen) but never records one, so
+// a stop-and-resume can observe the new argv.
 const heldReview = process.env.FAKE_CLI_REVIEW_HOLD === '1' && review;
 // A silent review prints nothing at all, so its terminal output activity does not look like model streaming.
-if (!silentReview) process.stdout.write(`argv:${process.argv.slice(2).join('|')}\r\nready\r\n`);
+const shownArgs = heldReview && args.includes('--') ? args.slice(0, args.indexOf('--')) : args;
+if (!silentReview) process.stdout.write(`argv:${shownArgs.join('|')}\r\nready\r\n`);
 if (args.includes('--')) {
 	// A review's stale initial prompt (`FAKE_CLI_STALE_MS`) lets a stall test skip real stall minutes.
 	const stale = brief.startsWith('Use the reviewer skill') ? Number(process.env.FAKE_CLI_STALE_MS || 0) : 0;
@@ -113,8 +117,8 @@ const interview = () =>
 const facts = () =>
 	call('propose_facts', {
 		facts: [
-			{ id: '1', text: 'A 2,000 line diff scrolls smoothly.', automated: true },
-			{ id: '2', text: 'The reader sees a progress bar while it loads.', automated: false }
+			{ id: '1', text: 'A 2,000 line diff scrolls smoothly.', automated: true, test: 'e2e/diff.spec.ts › a 2,000 line diff scrolls smoothly' },
+			{ id: '2', text: 'The reader sees a progress bar while it loads.', automated: false, test: 'checked by hand' }
 		]
 	});
 if (brief.startsWith('Use the reviewer skill') && !silentReview && !heldReview) {
@@ -126,6 +130,10 @@ if (brief.startsWith('Use the reviewer skill') && !silentReview && !heldReview) 
 		.filter((l) => l.startsWith('- ') && l.includes(': '))
 		.map((l) => ({ id: l.slice(2, l.indexOf(': ')), verdict: 'APPROVE', evidence: 'Its test.' }));
 	void call('record_review', { output, facts }).then((a) => process.stdout.write(`review: ${a.replaceAll('\n', '\r\n')}\r\n`));
+}
+if (brief.startsWith('Use the council skill')) {
+	const challenges = [...brief.matchAll(/^CHALLENGE: (.+)$/gm)].map((m) => m[1]);
+	void call('record_council', { challenges }).then((a) => process.stdout.write(`council: ${a.replaceAll('\n', '\r\n')}\r\n`));
 }
 process.stdin.setRawMode(true);
 process.stdout.on('resize', () => process.stdout.write(`size:${process.stdout.columns}x${process.stdout.rows}\r\n`));
@@ -184,10 +192,12 @@ process.stdin.on('data', (chunk) => {
 			execFileSync('git', ['add', '-A']);
 			execFileSync('git', ['commit', '-qm', line.slice(7)]);
 			process.stdout.write('committed\r\n');
-		} else if (line === 'status' || line.startsWith('step ') || line.startsWith('deviation ') || line.startsWith('finish ') || line.startsWith('verdicts ')) {
+		} else if (line === 'status' || line === 'gate' || line.startsWith('step ') || line.startsWith('deviation ') || line.startsWith('finish ') || line.startsWith('verdicts ')) {
 			const [name, args] =
 				line === 'status'
 					? ['group_status', {}]
+					: line === 'gate'
+						? ['final_gate', {}]
 					: line.startsWith('step ')
 						? ['complete_step', { id: line.slice(5) }]
 						: line.startsWith('deviation ')

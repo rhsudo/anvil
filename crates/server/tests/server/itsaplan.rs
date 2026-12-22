@@ -1083,8 +1083,8 @@ async fn outbox_waits_while_itsaplan_is_down_and_sends_in_order_after() {
 async fn mirrored_goal(a: &support::goals::Anvil, itsaplan: &Fake) -> (String, String) {
     let (goal, session, issue) = support::goals::tracked_goal(a, itsaplan).await;
     support::goals::through_plan(a, &session, "DECISION_APPROVE").await;
-    // Approved, the setup session ends itself: no Close.
-    support::goals::session_until(&a.base, &session, |s| s["state"] == "closed").await;
+    // Approved, the work session stays to build group 1: set aside so the tests' groups start their own.
+    support::goals::set_aside(a, &session).await;
     (goal, issue)
 }
 

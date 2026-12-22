@@ -1,7 +1,6 @@
 import { expect, test } from './anvil.ts';
 import type { Page } from '@playwright/test';
-import { toSessionPage } from './dock.ts';
-import { api, buildApprovedPlan, fake, goalOf, repo, say, screen, sessionId, setCommands, setUpGoal } from './goal.ts';
+import { api, buildApprovedPlan, fake, goalOf, repo, say, screen, setCommands, setUpGoal, startGoal } from './goal.ts';
 
 // Stopping a group's review ends the review session and finish_group's wait together, from the goal page or the review
 // console tab; a later finish_group on the unchanged head resumes the stopped conversation (its visible argv keeps the
@@ -30,12 +29,8 @@ async function startHeldFinish(page: Page, sessions: string[]) {
 	).toBe(true);
 	const dir = repo(ONE_GROUP);
 	await setUpGoal(page, dir, sessions);
-	await page.getByRole('button', { name: 'Start goal with Claude Code' }).click();
-	await toSessionPage(page);
-	sessions.push(sessionId(page));
+	await startGoal(page, sessions);
 	const group = await buildApprovedPlan(page, 1, ['1', '2'], ['- [ ] Make made.txt — verify: `test -f made.txt`']);
-	sessions.push(group);
-	await expect(screen(page)).toContainText('Use the group-session skill');
 	await say(page, 'make made.txt');
 	await say(page, 'commit Add made.txt');
 	await expect(screen(page)).toContainText('committed');
@@ -103,10 +98,9 @@ test('one Stop from the goal page ends review and wait together, and the next fi
 		await expect(stop).toHaveCount(0, { timeout: 15_000 });
 		await expect(dock.getByRole('tab', { name: /^Review: / })).toHaveCount(0, { timeout: 15_000 });
 
-		// finish_group's wait ended with the stop and CI state.
+		// finish_group's wait ended with the stop.
 		await page.goto(`/local/terminal?id=${encodeURIComponent(started.group)}`);
 		await expect(screen(page)).toContainText('review stopped by the reader', { timeout: 15_000 });
-		await expect(screen(page)).toContainText('CI at');
 
 		// The next finish_group on the unchanged head resumes the stopped conversation.
 		await say(page, 'finish Adds made.txt.');
@@ -162,14 +156,13 @@ test('one Stop from the goal page ends a background review after finish_group re
 		await expect(stop).toHaveCount(0, { timeout: 15_000 });
 		await expect(dock.getByRole('tab', { name: /^Review: / })).toHaveCount(0, { timeout: 15_000 });
 
-		// With no wait active, the stop message with no-CI state goes to the group session's inbox thread.
+		// With no wait active, the stop message goes to the group session's inbox thread.
 		await page.goto('/inbox');
 		const stopThread = page.getByTestId('inbox-thread').filter({ hasText: 'Review stopped by the reader' });
 		await expect(stopThread).toBeVisible({ timeout: 15_000 });
 		await stopThread.click();
 		const stopped = page.getByTestId('inbox-message').filter({ hasText: 'review stopped by the reader' });
-		await expect(stopped).toContainText('CI at');
-		await expect(stopped).toContainText(': none');
+		await expect(stopped).toContainText('Call finish_group again to review the current head');
 		expect(errors).toEqual([]);
 	} finally {
 		await cleanUp(page, sessions, dir);
@@ -215,7 +208,6 @@ test('one Stop from the review console tab ends review and wait together', async
 		await expect(page.getByRole('status').filter({ hasText: /^Cancelled/ })).toBeVisible({ timeout: 15_000 });
 		await page.goto(`/local/terminal?id=${encodeURIComponent(started.group)}`);
 		await expect(screen(page)).toContainText('review stopped by the reader', { timeout: 15_000 });
-		await expect(screen(page)).toContainText('CI at');
 		expect(errors).toEqual([]);
 	} finally {
 		await cleanUp(page, sessions, dir);

@@ -45,7 +45,7 @@ impl AiReviewService for AiReviewSvc {
             prompt: o.prompt,
         };
         self.reviews
-            .start(&repo, number, options)
+            .start(&repo, number, options, "")
             .await
             .map_err(app_error)?;
         Response::ok(StartAiReviewResponse::default())

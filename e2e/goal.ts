@@ -38,7 +38,10 @@ export function repo(plan = PLAN): string {
 	// The group's commits are checked against the repository's identity.
 	git('config', 'user.email', 't@example.com');
 	git('config', 'user.name', 'T');
+	// Committed: the goal's work session reads it in the goal's worktree, a checkout of main.
 	writeFileSync(join(dir, 'plan.md'), plan);
+	git('add', 'plan.md');
+	git('commit', '-qm', 'plan');
 	return dir;
 }
 
@@ -61,11 +64,14 @@ export async function say(page: Page, text: string) {
 export const api = (page: Page, method: string, data: object) => page.request.post(`/api/anvil.v1.${method}`, { data });
 export const sessionId = (page: Page) => new URL(page.url()).searchParams.get('id')!;
 
+/** The fake CLI's facts' tests, in order. */
+export const FACT_TESTS = ['e2e/diff.spec.ts › a 2,000 line diff scrolls smoothly', 'checked by hand'];
+
 export const VERDICTS = 'Each finding: Not a bug, the sample review names files this change never touched.';
 
-// The end of a group: finish_group runs no test here. It pushes to the goal's PR when origin is on Forgejo, then waits
-// for CI there and the review, whose findings come from the fake pi. The verdicts are recorded, and the next
-// finish_group waits for CI only, then closes the group itself: Close never shows.
+// The end of a group: finish_group finds no scripts/test-changed.sh here, so it runs no test, then waits for the review,
+// whose findings come from the fake pi. The verdicts are recorded, and the next finish_group closes the group itself,
+// pushing to the goal's PR when origin is on Forgejo: Close never shows.
 export async function finishThroughAnvil(page: Page) {
 	await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeHidden();
 	await say(page, 'finish Adds made.txt.');
@@ -83,8 +89,8 @@ export async function finishThroughAnvil(page: Page) {
 	await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeHidden();
 }
 
-/** A saved issue set up as a goal (facts accepted, plan approved, Close): the goal page. */
-export async function setUpGoal(page: Page, dir: string, sessions: string[]) {
+/** A saved issue's goal in setup, its facts accepted: its work session's page, the plan next. */
+export async function acceptedFacts(page: Page, dir: string, sessions: string[]) {
 	await page.goto('/local');
 	await page.getByRole('button', { name: '+ Repository' }).click();
 	await page.getByLabel('Repository folder').fill(dir);
@@ -110,18 +116,41 @@ export async function setUpGoal(page: Page, dir: string, sessions: string[]) {
 	await say(page, 'facts');
 	const facts = page.getByRole('region', { name: 'Facts' });
 	await expect(facts.getByTestId('fact')).toHaveCount(2);
+	// Each fact names the test that proves it, or says it is checked by hand.
+	await expect(facts.getByTestId('fact-test')).toHaveText(FACT_TESTS);
 	await facts.getByRole('button', { name: 'Accept all' }).click();
 	await facts.getByRole('button', { name: 'Accept facts' }).click();
 	await expect(screen(page)).toContainText('answer: accepted');
+}
+
+/** A saved issue set up as a goal (facts accepted, plan approved): the goal page. */
+export async function setUpGoal(page: Page, dir: string, sessions: string[]) {
+	await acceptedFacts(page, dir, sessions);
 	await say(page, 'plan plan.md');
 	await page.getByRole('region', { name: 'Proposed plan' }).getByRole('button', { name: 'Approve', exact: true }).click();
-	// Approved, the setup session ends itself.
-	await expect(page.getByRole('status').filter({ hasText: /^Closed/ })).toBeVisible();
+	// Approved, the goal is ready; its work session stays, waiting for group 1's plan.
+	await expect(screen(page)).toContainText('the goal is ready');
 	await page.getByRole('link', { name: 'Open the goal' }).click();
 	await expect(page.getByTestId('goal-state')).toHaveText('ready');
 }
 
-/** Group `n`'s plan in Anvil's template, as its plan session writes it: each accepted fact proved by every step. */
+/** Start goal on the goal page: group 1 starts in the goal's work session (setUpGoal's, the last of `sessions`), typed
+ * into it. Its page, and its id. */
+export async function startGoal(page: Page, sessions: string[]): Promise<string> {
+	const goal = new URL(page.url()).searchParams.get('id')!;
+	const id = sessions.at(-1)!;
+	await page.getByRole('button', { name: 'Start goal with Claude Code' }).click();
+	await expect.poll(async () => (await (await api(page, 'GoalService/GetGoal', { id: goal })).json()).groups[0].sessionId).toBe(id);
+	// The start opens the console on it: folded, as toSessionPage leaves it, so the page's terminal is the only one.
+	const dock = page.getByTestId('repo-side-panel');
+	await expect(dock.getByRole('link', { name: 'Session page' })).toHaveAttribute('href', new RegExp(`id=${id}`));
+	await dock.getByRole('button', { name: 'Collapse Console' }).click();
+	await page.goto(`/local/terminal?id=${encodeURIComponent(id)}`);
+	await expect(screen(page)).toContainText(/you said: \[Anvil\] Group 1 of \S+ started/);
+	return id;
+}
+
+/** Group `n`'s plan in Anvil's template, as the work session writes it: each accepted fact proved by every step. */
 export function groupPlan(n: number, facts: string[], steps: string[]): string {
 	const ids = steps.map((_, i) => `${n}.${i + 1}`).join(', ');
 	const proved = facts.map((f) => `- Fact ${f}: as accepted — proved by: ${ids}\n`).join('');
@@ -137,24 +166,15 @@ export async function goalOf(page: Page): Promise<string> {
 	return new URL(href, 'http://x').searchParams.get('id')!;
 }
 
-/** In group `n`'s plan session: propose the plan, approve it, and go to the session that builds it (its id). */
+/** In the goal's work session on group `n`: propose a plan that departs from the goal plan's (the helper's facts say
+ * "as accepted", so it always does), approve it beside the terminal, and build it in the same session (its id). */
 export async function buildApprovedPlan(page: Page, n: number, facts: string[], steps: string[]): Promise<string> {
-	await expect(screen(page)).toContainText('Use the group-planner skill');
+	await expect(screen(page)).toContainText(new RegExp(`Use the group-session skill|Group ${n} (of \\S+ started|has started)`));
 	await say(page, `tool propose_steps ${JSON.stringify({ markdown: groupPlan(n, facts, steps) })}`);
-	const goal = await goalOf(page);
-	const plan = sessionId(page);
 	const draft = page.getByRole('region', { name: 'Proposed draft' });
 	await expect(draft.getByTestId('proposal-title')).toHaveText(`Draft: group ${n}`);
 	await draft.getByRole('button', { name: 'Approve', exact: true }).click();
-	// The approval ends this session (its terminal goes): the group's session moves to the one that builds it.
-	let id = '';
-	await expect
-		.poll(async () => {
-			const got = await (await api(page, 'GoalService/GetGoal', { id: goal })).json();
-			id = got.groups[n - 1].sessionId ?? '';
-			return id !== '' && id !== plan;
-		})
-		.toBe(true);
-	await page.goto(`/local/terminal?id=${encodeURIComponent(id)}`);
-	return id;
+	await expect(draft).toBeHidden();
+	await expect(screen(page)).toContainText('answer: approved');
+	return sessionId(page);
 }

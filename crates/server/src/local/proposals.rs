@@ -21,7 +21,7 @@ pub enum ProposalKind {
     Interview,
     Facts,
     Plan,
-    /// A group's plan, from its plan session (`propose_steps`).
+    /// A group's plan, from the goal's work session (`propose_steps`).
     Draft,
     /// A corrected verify command for a group's next step (`correct_verify`).
     Verify,

@@ -13,6 +13,7 @@
 	import { goal, terminal } from '#lib/api.ts';
 	import Terminal from '#lib/Terminal.svelte';
 	import SessionPanels from '#lib/SessionPanels.svelte';
+	import { isLive, stateLabel } from '#lib/consoleLayout.ts';
 	import { sessionName, sessionPlace, sessions, showInDock } from '#lib/terminals.svelte.ts';
 	import { stallLabel } from '#lib/stall.ts';
 	import { btn, Checkbox, EmptyState, Toolbar } from '@anvil/design-system';
@@ -25,12 +26,12 @@
 	const hidden = $derived(!assistant() && sessions.list.some((x) => x.id === id && x.kind !== 'shell'));
 	const s = $derived(hidden ? undefined : sessions.list.find((x) => x.id === id));
 
-	// A setup or group session's goal, for the link to its page. A group session carries its own.
+	// A work or group session's goal, for the link to its page. A group session carries its own.
 	let setupGoal = $state('');
 	const goalId = $derived(s?.goalId || setupGoal);
 	$effect(() => {
 		setupGoal = '';
-		if (s?.purpose !== 'setup') return;
+		if (s?.purpose !== 'work') return;
 		const session = s.id;
 		void goal.listGoals({}).then((r) => (setupGoal = r.goals.find((g) => g.sessionId === session)?.id ?? ''));
 	});
@@ -44,7 +45,7 @@
 			error = ConnectError.from(e).rawMessage;
 		}
 	}
-	const live = $derived(s?.state === 'running' || s?.state === 'paused' || s?.state === 'crashing');
+	const live = $derived(!!s && isLive(s));
 </script>
 
 <svelte:head><title>{s ? sessionName(s) : 'Terminal'} · Anvil</title></svelte:head>
@@ -63,12 +64,12 @@
 			<a class={btn('ghost')} href="{resolve('/local/review')}?path={encodeURIComponent(s.cwd)}" onclick={() => showInDock(s.id)} aria-label="Back to the review, the session in the dock">Collapse</a>
 		{/if}
 		{#if s?.state}
-			{#if s.state === 'crashing'}<span class="text-[length:var(--type-control)] text-[var(--ds-warning)]" role="status">keeps exiting</span>{/if}
-			{#if s.purpose === 'review'}
+			{#if s.state === 'crashing' || s.state === 'awaiting'}<span class="text-[length:var(--type-control)] {s.state === 'crashing' ? 'text-[var(--ds-warning)]' : 'text-muted-foreground'}" role="status">{stateLabel(s)}</span>{/if}
+			{#if s.purpose === 'review' || s.purpose === 'council'}
 				{#if live}<button type="button" class={btn()} onclick={() => act(() => terminal.cancelSession({ id }))}>Stop</button>{/if}
 			{:else}
 				{#if s.state === 'running'}<button type="button" class={btn()} onclick={() => act(() => terminal.pauseSession({ id }))}>Pause</button>{/if}
-				{#if s.state === 'paused'}<button type="button" class={btn()} onclick={() => act(() => terminal.resumeSession({ id }))}>Resume</button>{/if}
+				{#if s.state === 'paused' || s.state === 'awaiting' || s.resumable}<button type="button" class={btn()} onclick={() => act(() => terminal.resumeSession({ id }))}>Resume</button>{/if}
 				{#if s.purpose === 'repo'}<Checkbox class="gap-1.5 text-[13px]" title="Anvil types one line into the session when its group's CI, AI review or PR changes" checked={s.notify} onchange={(on: boolean) => act(() => terminal.setSessionNotify({ id, on }))}>PR updates</Checkbox>{/if}
 				{#if live}<button type="button" class={btn()} onclick={() => act(() => terminal.cancelSession({ id }))}>Cancel</button>{/if}
 			{/if}
@@ -87,7 +88,7 @@
 				<SessionPanels {id} {s} />
 			</div>
 		{:else}
-			<p class="text-[length:var(--type-control)] text-muted-foreground" role="status">{s.state === 'closed' ? 'Closed' : s.state === 'cancelled' ? 'Cancelled' : s.state === 'paused' ? 'Paused' : 'Ended'} {new Date(s.endedAt).toLocaleString()}{s.exitCode ? ` (exit ${s.exitCode})` : ''}. Its last screen:</p>
+			<p class="text-[length:var(--type-control)] text-muted-foreground" role="status">{s.state === 'closed' ? 'Closed' : s.state === 'cancelled' ? 'Cancelled' : s.state === 'paused' ? 'Paused' : s.state === 'awaiting' ? 'At rest since' : 'Ended'} {new Date(s.endedAt).toLocaleString()}{s.exitCode ? ` (exit ${s.exitCode})` : ''}. Its last screen:</p>
 			<pre class="min-h-0 flex-1 overflow-auto rounded-md bg-black p-2 font-code text-[13px] text-white" data-testid="last-screen">{s.lastScreen}</pre>
 		{/if}
 	</div>

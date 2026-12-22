@@ -258,13 +258,14 @@ async fn events_since(
     Ok(rows
         .into_iter()
         .map(|(at_ms, who, action, to, goal_id, title, cwd)| {
-            let pr = matches!(action.as_str(), "pr" | "pr_event");
-            let what = if action == "pr_event" {
-                serde_json::from_str::<Value>(&to)
+            let pr = matches!(action.as_str(), "pr" | "pr_event" | "pr_closed");
+            let what = match action.as_str() {
+                "pr_event" => serde_json::from_str::<Value>(&to)
                     .ok()
-                    .and_then(|v| v["kind"].as_str().map(str::to_owned))
-            } else {
-                None
+                    .and_then(|v| v["kind"].as_str().map(str::to_owned)),
+                // A group's PR closed without a merge: "closed PR of …", never read as its opening (`pr`).
+                "pr_closed" => Some("closed".to_owned()),
+                _ => None,
             };
             Event {
                 at_ms,

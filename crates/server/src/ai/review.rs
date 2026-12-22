@@ -415,6 +415,7 @@ impl Work {
         number: u64,
         account: &str,
         options: &Options,
+        context: &str,
         model: &crate::ai::agent::Model,
         chat: &str,
         state: &watch::Sender<pb::WatchAiReviewResponse>,
@@ -488,7 +489,7 @@ impl Work {
         };
         let nonce = format!("pn{}", nonce());
         let kind = Prompt::parse(&options.prompt);
-        let prompt = ai_review::prompt(kind, &nonce, &msg);
+        let prompt = ai_review::prompt(kind, &nonce, &format!("{msg}{context}"));
         // Only the inline diff can outgrow the model: with a checkout the prompt is the method and a short message.
         let inline = _checkout.as_ref().is_some_and(|c| c.repo.is_none());
         let tokens = prompt_tokens(&prompt);
@@ -644,8 +645,13 @@ impl Work {
         ))
     }
 
-    /// The review's drafts (the reader's and the AI's) as Plannotator's Markdown export.
-    async fn markdown(&self, repo: &str, number: u64) -> Result<String, AppError> {
+    /// The review's drafts as notes, with the header of their export: every one, or only the AI's own.
+    async fn notes(
+        &self,
+        repo: &str,
+        number: u64,
+        ai_only: bool,
+    ) -> Result<(Header, Vec<Note>), AppError> {
         let account = self.account(repo).await?;
         let src = source(&self.forges, repo).await?;
         let loaded = load(&src, repo, number, None).await?;
@@ -655,6 +661,7 @@ impl Work {
         let notes: Vec<Note> = drafts(&self.pool, &account, &m.url)
             .await?
             .into_iter()
+            .filter(|d| !ai_only || d.ai)
             .map(|d| {
                 let side = if d.side == "before" {
                     Side::Before
@@ -692,7 +699,7 @@ impl Work {
                 url: m.url.clone(),
             },
         };
-        Ok(ai_review::handoff(&header, &notes))
+        Ok((header, notes))
     }
 }
 
@@ -776,12 +783,24 @@ impl AiReviews {
         self.work.setup(repo).await
     }
 
-    /// Starts a review; refused while one runs for the same review.
-    pub async fn start(&self, repo: &str, number: u64, options: Options) -> Result<(), AppError> {
+    /// Why no review can start in the mode Anvil is in (Quiet, Pair).
+    pub fn refuse_start(&self) -> Result<(), AppError> {
         self.work
             .agent
             .refuse_ai_start()
-            .map_err(AppError::Precondition)?;
+            .map_err(AppError::Precondition)
+    }
+
+    /// Starts a review; refused while one runs for the same review. `context` goes to the model after the review's
+    /// message ("": none, as from the panel); one running with the same context is joined.
+    pub async fn start(
+        &self,
+        repo: &str,
+        number: u64,
+        options: Options,
+        context: &str,
+    ) -> Result<(), AppError> {
+        self.refuse_start()?;
         let models = self
             .work
             .agent
@@ -802,6 +821,7 @@ impl AiReviews {
             account,
             model,
             options,
+            context: context.to_owned(),
             work: self.work.clone(),
         };
         self.server.send(msg).await.map_err(down)?
@@ -822,7 +842,18 @@ impl AiReviews {
 
     /// Every draft of the review (the reader's and the AI's) as Plannotator's Markdown export.
     pub async fn markdown(&self, repo: &str, number: u64) -> Result<String, AppError> {
-        self.work.markdown(repo, number).await
+        let (header, notes) = self.work.notes(repo, number, false).await?;
+        Ok(ai_review::handoff(&header, &notes))
+    }
+
+    /// The AI's own findings as the same export, without the reader's drafts; empty when it found nothing.
+    pub async fn findings(&self, repo: &str, number: u64) -> Result<String, AppError> {
+        let (header, notes) = self.work.notes(repo, number, true).await?;
+        Ok(if notes.is_empty() {
+            String::new()
+        } else {
+            ai_review::handoff(&header, &notes)
+        })
     }
 }
 
@@ -830,6 +861,8 @@ struct Run {
     state: watch::Sender<pb::WatchAiReviewResponse>,
     /// The review running, a monitored task; numbered so a cancelled one's end changes nothing.
     task: Option<(u64, AbortHandle)>,
+    /// What the running review was given beside its message.
+    context: String,
 }
 
 /// The `ai_reviews` server: each review's run, by its url.
@@ -865,6 +898,7 @@ pub mod ai_reviews {
         pub account: String,
         pub model: crate::ai::agent::Model,
         pub options: Options,
+        pub context: String,
         pub(super) work: Work,
     }
     pub struct Cancel(pub String, pub Agent);
@@ -938,6 +972,7 @@ impl AiReviewsServer {
                 ..Default::default()
             }),
             task: None,
+            context: String::new(),
         });
         run.state
             .send_if_modified(|s| match s.result.as_option_mut() {
@@ -974,12 +1009,17 @@ impl HandleCall<ai_reviews::Begin> for AiReviewsServer {
             account,
             model,
             options,
+            context,
             work,
         } = b;
+        let run = self.attach(&attach);
         if matches!(
-            self.attach(&attach).state.borrow().state,
+            run.state.borrow().state,
             Some(pb::watch_ai_review_response::State::Running(_))
         ) {
+            if !context.is_empty() && run.context == context {
+                return Reply::now(Ok(()));
+            }
             return Reply::now(Err(AppError::Precondition(
                 "A review is already running here.".into(),
             )));
@@ -997,6 +1037,7 @@ impl HandleCall<ai_reviews::Begin> for AiReviewsServer {
         let n = self.started;
         // Borrowed again after the await; nothing else ran meanwhile (one message at a time).
         let run = self.attach(&attach);
+        run.context.clone_from(&context);
         run.state.send_modify(|s| {
             s.state = Some(pb::watch_ai_review_response::State::Running(Box::new(
                 pb::watch_ai_review_response::Running {
@@ -1022,6 +1063,7 @@ impl HandleCall<ai_reviews::Begin> for AiReviewsServer {
                         number,
                         &account,
                         &options,
+                        &context,
                         &model,
                         &chat,
                         &state,

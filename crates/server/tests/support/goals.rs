@@ -48,6 +48,11 @@ impl Anvil {
         std::fs::write(self.dir.path().join("review.txt"), reply).unwrap();
     }
 
+    /// What the plan councils from now on report: a JSON list of challenges, or anything else for no report.
+    pub fn council_reply(&self, reply: &str) {
+        std::fs::write(self.dir.path().join("council.json"), reply).unwrap();
+    }
+
     /// The review sessions finish_group started, one JSON line each (`session`, `prompt`: its brief).
     pub fn reviews(&self) -> String {
         std::fs::read_to_string(self.dir.path().join("reviews.jsonl")).unwrap_or_default()
@@ -118,12 +123,27 @@ async fn setup_env_with_clock(
     env: &[(&str, &str)],
     now: anvil_server::review::queue::Clock,
 ) -> Anvil {
+    let (dir, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    setup_in(dir, work, env, now).await
+}
+
+/// `setup` on the database already at `dir`/anvil.db, with `work` as its work folder.
+pub async fn setup_on(dir: tempfile::TempDir, work: tempfile::TempDir) -> Anvil {
+    setup_in(dir, work, &[], anvil_server::review::queue::system_clock()).await
+}
+
+async fn setup_in(
+    dir: tempfile::TempDir,
+    work: tempfile::TempDir,
+    env: &[(&str, &str)],
+    now: anvil_server::review::queue::Clock,
+) -> Anvil {
     anvil_server::local::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
-    let dir = tempfile::tempdir().unwrap();
     let agent_dir = dir.path().join("pi");
     std::fs::create_dir_all(&agent_dir).unwrap();
     std::fs::copy(MODELS, agent_dir.join("models.json")).unwrap();
     std::fs::write(dir.path().join("review.txt"), CLEAN).unwrap();
+    std::fs::write(dir.path().join("council.json"), "[]").unwrap();
     let p = |n: &str| dir.path().join(n).display().to_string();
     let config = anvil_server::ai::agent::PiConfig {
         bin: FAKE_PI.into(),
@@ -150,7 +170,7 @@ async fn setup_env_with_clock(
     Anvil {
         dir,
         base,
-        work: tempfile::tempdir().unwrap(),
+        work,
         outbox,
         notify,
         terminals,
@@ -160,14 +180,37 @@ async fn setup_env_with_clock(
 /// The review sessions' stand-in (a review session runs the fake CLI, which only waits): it answers each one once, as
 /// its CLI would, with `record_review`: the findings in `review.txt` (the pi review's reply, between its markers) and
 /// APPROVE for each fact its brief names. A `review.txt` with no markers is not answered: the session runs on. Each
-/// review session it saw is a line of `reviews.jsonl`, with its brief.
+/// review session it saw is a line of `reviews.jsonl`, with its brief. A goal's plan council gets the challenges in
+/// `council.json` (none unless a test writes some), and no answer when that isn't JSON.
 async fn reviewer(base: String, dir: std::path::PathBuf) {
     let mut rx = stream(&base, "TerminalService/WatchTerminals", json!({})).await;
     let mut seen = std::collections::HashSet::new();
     while let Some(m) = rx.recv().await {
         for s in m["sessions"].as_array().into_iter().flatten() {
             let id = s["id"].as_str().unwrap_or_default().to_owned();
-            if s["purpose"] != "review" || s["state"] != "running" || !seen.insert(id.clone()) {
+            let council = s["purpose"] == "council";
+            if !(council || s["purpose"] == "review")
+                || s["state"] != "running"
+                || !seen.insert(id.clone())
+            {
+                continue;
+            }
+            let (socket, token) = (dir.join("anvil.sock"), dir.join("cli/mcp-token"));
+            if council {
+                let report = std::fs::read_to_string(dir.join("council.json")).unwrap_or_default();
+                let Ok(challenges) = serde_json::from_str::<Value>(&report) else {
+                    continue;
+                };
+                tokio::spawn(async move {
+                    let token = std::fs::read_to_string(token).unwrap_or_default();
+                    let args = json!({ "challenges": challenges });
+                    let r = mcp(&socket, &token, &id, "record_council", args).await;
+                    if !r.starts_with("recorded") {
+                        eprintln!(
+                            "the council stand-in's record_council for {id} was refused: {r}"
+                        );
+                    }
+                });
                 continue;
             }
             let prompt = s["prompt"].as_str().unwrap_or_default();
@@ -182,7 +225,6 @@ async fn reviewer(base: String, dir: std::path::PathBuf) {
             let Some(args) = review_args(&reply, prompt) else {
                 continue;
             };
-            let (socket, token) = (dir.join("anvil.sock"), dir.join("cli/mcp-token"));
             tokio::spawn(async move {
                 let token = std::fs::read_to_string(token).unwrap_or_default();
                 let r = mcp(&socket, &token, &id, "record_review", args).await;
@@ -332,9 +374,48 @@ pub async fn issue(a: &Anvil, save: bool) -> String {
     if save {
         a.ok("IssueService/SaveIssue", json!({ "id": id })).await;
     }
+    // A goal starts in a worktree of its folder.
+    committed(a, &id).await;
     id
 }
 
+/// The issue's folder as a repository with a commit, as a goal's start needs: made when it has none.
+pub async fn committed(a: &Anvil, issue: &str) {
+    let cwd: String = sqlx::query_scalar("SELECT cwd FROM issues WHERE id = ?")
+        .bind(issue)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .current_dir(&cwd)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap()
+    };
+    if git(&["rev-parse", "--verify", "--quiet", "HEAD"])
+        .status
+        .success()
+    {
+        return;
+    }
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.email", "me@example.com"],
+        &["config", "user.name", "Me"],
+        &["commit", "-q", "--allow-empty", "-m", "First"],
+    ] {
+        let out = git(args);
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// Start goal on `issue`: the goal and its work session.
 pub async fn start_setup(a: &Anvil, issue: &str) -> (String, String) {
     let r = a
         .ok(
@@ -372,16 +453,16 @@ pub async fn decide(a: &Anvil, session: &str, decision: &str, feedback: &str, re
 
 pub fn facts() -> Value {
     json!([
-        { "id": "1", "text": "The Changes tab scrolls smoothly.", "automated": true },
-        { "id": "2", "text": "The reader sees a spinner.", "automated": false }
+        { "id": "1", "text": "The Changes tab scrolls smoothly.", "automated": true, "test": "checked by hand" },
+        { "id": "2", "text": "The reader sees a spinner.", "automated": false, "test": "checked by hand" }
     ])
 }
 
 /// Both facts accepted, the second edited.
 pub fn accepted() -> Value {
     json!({ "facts": [
-        { "id": "1", "text": "The Changes tab scrolls smoothly.", "accepted": true, "automated": true },
-        { "id": "2", "text": "The reader sees a progress bar.", "accepted": true, "automated": false }
+        { "id": "1", "text": "The Changes tab scrolls smoothly.", "accepted": true, "automated": true, "test": "checked by hand" },
+        { "id": "2", "text": "The reader sees a progress bar.", "accepted": true, "automated": false, "test": "checked by hand" }
     ] })
 }
 
@@ -430,12 +511,24 @@ pub async fn through_plan_with(a: &Anvil, session: &str, decision: &str, plan: &
 }
 
 /// A goal set up and closed: ready, two groups.
+/// Approved, a goal's work session stays to build group 1: it still runs, and is cancelled here so a test's group
+/// starts its own group session.
+pub async fn set_aside(a: &Anvil, work: &str) {
+    let s = session_until(&a.base, work, |_| true).await;
+    assert_eq!(
+        s["state"], "running",
+        "the approval keeps the work session: {s}"
+    );
+    a.ok("TerminalService/CancelSession", json!({ "id": work }))
+        .await;
+    session_until(&a.base, work, |s| s["state"] == "cancelled").await;
+}
+
 pub async fn ready_goal(a: &Anvil) -> (String, String) {
     let issue = issue(a, true).await;
     let (goal, session) = start_setup(a, &issue).await;
     through_plan(a, &session, "DECISION_APPROVE").await;
-    // Approved, the setup session ends itself: no Close.
-    session_until(&a.base, &session, |s| s["state"] == "closed").await;
+    set_aside(a, &session).await;
     (goal, issue)
 }
 
@@ -459,7 +552,7 @@ pub async fn tracked_issue(a: &Anvil, itsaplan: &super::itsaplan::Fake) -> Strin
     )
     .await;
     let git = std::process::Command::new("git")
-        .args(["init", "-q"])
+        .args(["init", "-q", "-b", "main"])
         .current_dir(a.work.path())
         .status()
         .unwrap();
@@ -472,11 +565,14 @@ pub async fn tracked_issue(a: &Anvil, itsaplan: &super::itsaplan::Fake) -> Strin
         json!({ "path": added["path"], "project": "core.ANV" }),
     )
     .await;
-    a.ok("ItsaplanService/TrackItsaplanIssue", json!({ "id": 12 }))
+    let id = a
+        .ok("ItsaplanService/TrackItsaplanIssue", json!({ "id": 12 }))
         .await["issue"]["id"]
         .as_str()
         .unwrap()
-        .to_owned()
+        .to_owned();
+    committed(a, &id).await;
+    id
 }
 
 /// The itsaplan writes the fake took, as `method path body` lines.
@@ -528,15 +624,26 @@ pub async fn item_until(a: &Anvil, issue: &str, ok: impl Fn(&Item) -> bool) -> I
     panic!("the item never got there: {last:?}");
 }
 
-/// The setup session of a goal, its argv as started.
+/// The session a goal runs in, its argv as started: its work session, or for a one-shot (no setup) its group 1's (planning, then building).
+/// Waited for, as the queue starts it off the loop.
 pub async fn setup_argv(a: &Anvil, goal: &str) -> (String, String) {
-    sqlx::query_as(
-        "SELECT t.id, t.argv FROM goals g JOIN terminals t ON t.id = g.session_id WHERE g.id = ?",
-    )
-    .bind(goal)
-    .fetch_one(&a.pool().await)
-    .await
-    .unwrap()
+    let pool = a.pool().await;
+    for _ in 0..200 {
+        let row: Option<(String, String)> = sqlx::query_as(
+            "SELECT t.id, t.argv FROM goals g JOIN terminals t ON t.id = COALESCE(NULLIF(g.session_id, ''), \
+             (SELECT COALESCE(NULLIF(gg.session_id, ''), gg.plan_session_id) FROM goal_groups gg \
+             WHERE gg.goal_id = g.id AND gg.n = 1)) WHERE g.id = ?",
+        )
+        .bind(goal)
+        .fetch_optional(&pool)
+        .await
+        .unwrap();
+        if let Some(row) = row {
+            return row;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("goal {goal} never got its work session");
 }
 
 /// The reader marks `issue` ready for work, as its page's button does; only a ready issue can be queued.
@@ -548,11 +655,22 @@ pub async fn ready(a: &Anvil, issue: &str) {
     .await;
 }
 
-/// Marks `issue` ready, queues it and starts its repository's queue.
+/// Queues `issue` and starts its repository's queue: with its goal's plan approved, as that goal; otherwise as a
+/// one-shot (the queue takes no goal the reader hasn't approved).
 pub async fn queue(a: &Anvil, issue: &str) {
     ready(a, issue).await;
-    a.ok("WorkService/AddWork", json!({ "issueId": issue }))
-        .await;
+    let approved: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM goals WHERE issue_id = ? AND progress = 'ready')",
+    )
+    .bind(issue)
+    .fetch_one(&a.pool().await)
+    .await
+    .unwrap();
+    a.ok(
+        "WorkService/AddWork",
+        json!({ "issueId": issue, "oneShot": !approved }),
+    )
+    .await;
     control(a, issue, "WORK_CONTROL_STARTED").await;
 }
 
@@ -568,4 +686,36 @@ pub async fn control(a: &Anvil, issue: &str, to: &str) {
         json!({ "cwd": cwd, "control": to }),
     )
     .await;
+}
+
+/// From now on sessions run a CLI that prints its arguments as it starts, as a real one draws its screen: a relaunch
+/// shows, and Anvil's typed lines wait for that first output.
+pub async fn printing_cli(a: &Anvil) {
+    let cli = r#"sh -c 'printf "%s|" "$@"; exec cat' fake"#;
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "terminals": { "claudeCommand": cli, "piCommand": FAKE } } }),
+    )
+    .await;
+}
+
+/// Waits until session `id`'s terminal shows `want`, however its lines wrap; a relaunch in between is waited out.
+pub async fn shows(a: &Anvil, id: &str, want: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let mut seen = String::new();
+    while tokio::time::Instant::now() < deadline {
+        let (_typed, keys) = tokio::sync::mpsc::unbounded_channel();
+        if let Some(mut out) = a.terminals.attach(id, keys).await {
+            seen.clear();
+            let until = deadline.min(tokio::time::Instant::now() + Duration::from_secs(5));
+            while let Ok(Some(bytes)) = tokio::time::timeout_at(until, out.recv()).await {
+                seen.push_str(&String::from_utf8_lossy(&bytes));
+                if seen.replace("\r\n", "").contains(want) {
+                    return;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    panic!("session {id} never showed {want:?}: {seen:?}");
 }

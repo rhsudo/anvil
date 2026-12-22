@@ -182,7 +182,7 @@ async function seed(page: Page): Promise<Seed> {
 	const ok = async (method: string, body: object) => expect((await api(page, method, body)).ok()).toBe(true);
 	const queue = async (id: string) => {
 		await ok('IssueService/SetIssueReady', { id, ready: true });
-		await ok('WorkService/AddWork', { issueId: id });
+		await ok('WorkService/AddWork', { issueId: id, oneShot: true });
 	};
 	await ok('IssueService/SetIssueLane', { id: await issue(alpha, 'Alpha high'), priority: 'high', laneId: 0 });
 	await queue(await issue(alpha, 'Alpha queued'));

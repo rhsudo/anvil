@@ -31,8 +31,8 @@
 			.catch((e: unknown) => (error = ConnectError.from(e).rawMessage));
 	});
 
-	const TABS: Record<string, string[]> = { active: ['setup', 'facts_accepted', 'ready'], finished: ['done', 'ended'], cancelled: ['setup_cancelled'] };
-	const TONES: Record<string, Tone> = { setup: 'info', facts_accepted: 'info', setup_cancelled: 'warn', ready: 'ok', ended: 'muted', done: 'merged' };
+	const TABS: Record<string, string[]> = { active: ['setup', 'ready'], finished: ['done', 'ended'], cancelled: ['setup_cancelled'] };
+	const TONES: Record<string, Tone> = { setup: 'info', setup_cancelled: 'warn', ready: 'ok', ended: 'muted', done: 'merged' };
 	const now = Date.now();
 	const matches = (g: Goal) => {
 		const q = query.trim().toLowerCase();
