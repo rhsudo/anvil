@@ -397,6 +397,8 @@ pub struct GoalsServer {
     stops: HashMap<String, tokio::sync::watch::Sender<bool>>,
     /// Each session's two-nudge budget for what it currently owes: the owed item and its nudge count.
     nudges: HashMap<String, (Owed, u8)>,
+    /// Each setup session's last propose_plan call, alive while it is open.
+    plan_calls: HashMap<String, std::sync::Weak<()>>,
     /// The clock stall detection uses (injected in tests).
     clock: Clock,
     /// Repositories whose container can't run now (Docker down): the inbox heard of it once; a run that reaches the
@@ -898,12 +900,14 @@ impl Goals {
         session: &str,
         markdown: &str,
         resolutions: Vec<Resolution>,
+        call: std::sync::Weak<()>,
     ) -> Result<Option<Proposal>, AppError> {
         self.server
             .send(goal::ProposePlan {
                 session: session.to_owned(),
                 markdown: markdown.to_owned(),
                 resolutions,
+                call,
             })
             .await
             .map_err(down)?
@@ -1821,6 +1825,8 @@ pub mod goal {
         pub markdown: String,
         /// The answers to the plan council's challenges.
         pub resolutions: Vec<Resolution>,
+        /// Alive while the tool call that sent this is open.
+        pub call: std::sync::Weak<()>,
     }
     pub struct ProposeDraft {
         pub session: String,
@@ -2202,6 +2208,7 @@ impl GenServer for GoalsServer {
             no_container: HashSet::new(),
             stops: HashMap::new(),
             nudges: HashMap::new(),
+            plan_calls: HashMap::new(),
             clock,
             work,
             inbox,
@@ -2411,6 +2418,7 @@ impl HandleCall<goal::ProposePlan> for GoalsServer {
         m: goal::ProposePlan,
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::ProposePlan> {
+        self.plan_calls.insert(m.session.clone(), m.call);
         let proposed = self
             .propose_plan(&m.session, &m.markdown, &m.resolutions)
             .await;
@@ -3419,8 +3427,13 @@ impl GoalsServer {
             .ok_or_else(|| AppError::Precondition("This session sets up no goal.".into()))
     }
 
-    /// A setup session owes its next proposal while it sets up a goal and nothing waits on the reader.
+    /// A setup session owes its next proposal while it sets up a goal and nothing waits on the reader. An open
+    /// propose_plan call is that proposal: the plan council may still be reading it.
     async fn setup_owed(&self, session: &str) -> Result<Option<OwedItem>, AppError> {
+        let call = self.plan_calls.get(session);
+        if call.is_some_and(|call| call.strong_count() > 0) {
+            return Ok(None);
+        }
         let goal: Option<String> =
             sqlx::query_scalar("SELECT id FROM goals WHERE session_id = ? AND progress = 'setup'")
                 .bind(session)
@@ -5283,6 +5296,7 @@ mod tests {
             no_container: HashSet::new(),
             stops: HashMap::new(),
             nudges: HashMap::new(),
+            plan_calls: HashMap::new(),
             clock: crate::review::queue::system_clock(),
             work: Work::new(tokio::sync::watch::channel(Default::default()).0),
             inbox: crate::local::inbox::Inbox::default(),

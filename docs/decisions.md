@@ -1001,6 +1001,8 @@ A goal's plan is read by one more session before the reader sees it, since a wro
   time limit, never started) sends the plan on with "The council did not report".
 - *Waited for as a review is.* `propose_plan` answers nothing while the council reads; mcp.rs polls `CouncilReads`, a
   read, and proposes once more when it is over. The time limit is the goals actor's tick, so it holds with no call open.
+  While the call is open the work session owes no proposal (the goals actor holds a `Weak` of it), so it may stop; a
+  call that dropped leaves it owing one.
 - *Its record* is the goal's one `council` row in `goal_stages`: the session, its start, and each challenge with its
   resolution. No table and no migration. The dashboard's timings don't count it.
 
