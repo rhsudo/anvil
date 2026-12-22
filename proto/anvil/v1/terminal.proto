@@ -31,9 +31,13 @@ service TerminalService {
   // A purpose session (New issue): Pause stops its CLI and keeps it from restarting; Resume reopens the conversation.
   rpc PauseSession(PauseSessionRequest) returns (PauseSessionResponse);
   rpc ResumeSession(ResumeSessionRequest) returns (ResumeSessionResponse);
+  // Ends a running purpose session's CLI and reopens the same conversation. Its work (a group, its ticks, its worktree)
+  // stays as it is.
+  rpc RestartSession(RestartSessionRequest) returns (RestartSessionResponse);
   // Whether Anvil types a line into the session when its group's CI, AI review or PR changes.
   rpc SetSessionNotify(SetSessionNotifyRequest) returns (SetSessionNotifyResponse);
-  // Ends a purpose session and discards its unsaved work (New issue: the drafted issue).
+  // Ends a purpose session and discards its unsaved work (New issue: the drafted issue). A work session building a
+  // group drops that group instead: its work is saved as a patch, then its commits and ticks go.
   rpc CancelSession(CancelSessionRequest) returns (CancelSessionResponse);
   // Ends a purpose session and keeps its work (New issue: saves the approved issue). Refused until can_close.
   rpc CloseSession(CloseSessionRequest) returns (CloseSessionResponse);
@@ -93,6 +97,8 @@ message TerminalSession {
   int64 stall_since_ms = 24;
   // An awaiting session with something to act on: it starts once fewer than 2 work sessions of its CLI run.
   bool waking = 25;
+  // The running group a work session builds, which CancelSession would drop; 0 when none.
+  int32 group = 26;
 }
 
 message WatchTerminalsRequest {}
@@ -193,8 +199,16 @@ message ResumeSessionRequest {
 
 message ResumeSessionResponse {}
 
+message RestartSessionRequest {
+  string id = 1;
+}
+
+message RestartSessionResponse {}
+
 message CancelSessionRequest {
   string id = 1;
+  // The group the reader was asked about, 0 for none: refused when the session builds another now. Unset: not checked.
+  optional int32 group = 2;
 }
 
 message CancelSessionResponse {}

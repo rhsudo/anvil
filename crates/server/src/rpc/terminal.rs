@@ -1,5 +1,6 @@
 use super::*;
-use crate::local::terminals::{Purpose, SessionState, StartSession};
+use crate::local::goals::Driving;
+use crate::local::terminals::{Purpose, SessionState, StallState, StartSession};
 
 pub struct TerminalSvc {
     pub terminals: crate::local::terminals::Terminals,
@@ -270,12 +271,35 @@ impl TerminalService for TerminalSvc {
         Response::ok(ResumeSessionResponse::default())
     }
 
+    async fn restart_session(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, RestartSessionRequest>,
+    ) -> ServiceResult<RestartSessionResponse> {
+        let id = request.to_owned_message().id;
+        self.purpose_in(
+            &id,
+            &[SessionState::Running],
+            "Only a running session can be restarted.",
+        )
+        .await?;
+        self.terminals.restart_cli(&id).await.map_err(app_error)?;
+        // The reader's own restart ends any stall episode, as Pause does; the automatic retry keeps its count.
+        self.terminals
+            .set_stall(&id, StallState::default())
+            .await
+            .map_err(app_error)?;
+        Response::ok(RestartSessionResponse::default())
+    }
+
     async fn cancel_session(
         &self,
         _: RequestContext,
         request: ServiceRequest<'_, CancelSessionRequest>,
     ) -> ServiceResult<CancelSessionResponse> {
-        let id = request.to_owned_message().id;
+        let CancelSessionRequest {
+            id, group: asked, ..
+        } = request.to_owned_message();
         let purpose = self
             .purpose_in(&id, &SessionState::LIVE, "That session has already ended.")
             .await?;
@@ -292,8 +316,15 @@ impl TerminalService for TerminalSvc {
                 .await
                 .map_err(app_error)?
             {
-                Some(crate::local::goals::Driving::Group) => {
-                    self.goals.cancel_group(&id).await.map_err(app_error)?
+                Some(Driving::Group) => self
+                    .goals
+                    .cancel_group(&id, asked.map(i64::from))
+                    .await
+                    .map_err(app_error)?,
+                None if asked.is_some_and(|n| n != 0) => {
+                    return Err(app_error(AppError::Precondition(
+                        "This session builds no group now: nothing was cancelled.".into(),
+                    )));
                 }
                 None => {
                     self.end(&id, "cancelled").await?;
@@ -345,7 +376,7 @@ impl TerminalService for TerminalSvc {
                 .await
                 .map_err(app_error)?
             {
-                Some(crate::local::goals::Driving::Group) => {
+                Some(Driving::Group) => {
                     self.goals.close_group(&id).await.map_err(app_error)?;
                 }
                 None => self.goals.close_setup(&id).await.map_err(app_error)?,

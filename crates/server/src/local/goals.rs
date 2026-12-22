@@ -1314,9 +1314,11 @@ impl Goals {
     }
 
     /// Cancel on a group session: its work is saved as a patch and the group is not started again.
-    pub async fn cancel_group(&self, session: &str) -> Result<(), AppError> {
+    /// `asked`: the group the reader was asked about; refused when the session builds another now.
+    pub async fn cancel_group(&self, session: &str, asked: Option<i64>) -> Result<(), AppError> {
         let msg = goal::CancelGroup {
             session: session.to_owned(),
+            asked,
         };
         self.server.send(msg).await.map_err(down)?
     }
@@ -1540,7 +1542,7 @@ impl GoalsServer {
                     return Ok(());
                 }
                 let attempt = state.retries + 1;
-                if let Err(e) = self.terminals.restart_stalled(&candidate.id).await {
+                if let Err(e) = self.terminals.restart_cli(&candidate.id).await {
                     eprintln!(
                         "anvil: restarting stalled session {} failed: {e:?}",
                         candidate.id
@@ -1986,6 +1988,7 @@ pub mod goal {
     }
     pub struct CancelGroup {
         pub session: String,
+        pub asked: Option<i64>,
     }
     /// A review session for group `n` at `head`, in its worktree: the session's id (one recorded or running at that
     /// head is reused).
