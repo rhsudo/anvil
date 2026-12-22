@@ -29,6 +29,8 @@
 	let box: HTMLDivElement;
 	/** Why the view has no live session. */
 	let closed = $state('');
+	/** The CLI's last copy didn't reach the clipboard. */
+	let copyFailed = $state(false);
 
 	onMount(() => {
 		const term = new Terminal({
@@ -37,7 +39,23 @@
 			fontFamily: getComputedStyle(box).getPropertyValue('--font-code').trim(),
 			fontSize: 13,
 			scrollback: 10_000,
-			allowProposedApi: true
+			allowProposedApi: true,
+			// Claude Code takes the mouse, so a plain drag is its own: Option+drag selects here, as in other Mac terminals.
+			macOptionClickForcesSelection: true
+		});
+		// Claude Code copies by asking its terminal to (OSC 52). Only the view the reader is in may write the clipboard,
+		// and none may read it: a `?` asks for its contents, and is left unanswered.
+		term.parser.registerOscHandler(52, (data) => {
+			const text = data.slice(data.indexOf(';') + 1);
+			if (text === '?' || !box.contains(document.activeElement)) return true;
+			try {
+				const bytes = Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+				navigator.clipboard.writeText(new TextDecoder().decode(bytes)).catch(() => (copyFailed = true));
+				copyFailed = false;
+			} catch {
+				copyFailed = true;
+			}
+			return true;
 		});
 		const fit = new FitAddon();
 		term.loadAddon(fit);
@@ -162,4 +180,5 @@
 <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-1">
 	<div bind:this={box} class="min-h-0 flex-1 overflow-hidden bg-black p-1 {flush ? '' : 'rounded-md'}" data-testid="terminal"></div>
 	{#if closed}<p role="status" class="text-[length:var(--type-caption)] text-muted-foreground">{closed}</p>{/if}
+	{#if copyFailed}<p role="alert" class="text-[length:var(--type-caption)] text-[var(--ds-danger)]">Could not copy. Hold Option, drag over the text, then press ⌘C.</p>{/if}
 </div>

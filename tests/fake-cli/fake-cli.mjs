@@ -157,7 +157,13 @@ process.stdin.on('data', (chunk) => {
 		process.stdout.write('\r\n');
 		if (line === 'bell') process.stdout.write('\x07rang\r\n');
 		else if (line === 'exit') process.exit(0);
-		else if (line === 'alt') process.stdout.write('\x1b[?1049h\x1b[HALT SCREEN\r\n');
+		// As Claude Code copies: it asks its terminal to.
+		else if (line.startsWith('copy ')) process.stdout.write(`\x1b]52;c;${Buffer.from(line.slice(5)).toString('base64')}\x07copied\r\n`);
+		else if (line === 'alt') {
+			process.stdout.write('\x1b[?1049h\x1b[HALT SCREEN\r\n');
+			// As Claude Code does: hung up on, it leaves the alternate screen, which clears what it showed.
+			process.once('SIGHUP', () => process.stdout.write('\x1b[?1049l\x1b[H\x1b[2J', () => process.exit(0)));
+		}
 		else if (line.startsWith('exitplan ')) {
 			// Claude Code's hook: the command from its settings, the tool call on stdin, the decision on stdout.
 			const pre = JSON.parse(readFileSync(`${process.env.CLAUDE_CONFIG_DIR}/settings.json`, 'utf8')).hooks.PreToolUse;

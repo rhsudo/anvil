@@ -107,7 +107,7 @@ stateDiagram-v2
 - **It rests** once the PR's description is written, the final gate passed at the branch's head, nothing runs or
   waits for it (a tool, a proposal, an inbox message), its prompt holds no unsent text and its terminal was silent for
   a minute. Its CLI stops and its
-  conversation is kept: the dock says "waiting on its pull request". While it waits on a decision during setup or a
+  conversation is kept: the dock says "waiting on its pull request" over its last screen. While it waits on a decision during setup or a
   group it keeps running: its tool call is open.
 - **What wakes it:** red CI, an AI review with findings, a new comment on the PR, a conflict with the base branch, and
   an inbox message (one that tags it, a reply in a thread it started, an answer to its question). Anvil resumes its
