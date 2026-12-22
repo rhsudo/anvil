@@ -314,6 +314,12 @@ test('Start, Stop and Stop after the current goal on a repository\'s queue; Move
 	const state = section.getByTestId('work-control');
 	const item = (title: string) => section.getByTestId('work-item').filter({ hasText: title });
 	const press = (name: string) => section.getByRole('button', { name, exact: true }).click();
+	// Every row names its kind, queued or running.
+	const expectKinds = async () => {
+		await expect(item('Add the file').getByTestId('work-kind')).toHaveText('goal');
+		await expect(item('Next in line').getByTestId('work-kind')).toHaveText('one-shot');
+	};
+	await expectKinds();
 	// The repository's open PRs from queued work, of the limit: none yet.
 	await expect(section.getByTestId('open-prs')).toHaveText('0 of 3 PRs open');
 	// Stopped after queuing: nothing starts. The runner acts within milliseconds of a change; a second is ample.
@@ -325,6 +331,7 @@ test('Start, Stop and Stop after the current goal on a repository\'s queue; Move
 	await press('Start');
 	await expect(state).toHaveText('Started');
 	await expect(item('Add the file').getByText('running')).toBeVisible();
+	await expectKinds();
 	// The runner's status names what runs.
 	await expect(section.getByTestId('work-status')).toContainText('Running: Add the file');
 
