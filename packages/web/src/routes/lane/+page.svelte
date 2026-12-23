@@ -24,6 +24,7 @@
 	import { STAGE_TONES, STAGE_WORDS } from '#lib/goalStages.ts';
 	import { prParams } from '#lib/links.ts';
 	import { runningGoals } from '#lib/board.ts';
+	import PiModel from '#lib/PiModel.svelte';
 	import Stats from '#lib/Stats.svelte';
 	import { assistant } from '#lib/mode.svelte.ts';
 	import type { GetLaneGoalResponse, Goal } from '../../client/anvil/v1/goal_pb.ts';
@@ -72,6 +73,7 @@
 	// Add to queue: once the lane's goal is ready (its plan approved); Anvil refuses a second add with its reason.
 	const canQueue = $derived(!!got?.lane && !got.lane.archived && live.some((g) => String(g.laneId) === id && g.progress === 'ready'));
 	let cli = $state<'claude' | 'pi'>('claude');
+	let piModel = $state('');
 	let starting = $state(false);
 	const setUpItems = $derived([
 		{ caption: 'CLI' },
@@ -81,7 +83,7 @@
 	async function setUpGoal() {
 		starting = true;
 		await act(async () => {
-			const r = await goals.startLaneSetup({ laneId: BigInt(id), kind: cli });
+			const r = await goals.startLaneSetup({ laneId: BigInt(id), kind: cli, model: cli === 'pi' ? piModel : '' });
 			showInDock(r.sessionId);
 		});
 		starting = false;
@@ -146,6 +148,7 @@
 <!-- Five rows: the toolbar, the error, the header, the tabs, then the tab that scrolls. -->
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_auto_auto_minmax(0,1fr)]">
 	<Toolbar title={lane?.name ?? 'Lane'} sub={got?.path ?? ''}>
+		{#if canSetUp && assistant() && cli === 'pi'}<PiModel bind:value={piModel} disabled={starting} />{/if}
 		{#if canSetUp && assistant()}<SplitButton label="Set up goal with {cli === 'claude' ? 'Claude Code' : 'pi'}" items={setUpItems} disabled={starting} onclick={setUpGoal} />{/if}
 		{#if canQueue}<button class={btn('ghost')} onclick={() => act(() => work.addWork({ laneId: BigInt(id) }))}>Add to queue</button>{/if}
 		<a class={btn('ghost')} href={resolve('/issues')}>Board</a>

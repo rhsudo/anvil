@@ -133,7 +133,7 @@ impl GoalService for GoalSvc {
         let r = request.to_owned_message();
         let session_id = self
             .goals
-            .start_group(&r.goal_id, i64::from(r.n), &r.kind, true)
+            .start_group(&r.goal_id, i64::from(r.n), &r.kind, r.model, true)
             .await
             .map_err(app_error)?;
         Response::ok(StartGroupResponse {
@@ -207,7 +207,7 @@ impl GoalService for GoalSvc {
         let r = request.to_owned_message();
         let (goal, session_id) = self
             .goals
-            .continue_from(&r.id, &r.kind)
+            .continue_from(&r.id, &r.kind, &r.model)
             .await
             .map_err(app_error)?;
         Response::ok(ContinueGoalResponse {
@@ -239,7 +239,7 @@ impl GoalService for GoalSvc {
         let r = request.to_owned_message();
         let (goal, session_id) = self
             .goals
-            .one_shot(&r.issue_id, &r.kind, r.open_pr)
+            .one_shot(&r.issue_id, &r.kind, &r.model, r.open_pr)
             .await
             .map_err(app_error)?;
         Response::ok(OneShotResponse {

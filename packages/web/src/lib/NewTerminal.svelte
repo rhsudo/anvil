@@ -9,6 +9,7 @@
 	import { terminal } from './api.ts';
 	import { btn, seg, segItem, TextField } from '@anvil/design-system';
 	import { assistant } from './mode.svelte.ts';
+	import PiModel from './PiModel.svelte';
 
 	let { cwd, onstarted, oncancel }: { cwd: string; onstarted: (id: string) => void; oncancel?: () => void } = $props();
 
@@ -16,10 +17,13 @@
 	// Quiet mode offers a shell only; the reader's pick comes back with Assistant mode.
 	const kind = $derived(assistant() ? picked : 'shell');
 	let prompt = $state('');
+	let model = $state('');
 	let resume = $state('');
 	let busy = $state(false);
 	/** The reader asked to resume a conversation by its id (Resume by id…). */
 	let asking = $state(false);
+	/** pi starts a conversation; one reopened by its id is sent no model. */
+	const picksModel = $derived(kind === 'pi' && !resume.trim());
 	const choice = `${segItem} relative inline-flex cursor-pointer items-center has-checked:bg-card has-checked:font-medium has-checked:text-foreground has-checked:shadow-[0_0_0_1px_var(--border)] has-focus-visible:ring-2 has-focus-visible:ring-ring`;
 	let error = $state('');
 
@@ -33,7 +37,8 @@
 				kind,
 				cwd,
 				prompt: agent && !resume.trim() ? prompt : '',
-				resume: agent ? resume.trim() : ''
+				resume: agent ? resume.trim() : '',
+				model: picksModel ? model : ''
 			});
 			prompt = '';
 			resume = '';
@@ -55,6 +60,7 @@
 			<label class={choice}><input class="absolute inset-0 cursor-pointer opacity-0" type="radio" name="kind" {value} checked={kind === value} onchange={() => (picked = value)} />{text}</label>
 		{/each}
 	</fieldset>
+	{#if picksModel}<PiModel bind:value={model} disabled={busy} />{/if}
 	{#if kind !== 'shell'}
 		{#if asking || resume.trim()}
 			<TextField bind:value={resume} label="Resume a conversation (optional)" placeholder="Its id, from your {kind === 'claude' ? 'Claude Code' : 'pi'} setup" />

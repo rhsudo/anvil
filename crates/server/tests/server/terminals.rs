@@ -329,6 +329,60 @@ async fn stop_ends_a_cli_that_ignores_the_hang_up() {
 }
 
 #[tokio::test]
+async fn a_pi_session_starts_on_the_picked_model_and_resume_keeps_it() {
+    pty_or_skip!();
+    let (dir, base) = setup().await;
+    let git = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(dir.path())
+        .status();
+    assert!(git.unwrap().success());
+    let (status, r) = call(
+        &base,
+        "TerminalService/StartTerminal",
+        json!({ "kind": "shell", "cwd": dir.path(), "model": "local/fast" }),
+    )
+    .await;
+    assert_eq!(status, 400, "a shell runs no model: {r}");
+    let mut ordinary = String::new();
+    for purpose in ["repo", "issue", ""] {
+        let (status, r) = call(
+            &base,
+            "TerminalService/StartTerminal",
+            json!({ "kind": "pi", "cwd": dir.path(), "purpose": purpose, "model": "local/fast", "cols": 400, "rows": 30 }),
+        )
+        .await;
+        assert_eq!(status, 200, "{r}");
+        ordinary = r["session"]["id"].as_str().unwrap().to_owned();
+        let out = read_until(&mut view(&base, &ordinary).await, "ready").await;
+        assert!(out.contains("--model|local/fast|"), "{purpose:?}: {out:?}");
+    }
+    let l = list_until(&base, |l| l.len() >= 3).await;
+    assert_eq!(l.len(), 3, "the refused shell made no session");
+
+    call(
+        &base,
+        "TerminalService/StopTerminal",
+        json!({ "id": ordinary }),
+    )
+    .await;
+    session_until(&base, &ordinary, |s| s["endedAt"].is_string()).await;
+    let (status, r) = call(
+        &base,
+        "TerminalService/ResumeTerminal",
+        json!({ "id": ordinary }),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    session_until(&base, &ordinary, |s| s["running"] == true).await;
+    let out = read_until(&mut view(&base, &ordinary).await, "ready").await;
+    assert!(
+        out.replace("\r\n", "").contains("--model|local/fast|"),
+        "Resume keeps it: {out:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_bad_start_is_refused() {
     let (dir, base) = setup().await;
     let (status, _) = call(

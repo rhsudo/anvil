@@ -2466,6 +2466,7 @@ impl GoalsServer {
                     goal_id: goal.clone(),
                     n: 1,
                     kind,
+                    model: None,
                     tell: true,
                 };
                 let result = match handle.send(msg).await {

@@ -12,6 +12,7 @@
 	import Editor from './Editor.svelte';
 	import { btn, SegmentedControl, TextField } from '@anvil/design-system';
 	import { assistant } from './mode.svelte.ts';
+	import PiModel from './PiModel.svelte';
 
 	let { cwd, onstarted, oncancel }: { cwd: string; onstarted: (id: string) => void; oncancel?: () => void } = $props();
 
@@ -32,6 +33,7 @@
 	let problem = $state('');
 	// Save as written only: an agent writes its own title.
 	let title = $state('');
+	let model = $state('');
 	let busy = $state(false);
 	let error = $state('');
 
@@ -39,7 +41,7 @@
 		busy = true;
 		error = '';
 		try {
-			const r = await terminal.startTerminal({ kind, cwd, prompt: problem, purpose: 'issue', issueType });
+			const r = await terminal.startTerminal({ kind, cwd, prompt: problem, purpose: 'issue', issueType, model: kind === 'pi' ? model : '' });
 			onstarted(r.session?.id ?? '');
 		} catch (err) {
 			error = ConnectError.from(err).rawMessage;
@@ -72,10 +74,11 @@
 		</p>
 	{/if}
 	{#if error}<p role="alert" class="text-[var(--ds-danger)]">{error}</p>{/if}
-	<div class="flex gap-2">
+	<div class="flex flex-wrap items-center gap-2">
 		{#if assistant()}
 			<button type="button" class={btn('primary')} disabled={busy || !problem.trim()} onclick={() => start('claude')}>Start with Claude Code</button>
 			<button type="button" class={btn()} disabled={busy || !problem.trim()} onclick={() => start('pi')}>Start with pi</button>
+			<PiModel bind:value={model} disabled={busy} />
 		{/if}
 		<button type="button" class={btn(assistant() ? 'default' : 'primary')} disabled={busy || !title.trim() || !problem.trim()} onclick={save}>Save as written</button>
 		{#if oncancel}<button type="button" class={btn('ghost')} onclick={oncancel}>Cancel</button>{/if}

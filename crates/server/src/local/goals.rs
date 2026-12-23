@@ -841,12 +841,14 @@ impl Goals {
         &self,
         issue_id: &str,
         kind: &str,
+        model: &str,
         open_pr: bool,
     ) -> Result<(Goal, String), AppError> {
         self.server
             .send(goal::OneShot {
                 issue_id: issue_id.to_owned(),
                 kind: kind.to_owned(),
+                model: model.to_owned(),
                 open_pr,
             })
             .await
@@ -1045,11 +1047,17 @@ impl Goals {
     }
 
     /// Continue as new goal, from an ended or done one.
-    pub async fn continue_from(&self, id: &str, kind: &str) -> Result<(Goal, String), AppError> {
+    pub async fn continue_from(
+        &self,
+        id: &str,
+        kind: &str,
+        model: &str,
+    ) -> Result<(Goal, String), AppError> {
         self.server
             .send(goal::ContinueFrom {
                 id: id.to_owned(),
                 kind: kind.to_owned(),
+                model: model.to_owned(),
             })
             .await
             .map_err(down)?
@@ -1073,18 +1081,20 @@ impl Goals {
     }
 
     /// Start group: the next group's worktree, in the goal's work session (told in its terminal, `tell`; started for it
-    /// when none is live); refused with the group's locked reason. The session's id.
+    /// when none is live, on `model` or else the goal's own); refused with the group's locked reason. The session's id.
     pub async fn start_group(
         &self,
         goal_id: &str,
         n: i64,
         kind: &str,
+        model: Option<String>,
         tell: bool,
     ) -> Result<String, AppError> {
         let msg = goal::StartGroup {
             goal_id: goal_id.to_owned(),
             n,
             kind: kind.to_owned(),
+            model,
             tell,
         };
         self.server.send(msg).await.map_err(down)?
@@ -1844,6 +1854,7 @@ pub mod goal {
     pub struct OneShot {
         pub issue_id: String,
         pub kind: String,
+        pub model: String,
         pub open_pr: bool,
     }
     pub struct ProposeInterview {
@@ -1900,6 +1911,7 @@ pub mod goal {
     pub struct ContinueFrom {
         pub id: String,
         pub kind: String,
+        pub model: String,
     }
     pub struct AddCorrection {
         pub id: String,
@@ -1917,6 +1929,8 @@ pub mod goal {
         pub goal_id: String,
         pub n: i64,
         pub kind: String,
+        /// The model of the session the start makes, kept with `kind` as the goal's; `None`: the goal's own.
+        pub model: Option<String>,
         /// Whether the goal's live work session is told of the group in its terminal: not when it started the group
         /// itself (finish_group's next group), whose tool reply says so.
         pub tell: bool,
@@ -2725,7 +2739,7 @@ impl HandleCall<goal::ContinueFrom> for GoalsServer {
         m: goal::ContinueFrom,
         me: &Ctx<Self>,
     ) -> Reply<Self, goal::ContinueFrom> {
-        started_work(self.continue_from(&m.id, &m.kind, me).await)
+        started_work(self.continue_from(&m.id, &m.kind, &m.model, me).await)
     }
 }
 
@@ -2771,6 +2785,7 @@ struct Row {
     title: String,
     cwd: String,
     kind: String,
+    model: String,
     progress: String,
     ended_reason: String,
     created_ms: i64,
@@ -2792,6 +2807,7 @@ impl sqlx::FromRow<'_, sqlx::sqlite::SqliteRow> for Row {
             title: r.try_get("title")?,
             cwd: r.try_get("cwd")?,
             kind: r.try_get("kind")?,
+            model: r.try_get("model")?,
             progress: r.try_get("progress")?,
             ended_reason: r.try_get("ended_reason")?,
             created_ms: r.try_get("created_ms")?,
@@ -2812,8 +2828,8 @@ type StepRow = (
     String,
 );
 
-const COLUMNS: &str = "id, issue_id, lane_id, continues_id, session_id, slug, title, cwd, kind, progress, ended_reason, \
-                       created_ms, updated_ms";
+const COLUMNS: &str = "id, issue_id, lane_id, continues_id, session_id, slug, title, cwd, kind, model, progress, \
+                       ended_reason, created_ms, updated_ms";
 
 /// A goal's row by id, read through the pool (used off the actor loop too).
 async fn row_by_id(pool: &SqlitePool, id: &str) -> Result<Row, AppError> {
@@ -2849,6 +2865,7 @@ async fn goal_of_row(pool: &SqlitePool, r: Row) -> Result<Goal, AppError> {
         title: r.title,
         cwd: r.cwd,
         kind: r.kind,
+        model: r.model,
         progress: r.progress,
         ended_reason: r.ended_reason,
         created_ms: r.created_ms,
@@ -4628,6 +4645,7 @@ impl GoalsServer {
         &mut self,
         id: &str,
         kind: &str,
+        model: &str,
         me: &Ctx<Self>,
     ) -> Result<Goal, AppError> {
         let old = self.get(id).await?;
@@ -4718,7 +4736,7 @@ impl GoalsServer {
             title: &g.title,
             cwd: &g.cwd,
             kind,
-            model: "",
+            model,
             progress: Progress::Setup,
         };
         self.create(new, prompt, me).await
@@ -4776,6 +4794,7 @@ impl GoalsServer {
     /// The goal, its stages (rendered), groups with steps, corrections, deviations, and the export.
     async fn get(&self, id: &str) -> Result<GetGoalResponse, AppError> {
         let mut goal = self.goal(id).await?;
+        goal.starts_session = self.live_work_session(id).await?.is_none();
         // The single stall state lives on each terminal session; this actor asks its handle's snapshot (never the
         // terminals table) and pairs a group's active review session with its stall.
         let blocks = self.terminals.watch().borrow().clone();
@@ -5508,6 +5527,7 @@ mod tests {
             session: "b".into(),
             tell: false,
             fresh: true,
+            agent: None,
             branch: "t-1".into(),
             worktree: "/w/t".into(),
             base: "abc".into(),

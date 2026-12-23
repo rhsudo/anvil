@@ -74,3 +74,17 @@ void test('PairPane is a Pair surface: it reads pairAvailable, never assistant',
 	assert.match(pane.text, /import \{[^}]*\bpairAvailable\b[^}]*\} from '(#lib|\.)\/mode\.svelte\.ts'/);
 	assert.doesNotMatch(pane.text, /\bassistant\b/);
 });
+
+void test('every page that offers pi offers its model', () => {
+	const svelte = sources.map((s) => ({ ...s, path: s.path.split('\\').join('/') })).filter((s) => s.path.endsWith('.svelte'));
+	// Settings lists agents, each with its own model field: it starts nothing.
+	const offers = svelte.filter((s) => /'pi'/.test(s.text) && s.path !== 'routes/+page.svelte');
+	assert.ok(offers.some((s) => s.path === 'lib/NewTerminal.svelte'), 'the scan sees the pi choice');
+	assert.deepEqual(offers.filter((s) => !/<PiModel\b/.test(s.text)).map((s) => s.path), []);
+	// The picker's value is sent: every call that starts a session names its model.
+	const starts = svelte.flatMap((s) =>
+		[...s.text.matchAll(/\.(?:startTerminal|startSetup|startLaneSetup|oneShot|continueGoal|startGroup)\(\{[^}]*\}/g)].map((m) => ({ path: s.path, call: m[0] }))
+	);
+	assert.ok(starts.length >= 8, `the scan sees every start: ${starts.length}`);
+	assert.deepEqual(starts.filter((s) => !/\bmodel\b/.test(s.call)), []);
+});

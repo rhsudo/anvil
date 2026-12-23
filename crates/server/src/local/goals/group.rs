@@ -368,6 +368,8 @@ pub struct Started {
     pub(super) tell: bool,
     /// The session was started for this group (no work session was live): a start that can't be recorded ends it.
     pub(super) fresh: bool,
+    /// The CLI and model the start picked for its session: the goal's from now on.
+    pub(super) agent: Option<(Kind, String)>,
     pub(super) branch: String,
     pub(super) worktree: String,
     pub(super) base: String,
@@ -408,8 +410,10 @@ struct StartJob {
     /// The previous group's branch after a Group done; `None`: the default branch, fetched.
     base: Option<String>,
     command: String,
-    /// The goal's model, when the group runs the goal's CLI.
+    /// The start's own pick, else the goal's model when the group runs the goal's CLI.
     model: String,
+    /// The start picked `model`: the goal keeps it, with `kind`.
+    picked: bool,
     brief: String,
     /// The latest stage of each kind, as `<stage>.md`.
     stages: Vec<(String, String)>,
@@ -794,6 +798,7 @@ impl StartJob {
             session,
             tell: self.tell,
             fresh,
+            agent: self.picked.then_some((self.kind, self.model)),
             branch,
             worktree: path_s,
             base,
@@ -1530,6 +1535,20 @@ impl GoalsServer {
     /// A running one driven otherwise is paused and resumed so: its launch gives it what that driver gets. With it,
     /// whether it was relaunched. `None`: none is live, and the start makes one.
     async fn work_driver(&self, goal: &str) -> Result<Option<(String, bool)>, AppError> {
+        let Some((session, state)) = self.live_work_session(goal).await? else {
+            return Ok(None);
+        };
+        let relaunched = self
+            .drive_as(&session, state, self.driver_for(goal).await?)
+            .await?;
+        Ok(Some((session, relaunched)))
+    }
+
+    /// The goal's work session and its state, while it is live (running, paused, at rest or crashed): a start goes to it.
+    pub(super) async fn live_work_session(
+        &self,
+        goal: &str,
+    ) -> Result<Option<(String, SessionState)>, AppError> {
         let session: Option<String> = sqlx::query_scalar(
             "SELECT session_id FROM goals WHERE id = ? AND COALESCE(session_id, '') != ''",
         )
@@ -1543,13 +1562,7 @@ impl GoalsServer {
         else {
             return Ok(None);
         };
-        if !state.live() {
-            return Ok(None);
-        }
-        let relaunched = self
-            .drive_as(&session, state, self.driver_for(goal).await?)
-            .await?;
-        Ok(Some((session, relaunched)))
+        Ok(state.live().then_some((session, state)))
     }
 
     /// Live work session `session` (in `state`) driven by `driver` from now on: resumed so when paused or at rest, paused and
@@ -1587,6 +1600,12 @@ impl GoalsServer {
             ));
         }
         let got = self.get(&m.goal_id).await?;
+        if m.model.is_some() && !got.goal.starts_session {
+            return Err(AppError::Precondition(
+                "The goal's work session is live and keeps its model: start the group without one."
+                    .into(),
+            ));
+        }
         let goal = got.goal.as_option().cloned().unwrap_or_default();
         let Some(group) = got.groups.iter().find(|g| i64::from(g.n) == m.n) else {
             return Err(AppError::Invalid("No such group.".into()));
@@ -1643,7 +1662,11 @@ impl GoalsServer {
             data: self.data_dir(),
             base,
             command: self.terminals.command(kind).await?,
-            model: super::goal_model(self.pool(), &m.goal_id, kind).await?,
+            model: match &m.model {
+                Some(picked) => picked.trim().to_owned(),
+                None => super::goal_model(self.pool(), &m.goal_id, kind).await?,
+            },
+            picked: m.model.is_some(),
             brief,
             stages,
             driver: None,
@@ -3580,7 +3603,7 @@ impl HandleCall<goal::OneShot> for GoalsServer {
         me: &Ctx<Self>,
     ) -> Reply<Self, goal::OneShot> {
         let id = match self
-            .one_shot_goal(&m.issue_id, &m.kind, "", m.open_pr)
+            .one_shot_goal(&m.issue_id, &m.kind, &m.model, m.open_pr)
             .await
         {
             Ok(id) => id,
@@ -3590,6 +3613,7 @@ impl HandleCall<goal::OneShot> for GoalsServer {
             goal_id: id.clone(),
             n: 1,
             kind: m.kind,
+            model: None,
             tell: false,
         };
         let prepared = async {
