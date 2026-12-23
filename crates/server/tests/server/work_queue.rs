@@ -1141,39 +1141,77 @@ async fn stops_reach_the_inbox_not_for_a_session_the_reader_cancelled() {
     );
 }
 
-/// Only an issue the reader marked ready for work joins the queue; clearing the mark leaves a queued item where it is,
-/// and it still starts.
+/// Only an issue the reader marked ready for work joins the queue.
 #[tokio::test]
-async fn only_a_ready_issue_is_queued_and_clearing_the_mark_keeps_it_queued() {
+async fn only_a_ready_issue_is_queued() {
     let a = setup().await;
-    crate::goals::repository(&a);
-    agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
     let id = issue_of(&a, "bug").await;
     unready(&a, &id).await;
-    let r = a
-        .refused(
-            "WorkService/AddWork",
-            json!({ "issueId": id, "oneShot": true }),
-        )
-        .await;
+    let add = json!({ "issueId": id, "oneShot": true });
+    let r = a.refused("WorkService/AddWork", add.clone()).await;
     assert!(
         r.contains("isn't marked ready for work, and only the reader grooms an issue"),
         "{r}"
     );
     ready(&a, &id).await;
-    a.ok(
-        "WorkService/AddWork",
-        json!({ "issueId": id, "oneShot": true }),
-    )
-    .await;
-    a.ok(
-        "IssueService/SetIssueReady",
-        json!({ "id": id, "ready": false }),
-    )
-    .await;
+    a.ok("WorkService/AddWork", add).await;
     assert_eq!(item(&a, &id).await.0, "queued");
-    control(&a, &id, "WORK_CONTROL_STARTED").await;
+}
+
+/// Clearing the mark takes a waiting issue, and only it, out of the queue in the same call, with the reason in its
+/// history. Marked again, it stays out: queuing is the reader's choice.
+#[tokio::test]
+async fn clearing_the_mark_unqueues_a_waiting_issue_and_marking_it_again_does_not_requeue_it() {
+    let a = setup().await;
+    let [id, other] = [issue_of(&a, "bug").await, issue_of(&a, "bug").await];
+    for i in [&id, &other] {
+        ready(&a, i).await;
+        a.ok(
+            "WorkService/AddWork",
+            json!({ "issueId": i, "oneShot": true }),
+        )
+        .await;
+    }
+    let pool = a.pool().await;
+    let queued = async || -> Vec<String> {
+        sqlx::query_scalar("SELECT issue_id FROM work_queue ORDER BY position")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    };
+    unready(&a, &id).await;
+    assert_eq!(queued().await, std::slice::from_ref(&other));
+    // Cleared twice, it is recorded once.
+    unready(&a, &id).await;
+    let events: Vec<(String, String)> = sqlx::query_as(
+        "SELECT actor, json_extract(to_json, '$.reason') FROM events WHERE subject = 'issue' AND subject_id = ? \
+         AND action = 'unqueued'",
+    )
+    .bind(&id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(events, [("reader".into(), "marked not ready".into())]);
+
+    ready(&a, &id).await;
+    passes(&a, &id).await;
+    assert_eq!(queued().await, [other]);
+}
+
+/// An issue that runs already keeps running when its mark is cleared.
+#[tokio::test]
+async fn clearing_the_mark_leaves_a_running_issue_running() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
+    let id = issue_of(&a, "bug").await;
+    queue(&a, &id).await;
     item_until(&a, &id, |i| i.0 == "running").await;
+    unready(&a, &id).await;
+    passes(&a, &id).await;
+    assert_eq!(item(&a, &id).await.0, "running");
+    let got = a.ok("IssueService/GetIssue", json!({ "id": id })).await;
+    assert_ne!(got["issue"]["ready"], json!(true), "{got}");
 }
 
 /// The reader clears an issue's mark (`SetIssueReady` false).

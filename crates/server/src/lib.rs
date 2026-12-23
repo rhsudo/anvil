@@ -319,7 +319,7 @@ pub async fn start_actors_with_search(
             ),
             board.child_spec(),
             terminals.child_spec(),
-            issues.child_spec(pool.clone(), forges.clone()),
+            issues.child_spec(pool.clone(), forges.clone(), goals.clone()),
             goals.child_spec(
                 pool.clone(),
                 terminals.clone(),
