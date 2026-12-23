@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 use anvil_core::local::terminal::{Activity, Draft, TypeOutcome};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
+use libghostty_vt::fmt::{Format, Formatter, FormatterOptions};
+use libghostty_vt::terminal::{Options, Terminal};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -258,6 +260,34 @@ fn write_notice(
     TypeOutcome::Typed
 }
 
+fn formatted(term: &Terminal, opts: FormatterOptions) -> Vec<u8> {
+    Formatter::new(term, opts)
+        .and_then(|mut fm| fm.format_alloc(None).map(|b| b.to_vec()))
+        .unwrap_or_default()
+}
+
+/// The screen and its history as VT sequences, for a new view of the same size.
+fn redraw(term: &Terminal) -> Vec<u8> {
+    let vt = |cursor| {
+        let opts = FormatterOptions::new()
+            .with_format(Format::Vt)
+            .with_modes(true)
+            .with_cursor(cursor)
+            .with_style(cursor);
+        formatted(term, opts)
+    };
+    let mut out = vt(false);
+    // The formatter leaves out the blank rows at the end but counts them in the cursor's row. With history above, the
+    // view would then hold every line a row or more too low, and the next output would overwrite the last ones.
+    let drawn = 1 + out.windows(2).filter(|w| w == b"\r\n").count();
+    let blank = term.total_rows().unwrap_or(drawn).saturating_sub(drawn);
+    let end = vt(true).split_off(out.len());
+    out.extend(b"\x1b[0m");
+    out.extend(b"\r\n".repeat(blank));
+    out.extend(end);
+    out
+}
+
 /// The thread that owns a session's screen (a libghostty-vt terminal is not `Send`). Every byte the child prints is
 /// written to the screen, then broadcast, in one place, so an attach sees each byte exactly once: in its redraw or
 /// after it.
@@ -268,9 +298,6 @@ fn screen_thread(
     activity: Arc<Mutex<Activity>>,
     dirty: Arc<AtomicBool>,
 ) {
-    use libghostty_vt::fmt::{Format, Formatter, FormatterOptions};
-    use libghostty_vt::terminal::{Options, Terminal};
-
     let rang = Arc::new(AtomicBool::new(false));
     let mut term = match Terminal::new(Options {
         cols,
@@ -288,18 +315,6 @@ fn screen_thread(
     // not here, so an app that waits for an answer with no view open waits until one opens.
     let _ = term.on_bell(move |_| bell.store(true, Ordering::Relaxed));
     let (out, _) = broadcast::channel::<Arc<[u8]>>(1024);
-    let format = |term: &Terminal, f: Format| -> Vec<u8> {
-        let opts = FormatterOptions::new()
-            .with_format(f)
-            .with_trim(f == Format::Plain)
-            .with_unwrap(f == Format::Plain)
-            .with_modes(f == Format::Vt)
-            .with_cursor(f == Format::Vt)
-            .with_style(f == Format::Vt);
-        Formatter::new(term, opts)
-            .and_then(|mut fm| fm.format_alloc(None).map(|b| b.to_vec()))
-            .unwrap_or_default()
-    };
     for msg in msgs {
         match msg {
             ScreenMsg::Output(bytes) => {
@@ -318,10 +333,17 @@ fn screen_thread(
                 let _ = term.resize(cols, rows, 0, 0);
             }
             ScreenMsg::Attach(reply) => {
-                let _ = reply.send((format(&term, Format::Vt), out.subscribe()));
+                let _ = reply.send((redraw(&term), out.subscribe()));
             }
             ScreenMsg::Plain(reply) => {
-                let text = String::from_utf8_lossy(&format(&term, Format::Plain)).into_owned();
+                let text = String::from_utf8_lossy(&formatted(
+                    &term,
+                    FormatterOptions::new()
+                        .with_format(Format::Plain)
+                        .with_trim(true)
+                        .with_unwrap(true),
+                ))
+                .into_owned();
                 // The formatter writes the whole history; Anvil keeps only what was on screen.
                 let rows = term.rows().map_or(24, usize::from);
                 let lines: Vec<&str> = text.lines().collect();
@@ -757,6 +779,44 @@ mod tests {
 
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
+        }
+    }
+
+    /// A session reopened with more than a screen of output and a blank last row: what comes next goes on that row.
+    #[test]
+    fn a_redraw_keeps_the_blank_rows_at_the_end() {
+        let screen = || {
+            Terminal::new(Options {
+                cols: 20,
+                rows: 5,
+                max_scrollback: SCROLLBACK,
+            })
+            .unwrap()
+        };
+        let plain = |t: &Terminal| {
+            let opts = FormatterOptions::new().with_format(Format::Plain);
+            String::from_utf8(formatted(t, opts)).unwrap()
+        };
+        let long: String = (1..=9).map(|n| format!("line {n}\r\n")).collect();
+        for (end, output) in [
+            ("one blank row", long.clone()),
+            ("three, and a colour", format!("{long}\r\n\r\n\x1b[41m")),
+            ("no blank row", format!("{long}prompt")),
+            ("less than a screen", "line 1\r\n".to_owned()),
+            ("nothing yet", String::new()),
+        ] {
+            let (mut session, mut view) = (screen(), screen());
+            session.vt_write(output.as_bytes());
+            view.vt_write(&redraw(&session));
+            for t in [&mut session, &mut view] {
+                t.vt_write(b"next");
+            }
+            assert_eq!(plain(&view), plain(&session), "{end}");
+            assert_eq!(
+                view.cursor_y().unwrap(),
+                session.cursor_y().unwrap(),
+                "{end}"
+            );
         }
     }
 
