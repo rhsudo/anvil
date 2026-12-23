@@ -57,11 +57,20 @@ impl GenServer for Probe {
     type Cast = Cast;
     type Info = i64;
 
-    async fn init((name, log): Self::Args, _me: &Ctx<Self>) -> Result<Self, String> {
+    async fn init((name, log): Self::Args, me: &Ctx<Self>) -> Result<Self, String> {
         if name.starts_with("fail") {
             return Err(format!("{name} cannot start"));
         }
         log.lock().unwrap().push(format!("init {name}"));
+        if name == "calls back" {
+            let (handle, log) = (me.handle(), log.clone());
+            tokio::spawn(async move {
+                let got = handle.send(Get).await;
+                log.lock().unwrap().push(format!("called back: {got:?}"));
+            });
+            // The worker calls while this still starts.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         Ok(Probe {
             name,
             log,
@@ -630,6 +639,18 @@ async fn then_applies_its_step_in_the_loop_and_replies_off_replies_from_a_worker
     // A worker that panics drops the reply; the server is unharmed.
     assert_eq!(h.send(Off(None)).await, Err(CallError::Stopped));
     assert_eq!(h.send(Get).await, Ok(5));
+}
+
+/// Work a server's `init` spawns may call it before `init` is over, at its very first start too: the call waits for it.
+/// The work queue starts a goal's group so when Anvil starts.
+#[tokio::test]
+async fn a_call_while_the_server_first_starts_waits_for_it() {
+    let (h, l) = (Handle::new(), log());
+    let _r = root(Flags::default(), vec![probe("calls back", &h, &l)]).await;
+    assert_eq!(
+        logged(&l, 2).await,
+        ["init calls back", "called back: Ok(0)"]
+    );
 }
 
 #[tokio::test]

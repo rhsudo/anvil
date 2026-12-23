@@ -510,12 +510,18 @@ pub(crate) async fn spawn<S: GenServer>(
 }
 
 /// Marks the handle down when the server's task ends, panics included; its supervisor then sets it up or stopped.
-struct DownOnExit<S: GenServer>(Arc<watch::Sender<State<S>>>);
+struct DownOnExit<S: GenServer> {
+    slot: Arc<watch::Sender<State<S>>>,
+    /// Its first start, not over yet: ending now, it never ran, so the handle is stopped and no call waits for it.
+    first: bool,
+}
 
 impl<S: GenServer> Drop for DownOnExit<S> {
     fn drop(&mut self) {
-        self.0.send_modify(|s| {
-            if !matches!(s, State::Stopped) {
+        self.slot.send_modify(|s| {
+            if self.first {
+                *s = State::Stopped;
+            } else if !matches!(s, State::Stopped) {
                 *s = State::Down;
             }
         });
@@ -529,7 +535,13 @@ async fn run<S: GenServer>(
     mut stop: oneshot::Receiver<()>,
 ) -> Reason {
     let slot = handle.slot.clone();
-    let _down = DownOnExit(slot.clone());
+    // It is starting: a call waits for it, also the first time, as while it restarts. Work its `init` spawned may
+    // call it before `init` is over.
+    let first = matches!(slot.send_replace(State::Down), State::Stopped);
+    let mut down = DownOnExit {
+        slot: slot.clone(),
+        first,
+    };
     let (tx, mut rx) = mpsc::unbounded_channel();
     let me = Ctx {
         tx: tx.clone(),
@@ -543,6 +555,7 @@ async fn run<S: GenServer>(
         }
     };
     slot.send_replace(State::Up(tx));
+    down.first = false;
     let _ = ready.send(Ok(()));
     let reason = loop {
         // A shutdown is seen between messages, never in the middle of a handler.

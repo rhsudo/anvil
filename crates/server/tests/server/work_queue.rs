@@ -1014,6 +1014,51 @@ async fn skip_a_group_one_that_fails_to_start_is_sent_once_and_told() {
     assert_eq!(told.len(), 1, "{told:?}");
 }
 
+/// Anvil stopped after the queue took an item and before its group 1 started: the next Anvil starts it, and the inbox
+/// hears of no failure.
+#[tokio::test]
+async fn a_restart_starts_the_group_one_the_last_anvil_left() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
+    let queued = issue_of(&a, "bug").await;
+    add(&a, &queued).await;
+    // The queue is stopped, so nothing starts here: the rows are what the stopped Anvil left.
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("anvil.db");
+    sqlx::query("VACUUM INTO ?")
+        .bind(db.to_str().unwrap())
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
+        .await
+        .unwrap();
+    for sql in [
+        "INSERT INTO goals (id, slug, issue_id, title, cwd, kind, progress, created_ms, updated_ms) \
+         SELECT 'left', 'left', id, title, cwd, 'claude', 'ready', 1, 1 FROM issues WHERE id = ?1",
+        "INSERT INTO goal_groups (goal_id, n, title, state) SELECT 'left', 1, title, 'not_started' FROM issues \
+         WHERE id = ?1",
+        "UPDATE work_queue SET state = 'running', goal_id = 'left', agent = 0, position = 0 WHERE issue_id = ?1",
+        "INSERT OR REPLACE INTO work_control (cwd, state) SELECT cwd, 'started' FROM issues WHERE id = ?1",
+    ] {
+        sqlx::query(sql).bind(&queued).execute(&pool).await.unwrap();
+    }
+    pool.close().await;
+    let b = support::goals::setup_on(dir, a.work).await;
+    let mut group = group_one(&b, "left").await;
+    for _ in 0..300 {
+        if group.0 == "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        group = group_one(&b, "left").await;
+    }
+    let told = threads(&b, "A queued goal's group 1 didn't start").await;
+    assert_eq!(group.0, "running", "{told:?}");
+    assert!(told.is_empty(), "{told:?}");
+}
+
 /// A port whose listener's backlog is full: a connection to it waits until it times out.
 async fn silent_port() -> (tokio::net::TcpListener, Vec<tokio::net::TcpStream>, u16) {
     let socket = tokio::net::TcpSocket::new_v4().unwrap();
