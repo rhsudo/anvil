@@ -8,6 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use anvil_core::local::pr::GateKind;
 use anvil_core::local::terminal::TypeOutcome;
 use anvil_core::workbench::{PrState, Role};
 use serde_json::{Value, json};
@@ -15,7 +16,7 @@ use sqlx::SqlitePool;
 
 use crate::actors::AppError;
 use crate::forge::{Forge, Forges, forge_for};
-use crate::local::goals::{Goals, OPEN_PR_LIMIT};
+use crate::local::goals::{CiEnd, Goals, OPEN_PR_LIMIT};
 use crate::local::inbox::Inbox;
 use crate::local::issues::Issues;
 use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
@@ -192,6 +193,8 @@ pub struct NotifyServer {
     read: HashMap<(String, u64), GetChecksResponse>,
     /// The head each PR was unmergeable at in the last check: a conflict is told at the second.
     conflicting: HashMap<String, String>,
+    /// The head each PR listed no check at in the last check: that it has no CI is told at the second.
+    unchecked: HashMap<String, String>,
     local_prs: Handle<crate::local::prs::LocalPrs>,
 }
 
@@ -248,6 +251,7 @@ impl GenServer for NotifyServer {
             orchestrated,
             read: HashMap::new(),
             conflicting: HashMap::new(),
+            unchecked: HashMap::new(),
         })
     }
 
@@ -1064,6 +1068,17 @@ impl NotifyServer {
         if !last {
             return Ok(found);
         }
+        // Said at every look, so one that failed is said again; the goals actor tells the reader once.
+        if !pr.is_draft {
+            let told = match self.ci_end(g, &got).await {
+                Ok(Some(ci)) => self.goals.ci_ended(&g.goal_id, &got.head_sha, ci).await,
+                Ok(None) => Ok(()),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = told {
+                eprintln!("anvil: telling that {} is ready failed: {e:?}", g.pr_url);
+            }
+        }
         let all = pr.comment_count.unwrap_or(0) + pr.review_comment_count.unwrap_or(0);
         // Read after the PR: each own comment is recorded before it is posted, so every one the PR counts is known here.
         let comments = all.saturating_sub(self.own_comments(g).await?);
@@ -1114,6 +1129,45 @@ impl NotifyServer {
             });
         }
         Ok(found)
+    }
+
+    /// Whether the PR's CI passed, or none runs on it. None while it is to come, runs, was skipped (`WIP:`) or is red.
+    async fn ci_end(
+        &mut self,
+        g: &Watched,
+        got: &GetChecksResponse,
+    ) -> Result<Option<CiEnd>, AppError> {
+        let passed = got.checks.iter().any(|c| c.group == "passed");
+        // A Local PR's own gate knows what the listed jobs don't say: a job still to start, one with no image here, a
+        // run Docker being down holds.
+        if let Some((repo, number)) = crate::forge::local::parse_pr_url(&g.pr_url) {
+            let gates = crate::local::prs::Gates {
+                repo,
+                number,
+                contact_merges: false,
+            };
+            let gates = self
+                .local_prs
+                .send(gates)
+                .await
+                .map_err(crate::local::prs::down)??;
+            let open = gates.iter().any(|g| g.kind == GateKind::Checks && g.passed);
+            return Ok(open.then_some(if passed {
+                CiEnd::Passed
+            } else {
+                CiEnd::NoneRan
+            }));
+        }
+        if !got.checks.is_empty() {
+            self.unchecked.remove(&g.pr_url);
+            let ended = got.running + got.attention + got.cancelled == 0;
+            return Ok((ended && passed).then_some(CiEnd::Passed));
+        }
+        // A run may not be listed yet: only a second look at the same head counts.
+        let before = self
+            .unchecked
+            .insert(g.pr_url.clone(), got.head_sha.clone());
+        Ok((before.as_ref() == Some(&got.head_sha)).then_some(CiEnd::NoneRan))
     }
 
     /// Types each waiting session's line once it is idle; a session that ended is told nothing.

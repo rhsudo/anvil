@@ -685,6 +685,79 @@ async fn merge_pr_on_local_is_refused_while_wip_or_merges_prs_is_off() {
     );
 }
 
+/// A Local PR's own checks gate says when "Ready to merge" is posted, not the listed jobs: a passed job beside one that
+/// has no image here, or in a run that still goes, is no pass.
+#[tokio::test]
+async fn ready_to_merge_waits_for_a_local_prs_checks_gate() {
+    use crate::goals::{approve_planned, pass_gate, write_description};
+    let a = setup().await;
+    bare_repository(&a);
+    let (goal, _, url) = local_group_one(&a).await;
+    let session = approve_planned(&a, &goal, 2).await;
+    let wt = worktree(&a, &goal, 1);
+    std::fs::create_dir_all(wt.join(".forgejo/workflows")).unwrap();
+    commit_files(
+        &wt,
+        &[
+            ("b.txt", "b\n"),
+            (".forgejo/workflows/ci.yml", "on: pull_request\n"),
+        ],
+        "Add b and CI",
+    );
+    steps_and_finish(&a, &session, &["2.1"]).await;
+    pass_gate(&a, &session).await;
+
+    let pool = a.pool().await;
+    let (repo, _) = url
+        .strip_prefix("local:")
+        .and_then(|u| u.rsplit_once('#'))
+        .unwrap();
+    let run: i64 = sqlx::query_scalar(
+        "INSERT INTO local_check_runs (repo_path, sha, number, head, base, state) \
+         VALUES (?, ?, 1, 'h', 'main', 'finished') RETURNING id",
+    )
+    .bind(repo)
+    .bind(git(&wt, &["rev-parse", "HEAD"]))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO local_check_jobs (run_id, name, state, unsupported) \
+         VALUES (?1, 'ci/test', 'success', NULL), (?1, 'ci/mac', 'skipped', 'macos')",
+    )
+    .bind(run)
+    .execute(&pool)
+    .await
+    .unwrap();
+    write_description(&a, &session).await;
+    let ready = || crate::work_queue::threads(&a, "Ready to merge: Speed up reviews");
+    let sql = async |q: &str| {
+        sqlx::query(q).bind(run).execute(&pool).await.unwrap();
+    };
+    a.notify.check().await.unwrap();
+    let posted = ready().await;
+    assert!(posted.is_empty(), "an unsupported job: {posted:?}");
+
+    // The second job isn't listed until it starts.
+    sql("DELETE FROM local_check_jobs WHERE run_id = ? AND name = 'ci/mac'").await;
+    sql("UPDATE local_check_runs SET state = 'running' WHERE id = ?").await;
+    a.notify.check().await.unwrap();
+    let posted = ready().await;
+    assert!(posted.is_empty(), "a run still going: {posted:?}");
+
+    sql("UPDATE local_check_runs SET state = 'finished' WHERE id = ?").await;
+    a.notify.check().await.unwrap();
+    a.notify.check().await.unwrap();
+    let posted = ready().await;
+    assert_eq!(posted.len(), 1, "{posted:?}");
+    assert!(
+        posted[0]
+            .to_string()
+            .contains("Local PR #1 is ready to merge: its CI passed"),
+        "{posted:?}"
+    );
+}
+
 /// The issue's "Done when": a goal set up, approved and queued runs to merged on a repository with no remote. Setup, plan, each
 /// group's plan and steps, finish_group, the final gate, the PR's description (out of WIP), then the point of contact's
 /// merge_pr squashes the Local PR into main.
@@ -740,7 +813,7 @@ async fn a_queued_goal_runs_from_setup_to_merged_with_no_origin() {
     assert_eq!((prs.len(), prs[0].3.as_str()), (1, TITLE), "{prs:?}");
     let ready = crate::work_queue::threads(&a, "Ready to merge: Speed up reviews").await;
     assert!(
-        format!("{ready:?}").contains("Local PR #1 is ready to merge once its CI passes"),
+        format!("{ready:?}").contains("Local PR #1 is ready to merge: no CI ran on it"),
         "{ready:?}"
     );
 

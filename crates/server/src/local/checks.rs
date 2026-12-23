@@ -318,7 +318,7 @@ fn iso(ms: i64) -> String {
 }
 
 /// The folder of workflow files at `sha`: `.forgejo/workflows` wins over `.github/workflows`.
-async fn workflows_at(repo: &str, sha: &str) -> Option<&'static str> {
+pub(crate) async fn workflows_at(repo: &str, sha: &str) -> Option<&'static str> {
     // With the trailing slash, ls-tree lists a folder's files rather than the folder.
     let args = [
         "ls-tree",

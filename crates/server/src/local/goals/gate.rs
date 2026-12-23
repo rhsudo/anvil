@@ -51,6 +51,9 @@ pub(super) struct Gate {
     passed: Option<String>,
     /// The commit the PR's description was written at.
     described: Option<String>,
+    /// "Ready to merge" waits for the PR's CI at `passed` (`ci_ended`).
+    #[serde(default)]
+    awaits_ci: bool,
 }
 
 /// How the final review ended. One that didn't run never holds the goal.
@@ -1093,18 +1096,39 @@ impl GoalsServer {
         self.ledger.commit(tx).await?;
         // With no PR there is no description to write: the goal is ready now.
         if first && self.goal_pr(&m.goal).await?.is_none() {
-            self.tell_ready(&m.goal, &m.gate).await?;
+            self.tell_ready(&m.goal, &m.gate, CiEnd::NoneRan).await?;
         }
         Ok(())
     }
 
-    async fn tell_ready(&self, goal: &str, gate: &Gate) -> Result<(), AppError> {
+    async fn tell_ready(&self, goal: &str, gate: &Gate, ci: CiEnd) -> Result<(), AppError> {
         let missing = gate.review.as_ref().map(Review::missing);
-        ready_to_merge(self.pool(), &self.inbox, goal, &missing.unwrap_or_default()).await
+        let missing = missing.unwrap_or_default();
+        ready_to_merge(self.pool(), &self.inbox, goal, &missing, ci).await
+    }
+
+    /// The PR's CI ended well at `head`, said at every look while it stays so: the reader hears once that the goal is
+    /// ready to merge, and only of the commit the gate passed at.
+    async fn ci_ended(&self, m: goal::CiEnded) -> Result<(), AppError> {
+        // A final gate that runs holds a copy of the gate, and would write `awaits_ci` back.
+        if self.stops.contains_key(&m.goal) {
+            return Ok(());
+        }
+        let gate = self.gate(&m.goal).await?;
+        let Some(mut gate) = gate.filter(|g| g.awaits_ci && g.passed.as_ref() == Some(&m.head))
+        else {
+            return Ok(());
+        };
+        // Posted first: a crash in between repeats the thread rather than losing it.
+        self.tell_ready(&m.goal, &gate, m.ci).await?;
+        gate.awaits_ci = false;
+        self.keep_gate(&m.goal, &gate, "ready_to_merge", &Actor::System("anvil"))
+            .await
     }
 
     /// write_pr_description: the PR's title, out of `WIP:`, and its body in one edit, once per commit the gate passed
-    /// at. The reader hears that it is ready to merge after the first.
+    /// at. After the first, the reader hears that it is ready to merge: now when the commit has no CI workflow, else once
+    /// its CI ends (`ci_ended`).
     async fn write_description(&self, m: goal::WriteDescription) -> Result<(), AppError> {
         let refuse = |why: &str| Err(AppError::Precondition(why.into()));
         let Some(r) = self.at_gate(&m.session).await? else {
@@ -1153,11 +1177,16 @@ impl GoalsServer {
             .map_err(|e| {
                 AppError::Precondition(format!("The forge refused the PR's description: {e}"))
             })?;
-        let first = gate.described.replace(head).is_none();
+        let first = gate.described.is_none();
+        let has_ci = crate::local::checks::workflows_at(&r.worktree, &head)
+            .await
+            .is_some();
+        gate.described = Some(head);
+        gate.awaits_ci |= first && has_ci;
         self.keep_gate(&r.goal, &gate, "pr_described", &Actor::Session(m.session))
             .await?;
-        if first {
-            self.tell_ready(&r.goal, &gate).await?;
+        if first && !has_ci {
+            self.tell_ready(&r.goal, &gate, CiEnd::NoneRan).await?;
         }
         Ok(())
     }
@@ -1268,6 +1297,7 @@ impl GoalsServer {
             fixed: vec![],
             passed: None,
             described: None,
+            awaits_ci: false,
         })
     }
 }
@@ -1289,6 +1319,12 @@ impl HandleCall<goal::GateKeep> for GoalsServer {
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::GateKeep> {
         Reply::now(self.gate_kept(m).await)
+    }
+}
+
+impl HandleCall<goal::CiEnded> for GoalsServer {
+    async fn handle_call(&mut self, m: goal::CiEnded, _: &Ctx<Self>) -> Reply<Self, goal::CiEnded> {
+        Reply::now(self.ci_ended(m).await)
     }
 }
 

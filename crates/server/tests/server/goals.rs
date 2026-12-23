@@ -6354,6 +6354,105 @@ async fn a_work_session_lives_until_its_issue_closes() {
     session_until(&a.base, &session, |s| s["state"] == "cancelled").await;
 }
 
+/// A goal at its final gate, passed at a commit with a CI workflow, on the Forgejo mock: the mock, the worktree and
+/// the work session.
+async fn gated_with_a_workflow(a: &Anvil) -> (support::Shared, std::path::PathBuf, String) {
+    let (_, shared, wt, session) = last_close_on_forgejo(a).await;
+    std::fs::create_dir_all(wt.join(".forgejo/workflows")).unwrap();
+    std::fs::write(wt.join(".forgejo/workflows/ci.yml"), "on: pull_request\n").unwrap();
+    git(&wt, &["add", ".forgejo"]);
+    git(&wt, &["commit", "-q", "-m", "Add CI"]);
+    pass_gate(a, &session).await;
+    shared.lock().unwrap().green = false;
+    (shared, wt, session)
+}
+
+/// PR #1 at the worktree's head, out of WIP, with one run there whose job is `status`; no run for "".
+fn ci_at(shared: &support::Shared, sha: &str, status: &str) {
+    let mut f = shared.lock().unwrap();
+    let pr = f.prs.iter_mut().find(|p| p["number"] == 1).unwrap();
+    pr["head"]["sha"] = json!(sha);
+    pr["draft"] = json!(false);
+    if status.is_empty() {
+        return;
+    }
+    f.runs.insert(
+        sha.to_owned(),
+        vec![
+            json!({ "id": 9, "index_in_repo": 9, "workflow_id": "ci.yml", "event": "pull_request",
+                     "title": "Change 1", "commit_sha": sha }),
+        ],
+    );
+    f.jobs.insert(
+        9,
+        vec![json!({ "id": 90, "run_id": 9, "name": "Rust", "status": status, "attempt": 1, "steps": [] })],
+    );
+}
+
+/// "Ready to merge" is posted once, when CI passed at the commit the final gate passed at: not while CI is pending or
+/// skipped, not when it is red, and not for the old head once a fix is committed.
+#[tokio::test]
+async fn ready_to_merge_waits_for_ci() {
+    let a = setup().await;
+    let (shared, wt, session) = gated_with_a_workflow(&a).await;
+    let ready = || crate::work_queue::threads(&a, "Ready to merge: Speed up reviews");
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    ci_at(&shared, &head, "running");
+    write_description(&a, &session).await;
+    // Twice each: a second look at a head is what tells "no CI" apart.
+    for status in ["running", "skipped", "failure"] {
+        ci_at(&shared, &head, status);
+        a.notify.check().await.unwrap();
+        a.notify.check().await.unwrap();
+        let posted = ready().await;
+        assert!(posted.is_empty(), "{status}: {posted:?}");
+    }
+
+    std::fs::write(wt.join("fix.txt"), "fix\n").unwrap();
+    git(&wt, &["add", "fix.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Fix CI"]);
+    pass_gate(&a, &session).await;
+    ci_at(&shared, &head, "success");
+    a.notify.check().await.unwrap();
+    let posted = ready().await;
+    assert!(posted.is_empty(), "the old head: {posted:?}");
+
+    ci_at(&shared, &git(&wt, &["rev-parse", "HEAD"]), "success");
+    a.notify.check().await.unwrap();
+    a.notify.check().await.unwrap();
+    let posted = ready().await;
+    assert_eq!(posted.len(), 1, "{posted:?}");
+    assert!(
+        posted[0]
+            .to_string()
+            .contains("http://forge.test/rh/anvil/pulls/1 is ready to merge: its CI passed"),
+        "{}",
+        posted[0]
+    );
+}
+
+/// Workflow files, but none that runs on the pull request: ready at the second look that lists no check.
+#[tokio::test]
+async fn ready_to_merge_with_no_run_on_the_pr() {
+    let a = setup().await;
+    let (shared, wt, session) = gated_with_a_workflow(&a).await;
+    let ready = || crate::work_queue::threads(&a, "Ready to merge: Speed up reviews");
+    ci_at(&shared, &git(&wt, &["rev-parse", "HEAD"]), "");
+    write_description(&a, &session).await;
+    a.notify.check().await.unwrap();
+    let posted = ready().await;
+    assert!(posted.is_empty(), "the first look: {posted:?}");
+    a.notify.check().await.unwrap();
+    a.notify.check().await.unwrap();
+    let posted = ready().await;
+    assert_eq!(posted.len(), 1, "{posted:?}");
+    assert!(
+        posted[0].to_string().contains("no CI ran on it"),
+        "{}",
+        posted[0]
+    );
+}
+
 /// A title that can't be main's squash-commit subject is refused with what to fix, and nothing is written: no edit,
 /// no `pr_described`. The session can then call again with a good one.
 #[tokio::test]
@@ -7548,7 +7647,7 @@ async fn readers_close_of_the_last_group(commit: bool) {
     assert!(
         ready[0]
             .to_string()
-            .contains("http://forge.test/rh/anvil/pulls/1 is ready to merge once its CI passes"),
+            .contains("http://forge.test/rh/anvil/pulls/1 is ready to merge: no CI ran on it"),
         "{}",
         ready[0]
     );
@@ -7640,7 +7739,7 @@ async fn the_last_group_keeps_wip_and_tells_the_reader_the_pr_is_ready() {
     assert!(
         ready[0]
             .to_string()
-            .contains("http://forge.test/rh/anvil/pulls/1 is ready to merge once its CI passes"),
+            .contains("http://forge.test/rh/anvil/pulls/1 is ready to merge: no CI ran on it"),
         "{}",
         ready[0]
     );
