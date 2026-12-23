@@ -10,6 +10,8 @@ has 'types: [opened, synchronize, reopened, edited]' 'taking WIP: off the title 
 has "    if: \${{ !startsWith(github.event.pull_request.title, 'WIP:') && !startsWith(github.event.pull_request.title, '[WIP]') }}" 'a WIP PR runs its job'
 # A commit checked once isn't checked again (a ready PR's description edit): every step after the lookup waits on it.
 has 'key: ci-passed-light-${{ github.event.pull_request.head.sha }}' 'no passed marker'
+# The cache action puts the compression in an entry's version, so the lookup needs zstd as the save has it.
+sed '/id: passed/,$d' "$wf" | grep -qE '^      - run: .*apt-get install .*\bzstd\b' || { echo "$wf: the passed lookup runs before zstd is installed, so it never finds the marker" >&2; fail=1; }
 after=$(sed -n '/id: passed/,$p' "$wf" | grep -cE '^      - ')
 gated=$(sed -n '/id: passed/,$p' "$wf" | grep -c "^      - if: steps.passed.outputs.cache-hit != 'true'")
 [ "$gated" -gt 1 ] && [ "$gated" -eq $((after - 1)) ] || { echo "$wf: a step after the passed lookup isn't skipped ($gated of $((after - 1)))" >&2; fail=1; }
