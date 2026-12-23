@@ -71,8 +71,12 @@ stateDiagram-v2
     Resting --> [*]: merged, or issue closed
 ```
 
-1. **Setup, always with the reader.** The work session grills the reader, then proposes the interview, the facts and
-   the goal plan, each a card only the reader decides. A goal can be queued for an automated build only after this.
+1. **Setup, always with the reader.** The work session restates the goal and grills the reader in its terminal, one
+   question at a time, until no open question would change the direction. Then it proposes the interview (the
+   independent questions left, all at once; skipped when there are none), the facts and the goal plan, each a card only
+   the reader decides. A goal can be queued for an automated build only after this.
+   - **The grill is never nudged:** the Stop hook sends a setup session back for its next proposal only once it made its
+     first.
    - **Each fact names the test that will prove it**: a test in any existing suite (Rust, Playwright, unit), by file
      and name, or "checked by hand" for what no test can show (how a screen feels, how a doc reads). The session
      writes the names; the reader approves the facts, not the names. Anvil and the reviews hold the names to account.
@@ -214,7 +218,9 @@ sequenceDiagram
 
     R->>A: /goal <issue>
     A->>W: worktree and branch made, work session started in it
-    W->>A: interview, facts
+    W->>R: restatement, then the grill, in the terminal
+    R->>W: answers, one question at a time
+    W->>A: interview (if questions are left), facts
     A->>R: cards
     R->>A: approve
     W->>A: propose_plan

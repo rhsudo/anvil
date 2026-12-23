@@ -328,7 +328,7 @@ pub enum Owed {
     FinalGate,
     /// A work session whose final gate passed: its PR's title and description.
     WriteDescription,
-    /// A setup session's next proposal (interview, facts or plan).
+    /// A setup session's next proposal (interview, facts or plan), once it made its first.
     Proposal,
     /// A work session's group, started but not yet planned: `propose_steps`.
     ProposeSteps,
@@ -3481,18 +3481,21 @@ impl GoalsServer {
             .ok_or_else(|| AppError::Precondition("This session sets up no goal.".into()))
     }
 
-    /// A setup session owes its next proposal while it sets up a goal and nothing waits on the reader. An open
-    /// propose_plan call is that proposal: the plan council may still be reading it.
+    /// A setup session owes its next proposal while it sets up a goal and nothing waits on the reader, from its first
+    /// proposal on: before it, the session grills the reader in its terminal, ending its turn with each question. An
+    /// open propose_plan call is that proposal: the plan council may still be reading it.
     async fn setup_owed(&self, session: &str) -> Result<Option<OwedItem>, AppError> {
         let call = self.plan_calls.get(session);
         if call.is_some_and(|call| call.strong_count() > 0) {
             return Ok(None);
         }
-        let goal: Option<String> =
-            sqlx::query_scalar("SELECT id FROM goals WHERE session_id = ? AND progress = 'setup'")
-                .bind(session)
-                .fetch_optional(self.pool())
-                .await?;
+        let goal: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM goals WHERE session_id = ? AND progress = 'setup' \
+             AND EXISTS (SELECT 1 FROM goal_stages WHERE goal_id = goals.id)",
+        )
+        .bind(session)
+        .fetch_optional(self.pool())
+        .await?;
         Ok(goal.map(|goal| OwedItem {
             owed: Owed::Proposal,
             goal,

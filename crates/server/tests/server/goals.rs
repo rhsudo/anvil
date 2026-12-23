@@ -2806,12 +2806,28 @@ async fn the_stop_hook_sends_a_group_session_with_open_steps_back_once() {
     );
 }
 
+/// Before its first proposal a setup session grills the reader in its terminal: it ends its turn with each question, and
+/// is never sent on to a proposal for it.
 #[tokio::test]
-async fn the_stop_hook_nudges_a_review_a_group_and_a_setup_for_what_they_owe() {
-    // A goal setup that has proposed nothing owes its next proposal.
+async fn a_setup_session_may_stop_to_grill_the_reader() {
     let a = setup().await;
     let issue_id = issue(&a, true).await;
     let (goal, session) = start_setup(&a, &issue_id).await;
+    for _ in 0..3 {
+        assert_eq!(stop_now(&a, &session, false).await, json!({}));
+    }
+    let history = goal_history(&a, &goal).await;
+    assert!(
+        history.iter().all(|h| !h.starts_with("nudged")),
+        "{history:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_stop_hook_nudges_a_review_a_group_and_a_setup_for_what_they_owe() {
+    // A goal setup whose facts are accepted owes its next proposal.
+    let a = setup().await;
+    let (goal, session) = at_plan(&a).await;
     let r = stop_now(&a, &session, false).await;
     assert_eq!(r["decision"], "block", "{r}");
     assert!(
