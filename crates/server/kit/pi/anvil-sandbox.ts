@@ -5,9 +5,10 @@
 // (ANVIL_PURPOSE) also may not use write or edit. With ANVIL_DENY_BASH (purpose sessions and the AI review) it refuses
 // searches over the whole disk or home folder, as Claude Code's deny rules do. Without either it does nothing.
 // Installed by Anvil; edits are overwritten. pi's `!` commands are the reader's own and stay unconfined.
-import { mkdirSync } from "node:fs";
+import { mkdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { BashOperations, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 /** A started sandbox, or why there is none. */
@@ -88,18 +89,45 @@ export function refusedTool(purpose: string | undefined, tool: string): string |
 	return `This ${purpose} session changes no files: write and edit are refused. Report with ${report}.`;
 }
 
-/** The paths ANVIL_SANDBOX's `filesystem.denyRead` names (the reader's credentials, cli_dirs.rs `credential_paths`). */
+/** The paths ANVIL_SANDBOX's `filesystem.denyRead` names (the reader's credentials, conversations and history, cli_dirs.rs
+ * `private_paths`). */
 export function unreadable(config: unknown): string[] {
 	const v = (config as { filesystem?: { denyRead?: unknown } } | undefined)?.filesystem?.denyRead;
 	return Array.isArray(v) ? v.filter((p): p is string => typeof p === "string") : [];
 }
 
-/** The denied path a file tool's `path` (relative to `cwd`, or `~/…`) falls in, or null: pi's read, grep, find and ls
- * run outside the sandbox, so they are held to its denyRead here. */
-export function unreadablePath(path: string, cwd: string, denied: string[]): string | null {
-	const home = path === "~" || path.startsWith("~/") ? homedir() + path.slice(1) : path;
-	const full = isAbsolute(home) ? resolve(home) : resolve(cwd, home);
-	return denied.find((d) => full === d || full.startsWith(d.endsWith("/") ? d : d + "/")) ?? null;
+/** `path` with its links followed and, on macOS, its letters in the disk's case; what doesn't exist yet stays as written. */
+function real(path: string): string {
+	try {
+		return realpathSync.native(path);
+	} catch {
+		const parent = dirname(path);
+		return parent === path ? path : join(real(parent), basename(path));
+	}
+}
+
+/** `path` and the other spellings pi's tools look up when nothing has it as written (pi's `path-utils.ts`, `forms`). */
+function spellings(path: string): string[] {
+	return [path, path.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ")].flatMap((p) => {
+		const accents = p.normalize("NFD");
+		return [p, p.replace(/ (AM|PM)\./gi, "\u202F$1."), accents, p.replace(/'/g, "\u2019"), accents.replace(/'/g, "\u2019")];
+	});
+}
+
+/** The denied path (a last `*` is any text) a file tool's `path` (relative to `cwd`, `~/…` or a file URL) falls in, or null: pi's read, grep, find
+ * and ls run outside the sandbox, so they are held to its denyRead here. With `searched` (grep), also one inside `path`. */
+export function unreadablePath(path: string, cwd: string, denied: string[], searched = false): string | null {
+	let full = path === "~" || path.startsWith("~/") ? homedir() + path.slice(1) : path;
+	try {
+		if (full.startsWith("file://")) full = fileURLToPath(full);
+	} catch {
+		return path; // a URL that names no path: nothing to read there, so refused
+	}
+	const places = spellings(full).map((p) => resolve(cwd, p));
+	const inside = (p: string, dir: string) =>
+		dir.endsWith("*") ? p.startsWith(dir.slice(0, -1)) : p === dir || p.startsWith(dir.endsWith("/") ? dir : dir + "/");
+	const hit = (p: string, d: string) => inside(p, d) || (searched && inside(d, p));
+	return denied.find((d) => places.some((p) => hit(p, d) || hit(real(p), real(d)))) ?? null;
 }
 
 type PiTools = Pick<typeof import("@earendil-works/pi-coding-agent"), "createBashTool" | "createLocalBashOperations">;
@@ -138,10 +166,11 @@ export async function register(
 				};
 			if (broken !== null) return { block: true, reason: REFUSED + broken };
 		}
-		const path = (event.input as { path?: unknown } | undefined)?.path;
-		const secret = typeof path === "string" ? unreadablePath(path, process.cwd(), denied) : null;
+		const grep = event.toolName === "grep";
+		const path = (event.input as { path?: unknown } | undefined)?.path ?? (grep ? "." : undefined);
+		const secret = typeof path === "string" ? unreadablePath(path, process.cwd(), denied, grep) : null;
 		if (secret !== null)
-			return { block: true, reason: `Refused: ${secret} holds the reader's credentials, which no session reads. Anvil writes to Forgejo for you.` };
+			return { block: true, reason: `Refused: ${secret} holds the reader's credentials, conversations or history, which no session reads. Anvil writes to Forgejo for you.` };
 		const reason = refusedTool(purpose, event.toolName);
 		if (reason !== null) return { block: true, reason };
 	});

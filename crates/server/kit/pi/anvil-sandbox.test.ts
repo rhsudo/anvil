@@ -4,9 +4,10 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { SandboxManager } from '@anthropic-ai/sandbox-runtime';
 import { confined, deniedCommand, refusedTool, register, start, unreadablePath, type Sandbox } from './anvil-sandbox.ts';
 
@@ -194,4 +195,43 @@ test("pi's file tools are refused on a denyRead path, by absolute, relative or ~
 	assert.match(String(((await call('read', join(root, 'tea', 'config.yml'))) as { reason?: string })?.reason), /credentials/);
 	assert.ok(await call('grep', join(root, 'tea')));
 	assert.equal(await call('read', join(root, 'allowed', 'x.txt')), undefined);
+});
+
+test('a denied path is refused through a symlink, a file URL or a grep of its parent', async () => {
+	const secrets = join(root, "the reader's file");
+	const file = join(secrets, 'history');
+	mkdirSync(secrets, { recursive: true });
+	writeFileSync(file, 'x');
+	symlinkSync(file, join(allowed, 'link'));
+	symlinkSync(secrets, join(allowed, 'folder'));
+	const handlers: ((e: { toolName: string; input?: { path?: string } }) => Promise<unknown>)[] = [];
+	const pi = { on: (_: string, h: (typeof handlers)[number]) => handlers.push(h), registerTool: () => {} };
+	process.env.ANVIL_SANDBOX = JSON.stringify({ filesystem: { denyRead: [secrets, join(root, 'missing'), join(root, 'config.*')] } });
+	try {
+		await register(pi as never, () => Promise.reject(new Error('no pi here')));
+	} finally {
+		delete process.env.ANVIL_SANDBOX;
+	}
+	const refused = async (toolName: string, path: string) =>
+		(await Promise.all(handlers.map((h) => h({ toolName, input: { path } })))).some(Boolean);
+	assert.ok(await refused('read', join(allowed, 'link')), 'a link to the file');
+	assert.ok(await refused('read', join(allowed, 'folder', 'history')), 'through a link to its folder');
+	assert.ok(await refused('write', join(allowed, 'folder', 'new')), 'a new file through a link to its folder');
+	assert.ok(await refused('read', pathToFileURL(file).href), 'a file URL');
+	// pi looks these up as the plain spelling when nothing has the name as written.
+	symlinkSync(file, join(allowed, 'a link'));
+	symlinkSync(file, join(allowed, 'at 9\u202FAM.txt'));
+	symlinkSync(file, join(allowed, 'it\u2019s'));
+	assert.ok(await refused('read', file.replaceAll(' ', '\u00A0')), 'no-break spaces');
+	assert.ok(await refused('read', pathToFileURL(file.replaceAll(' ', '\u00A0')).href), 'no-break spaces in a file URL');
+	assert.ok(await refused('read', join(allowed, 'a\u3000link')), 'a wide space in a link');
+	assert.ok(await refused('read', join(allowed, 'at 9 AM.txt')), 'a plain space before AM');
+	assert.ok(await refused('read', join(allowed, "it's")), 'a plain apostrophe');
+	assert.ok(await refused('read', join(root, 'config.later')), 'a pattern');
+	assert.ok(!(await refused('read', join(root, 'config'))), 'beside a pattern');
+	assert.ok(await refused('read', 'file://%zz'), 'a file URL that names no path');
+	assert.ok(await refused('grep', root), 'a grep of its parent');
+	assert.ok(!(await refused('ls', root)), 'a listing of its parent');
+	assert.ok(!(await refused('grep', allowed)), 'a grep beside it');
+	assert.ok(!(await refused('read', join(allowed, 'none', 'x'))), "a file that isn't there");
 });

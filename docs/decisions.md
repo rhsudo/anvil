@@ -191,7 +191,7 @@ as author): saved and open at once, no session, no model.*
 - *Revoking makes a new key* (`TerminalService.RevokeAgentAccess`, Settings › Terminals; Forgejo's Sign out does it too). Every session's token stops working at once: an open MCP connection keeps the token it showed and is checked at each call. The CLIs keep running, refused until each is started again (Restart, or Pause or Stop, then Resume); restarting them for the reader would interrupt their work and start model runs nobody asked for. Both buttons ask first; Sign out only while an agent session runs. It covers every session, since one key makes every token. A call Anvil already accepted (a proposal waiting, `finish_group`) finishes. Saving another Forgejo base URL drops the Forgejo token but revokes nothing.
 - *The key's mode is set to 0600 each time it is read*, whatever it was left at.
 - *Masked on a saved screen.* A CLI that prints its environment shows its token, so `TerminalsServer::save_screens`, the only writer of `last_screen`, masks it first (`CliDirs::redact`), also when the CLI broke it over lines. The live view still shows it. Limits: a piece under 8 characters between other letters or digits stays; an encoded token isn't recognised; nor, after a revoke, is the old token a CLI still running holds, which opens nothing.
-- *The key never leaves Anvil.* It is in no session's environment, and purpose sessions can't read its file (`credential_paths`). An ordinary or repository session runs the reader's own setup with no Anvil sandbox, so its agent could, as it could the database.
+- *The key never leaves Anvil.* It is in no session's environment, and purpose sessions can't read its file (`private_paths`). An ordinary or repository session runs the reader's own setup with no Anvil sandbox, so its agent could, as it could the database.
 - *The old shared token is deleted, not accepted.* Every session that ran before still knows it. Such a session is refused, and told, until it is resumed from Anvil.
 
 **Anvil's own config directory per CLI.** `cli/claude` (`CLAUDE_CONFIG_DIR`) and `cli/pi` (`PI_CODING_AGENT_DIR`) beside the database, written at start by `cli_dirs::CliDirs::write` (after the listener binds: the MCP entry needs the address). This is ida's image without Docker:
@@ -843,6 +843,19 @@ extension also refuses pi's write and edit, as Claude Code's setup denies its fi
   (`may_open_pty`); in CI, or on any other openpty failure, they fail, so a skip never hides a broken PTY.
   With no OS sandbox (Linux without bwrap) no purpose session starts, Claude Code's included (`purpose_ready`): it
   would get no `sandbox` setting and its shell would run unconfined.
+- **No session reads the reader's conversations, memories or shell history** (ANVIL-137, 2026-12-23), by the same two
+  fences: all of `~/.claude` and `~/.pi`, `~/.claude.json` and its backups (MCP servers' keys), and the histories of
+  shells, REPLs and database clients (`private_paths`). Whole folders, as a list of names misses some (pasted text,
+  plans, a memory database). Ordinary and repository sessions read everything, so a failed session can be diagnosed.
+  - *Still readable:* Claude Code keeps the reader's memory of its own repository (`autoMemoryDirectory`), and commands
+    each CLI's own program (`~/.claude/local`, `~/.pi/agent/bin`).
+  - *Claude Code's file tools* take no exception to a deny rule, so each entry beside that memory gets its own rule when
+    the session starts (`beside_memory`). Transcripts match a pattern; another repository's memory folder made later is
+    readable to them until the next start, never to commands.
+  - *pi's file tools* compare real paths, in every spelling pi looks up, so no link, file URL, letter case or Unicode space
+    gets past the list, and a grep over a folder that holds a denied path is refused.
+  - *Limits:* a repository kept inside `~/.claude` or `~/.pi` can't be worked on; the transcripts of Anvil's own sessions
+    are still readable (ANVIL-377).
 
 ## A verifier per goal (decided 2026-12-13; goal "A verifier agent per goal")
 

@@ -26,9 +26,105 @@ fn home() -> &'static Path {
         std::fs::write(home.path().join(".claude.json"), config.to_string()).unwrap();
         std::fs::create_dir_all(home.path().join(".pi/agent")).unwrap();
         std::fs::write(home.path().join(".pi/agent/mcp.json"), config.to_string()).unwrap();
+        // What the reader's own CLIs keep, for a checkout at `repo`: made here, as a test compares the whole home.
+        let mine = projects_folder(&home.path().join("repo"));
+        for file in [
+            "repo/.git/HEAD".to_owned(),
+            ".claude/history.jsonl".to_owned(),
+            ".claude/memory.db".to_owned(),
+            ".claude/paste-cache/1.txt".to_owned(),
+            ".claude/local/claude".to_owned(),
+            ".claude/projects/-other/memory/MEMORY.md".to_owned(),
+            format!(".claude/projects/{mine}/0b1c-2d-3e-4f-5a.jsonl"),
+            format!(".claude/projects/{mine}/0b1c-2d-3e-4f-5a/tool-results/1.txt"),
+            format!(".claude/projects/{mine}/memory/MEMORY.md"),
+            ".claude.json.backup.1".to_owned(),
+            ".pi/agent/bin/pi".to_owned(),
+        ] {
+            let file = home.path().join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "x").unwrap();
+        }
         home
     });
     HOME.path()
+}
+
+/// Claude Code's name for a checkout's folder under `~/.claude/projects`.
+fn projects_folder(repo: &Path) -> String {
+    repo.to_string_lossy()
+        .replace(|c: char| !c.is_ascii_alphanumeric(), "-")
+}
+
+/// Whether Claude Code's file tools may read `path` under a session's `settings`: its `Read` deny rules are gitignore
+/// patterns, `//` an absolute path.
+fn file_tools_read(settings: &Value, path: &Path) -> bool {
+    let mut rules = ignore::gitignore::GitignoreBuilder::new("/");
+    for rule in settings["permissions"]["deny"].as_array().unwrap() {
+        if let Some(p) = rule.as_str().unwrap().strip_prefix("Read(/") {
+            rules.add_line(None, p.strip_suffix(')').unwrap()).unwrap();
+        }
+    }
+    let rules = rules.build().unwrap();
+    !rules.matched_path_or_any_parents(path, false).is_ignore()
+}
+
+/// Whether a sandboxed command may read `path`: the closest of `denyRead` and `allowRead` decides. A last `*` is any text.
+fn commands_read(sandbox: &Value, path: &Path) -> bool {
+    let closest = |key: &str| {
+        let paths = sandbox["filesystem"][key].as_array().into_iter().flatten();
+        paths
+            .map(|p| p.as_str().unwrap())
+            .filter(|p| match p.strip_suffix('*') {
+                Some(start) => path.to_str().unwrap().starts_with(start),
+                None => path.starts_with(p),
+            })
+            .map(|p| Path::new(p).components().count())
+            .max()
+    };
+    closest("denyRead") <= closest("allowRead")
+}
+
+/// The reader's own files, by their path in the home folder: whether each purpose's sessions may read them with Claude
+/// Code's file tools, with its sandboxed commands and with pi's (whose file tools are held to its sandbox's `denyRead`).
+fn check_reads(files: &[(&str, [bool; 3])]) {
+    let home = home();
+    let repo = home.join("repo");
+    let data = tempfile::tempdir().unwrap();
+    let cli = CliDirs::open(data.path()).unwrap();
+    for purpose in [
+        Purpose::Work,
+        Purpose::Review,
+        Purpose::Council,
+        Purpose::Issue,
+    ] {
+        let args = cli.purpose_args(Kind::Claude, purpose, Driver::Unattended, &repo);
+        let settings: Value = serde_json::from_str(&args[1]).unwrap();
+        let env = cli.env(Kind::Pi, purpose, Driver::Unattended, &repo, "s1");
+        let raw = &env.iter().find(|(k, _)| k == "ANVIL_SANDBOX").unwrap().1;
+        let pi: Value = serde_json::from_str(raw).unwrap();
+        for (file, [tools, commands, pi_commands]) in files {
+            let path = home.join(file);
+            assert_eq!(
+                file_tools_read(&settings, &path),
+                *tools,
+                "{purpose:?}: Claude Code's file tools, {file}"
+            );
+            // Where a purpose session may start at all.
+            if cli.purpose_ready(Kind::Claude).is_ok() {
+                assert_eq!(
+                    commands_read(&settings["sandbox"], &path),
+                    *commands,
+                    "{purpose:?}: Claude Code's commands, {file}"
+                );
+            }
+            assert_eq!(
+                commands_read(&pi, &path),
+                *pi_commands,
+                "{purpose:?}: pi's commands, {file}"
+            );
+        }
+    }
 }
 
 /// The reader's research server in their CLI config (`home`).
@@ -763,6 +859,112 @@ fn no_purpose_session_reads_the_readers_credentials() {
             );
         }
     }
+}
+
+/// No purpose session reads what the reader typed in a shell, a REPL or a database client, nor pi's folder (their
+/// conversations, memories and sign-ins). Only pi's own program there stays readable, to commands.
+#[test]
+fn no_purpose_session_reads_the_readers_shell_history_or_pi_folder() {
+    const NONE: [bool; 3] = [false; 3];
+    check_reads(&[
+        (".zsh_history", NONE),
+        (".zsh_sessions/1.history", NONE),
+        (".bash_history", NONE),
+        (".bash_sessions/1.history", NONE),
+        (".local/share/fish/fish_history", NONE),
+        (".local/share/atuin/history.db", NONE),
+        (".python_history", NONE),
+        (".node_repl_history", NONE),
+        (".psql_history", NONE),
+        (".mysql_history", NONE),
+        (".sqlite_history", NONE),
+        (".pi/agent/sessions/1.jsonl", NONE),
+        (".pi/agent/auth.json", NONE),
+        (".pi/agent/bin/pi", [false, true, true]),
+        ("repo/src/main.rs", [true; 3]),
+    ]);
+}
+
+/// No purpose session reads the reader's Claude Code folder (their conversations, memories, pasted text) or its config
+/// beside it, which can hold MCP servers' keys. Claude Code keeps the memory of its own repository (`reader_memory`).
+#[test]
+fn no_purpose_session_reads_the_readers_claude_folder_except_its_repositorys_memory() {
+    const NONE: [bool; 3] = [false; 3];
+    let mine = projects_folder(&home().join("repo"));
+    let mine = |file: &str| format!(".claude/projects/{mine}/{file}");
+    check_reads(&[
+        (".claude/history.jsonl", NONE),
+        (".claude/memory.db", NONE),
+        (".claude/paste-cache/1.txt", NONE),
+        (".claude/projects/-other/memory/MEMORY.md", NONE),
+        (&mine("0b1c-2d-3e-4f-5a.jsonl"), NONE),
+        // Written after the session started: a transcript, and its tool results.
+        (&mine("later.jsonl"), NONE),
+        (&mine("1b1c-2d-3e-4f-5a/tool-results/1.txt"), NONE),
+        (".claude/projects/-new/later.jsonl", NONE),
+        (&mine("memory/MEMORY.md"), [true, true, false]),
+        (&mine("memory/new.md"), [true, true, false]),
+        (".claude/local/claude", [true; 3]),
+        (".claude.json", NONE),
+        (".claude.json.backup.1", NONE),
+        // Made after the session started.
+        (".claude.json.backup.later", NONE),
+    ]);
+    // Anvil itself still reads the reader's config: a steered work session gets their research server.
+    let data = tempfile::tempdir().unwrap();
+    let cli = CliDirs::open(data.path()).unwrap();
+    let args = cli.purpose_args(
+        Kind::Claude,
+        Purpose::Work,
+        Driver::Steered,
+        &home().join("repo"),
+    );
+    assert!(args.iter().any(|a| a.contains("sift-agent")), "{args:?}");
+    // The settings are one argument, whose length the OS limits: no rule of its own for a conversation.
+    assert!(!args[1].contains("0b1c-2d"), "{}", args[1]);
+}
+
+/// An ordinary or repository session reads what the reader can, conversations of Anvil's own sessions included: no deny
+/// rule and no sandbox in its arguments, the files they name or its environment.
+#[test]
+fn ordinary_and_repository_sessions_are_not_fenced() {
+    home();
+    let data = tempfile::tempdir().unwrap();
+    let cli = CliDirs::open(data.path()).unwrap();
+    cli.write(Path::new("/data/a.sock")).unwrap();
+    for kind in [Kind::Claude, Kind::Pi] {
+        let mut given = vec![];
+        for arg in [cli.terminal_args(kind), cli.repo_args(kind)].concat() {
+            let path = Path::new(&arg);
+            if path.is_dir() {
+                given.extend(files_under(path).iter().map(|f| read(Path::new(f))));
+            } else if path.is_file() {
+                given.push(read(path));
+            }
+            given.push(arg);
+        }
+        assert!(given.len() > 4, "{kind:?}: its files were read: {given:?}");
+        for (name, value) in [cli.terminal_env("s1"), cli.repo_env(kind, "s1")].concat() {
+            given.extend([name, value]);
+        }
+        for text in given {
+            for fence in [
+                "\"permissions\"",
+                "\"deny\"",
+                "Read(",
+                "sandbox",
+                "denyRead",
+                "ANVIL_SANDBOX",
+                "ANVIL_DENY_BASH",
+            ] {
+                assert!(!text.contains(fence), "{kind:?}: {fence} in {text}");
+            }
+        }
+    }
+}
+
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap()
 }
 
 /// No purpose session reaches Docker (its sandbox would escape into a container with the worktree's binds): Claude
