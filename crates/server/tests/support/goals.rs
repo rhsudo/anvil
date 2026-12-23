@@ -379,6 +379,17 @@ pub async fn issue(a: &Anvil, save: bool) -> String {
     id
 }
 
+/// A saved issue of `kind`. [`issue`] saves Work, which gets a goal; the queue takes only a bug as a one-shot.
+pub async fn issue_of(a: &Anvil, kind: &str) -> String {
+    let id = issue(a, true).await;
+    a.ok(
+        "IssueService/SetIssueType",
+        json!({ "id": id, "type": kind }),
+    )
+    .await;
+    id
+}
+
 /// The issue's folder as a repository with a commit, as a goal's start needs: made when it has none.
 pub async fn committed(a: &Anvil, issue: &str) {
     let cwd: String = sqlx::query_scalar("SELECT cwd FROM issues WHERE id = ?")

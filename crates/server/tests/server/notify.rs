@@ -551,8 +551,8 @@ async fn an_orchestrator_is_told_when_the_switch_goes_on_and_when_an_issue_leave
     assert!(out.contains("0 waiting, 0 of 3 PRs open"), "{out:?}");
 
     sqlx::query(
-        "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, state, created_ms, updated_ms, ready) \
-         VALUES ('q', ?, 'n', 'claude', 'T', 'B', 'saved', 'open', 0, 0, 1)",
+        "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, state, created_ms, updated_ms, ready, \
+         type) VALUES ('q', ?, 'n', 'claude', 'T', 'B', 'saved', 'open', 0, 0, 1, 'bug')",
     )
     .bind(repo.to_str().unwrap())
     .execute(&t.a.actors.pool)

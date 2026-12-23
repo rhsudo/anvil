@@ -18,7 +18,7 @@ test('Queue as one-shot on the issue page; the Work queue page keeps the order, 
 	page.on('pageerror', (e) => errors.push(e.message));
 	const dir = repo();
 	const issue = async (title: string) => {
-		const id = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title, body: 'x' })).json()).issue.id as string;
+		const id = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'bug', title, body: 'x' })).json()).issue.id as string;
 		await ready(page, id);
 		return id;
 	};
@@ -66,7 +66,7 @@ test('a dropped queue stream shows its error only until it reconnects', async ({
 
 test('an issue not ready shows only Mark ready for work; marked, Queue as one-shot and Not ready appear, and Queue waits for an approved goal', async ({ page }) => {
 	const dir = repo();
-	const id = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Not yet ready', body: 'x' })).json()).issue.id as string;
+	const id = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'bug', title: 'Not yet ready', body: 'x' })).json()).issue.id as string;
 	// The reader's own issue starts ready; cleared, it is as one Anvil or an agent made.
 	await api(page, 'IssueService/SetIssueReady', { id, ready: false });
 	await page.goto(`/local/issue?id=${id}`);
@@ -99,7 +99,7 @@ test("Follow-up on a goal page: the saved issue doesn't join the queue, and the 
 	const dir = repo();
 	await setUpGoal(page, dir, []);
 	// Something already waits in this repository's queue.
-	const waiting = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Waiting already', body: 'x' })).json()).issue.id as string;
+	const waiting = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'bug', title: 'Waiting already', body: 'x' })).json()).issue.id as string;
 	await ready(page, waiting);
 	await api(page, 'WorkService/AddWork', { issueId: waiting, oneShot: true });
 
@@ -153,9 +153,38 @@ test("Anvil's own issue shows automated on its page, on Issues and in the Work q
 	await api(page, 'WorkService/RemoveWork', { issueId: id });
 });
 
+test('a Work issue on its page: set up as a goal, not queued as a one-shot, and why; a bug: one-shot only', async ({ page }) => {
+	const dir = repo();
+	const id = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Design it first', body: 'x' })).json()).issue.id as string;
+	const oneShot = page.getByRole('button', { name: 'Queue as one-shot', exact: true });
+	const why = page.getByTestId('queue-needs-goal');
+	const start = (name: string) => page.getByRole('button', { name: `${name} with Claude Code`, exact: true });
+	const more = page.getByRole('button', { name: 'More choices' });
+	const setUp = page.getByRole('menuitem', { name: /Set up goal/ });
+	for (const type of ['work', 'idea']) {
+		await api(page, 'IssueService/SetIssueType', { id, type });
+		await page.goto(`/local/issue?id=${id}`);
+		await expect(why).toHaveText('A Work or Idea issue queues once you have set up its goal: its interview, facts and plan.');
+		await expect(start('Set up goal')).toBeVisible();
+		await more.click();
+		await expect(setUp).toBeVisible();
+		await page.keyboard.press('Escape');
+		await expect(oneShot).toHaveCount(0);
+	}
+	await api(page, 'IssueService/SetIssueType', { id, type: 'bug' });
+	await page.reload();
+	await expect(oneShot).toBeVisible();
+	await expect(start('One-shot')).toBeVisible();
+	await expect(start('Set up goal')).toHaveCount(0);
+	await more.click();
+	await expect(page.getByRole('menuitem', { name: /One-shot/ })).toBeVisible();
+	await expect(setUp).toHaveCount(0);
+	await expect(why).toHaveCount(0);
+});
+
 test('Queue as one-shot on the issue page: the queue says so', async ({ page }) => {
 	const dir = repo();
-	const id = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Fix a typo', body: 'x' })).json()).issue.id as string;
+	const id = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'bug', title: 'Fix a typo', body: 'x' })).json()).issue.id as string;
 	await ready(page, id);
 	await page.goto(`/local/issue?id=${id}`);
 	await page.getByRole('button', { name: 'Queue as one-shot' }).click();
@@ -167,7 +196,7 @@ test('Orchestrate on the Work queue page: refused with no point of contact, then
 	test.setTimeout(120_000);
 	await setCommands(page, fake);
 	const dir = repo();
-	const tidy = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Tidy the board', body: 'x' })).json()).issue.id as string;
+	const tidy = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'bug', title: 'Tidy the board', body: 'x' })).json()).issue.id as string;
 	// Queued, so the section shows the server's control; no pool agents yet, so nothing starts.
 	await ready(page, tidy);
 	await api(page, 'WorkService/AddWork', { issueId: tidy, oneShot: true });
@@ -248,7 +277,7 @@ test('"merges PRs" in Settings, and the queue\'s "I merge this one" mark when ad
 	await expect(page.getByRole('switch', { name: 'Point of contact merges PRs' })).toBeChecked();
 
 	const dir = repo();
-	const id = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Mine to merge', body: 'x' })).json()).issue.id as string;
+	const id = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'bug', title: 'Mine to merge', body: 'x' })).json()).issue.id as string;
 	await ready(page, id);
 	await page.goto(`/local/issue?id=${id}`);
 	await page.getByRole('checkbox', { name: 'I merge this one' }).check();
@@ -303,7 +332,7 @@ test('Start, Stop and Stop after the current goal on a repository\'s queue; Move
 	await setUpGoal(page, dir, []);
 	const goal = new URL(page.url()).searchParams.get('id')!;
 	const first = (await (await api(page, 'GoalService/GetGoal', { id: goal })).json()).goal.issueId as string;
-	const second = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Next in line', body: 'x' })).json()).issue.id as string;
+	const second = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'bug', title: 'Next in line', body: 'x' })).json()).issue.id as string;
 	for (const [id, oneShot] of [[first, false], [second, true]] as const) {
 		await ready(page, id);
 		await api(page, 'WorkService/AddWork', { issueId: id, oneShot });
@@ -370,7 +399,7 @@ test('an issue names its agent: picked from the pool, shown on the Work queue, k
 	]);
 	try {
 		const dir = repo();
-		const id = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Picked agent', body: 'x' })).json()).issue.id as string;
+		const id = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'bug', title: 'Picked agent', body: 'x' })).json()).issue.id as string;
 		await ready(page, id);
 		await page.goto(`/local/issue?id=${id}`);
 		const field = page.getByRole('combobox', { name: 'Agent' });
@@ -411,7 +440,7 @@ test("the Work queue page's status: nothing queued, main's CI holding the head, 
 	const agents = async (list: object[]) => expect((await api(page, 'SettingsService/UpdateSettings', { settings: { agents: { agents: list } } })).ok()).toBe(true);
 	const dir = repo();
 	await api(page, 'LocalService/AddRepo', { path: dir });
-	const created = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Held by main', body: 'x' })).json()).issue;
+	const created = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'bug', title: 'Held by main', body: 'x' })).json()).issue;
 	const id = created.id as string;
 	await page.goto('/work');
 	const section = page.getByRole('region', { name: basename(dir), exact: true });

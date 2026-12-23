@@ -44,6 +44,7 @@ test('a saved issue is set up as a goal: interview, facts and plan beside the te
 
 		// An issue, approved and saved.
 		await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: `New issue in ${basename(dir)}` }).click();
+		await page.getByRole('group', { name: 'Type' }).getByRole('button', { name: 'Work' }).click();
 		await page.getByTestId('editor').locator('.monaco-editor').click();
 		await page.keyboard.type('Reviews of big PRs are slow');
 		await page.getByRole('button', { name: 'Start with Claude Code' }).click();
@@ -481,6 +482,7 @@ test('One-shot from the issue page: a goal of one group whose session proposes i
 		await page.getByRole('button', { name: 'Add', exact: true }).click();
 		await expect(page.getByRole('region', { name: basename(dir), exact: true }).getByTestId('worktree')).toBeVisible();
 		await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: `New issue in ${basename(dir)}` }).click();
+		await page.getByRole('group', { name: 'Type' }).getByRole('button', { name: 'Work' }).click();
 		await page.getByTestId('editor').locator('.monaco-editor').click();
 		await page.keyboard.type('The readme is missing');
 		await page.getByRole('button', { name: 'Start with Claude Code' }).click();

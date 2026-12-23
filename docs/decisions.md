@@ -902,8 +902,12 @@ The reader queues issues and answers the inbox; agents do the rest. It replaces 
   - A repository runs one goal at a time: no running item, and no goal in setup or ready with a group still to close
     (a goal set up by hand counts too). Repositories run side by side, one goal per agent.
   - The queue takes only a one-shot or an issue whose goal plan the reader approved (decided 2026-12-21, ANVIL-365
-    group 3). A started repository's head one-shot runs on the next free agent, from the stored turn (`work_turn`),
-    wrapping around, and keeps that agent's model. A head goal resumes its work session at group 1's plan.
+    group 3). Only a bug or a correction runs as a one-shot there: a Work or Idea issue queues once the reader has set
+    up its goal, and its type is read again at its turn. A bug never gets a goal of its own (ANVIL-353); one it already
+    has goes on (its one-shot is not continued as one), and a lane's goal may include bugs. Why: a Work issue's design
+    was decided without the reader. A started repository's head one-shot runs on the next free agent, from the stored
+    turn (`work_turn`), wrapping around, and keeps that agent's model. A head goal resumes its work session at group
+    1's plan.
   - **A named agent** (an issue page's Agent pick): a copy of a pool agent's CLI and model on the item
     (`work_queue.agent_kind`, `agent_model`). It runs the item without moving the turn, and waits while a running item
     uses the same CLI and model or its CLI runs 2 items. When it can't run, the pool's turn takes the item, the inbox
@@ -920,7 +924,7 @@ The reader queues issues and answers the inbox; agents do the rest. It replaces 
   start, get an inbox thread from Anvil with what the reader can do (Resume, Start again or End the goal). Group 1 isn't started again on its own.
 - **Follow-ups** (the goal page's Follow-up): a New issue session for the goal's repository
   (`work_follow_ups`). Its saved issue no longer joins the queue on its own (2026-12-21): it has no approved goal, so
-  the inbox says to set its goal up or queue it as a one-shot.
+  the inbox says to set its goal up, or queue it as a one-shot if it is a bug.
 - **Covered issues** (`goal_covers`): a setup (or group) session names the other issues its goal finishes; they close
   with its own issue when its PR merges.
 - **Later:** pacing by usage limits (ANVI-108). A usage limit only shows today as a session that exits soon after it

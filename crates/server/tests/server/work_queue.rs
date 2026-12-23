@@ -84,10 +84,10 @@ async fn add_next_move_and_remove_keep_each_repositorys_order_and_the_list_is_li
     let a = setup().await;
     let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
     let [one, two, three, other] = [
-        issue(&a, true).await,
-        issue(&a, true).await,
-        issue(&a, true).await,
-        issue(&a, true).await,
+        issue_of(&a, "bug").await,
+        issue_of(&a, "bug").await,
+        issue_of(&a, "bug").await,
+        issue_of(&a, "bug").await,
     ];
     // `other` is in a second repository.
     let elsewhere = tempfile::tempdir().unwrap();
@@ -156,7 +156,7 @@ async fn work_queue_refuses_an_unsaved_issue_a_second_add_and_an_unknown_item() 
         )
         .await;
     assert!(r.contains("Save the issue"), "{r}");
-    let saved = issue(&a, true).await;
+    let saved = issue_of(&a, "bug").await;
     ready(&a, &saved).await;
     a.ok(
         "WorkService/AddWork",
@@ -180,7 +180,7 @@ async fn work_queue_refuses_an_unsaved_issue_a_second_add_and_an_unknown_item() 
 async fn the_live_list_follows_an_issues_edits_and_a_move_is_in_its_history() {
     let a = setup().await;
     let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
-    let [one, two] = [issue(&a, true).await, issue(&a, true).await];
+    let [one, two] = [issue_of(&a, "bug").await, issue_of(&a, "bug").await];
     for id in [&one, &two] {
         ready(&a, id).await;
         a.ok(
@@ -225,9 +225,9 @@ async fn the_live_list_follows_an_issues_edits_and_a_move_is_in_its_history() {
 
 // The runner (group 3): agents take queued issues in turn, one goal per repository.
 
-/// An issue saved in its own repository folder (a fresh one), so each runs on its own.
+/// A bug saved in its own repository folder (a fresh one), so each runs on its own.
 async fn issue_in(a: &Anvil, dir: &std::path::Path) -> String {
-    let id = issue(a, true).await;
+    let id = issue_of(a, "bug").await;
     sqlx::query("UPDATE issues SET cwd = ? WHERE id = ?")
         .bind(dir.to_string_lossy().as_ref())
         .bind(&id)
@@ -313,7 +313,7 @@ async fn group_one_starts_for_a_queued_item_and_only_for_a_queued_one() {
     let a = setup().await;
     crate::goals::repository(&a);
     agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
-    let queued = issue(&a, true).await;
+    let queued = issue_of(&a, "bug").await;
     queue(&a, &queued).await;
     let (_, goal, _) = item_until(&a, &queued, |i| i.0 == "running").await;
     let mut started = group_one(&a, &goal).await;
@@ -407,7 +407,7 @@ async fn an_approved_goal_left_out_of_the_queue_doesnt_hold_it() {
     let a = setup().await;
     agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
     crate::goals::repository(&a);
-    let [bug, deferred] = [issue(&a, true).await, issue(&a, true).await];
+    let [bug, deferred] = [issue_of(&a, "bug").await, issue(&a, true).await];
     let (_, session) = start_setup(&a, &deferred).await;
     through_plan_with(&a, &session, "DECISION_APPROVE", crate::goals::GROUPS).await;
     ready(&a, &bug).await;
@@ -430,7 +430,7 @@ async fn a_goal_set_up_for_a_later_queued_issue_doesnt_hold_the_head() {
     let a = setup().await;
     agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
     crate::goals::repository(&a);
-    let first = issue(&a, true).await;
+    let first = issue_of(&a, "bug").await;
     let later = issue(&a, true).await;
     // Set up and approved by the reader: its setup session is over, its goal ready.
     let (_, session) = start_setup(&a, &later).await;
@@ -439,7 +439,7 @@ async fn a_goal_set_up_for_a_later_queued_issue_doesnt_hold_the_head() {
         ready(&a, id).await;
         a.ok(
             "WorkService/AddWork",
-            json!({ "issueId": id, "oneShot": true }),
+            json!({ "issueId": id, "oneShot": *id == first }),
         )
         .await;
     }
@@ -486,7 +486,7 @@ async fn a_one_shot_runs_its_group_and_lets_the_next_issue_start_once_it_closes(
     let a = setup().await;
     crate::goals::repository(&a);
     agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
-    let [first, second] = [issue(&a, true).await, issue(&a, true).await];
+    let [first, second] = [issue_of(&a, "bug").await, issue_of(&a, "bug").await];
     ready(&a, &first).await;
     a.ok(
         "WorkService/AddWork",
@@ -540,7 +540,7 @@ async fn a_queued_group_the_reader_cancels_leaves_the_queue() {
     let a = setup().await;
     crate::goals::repository(&a);
     agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
-    let [first, second] = [issue(&a, true).await, issue(&a, true).await];
+    let [first, second] = [issue_of(&a, "bug").await, issue_of(&a, "bug").await];
     ready(&a, &first).await;
     a.ok(
         "WorkService/AddWork",
@@ -583,7 +583,7 @@ async fn the_queue_moves_past_a_setup_goal_whose_facts_wait_on_the_reader() {
     // The reader set up a goal in the repository: its setup holds the queue's head.
     let held = issue(&a, true).await;
     let (_, session) = start_setup(&a, &held).await;
-    let bug = issue(&a, true).await;
+    let bug = issue_of(&a, "bug").await;
     queue(&a, &bug).await;
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     assert_eq!(
@@ -616,7 +616,7 @@ async fn the_queue_moves_past_a_goal_whose_running_group_asks_the_reader() {
     agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
     let (goal, _) = crate::goals::ready_groups(&a).await;
     let session = crate::goals::start_group(&a, &goal, 1).await;
-    let bug = issue(&a, true).await;
+    let bug = issue_of(&a, "bug").await;
     queue(&a, &bug).await;
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     assert_eq!(
@@ -683,7 +683,7 @@ async fn the_queue_moves_past_a_queued_goal_whose_plan_changes_its_facts() {
     }
     assert_eq!(started.0, "running", "{started:?}");
     let plan = started.1.clone();
-    let bug = issue(&a, true).await;
+    let bug = issue_of(&a, "bug").await;
     queue(&a, &bug).await;
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     assert_eq!(
@@ -726,7 +726,7 @@ async fn the_queue_moves_past_a_queued_goal_whose_plan_changes_its_facts() {
     // leaves the queue (its group closed, as the sibling tests do), so what keeps a third one queued is the resumed
     // goal counted again, not a busy agent: the pool's one agent stands free once the passed item is done.
     let (_, bug_goal, _) = item(&a, &bug).await;
-    let third = issue(&a, true).await;
+    let third = issue_of(&a, "bug").await;
     ready(&a, &third).await;
     a.ok(
         "WorkService/AddWork",
@@ -767,7 +767,7 @@ async fn the_queue_moves_past_a_goal_whose_plan_waits_for_the_reader_with_no_con
     crate::goals::repository(&a);
     // Two agents: the running one-shot holds one, the second item starts on the other.
     agents(&a, &[("AGENT_KIND_CLAUDE", ""), ("AGENT_KIND_CLAUDE", "")]).await;
-    let first = issue(&a, true).await;
+    let first = issue_of(&a, "bug").await;
     ready(&a, &first).await;
     a.ok(
         "WorkService/AddWork",
@@ -792,7 +792,7 @@ async fn the_queue_moves_past_a_goal_whose_plan_waits_for_the_reader_with_no_con
         json!({ "markdown": ONE_SHOT_PLAN }),
     );
     waiting(&a, &started.1, "draft").await;
-    let second = issue(&a, true).await;
+    let second = issue_of(&a, "bug").await;
     queue(&a, &second).await;
     assert_eq!(
         item_until(&a, &second, |i| i.0 == "running").await.0,
@@ -811,7 +811,7 @@ async fn a_queued_goal_whose_plan_waits_for_the_contact_still_holds_the_queue() 
     crate::goals::repository(&a);
     // Two agents so a free one is never the reason the next item waits; the contact answers everything.
     contact_with(&a, &[("AGENT_KIND_CLAUDE", ""), ("AGENT_KIND_CLAUDE", "")]).await;
-    let first = issue(&a, true).await;
+    let first = issue_of(&a, "bug").await;
     ready(&a, &first).await;
     a.ok(
         "WorkService/AddWork",
@@ -835,7 +835,7 @@ async fn a_queued_goal_whose_plan_waits_for_the_contact_still_holds_the_queue() 
         json!({ "markdown": ONE_SHOT_PLAN }),
     );
     waiting(&a, &started.1, "draft").await;
-    let second = issue(&a, true).await;
+    let second = issue_of(&a, "bug").await;
     ready(&a, &second).await;
     a.ok(
         "WorkService/AddWork",
@@ -865,7 +865,7 @@ async fn commands(a: &Anvil, claude: &str, pi: &str) {
 async fn skipped(a: &Anvil, first: (&str, &str), why: &str) {
     let mut inbox = support::stream(&a.base, "InboxService/WatchInbox", json!({})).await;
     agents(a, &[first, ("AGENT_KIND_CLAUDE", "")]).await;
-    let queued = issue(a, true).await;
+    let queued = issue_of(a, "bug").await;
     queue(a, &queued).await;
     // A session that keeps exiting runs with the first agent until it gives up.
     let (_, _, agent) = item_until(a, &queued, |i| i.0 == "running" && i.2 == Some(1)).await;
@@ -971,7 +971,7 @@ async fn skip_is_told_once_while_the_agent_still_cant_run() {
     crate::goals::repository(&a);
     commands(&a, FAKE, "/nonexistent/pi").await;
     agents(&a, &[("AGENT_KIND_PI", ""), ("AGENT_KIND_CLAUDE", "")]).await;
-    let first = issue(&a, true).await;
+    let first = issue_of(&a, "bug").await;
     queue(&a, &first).await;
     item_until(&a, &first, |i| i.2 == Some(1)).await;
     // A second repository's issue waits for an agent: pi is passed over again on every pass.
@@ -1054,7 +1054,7 @@ async fn skip_a_silent_model_host_without_holding_up_the_goals() {
         &[("AGENT_KIND_PI", "local/m"), ("AGENT_KIND_CLAUDE", "")],
     )
     .await;
-    let queued = issue(&a, true).await;
+    let queued = issue_of(&a, "bug").await;
     // The probe waits on the host away from the goals server, which answers meanwhile.
     let asked = std::time::Instant::now();
     queue(&a, &queued).await;
@@ -1082,7 +1082,7 @@ async fn stops_reach_the_inbox_when_a_queued_goals_group_session_crashes() {
     let a = setup().await;
     crate::goals::repository(&a);
     agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
-    let queued = issue(&a, true).await;
+    let queued = issue_of(&a, "bug").await;
     queue(&a, &queued).await;
     let (_, goal, _) = item_until(&a, &queued, |i| i.0 == "running").await;
     let mut group = group_one(&a, &goal).await;
@@ -1115,7 +1115,7 @@ async fn stops_reach_the_inbox_not_for_a_session_the_reader_cancelled() {
     let a = setup().await;
     crate::goals::repository(&a);
     agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
-    let queued = issue(&a, true).await;
+    let queued = issue_of(&a, "bug").await;
     queue(&a, &queued).await;
     let (_, goal, _) = item_until(&a, &queued, |i| i.0 == "running").await;
     let mut group = group_one(&a, &goal).await;
@@ -1148,7 +1148,7 @@ async fn only_a_ready_issue_is_queued_and_clearing_the_mark_keeps_it_queued() {
     let a = setup().await;
     crate::goals::repository(&a);
     agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
-    let id = issue(&a, true).await;
+    let id = issue_of(&a, "bug").await;
     unready(&a, &id).await;
     let r = a
         .refused(
@@ -1192,7 +1192,7 @@ async fn a_saved_follow_up_is_not_queued_and_the_inbox_says_what_to_do() {
     let a = setup().await;
     crate::goals::repository(&a);
     let (goal, _) = start_setup(&a, &issue(&a, true).await).await;
-    let waiting = issue(&a, true).await;
+    let waiting = issue_of(&a, "bug").await;
     a.ok(
         "WorkService/AddWork",
         json!({ "issueId": waiting, "oneShot": true }),
@@ -1667,7 +1667,7 @@ async fn control_until(
 async fn queue_control_is_stopped_by_default_and_set_work_control_shows_on_the_list() {
     let a = setup().await;
     let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
-    let one = issue(&a, true).await;
+    let one = issue_of(&a, "bug").await;
     let here = a.work.path().to_string_lossy().into_owned();
     queue(&a, &one).await;
     control_until(&mut rx, &here, "WORK_CONTROL_STOPPED").await;
@@ -1723,7 +1723,7 @@ async fn setup_live(a: &Anvil, goal: &str) -> bool {
 async fn queue_control_stopped_by_default_starts_nothing() {
     let a = setup().await;
     agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
-    let one = issue(&a, true).await;
+    let one = issue_of(&a, "bug").await;
     add(&a, &one).await;
     // The runner acts on the ledger's commit within milliseconds: a second is ample.
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -1734,7 +1734,7 @@ async fn queue_control_stopped_by_default_starts_nothing() {
 async fn queue_control_start_starts_the_head() {
     let a = setup().await;
     agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
-    let one = issue(&a, true).await;
+    let one = issue_of(&a, "bug").await;
     add(&a, &one).await;
     control(&a, &one, "WORK_CONTROL_STARTED").await;
     assert_eq!(
@@ -1753,7 +1753,7 @@ async fn queue_control_kept_after_a_restart() {
     let first = support::anvil(&db, now.clone()).await;
     sqlx::query(
         "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms, type, state, ready) \
-         VALUES ('kept', ?, '', 'claude', 'Kept', 'x', 'saved', 0, 0, 'work', 'open', 1)",
+         VALUES ('kept', ?, '', 'claude', 'Kept', 'x', 'saved', 0, 0, 'bug', 'open', 1)",
     )
     .bind(&cwd)
     .execute(&first.actors.pool)
@@ -1784,7 +1784,7 @@ async fn running_pair(a: &Anvil) -> (String, String, String) {
         &[("AGENT_KIND_CLAUDE", "opus"), ("AGENT_KIND_PI", "qwen")],
     )
     .await;
-    let [first, second] = [issue(a, true).await, issue(a, true).await];
+    let [first, second] = [issue_of(a, "bug").await, issue_of(a, "bug").await];
     add(a, &first).await;
     add(a, &second).await;
     control(a, &first, "WORK_CONTROL_STARTED").await;
@@ -1836,7 +1836,7 @@ async fn queue_control_stopping_with_none_running_stops_at_once() {
     let a = setup().await;
     let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
     let here = a.work.path().to_string_lossy().into_owned();
-    let one = issue(&a, true).await;
+    let one = issue_of(&a, "bug").await;
     add(&a, &one).await;
     control(&a, &one, "WORK_CONTROL_STOPPING").await;
     control_until(&mut rx, &here, "WORK_CONTROL_STOPPED").await;
@@ -1891,7 +1891,7 @@ async fn named_agent_pick_is_a_copy_shown_on_the_list_and_cleared() {
         &[("AGENT_KIND_CLAUDE", "opus"), ("AGENT_KIND_PI", "qwen")],
     )
     .await;
-    let [one, other] = [issue(&a, true).await, issue(&a, true).await];
+    let [one, other] = [issue_of(&a, "bug").await, issue_of(&a, "bug").await];
     let pi = json!({ "kind": "AGENT_KIND_PI", "model": "qwen" });
     ready(&a, &one).await;
     a.ok(
@@ -1913,7 +1913,7 @@ async fn named_agent_pick_is_a_copy_shown_on_the_list_and_cleared() {
         json!({ "issueId": other, "agent": pi }),
     )
     .await;
-    let unqueued = issue(&a, true).await;
+    let unqueued = issue_of(&a, "bug").await;
     a.refused(
         "WorkService/AddWork",
         json!({ "issueId": unqueued, "agent": pi, "oneShot": true }),
@@ -1981,7 +1981,7 @@ async fn named_agent_runs_without_moving_the_turn() {
         &[("AGENT_KIND_CLAUDE", "opus"), ("AGENT_KIND_PI", "qwen")],
     )
     .await;
-    let one = issue(&a, true).await;
+    let one = issue_of(&a, "bug").await;
     add_named(&a, &one, ("AGENT_KIND_PI", "qwen")).await;
     control(&a, &one, "WORK_CONTROL_STARTED").await;
     let (_, goal, agent) = item_until(&a, &one, |i| i.0 == "running").await;
@@ -2004,7 +2004,7 @@ async fn named_agent_survives_a_pool_edit() {
         &[("AGENT_KIND_CLAUDE", "opus"), ("AGENT_KIND_PI", "qwen")],
     )
     .await;
-    let one = issue(&a, true).await;
+    let one = issue_of(&a, "bug").await;
     add_named(&a, &one, ("AGENT_KIND_PI", "qwen")).await;
     agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
     control(&a, &one, "WORK_CONTROL_STARTED").await;
@@ -2041,7 +2041,7 @@ async fn named_agent_busy_waits_and_keeps_its_pick() {
         item_until(&a, &other, |i| i.0 == "running").await.2,
         Some(0)
     );
-    let named = issue(&a, true).await;
+    let named = issue_of(&a, "bug").await;
     add_named(&a, &named, ("AGENT_KIND_PI", "qwen")).await;
     control(&a, &named, "WORK_CONTROL_STARTED").await;
     passes(&a, &named).await;
@@ -2078,7 +2078,7 @@ async fn named_agent_busy_waits_and_keeps_its_pick() {
     )
     .await;
     control(&a, &named, "WORK_CONTROL_STOPPED").await;
-    let third = issue(&a, true).await;
+    let third = issue_of(&a, "bug").await;
     add_named(&a, &third, ("AGENT_KIND_PI", "m3")).await;
     // Its model is no longer in the pool: the pool's runs are on m1 and m2, never its own.
     agents(&a, &[("AGENT_KIND_PI", "m1"), ("AGENT_KIND_PI", "m2")]).await;
@@ -2103,7 +2103,7 @@ async fn named_agent_cli_not_found_falls_to_the_pool_and_is_told_once() {
     crate::goals::repository(&a);
     commands(&a, FAKE, "/nonexistent/pi").await;
     agents(&a, &[("AGENT_KIND_CLAUDE", ""), ("AGENT_KIND_PI", "")]).await;
-    let named = issue(&a, true).await;
+    let named = issue_of(&a, "bug").await;
     add_named(&a, &named, ("AGENT_KIND_PI", "")).await;
     agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
     // The pool's only agent is busy elsewhere: the item waits, passed over on every pass.
@@ -2142,7 +2142,7 @@ async fn named_agent_cleared_follows_the_pool() {
         &[("AGENT_KIND_CLAUDE", "opus"), ("AGENT_KIND_PI", "qwen")],
     )
     .await;
-    let one = issue(&a, true).await;
+    let one = issue_of(&a, "bug").await;
     add_named(&a, &one, ("AGENT_KIND_PI", "qwen")).await;
     a.ok("WorkService/SetWorkAgent", json!({ "issueId": one }))
         .await;
@@ -2220,9 +2220,9 @@ async fn work_queue_tool_shows_states_agents_and_the_control() {
     )
     .await;
     let [one, two, three] = [
-        issue(&a, true).await,
-        issue(&a, true).await,
-        issue(&a, true).await,
+        issue_of(&a, "bug").await,
+        issue_of(&a, "bug").await,
+        issue_of(&a, "bug").await,
     ];
     add(&a, &one).await;
     add_named(&a, &two, ("AGENT_KIND_PI", "qwen")).await;
@@ -2515,7 +2515,7 @@ async fn orchestrate_on_starts_the_queue_and_off_stops_it_after_the_running_item
     .await;
     let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
     let here = a.work.path().to_string_lossy().into_owned();
-    let [first, second] = [issue(&a, true).await, issue(&a, true).await];
+    let [first, second] = [issue_of(&a, "bug").await, issue_of(&a, "bug").await];
     add(&a, &first).await;
     add(&a, &second).await;
     control_until(&mut rx, &here, "WORK_CONTROL_STOPPED").await;
@@ -2550,7 +2550,7 @@ async fn stopping_the_queue_turns_orchestrate_off() {
     contact_with(&a, &[]).await;
     let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
     let here = a.work.path().to_string_lossy().into_owned();
-    let one = issue(&a, true).await;
+    let one = issue_of(&a, "bug").await;
     add(&a, &one).await;
     let switch = |on: bool| json!({ "cwd": here, "on": on });
 
@@ -2738,7 +2738,7 @@ async fn a_lane_item_behind_an_issue_waits_its_turn() {
     let a = setup().await;
     agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
     let (lane, _) = lane_ready(&a).await;
-    let first = issue(&a, true).await;
+    let first = issue_of(&a, "bug").await;
     ready(&a, &first).await;
     a.ok(
         "WorkService/AddWork",
@@ -2764,7 +2764,7 @@ async fn a_lane_item_counts_once_against_the_open_pr_limit() {
     }
     let (lane, _) = lane_ready(&a).await;
     a.ok("WorkService/AddWork", json!({ "laneId": lane })).await;
-    let next = issue(&a, true).await;
+    let next = issue_of(&a, "bug").await;
     ready(&a, &next).await;
     a.ok(
         "WorkService/AddWork",
@@ -2944,7 +2944,7 @@ async fn status_pr_limit() {
 async fn status_another_goal() {
     let a = setup().await;
     agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
-    let (head, other) = (issue(&a, true).await, issue(&a, true).await);
+    let (head, other) = (issue_of(&a, "bug").await, issue(&a, true).await);
     // The reader set up a goal for an issue not in the queue: it runs in the repository.
     let (goal, session) = start_setup(&a, &other).await;
     queue(&a, &head).await;
@@ -3007,7 +3007,7 @@ async fn status_picked_agent_busy() {
     let other = issue_in(&a, elsewhere.path()).await;
     queue(&a, &other).await;
     item_until(&a, &other, |i| i.0 == "running").await;
-    let named = issue(&a, true).await;
+    let named = issue_of(&a, "bug").await;
     add_named(&a, &named, ("AGENT_KIND_PI", "qwen")).await;
     control(&a, &named, "WORK_CONTROL_STARTED").await;
     let dir = cwd_of(&a, &named).await;
@@ -3026,7 +3026,7 @@ async fn status_running_names_its_title_and_group() {
     let a = setup().await;
     crate::goals::repository(&a);
     agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
-    let queued = issue(&a, true).await;
+    let queued = issue_of(&a, "bug").await;
     queue(&a, &queued).await;
     let (_, goal, _) = item_until(&a, &queued, |i| i.0 == "running").await;
     let dir = cwd_of(&a, &queued).await;
@@ -3044,7 +3044,7 @@ async fn status_running_names_its_title_and_group() {
 async fn status_stopped_counts_waiting() {
     let a = setup().await;
     agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
-    let (one, two) = (issue(&a, true).await, issue(&a, true).await);
+    let (one, two) = (issue_of(&a, "bug").await, issue_of(&a, "bug").await);
     add(&a, &one).await;
     add(&a, &two).await;
     let st = status_until(&a, &cwd_of(&a, &one).await, |s| {
@@ -3077,7 +3077,7 @@ async fn status_idle() {
 async fn status_quiet_mode() {
     let a = setup().await;
     // No agent: the head waits, then Quiet mode pauses the runner.
-    let one = issue(&a, true).await;
+    let one = issue_of(&a, "bug").await;
     queue(&a, &one).await;
     let dir = cwd_of(&a, &one).await;
     status_of(&a, &dir, "NO_AGENT").await;
@@ -3095,7 +3095,7 @@ async fn status_quiet_mode() {
 #[tokio::test]
 async fn a_queued_issue_shows_its_anvil_key_not_its_itsaplan_key() {
     let a = setup().await;
-    let id = issue(&a, true).await;
+    let id = issue_of(&a, "bug").await;
     let init = std::process::Command::new("git")
         .args(["init", "-q"])
         .current_dir(a.work.path())
@@ -3313,7 +3313,7 @@ async fn a_one_shot_starts_its_work_session_at_the_group_plan() {
     let a = setup().await;
     crate::goals::repository(&a);
     agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
-    let first = issue(&a, true).await;
+    let first = issue_of(&a, "bug").await;
     ready(&a, &first).await;
     a.ok(
         "WorkService/AddWork",
@@ -3355,7 +3355,7 @@ async fn the_contact_decides_a_one_shots_plan_that_names_facts() {
     let a = setup().await;
     crate::goals::repository(&a);
     contact_with(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
-    let first = issue(&a, true).await;
+    let first = issue_of(&a, "bug").await;
     ready(&a, &first).await;
     a.ok(
         "WorkService/AddWork",
@@ -3522,4 +3522,202 @@ async fn a_wake_over_the_limit_waits_for_a_slot() {
     shows(&a, &third, "[Anvil] look at it.").await;
     let s = session_until(&a.base, &third, |s| s["state"] == "running").await;
     assert!(s.get("waking").is_none(), "{s}");
+}
+
+/// ANVIL-353: a Work or Idea issue queues only as the goal the reader set up; a bug or a correction queues as a
+/// one-shot. The type is read again at the item's turn.
+#[tokio::test]
+async fn a_work_or_idea_issue_queues_only_with_its_goal_set_up() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    // No agent yet: Orchestrate starts the queue, and its head waits for one.
+    agents(&a, &[]).await;
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "agents": { "contact": "AGENT_KIND_CLAUDE", "contactDecides": true } } }),
+    )
+    .await;
+    let planned = issue(&a, true).await;
+    let (goal, work) = start_setup(&a, &planned).await;
+    through_plan_with(&a, &work, "DECISION_APPROVE", crate::goals::GROUPS).await;
+    let contact = a
+        .ok(
+            "WorkService/SetOrchestration",
+            json!({ "cwd": a.work.path(), "on": true }),
+        )
+        .await["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let queue_add = |issue: &str| {
+        let (socket, token, contact) = (a.socket(), a.token(), contact.clone());
+        let args = json!({ "issue": issue, "one_shot": true });
+        async move { mcp(&socket, &token, &contact, "queue_add", args).await }
+    };
+    let pool = a.pool().await;
+    let queued = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT issue_id FROM work_queue WHERE state = 'queued' ORDER BY position",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+
+    for kind in ["work", "idea"] {
+        let id = issue_of(&a, kind).await;
+        ready(&a, &id).await;
+        let page = a
+            .refused(
+                "WorkService/AddWork",
+                json!({ "issueId": id, "oneShot": true }),
+            )
+            .await;
+        for why in [page, queue_add(&id).await] {
+            assert!(
+                why.contains("Work or Idea") && why.contains("sets the goal up"),
+                "{kind}: {why}"
+            );
+        }
+    }
+    assert!(queued().await.is_empty());
+
+    let bug = issue_of(&a, "bug").await;
+    let correction = issue_of(&a, "correction").await;
+    for id in [&bug, &correction] {
+        ready(&a, id).await;
+        let got = queue_add(id).await;
+        assert!(got.starts_with("queued"), "{got}");
+    }
+    ready(&a, &planned).await;
+    a.ok("WorkService/AddWork", json!({ "issueId": planned }))
+        .await;
+    assert_eq!(
+        queued().await,
+        [bug.clone(), correction.clone(), planned.clone()]
+    );
+
+    // Work by its turn: it leaves with the reason, and starts no goal.
+    a.ok("WorkService/RemoveWork", json!({ "issueId": planned }))
+        .await;
+    a.ok("WorkService/RemoveWork", json!({ "issueId": correction }))
+        .await;
+    a.ok("GoalService/EndGoal", json!({ "id": goal, "reason": "x" }))
+        .await;
+    a.ok(
+        "IssueService/SetIssueType",
+        json!({ "id": bug, "type": "work" }),
+    )
+    .await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    passes(&a, &bug).await;
+    item_until(&a, &bug, |i| i.0 == "done").await;
+    let goals: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM goals WHERE issue_id = ?")
+        .bind(&bug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(goals, 0);
+    let told = threads(&a, "A queued issue couldn't start").await;
+    assert!(
+        told.iter()
+            .any(|t| t.to_string().contains("Work or Idea") && t.to_string().contains(&bug)),
+        "{told:?}"
+    );
+}
+
+/// ANVIL-353: a bug never gets a goal of its own. Start goal, goal_create and queueing it as a goal all refuse it and
+/// name the one-shot; a Work issue is still set up.
+#[tokio::test]
+async fn a_bug_is_never_set_up_or_queued_as_a_goal() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "agents": { "contact": "AGENT_KIND_CLAUDE", "contactDecides": true } } }),
+    )
+    .await;
+    // The point of contact is the repository's session, so it has goal_create and queue_add.
+    let contact = a
+        .ok(
+            "WorkService/SetOrchestration",
+            json!({ "cwd": a.work.path(), "on": true }),
+        )
+        .await["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let call = |name: &'static str, args: serde_json::Value| {
+        let (socket, token, contact) = (a.socket(), a.token(), contact.clone());
+        async move { mcp(&socket, &token, &contact, name, args).await }
+    };
+    let bug = issue_of(&a, "bug").await;
+    ready(&a, &bug).await;
+    let refusals = [
+        a.refused(
+            "GoalService/StartSetup",
+            json!({ "issueId": bug, "kind": "claude" }),
+        )
+        .await,
+        call("goal_create", json!({ "issue": bug })).await,
+        a.refused("WorkService/AddWork", json!({ "issueId": bug }))
+            .await,
+        call("queue_add", json!({ "issue": bug, "one_shot": false })).await,
+    ];
+    for why in refusals {
+        assert!(
+            why.contains("A bug never gets a goal") && why.contains("one-shot"),
+            "{why}"
+        );
+    }
+    let goals: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM goals")
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    assert_eq!(goals, 0);
+
+    // Its one-shot is a goal's row too: ended, it isn't continued as a goal either.
+    let shot = a
+        .ok(
+            "GoalService/OneShot",
+            json!({ "issueId": bug, "kind": "claude" }),
+        )
+        .await["goal"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    a.ok("GoalService/EndGoal", json!({ "id": shot, "reason": "x" }))
+        .await;
+    for why in [
+        a.refused(
+            "GoalService/ContinueGoal",
+            json!({ "id": shot, "kind": "claude" }),
+        )
+        .await,
+        call("goal_continue", json!({ "goal": shot })).await,
+    ] {
+        assert!(why.contains("A bug never gets a goal"), "{why}");
+    }
+
+    // A goal set up while the issue was Work goes on once it is a bug.
+    let work = issue(&a, true).await;
+    let made = call("goal_create", json!({ "issue": work })).await;
+    assert!(made.starts_with("created goal"), "{made}");
+    let goal: String = sqlx::query_scalar("SELECT id FROM goals WHERE issue_id = ?")
+        .bind(&work)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    a.ok("GoalService/EndGoal", json!({ "id": goal, "reason": "x" }))
+        .await;
+    a.ok(
+        "IssueService/SetIssueType",
+        json!({ "id": work, "type": "bug" }),
+    )
+    .await;
+    a.ok(
+        "GoalService/ContinueGoal",
+        json!({ "id": goal, "kind": "claude" }),
+    )
+    .await;
 }

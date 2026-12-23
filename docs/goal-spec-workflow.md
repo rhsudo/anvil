@@ -255,7 +255,8 @@ sequenceDiagram
 
 The same diagram, with two substitutions:
 - **Setup stays steered.** The reader runs the goal's setup in its work session (the diagram up to the goal plan's
-  approval). Only then can the goal be queued.
+  approval). Only then can the goal be queued: a Work or Idea issue never queues as a one-shot, and a bug or a
+  correction always can.
 - **Reader → point of contact** for every build gate: a departing group plan and a one-shot's plan. Never for a goal's
   interview, facts or goal plan.
 - **Anvil's wake → the contact's**, for a session the queue drives: Anvil tells the contact what changed on the PR

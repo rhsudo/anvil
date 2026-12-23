@@ -310,7 +310,7 @@ async fn queue_setup() -> Queue {
     }
     sqlx::query(
         "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms, type, state, ready) \
-         VALUES ('waiting', ?, '', 'claude', 'Waiting', 'x', 'saved', 0, 0, 'work', 'open', 1)",
+         VALUES ('waiting', ?, '', 'claude', 'Waiting', 'x', 'saved', 0, 0, 'bug', 'open', 1)",
     )
     .bind(repo.to_str().unwrap())
     .execute(&a.actors.pool)

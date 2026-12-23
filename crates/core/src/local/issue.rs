@@ -26,6 +26,11 @@ impl Type {
     pub fn parse(s: &str) -> Option<Type> {
         Type::ALL.into_iter().find(|t| t.as_str() == s)
     }
+
+    /// Whether the work queue runs it as a one-shot. A Work or Idea issue runs only as the goal the reader set up.
+    pub fn one_shots(self) -> bool {
+        matches!(self, Type::Bug | Type::Correction)
+    }
 }
 
 /// Where an issue is. A proposal (drafted or approved) has none yet; Save makes it open.

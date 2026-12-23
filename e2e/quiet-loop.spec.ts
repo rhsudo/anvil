@@ -88,7 +88,7 @@ test('in Quiet mode with nothing set up, an issue goes by hand from New issue to
 		await expect(region.getByTestId('worktree')).toBeVisible();
 		await showsNoAi(page, '/local');
 		await region.getByRole('button', { name: `New issue in ${basename(dir)}` }).click();
-		await page.getByRole('group', { name: 'Type' }).getByRole('button', { name: 'Work' }).click();
+		await page.getByRole('group', { name: 'Type' }).getByRole('button', { name: 'Bug' }).click();
 		await page.getByTestId('editor').locator('.monaco-editor').click();
 		await page.keyboard.type('The notes file needs a second line.');
 		await page.getByLabel('Title').fill(TITLE);
@@ -103,7 +103,7 @@ test('in Quiet mode with nothing set up, an issue goes by hand from New issue to
 		// Queued, so "off the queue" means something; then 2. Start work: a worktree on a new branch, a shell there.
 		// An issue the reader wrote is ready for work from the start.
 		await expect(page.getByText('Ready for work: you created it')).toBeVisible();
-		// With no goal approved, the queue takes it only as a one-shot, which Quiet mode doesn't offer on the page.
+		// The queue takes a bug as a one-shot, which Quiet mode doesn't offer on the page.
 		expect((await api(page, 'WorkService/AddWork', { issueId, oneShot: true })).ok()).toBe(true);
 		await page.reload();
 		await expect(page.getByTestId('queued')).toBeVisible();
