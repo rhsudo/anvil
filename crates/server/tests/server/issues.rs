@@ -95,6 +95,14 @@ fn propose(title: &str) -> Value {
                                    "io.modelcontextprotocol/clientCapabilities": {} } } })
 }
 
+/// A call of a tool every session has.
+fn issue_list() -> Value {
+    json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "issue_list", "arguments": {},
+                    "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                               "io.modelcontextprotocol/clientCapabilities": {} } } })
+}
+
 /// The tool's text answer, or the JSON-RPC error message.
 fn answer(r: &Value) -> String {
     r["result"]["content"][0]["text"]
@@ -708,10 +716,7 @@ async fn a_sessions_token_opens_nothing_while_it_is_not_running() {
     const REFUSED: &str = "this session isn't running";
     let a = setup().await;
     let work = tempfile::tempdir().unwrap();
-    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": { "name": "issue_list", "arguments": {},
-                    "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                               "io.modelcontextprotocol/clientCapabilities": {} } } });
+    let list = issue_list();
     let set = async |method: &str, session: &str| {
         let method = format!("TerminalService/{method}");
         let (status, r) = call(&a.base, &method, json!({ "id": session })).await;
@@ -764,6 +769,86 @@ async fn a_sessions_token_opens_nothing_while_it_is_not_running() {
     assert!(!r.contains(REFUSED), "ordinary, running: {r}");
     set("StopTerminal", &ordinary).await;
     becomes(&ordinary, true).await;
+}
+
+/// Once agents' access is revoked, a running session's token opens nothing, on a connection already open too, and
+/// Restart gives the session a new one.
+#[tokio::test]
+async fn revoking_agent_access_refuses_a_running_sessions_next_call() {
+    use tokio::io::AsyncWriteExt;
+    const REFUSED: &str = "end its CLI and resume it from Anvil";
+    let a = setup().await;
+    let work = tempfile::tempdir().unwrap();
+    let issue = start(&a.base, "claude", work.path(), "issue").await;
+    let env = work.path().join("env.txt");
+    until("the fake CLI wrote its environment", || env.exists()).await;
+    let list = issue_list();
+    let (old_key, old) = (a.token(), a.own(&issue));
+    let (_relay, mut stdin, mut lines) =
+        support::mcp_relay_open(&a.socket(), &old_key, &issue, &list).await;
+    let open = lines.next_line().await.unwrap().unwrap();
+    assert!(!open.contains("refused"), "before: {open}");
+
+    let (status, r) = call(&a.base, "TerminalService/RevokeAgentAccess", json!({})).await;
+    assert_eq!((status, &r), (200, &json!({})), "no token in the answer");
+
+    stdin
+        .write_all(format!("{list}\n").as_bytes())
+        .await
+        .unwrap();
+    let open = lines.next_line().await.unwrap().unwrap();
+    assert!(open.contains(REFUSED), "the open connection: {open}");
+    for kind in ["mcp", "stop", "inbox", "plan"] {
+        let r = crate::socket::answer(&a.socket(), kind, &issue, &old).await;
+        assert!(r.contains(REFUSED), "{kind}: {r}");
+        assert!(!r.contains(&old), "{kind}: shows it");
+    }
+
+    std::fs::remove_file(&env).unwrap();
+    let (status, r) = call(
+        &a.base,
+        "TerminalService/RestartSession",
+        json!({ "id": issue }),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    let sum = format!("sum={}", a.sum(&issue));
+    until("the restarted CLI got its new token", || {
+        std::fs::read_to_string(&env).is_ok_and(|got| got.contains(&sum))
+    })
+    .await;
+    let r = answer(&mcp(&a.socket(), Some(&a.token()), &issue, list).await);
+    assert!(!r.contains("refused"), "restarted: {r}");
+}
+
+/// Signing out of Forgejo ends agents' access too.
+#[tokio::test]
+async fn signing_out_of_forgejo_revokes_agent_access() {
+    let (a, _, _) = signed_in().await;
+    let work = tempfile::tempdir().unwrap();
+    let issue = start(&a.base, "claude", work.path(), "issue").await;
+    let key = a.token();
+    let r = answer(&mcp(&a.socket(), Some(&key), &issue, issue_list()).await);
+    assert!(!r.contains("refused"), "signed in: {r}");
+
+    let (status, r) = call(&a.base, "AuthService/ClearToken", json!({})).await;
+    assert_eq!(status, 200, "{r}");
+    let refused = support::mcp_relay(&a.socket(), Some(&key), &issue, &issue_list())
+        .await
+        .unwrap_err();
+    assert!(refused.contains("wrong or missing MCP token"), "{refused}");
+
+    // A key that can't be written: the answer says both that the reader is signed out and that agents aren't.
+    let file = a.cli().join("mcp-key");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let (status, r) = call(&a.base, "AuthService/ClearToken", json!({})).await;
+    assert_ne!(status, 200, "{r}");
+    let why = r["message"].as_str().unwrap();
+    assert!(
+        why.contains("You are signed out. Agents still have their access"),
+        "{why}"
+    );
 }
 
 #[tokio::test]

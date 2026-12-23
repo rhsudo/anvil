@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
-	import { auth, health, issue, local, settings } from '#lib/api.ts';
+	import { auth, health, issue, local, settings, terminal } from '#lib/api.ts';
 	import type { Project } from '../client/anvil/v1/issue_pb.ts';
 	import type { LocalRepo } from '../client/anvil/v1/local_pb.ts';
 	import ItsaplanSignIn from '#lib/ItsaplanSignIn.svelte';
@@ -16,6 +16,7 @@
 	import { resolve } from '$app/paths';
 	import type { SettingsSection } from '@anvil/design-system';
 	import { assistant, pairAvailable } from '#lib/mode.svelte.ts';
+	import { sessions } from '#lib/terminals.svelte.ts';
 
 	let status = $state('connecting…');
 	let version = $state('');
@@ -274,6 +275,33 @@
 		}
 	}
 
+	const LOSES_ACCESS = "Every running agent loses Anvil's tools until you restart it.";
+
+	/** Sign out revokes agents' access too, so it asks first while one runs. */
+	async function signOut() {
+		const agentRuns = sessions.list.some((s) => s.running && s.kind !== 'shell');
+		if (agentRuns && !confirm(`Sign out of Forgejo? ${LOSES_ACCESS}`)) return;
+		if (await authCall(() => auth.clearToken({}))) return;
+		// The token may be gone though the revoke failed: show which, beside the error.
+		const now = await auth.getAuth({}).catch(() => undefined);
+		if (now) authStatus = now.status;
+	}
+
+	let revokeBusy = $state(false);
+	let revokeMessage = $state('');
+	async function revokeAccess() {
+		if (!confirm(`Revoke agents' access? ${LOSES_ACCESS}`)) return;
+		revokeBusy = true;
+		try {
+			await terminal.revokeAgentAccess({});
+			revokeMessage = 'Revoked. Restart an agent to give it access again.';
+		} catch (e) {
+			revokeMessage = `Not revoked: ${ConnectError.from(e).rawMessage}`;
+		} finally {
+			revokeBusy = false;
+		}
+	}
+
 	async function saveToken(event: SubmitEvent) {
 		event.preventDefault();
 		// Kept on failure so a typo can be fixed without pasting again.
@@ -505,10 +533,12 @@
 					disabled={!loaded}
 				/>
 				<div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] items-center gap-x-8 py-3.5">
-					<p data-testid="auth" aria-live="polite" class="m-0 font-sans text-[13px] text-muted-foreground">{authLine}</p>
+					<p class="m-0 font-sans text-[13px] text-muted-foreground"
+						><span data-testid="auth" aria-live="polite">{authLine}</span>{#if authStatus?.hasToken}<span class="block text-[12px]">Sign out also revokes agents' access to Anvil.</span>{/if}</p
+					>
 					<span class="flex gap-2 justify-self-end">
 						{#if authStatus?.hasToken}
-							<button type="button" class={btn()} disabled={!loaded || authBusy} onclick={() => authCall(() => auth.clearToken({}))}>Sign out</button>
+							<button type="button" class={btn()} disabled={!loaded || authBusy || !sessions.loaded} onclick={signOut}>Sign out</button>
 						{/if}
 						<button type="submit" form="token-form" class={btn('primary')} disabled={!loaded || authBusy}>Sign in</button>
 					</span>
@@ -675,6 +705,13 @@
 					disabled={!loaded || contact === AgentKind.UNSPECIFIED || !contactDecides}
 					onchange={() => (contactMerges = !contactMerges)}
 				/>
+				<div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] items-center gap-x-8 py-3.5">
+					<p class="m-0 font-sans text-[12px] leading-[1.45] text-muted-foreground">
+						If a session's access token may have leaked, revoke them all. {LOSES_ACCESS}
+						<span role="status" class="block text-foreground" data-testid="revoked">{revokeMessage}</span>
+					</p>
+					<button type="button" class="{btn()} justify-self-end" disabled={revokeBusy} onclick={revokeAccess}>Revoke agents' access</button>
+				</div>
 			{:else if section.title === 'Session tools'}
 				<ul class="m-0 grid list-none gap-1 p-0 py-3.5 font-sans text-[13px]" aria-label="Session tools">
 					{#each tools?.tools ?? [] as t (`${t.cli}/${t.tool}`)}

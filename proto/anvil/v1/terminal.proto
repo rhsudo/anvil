@@ -34,6 +34,9 @@ service TerminalService {
   // Ends a running purpose session's CLI and reopens the same conversation. Its work (a group, its ticks, its worktree)
   // stays as it is.
   rpc RestartSession(RestartSessionRequest) returns (RestartSessionResponse);
+  // Ends every session's access to Anvil's tools: their MCP tokens stop working at once, on open connections too. The
+  // CLIs keep running; one gets its access back when it is started again (Restart, or Pause or Stop, then Resume).
+  rpc RevokeAgentAccess(RevokeAgentAccessRequest) returns (RevokeAgentAccessResponse);
   // Whether Anvil types a line into the session when its group's CI, AI review or PR changes.
   rpc SetSessionNotify(SetSessionNotifyRequest) returns (SetSessionNotifyResponse);
   // Ends a purpose session and discards its unsaved work (New issue: the drafted issue). A work session building a
@@ -204,6 +207,10 @@ message RestartSessionRequest {
 }
 
 message RestartSessionResponse {}
+
+message RevokeAgentAccessRequest {}
+
+message RevokeAgentAccessResponse {}
 
 message CancelSessionRequest {
   string id = 1;

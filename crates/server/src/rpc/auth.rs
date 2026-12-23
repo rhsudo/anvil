@@ -3,6 +3,7 @@ use super::*;
 pub struct AuthSvc {
     pub actor: Handle<AuthActor>,
     pub queue: Handle<QueueActor>,
+    pub terminals: crate::local::terminals::Terminals,
 }
 
 impl AuthService for AuthSvc {
@@ -43,6 +44,15 @@ impl AuthService for AuthSvc {
     ) -> ServiceResult<ClearTokenResponse> {
         let status = self.actor.send(ClearToken).await.map_err(unavailable)?;
         let _ = self.queue.cast(Resync);
+        // After the token is gone: a key that can't be written must not keep the reader signed in.
+        self.terminals.revoke_access().await.map_err(|e| {
+            app_error(match e {
+                AppError::Precondition(m) => {
+                    AppError::Precondition(format!("You are signed out. {m}"))
+                }
+                e => e,
+            })
+        })?;
         Response::ok(ClearTokenResponse {
             status: status.map_err(app_error)?.into(),
             ..Default::default()

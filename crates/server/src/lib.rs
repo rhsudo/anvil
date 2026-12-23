@@ -438,6 +438,7 @@ pub fn app(actors: &Actors) -> Router {
     let connect = Arc::new(rpc::AuthSvc {
         actor: actors.auth.clone(),
         queue: actors.queue.clone(),
+        terminals: actors.terminals.clone(),
     })
     .register(connect);
     let connect = Arc::new(rpc::QueueSvc {

@@ -169,6 +169,8 @@ export const AuthService: GenService<{
     output: typeof SetTokenResponseSchema;
   },
   /**
+   * Signs out, and ends agents' access to Anvil as TerminalService.RevokeAgentAccess does.
+   *
    * @generated from rpc anvil.v1.AuthService.ClearToken
    */
   clearToken: {

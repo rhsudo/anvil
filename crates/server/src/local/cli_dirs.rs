@@ -5,12 +5,14 @@
 
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anvil_core::local::terminal::Kind;
 
 use crate::local::terminals::{Driver, Purpose};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::sync::watch;
 
 use crate::forge::Secret;
 
@@ -114,8 +116,9 @@ const WAIT_S: u64 = 24 * 60 * 60;
 #[derive(Clone, Debug)]
 pub struct CliDirs {
     root: PathBuf,
-    /// What each session's MCP token is made from (`session_token`); it never leaves Anvil.
-    key: Secret,
+    /// What each session's MCP token is made from (`session_token`); it never leaves Anvil. Shared by every clone, so
+    /// they all follow `rotate`.
+    key: Arc<watch::Sender<Secret>>,
     /// Whether this machine can sandbox (`sandbox_available`); a test swaps it.
     can_sandbox: fn() -> Result<(), String>,
 }
@@ -133,30 +136,32 @@ impl CliDirs {
             _ => {}
         }
         let file = root.join("mcp-key");
+        // The mode it was left with isn't trusted.
+        match std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
         let key = match std::fs::read_to_string(&file) {
-            Ok(t) if t.trim().len() == 64 => t.trim().to_owned(),
-            _ => {
-                let t = crate::local::terminals::random_hex(32);
-                let mut f = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .mode(0o600)
-                    .open(&file)?;
-                std::io::Write::write_all(&mut f, t.as_bytes())?;
-                t
-            }
+            Ok(t) if t.trim().len() == 64 => Secret(t.trim().to_owned()),
+            _ => new_key(&file)?,
         };
         Ok(Self {
             root,
-            key: Secret(key),
+            key: Arc::new(watch::channel(key).0),
             can_sandbox: sandbox_available,
         })
     }
 
+    /// Makes a new key: every session's token stops working until its CLI is started again. An error leaves the old
+    /// key in use. Only the terminals actor calls it (`Terminals::revoke_access`).
+    pub fn rotate(&self) -> std::io::Result<()> {
+        self.key.send_replace(new_key(&self.root.join("mcp-key"))?);
+        Ok(())
+    }
+
     /// The token a connection to Anvil's socket must name to speak for `session`. Never log it.
     pub fn session_token(&self, session: &str) -> Secret {
-        Secret(session_token(&self.key.0, session))
+        Secret(session_token(&self.key.borrow().0, session))
     }
 
     pub fn dir(&self, kind: Kind) -> PathBuf {
@@ -567,6 +572,22 @@ impl CliDirs {
         }
         env
     }
+}
+
+/// Writes a new random key to `file`, mode 0600. Over the old one, never emptied first: a write that fails leaves it
+/// whole. No temporary file: sessions are denied the key by its path (`credential_paths`).
+fn new_key(file: &Path) -> std::io::Result<Secret> {
+    let key = crate::local::terminals::random_hex(32);
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(file)?;
+    f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    std::io::Write::write_all(&mut f, key.as_bytes())?;
+    f.set_len(key.len() as u64)?;
+    Ok(Secret(key))
 }
 
 /// HMAC-SHA256 (RFC 2104) of `session`, in hex. `key` is 64 characters, SHA-256's block, so it needs no padding.

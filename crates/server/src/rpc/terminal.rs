@@ -168,6 +168,15 @@ impl TerminalService for TerminalSvc {
         Response::ok(RestartTerminalHelperResponse::default())
     }
 
+    async fn revoke_agent_access(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, RevokeAgentAccessRequest>,
+    ) -> ServiceResult<RevokeAgentAccessResponse> {
+        self.terminals.revoke_access().await.map_err(app_error)?;
+        Response::ok(RevokeAgentAccessResponse::default())
+    }
+
     async fn dismiss_terminal(
         &self,
         _: RequestContext,

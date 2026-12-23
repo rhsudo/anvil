@@ -22,7 +22,7 @@ use tokio::net::{UnixListener, UnixStream};
 
 use crate::actors::AppError;
 use crate::ai::review::AiReviews;
-use crate::forge::{Forge, forge_for};
+use crate::forge::{Forge, Secret, forge_for};
 use crate::local::cli_dirs::CliDirs;
 use crate::local::goals::{Goals, OPEN_PR_LIMIT, OwnComment};
 use crate::local::issues::{Answer, Issues, NO_LANE, Resolved};
@@ -59,6 +59,9 @@ pub struct Mcp {
     local_prs: Handle<crate::local::prs::LocalPrs>,
     /// The terminal session this connection named in its hello.
     session: String,
+    /// The token it showed, checked again at each call: a revoke ends an open connection's access too.
+    token: Secret,
+    cli: CliDirs,
     /// Pair programmer: verifies its per-chat token and answers its two web tools.
     pair: crate::ai::pair::Pair,
     /// Settings › Agents' contact switches, for contact_status.
@@ -75,7 +78,7 @@ const HELLO_WAIT: Duration = Duration::from_secs(10);
 const ID_DOC: &str =
     "Its Anvil key (ANVI-12, any case), its id, a prefix of it, or its itsaplan key (ANV-12).";
 
-/// The refusal of a token that isn't the named session's: a session started before each had its own, say.
+/// The refusal of a token that isn't the named session's: one revoked since its CLI started, say.
 const WRONG_TOKEN: &str = "Anvil refused the call: wrong or missing MCP token. This session's access to Anvil no \
      longer matches: end its CLI and resume it from Anvil (Restart, or Pause or Stop, then Resume).";
 
@@ -110,7 +113,6 @@ pub fn serve(path: &Path, actors: &crate::Actors) -> std::io::Result<()> {
     let listener = UnixListener::bind(path)?;
     // Only the reader's own processes: the token is the second lock.
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    let cli = actors.terminals.cli().clone();
     let mcp = Mcp {
         issues: actors.issues.clone(),
         itsaplan: crate::itsaplan::Itsaplan::new(actors.pool.clone()),
@@ -125,6 +127,8 @@ pub fn serve(path: &Path, actors: &crate::Actors) -> std::io::Result<()> {
         forges: actors.forges.clone(),
         local_prs: actors.local_prs.clone(),
         session: String::new(),
+        token: Secret(String::new()),
+        cli: actors.terminals.cli().clone(),
         pair: actors.pair.clone(),
         settings: actors.settings.clone(),
     };
@@ -132,7 +136,7 @@ pub fn serve(path: &Path, actors: &crate::Actors) -> std::io::Result<()> {
         loop {
             match listener.accept().await {
                 Ok((stream, _)) => {
-                    tokio::spawn(connection(stream, mcp.clone(), cli.clone()));
+                    tokio::spawn(connection(stream, mcp.clone()));
                 }
                 // Out of file descriptors, say: keep serving once some are free, as axum's `serve` does.
                 Err(e) => {
@@ -147,7 +151,7 @@ pub fn serve(path: &Path, actors: &crate::Actors) -> std::io::Result<()> {
 
 /// One connection: the hello, then an MCP session or one Stop hook answer. A connection that fails just ends: its
 /// relay tells the CLI.
-async fn connection(stream: UnixStream, mut mcp: Mcp, cli: CliDirs) {
+async fn connection(stream: UnixStream, mut mcp: Mcp) {
     let (read, mut write) = stream.into_split();
     let mut read = BufReader::new(read);
     let mut line = String::new();
@@ -183,8 +187,9 @@ async fn connection(stream: UnixStream, mut mcp: Mcp, cli: CliDirs) {
         return;
     }
     // The token is made from the session's id, so a hello can only speak for the session its CLI was started as.
-    let token = cli.session_token(&hello.session);
-    if !same(hello.token.as_bytes(), token.0.as_bytes()) {
+    mcp.session = hello.session;
+    mcp.token = Secret(hello.token);
+    if !mcp.token_opens() {
         let refused = json!({ "error": WRONG_TOKEN });
         return write
             .write_all(reply(refused).as_bytes())
@@ -193,7 +198,7 @@ async fn connection(stream: UnixStream, mut mcp: Mcp, cli: CliDirs) {
     }
     // An MCP session is asked at each call instead (`Mcp::call`): its connection can outlast the session's run, and a
     // relay refused here never tries again.
-    if hello.kind != "mcp" && !mcp.terminals.may_speak(&hello.session).await {
+    if hello.kind != "mcp" && !mcp.terminals.may_speak(&mcp.session).await {
         let refused = json!({ "error": NOT_RUNNING });
         return write
             .write_all(reply(refused).as_bytes())
@@ -202,12 +207,12 @@ async fn connection(stream: UnixStream, mut mcp: Mcp, cli: CliDirs) {
     }
     match hello.kind.as_str() {
         "stop" => {
-            let answer = stop(&mcp, &hello.session, &hello.input).await;
+            let answer = stop(&mcp, &mcp.session, &hello.input).await;
             let mut said = vec![];
             // The group logic let it stop: a message the inbox gave it goes first.
             let answer = match answer.get("decision") {
                 Some(_) => answer,
-                None => match hooked(&mcp, &hello.session).await {
+                None => match hooked(&mcp, &mcp.session).await {
                     Ok((text, s)) if !text.is_empty() => {
                         said = s;
                         json!({ "decision": "block", "reason": text })
@@ -216,22 +221,22 @@ async fn connection(stream: UnixStream, mut mcp: Mcp, cli: CliDirs) {
                 },
             };
             if write.write_all(reply(answer).as_bytes()).await.is_ok() {
-                given(&mcp, &hello.session, said);
+                given(&mcp, &mcp.session, said);
             }
         }
         // What the inbox gave this session: Claude Code's PostToolUse and Stop hooks (`anvil hook inbox`), pi's
         // extension. `{text}`, empty when nothing waits.
         "inbox" => {
-            let (answer, said) = match hooked(&mcp, &hello.session).await {
+            let (answer, said) = match hooked(&mcp, &mcp.session).await {
                 Ok((text, said)) => (json!({ "text": text }), said),
                 Err(e) => (json!({ "error": format!("{e:?}") }), vec![]),
             };
             if write.write_all(reply(answer).as_bytes()).await.is_ok() {
-                given(&mcp, &hello.session, said);
+                given(&mcp, &mcp.session, said);
             }
         }
         "plan" => {
-            let answer = plan(&mcp, &hello.session).await;
+            let answer = plan(&mcp, &mcp.session).await;
             write
                 .write_all(reply(answer).as_bytes())
                 .await
@@ -241,7 +246,6 @@ async fn connection(stream: UnixStream, mut mcp: Mcp, cli: CliDirs) {
             if write.write_all(reply(json!({})).as_bytes()).await.is_err() {
                 return;
             }
-            mcp.session = hello.session;
             // Serves until the relay closes.
             match mcp.serve((read, write)).await {
                 Ok(running) => {
@@ -1315,6 +1319,12 @@ impl ServerHandler for Mcp {
 }
 
 impl Mcp {
+    /// Whether the token this connection showed is its session's now.
+    fn token_opens(&self) -> bool {
+        let now = self.cli.session_token(&self.session);
+        same(self.token.0.as_bytes(), now.0.as_bytes())
+    }
+
     async fn call(
         &self,
         request: CallToolRequestParams,
@@ -1331,6 +1341,9 @@ impl Mcp {
             return Ok(CallToolResult::error(vec![refusal]).into());
         }
         let session = self.session.clone();
+        if !self.token_opens() {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(WRONG_TOKEN)]).into());
+        }
         if !self.terminals.may_speak(&session).await {
             return Ok(CallToolResult::error(vec![ContentBlock::text(NOT_RUNNING)]).into());
         }
