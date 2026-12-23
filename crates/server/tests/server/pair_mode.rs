@@ -225,7 +225,7 @@ async fn pair_mode_refuses_non_pair_ai_starts() {
     // An MCP tool call is refused too, with Pair mode's refusal.
     let socket = t.dir.path().join("anvil.sock");
     anvil_server::local::mcp::serve(&socket, &t.a.actors).unwrap();
-    let token = t.a.actors.terminals.cli().token().0.clone();
+    let token = std::fs::read_to_string(t.dir.path().join("cli/mcp-key")).unwrap();
     let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": { "name": "issue_list", "arguments": {},
                     "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28",

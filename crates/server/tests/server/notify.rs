@@ -586,7 +586,7 @@ async fn told(s: &mut Socket, want: &str) -> String {
 
 /// The session's `anvil hook inbox` on Claude Code's `event`, through Anvil's socket.
 async fn hook(t: &T, socket: &Path, event: &str) -> serde_json::Value {
-    let token = t.a.actors.terminals.cli().token().0.clone();
+    let token = std::fs::read_to_string(t._dir.path().join("cli/mcp-key")).unwrap();
     let input = json!({ "hook_event_name": event, "stop_hook_active": false });
     support::hook("inbox", socket, Some(&token), &t.session, &input).await
 }

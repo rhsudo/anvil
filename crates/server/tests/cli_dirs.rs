@@ -245,11 +245,15 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
         r#"{"alwaysOn":false,"hideStatus":true}"#,
     )
     .unwrap();
-    let token = cli.token().0.clone();
+    let token = cli.session_token("s").0;
 
     let again = CliDirs::open(data.path()).unwrap();
     again.write(Path::new("/data/b.sock")).unwrap();
-    assert_eq!(again.token().0, token, "the token outlives a restart");
+    assert_eq!(
+        again.session_token("s").0,
+        token,
+        "the token outlives a restart"
+    );
     assert_eq!(
         pi_settings(),
         json!({ "theme": "mine", "skills": ["!old/**", agents_skills] }),
@@ -277,7 +281,7 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
         json!(["mcp", "/data/b.sock"])
     );
 
-    let mode = std::fs::metadata(root.join("mcp-token"))
+    let mode = std::fs::metadata(root.join("mcp-key"))
         .unwrap()
         .permissions()
         .mode();
@@ -612,6 +616,34 @@ fn a_work_session_writes_its_worktree_and_not_the_checkout() {
     assert!(writable.contains(&json!(tree)), "{sandbox}");
     assert!(writable.contains(&json!(repo.join(".git"))), "{sandbox}");
     assert!(!writable.contains(&json!(repo)), "{sandbox}");
+}
+
+/// No purpose session reads the key its token is made from: with it, it could make any session's.
+#[test]
+fn no_purpose_session_reads_the_mcp_key() {
+    home();
+    let data = tempfile::tempdir().unwrap();
+    let cli = CliDirs::open(data.path()).unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let key = anvil_server::startup::db_path(std::env::var_os("ANVIL_DB"))
+        .with_file_name("cli")
+        .join("mcp-key")
+        .to_string_lossy()
+        .into_owned();
+    for purpose in [Purpose::Work, Purpose::Review, Purpose::Issue] {
+        let args = cli.purpose_args(Kind::Claude, purpose, Driver::Unattended, repo.path());
+        let settings: Value = serde_json::from_str(&args[1]).unwrap();
+        let deny = settings["permissions"]["deny"].as_array().unwrap();
+        assert!(
+            deny.contains(&json!(format!("Read(/{key})"))),
+            "{purpose:?}"
+        );
+        let env = cli.env(Kind::Pi, purpose, Driver::Unattended, repo.path(), "s1");
+        let raw = &env.iter().find(|(k, _)| k == "ANVIL_SANDBOX").unwrap().1;
+        let pi: Value = serde_json::from_str(raw).unwrap();
+        let unreadable = pi["filesystem"]["denyRead"].as_array().unwrap();
+        assert!(unreadable.contains(&json!(key)), "{purpose:?}");
+    }
 }
 
 /// No purpose session reads the reader's credentials (issue 087b41f0): tea's config, which holds the Forgejo token,

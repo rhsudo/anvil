@@ -664,7 +664,7 @@ async fn a_terminal_agent_reads_its_folders_ai_review() {
         )
         .await;
     let session = r["session"]["id"].as_str().unwrap().to_owned();
-    let token = std::fs::read_to_string(t.dir.path().join("cli/mcp-token")).unwrap();
+    let token = std::fs::read_to_string(t.dir.path().join("cli/mcp-key")).unwrap();
     let meta = json!({ "io.modelcontextprotocol/protocolVersion": "2026-07-28",
                        "io.modelcontextprotocol/clientCapabilities": {} });
     let tool = |name: &str| {

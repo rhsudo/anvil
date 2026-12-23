@@ -189,7 +189,7 @@ async fn mcp_tool() {
     let repo = git_repo();
     write(repo.path(), "src/lib.rs", "// one\nfn quux_handler() {}\n");
     let socket = dir.path().join("anvil.sock");
-    let token = std::fs::read_to_string(dir.path().join("cli/mcp-token")).unwrap();
+    let token = std::fs::read_to_string(dir.path().join("cli/mcp-key")).unwrap();
 
     for kind in ["claude", "pi"] {
         let (status, r) = support::call(

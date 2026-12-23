@@ -10,9 +10,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use support::{call, serve, stream};
 
-/// Stands in for an agent CLI: writes what reached its environment (never the token itself, only whether it
-/// matches Anvil's token file), then waits.
-const FAKE: &str = r#"sh -c 'd="$CLAUDE_CONFIG_DIR$PI_CODING_AGENT_DIR"; tok=$(cat "$(dirname "${d:-/nonexistent/x}")/mcp-token" 2>/dev/null); if [ -n "$ANVIL_MCP_TOKEN" ] && [ "$ANVIL_MCP_TOKEN" = "$tok" ]; then m=match; else m=no; fi; printf "dir=%s\ntoken=%s\nsession=%s\ntimeout=%s\nponytail=%s\nsum=%s\n" "$CLAUDE_CONFIG_DIR$PI_CODING_AGENT_DIR" "$m" "$ANVIL_SESSION" "$MCP_TOOL_TIMEOUT" "$PONYTAIL_DEFAULT_MODE" "$(printf %s "$ANVIL_MCP_TOKEN" | shasum -a 256 | cut -c1-64)" > env.txt; exec cat' fake"#;
+/// Stands in for an agent CLI: writes what reached its environment (never the token itself, only its
+/// hash), then waits.
+const FAKE: &str = r#"sh -c 'printf "dir=%s\nsession=%s\ntimeout=%s\nponytail=%s\nsum=%s\n" "$CLAUDE_CONFIG_DIR$PI_CODING_AGENT_DIR" "$ANVIL_SESSION" "$MCP_TOOL_TIMEOUT" "$PONYTAIL_DEFAULT_MODE" "$(printf %s "$ANVIL_MCP_TOKEN" | shasum -a 256 | cut -c1-64)" > env.txt; exec cat' fake"#;
 
 struct Anvil {
     dir: tempfile::TempDir,
@@ -29,7 +29,21 @@ impl Anvil {
     }
 
     fn token(&self) -> String {
-        std::fs::read_to_string(self.cli().join("mcp-token")).unwrap()
+        std::fs::read_to_string(self.cli().join("mcp-key")).unwrap()
+    }
+
+    /// The token `session` gets.
+    fn own(&self, session: &str) -> String {
+        anvil_server::local::cli_dirs::session_token(&self.token(), session)
+    }
+
+    /// Its hash, as `FAKE` writes it.
+    fn sum(&self, session: &str) -> String {
+        use sha2::Digest;
+        sha2::Sha256::digest(self.own(session).as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
     }
 
     async fn pool(&self) -> sqlx::SqlitePool {
@@ -324,7 +338,7 @@ async fn an_ordinary_terminal_agent_gets_anvils_shared_tools_for_its_launch_only
             at < argv.iter().position(|x| x == "--session-id").unwrap(),
             "{argv:?}"
         );
-        assert!(!argv.join(" ").contains(&a.token()));
+        assert!(!argv.join(" ").contains(&a.own(id)));
     }
     let entry: Value = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
     assert_eq!(
@@ -644,6 +658,48 @@ async fn pausing_the_session_withdraws_its_waiting_proposal() {
     proposals_until(&a.base, <[Value]>::is_empty).await;
 }
 
+/// A session whose token no longer opens Anvil (one started before each had its own) is told how to recover, and
+/// resuming it does.
+#[tokio::test]
+async fn a_session_refused_for_its_token_is_told_to_resume_and_resuming_works() {
+    let a = setup().await;
+    let work = tempfile::tempdir().unwrap();
+    let session = start(&a.base, "claude", work.path(), "issue").await;
+    let env = work.path().join("env.txt");
+    until("the fake CLI wrote its environment", || env.exists()).await;
+
+    let refused = support::mcp_relay(&a.socket(), Some("an-old-key"), &session, &propose("x"))
+        .await
+        .unwrap_err();
+    assert!(
+        refused.contains("end its CLI and resume it from Anvil"),
+        "{refused}"
+    );
+
+    for method in ["PauseSession", "ResumeSession"] {
+        if method == "ResumeSession" {
+            std::fs::remove_file(&env).unwrap();
+        }
+        let (status, r) = call(
+            &a.base,
+            &format!("TerminalService/{method}"),
+            json!({ "id": session }),
+        )
+        .await;
+        assert_eq!(status, 200, "{method}: {r}");
+    }
+    let sum = format!("sum={}", a.sum(&session));
+    until("the resumed CLI got its own token", || {
+        std::fs::read_to_string(&env).is_ok_and(|got| got.contains(&sum))
+    })
+    .await;
+    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {
+        "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                   "io.modelcontextprotocol/clientCapabilities": {} } } });
+    let r = mcp(&a.socket(), Some(&a.token()), &session, list).await;
+    assert!(r["result"]["tools"].is_array(), "{r}");
+}
+
 #[tokio::test]
 async fn a_new_issue_session_gets_anvils_cli_directory_and_token_but_its_row_and_log_do_not() {
     let a = setup().await;
@@ -658,7 +714,10 @@ async fn a_new_issue_session_gets_anvils_cli_directory_and_token_but_its_row_and
             got.contains(&format!("dir={}", a.cli().join(kind).display())),
             "{got}"
         );
-        assert!(got.contains("token=match"), "{got}");
+        assert!(
+            got.contains(&format!("sum={}", a.sum(&session))),
+            "its own token: {got}"
+        );
         assert!(got.contains(&format!("session={session}")), "{got}");
         let timeout = if kind == "claude" {
             "timeout=86400000"
@@ -674,21 +733,13 @@ async fn a_new_issue_session_gets_anvils_cli_directory_and_token_but_its_row_and
             .await
             .unwrap();
         assert!(
-            !argv.contains(&a.token()),
+            !argv.contains(&a.own(&session)),
             "the token is not stored with the session"
         );
         assert!(argv.contains("Use the new-issue skill"), "{argv}");
     }
     // An ordinary session keeps the reader's own setup, with Anvil's token and its id (terminal agents get Anvil's
     // tools); a shell gets neither.
-    let sum = {
-        use sha2::Digest;
-        let digest = sha2::Sha256::digest(a.token().as_bytes());
-        digest
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
-    };
     for kind in ["claude", "pi", "shell"] {
         let work = tempfile::tempdir().unwrap();
         let session = start(&a.base, kind, work.path(), "").await;
@@ -710,16 +761,20 @@ async fn a_new_issue_session_gets_anvils_cli_directory_and_token_but_its_row_and
             "{kind}: the reader's own setup: {got}"
         );
         assert!(
-            got.contains(&format!("sum={sum}")),
-            "{kind}: Anvil's token: {got}"
+            got.contains(&format!("sum={}", a.sum(&session))),
+            "{kind}: its own token: {got}"
         );
         assert!(got.contains(&format!("session={session}")), "{kind}: {got}");
     }
 
     let log = std::fs::read_to_string(a.dir.path().join("pty.log")).unwrap_or_default();
+    let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM terminals")
+        .fetch_all(&a.pool().await)
+        .await
+        .unwrap();
     assert!(
-        !log.contains(&a.token()),
-        "the helper's log never holds the token"
+        !log.contains(&a.token()) && ids.iter().all(|id| !log.contains(&a.own(id))),
+        "the helper's log never holds the key or a token"
     );
 }
 
