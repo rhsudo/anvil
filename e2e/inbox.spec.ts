@@ -437,6 +437,7 @@ test('proposals: a waiting proposal is an inbox row, decided there or beside its
 		await expect(page.getByText('Waiting for you')).toBeHidden();
 		await expect(rows).toHaveCount(0);
 	} finally {
+		await page.goto('/inbox');
 		await choose(page, 'Repository', 'All repositories').catch(() => {});
 		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });
 		await api(page, 'TerminalService/StopAllTerminals', {});
