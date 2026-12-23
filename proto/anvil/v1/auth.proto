@@ -8,6 +8,7 @@ service AuthService {
   rpc GetAuth(GetAuthRequest) returns (GetAuthResponse);
   // Checks the token first; stores it only if Forgejo accepts it.
   rpc SetToken(SetTokenRequest) returns (SetTokenResponse);
+  // Signs out, and ends agents' access to Anvil as TerminalService.RevokeAgentAccess does.
   rpc ClearToken(ClearTokenRequest) returns (ClearTokenResponse);
 }
 

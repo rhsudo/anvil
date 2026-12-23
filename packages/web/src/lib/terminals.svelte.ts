@@ -11,7 +11,9 @@ import { detach, insert, keepsTab, newTab, pairPane, paneId, paneIdsOf, panesOf,
 export const sessions = $state({
 	list: [] as TerminalSession[],
 	/** Why new sessions cannot start (the helper is from another Anvil); empty when they can. */
-	problem: ''
+	problem: '',
+	/** Whether the list has come once: before it, an empty list doesn't mean nothing runs. */
+	loaded: false
 });
 
 /** Reads the list until `signal` aborts, reconnecting after a failure (Anvil restarted). */
@@ -21,7 +23,7 @@ export async function watchTerminals(signal: AbortSignal) {
 			for await (const r of terminal.watchTerminals({}, { signal })) {
 				sessions.list = r.sessions;
 				sessions.problem = r.helperProblem;
-				loaded = true;
+				sessions.loaded = true;
 				settleConsole();
 				proposals.list = r.proposals;
 				inboxList.threads = r.inbox?.threads ?? [];
@@ -98,8 +100,6 @@ export const dock: {
 /** Sessions put in a tab before the list has them; `show`: the one to bring forward once it is there. */
 let placed: string[] = [];
 let show = '';
-/** The session list has come once: before it, no tab is judged (every session would look ended). */
-let loaded = false;
 
 function save() {
 	localStorage.setItem(LAYOUT, JSON.stringify({ tabs: dock.tabs, active: dock.active, expanded: dock.expanded }));
@@ -107,7 +107,8 @@ function save() {
 
 /** The tabs as the session list allows (an ended session leaves, a new running one gets a tab), then saved. */
 export function settleConsole() {
-	if (!loaded) return;
+	// Before the list has come once, no tab is judged: every session would look ended.
+	if (!sessions.loaded) return;
 	const known = sessions.list.map((s) => s.id);
 	placed = placed.filter((id) => !known.includes(id));
 	dock.tabs = settle(

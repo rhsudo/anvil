@@ -618,6 +618,68 @@ fn a_work_session_writes_its_worktree_and_not_the_checkout() {
     assert!(!writable.contains(&json!(repo)), "{sandbox}");
 }
 
+/// The key's file is the reader's alone however it was left, and a new key reaches every handle already given out.
+#[test]
+fn opening_tightens_the_keys_mode_and_rotating_changes_every_clones_tokens() {
+    home();
+    let data = tempfile::tempdir().unwrap();
+    let old = CliDirs::open(data.path()).unwrap().session_token("s").0;
+    let file = data.path().join("cli/mcp-key");
+    let mode = || std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+    let loosen = || std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644));
+
+    loosen().unwrap();
+    let cli = CliDirs::open(data.path()).unwrap();
+    assert_eq!(mode(), 0o600);
+    assert_eq!(cli.session_token("s").0, old, "the same key");
+
+    let clone = cli.clone();
+    loosen().unwrap();
+    cli.rotate().unwrap();
+    let new = clone.session_token("s").0;
+    assert_ne!(new, old);
+    assert_eq!(mode(), 0o600);
+    let again = CliDirs::open(data.path()).unwrap();
+    assert_eq!(again.session_token("s").0, new, "the new key is kept");
+
+    // A key that can't be written is an error, and changes nothing.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert!(cli.rotate().is_err());
+    assert_eq!(cli.session_token("s").0, new);
+}
+
+/// A new key whose write fails (a full disk, say) leaves the old one in the file, so running sessions keep their access
+/// after an Anvil restart too. The write fails in a child of this test, which may write no file at all.
+#[test]
+fn a_key_that_cannot_be_written_leaves_the_old_one_in_its_file() {
+    const CHILD: &str = "ANVIL_TEST_ROTATE_IN";
+    if let Some(data) = std::env::var_os(CHILD) {
+        assert!(CliDirs::open(Path::new(&data)).unwrap().rotate().is_err());
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    CliDirs::open(data.path()).unwrap();
+    let file = data.path().join("cli/mcp-key");
+    let key = std::fs::read_to_string(&file).unwrap();
+    let child = std::process::Command::new("sh")
+        .args([
+            "-c",
+            "trap '' XFSZ; ulimit -f 0; exec \"$0\" --exact \"$1\"",
+        ])
+        .arg(std::env::current_exe().unwrap())
+        .arg("a_key_that_cannot_be_written_leaves_the_old_one_in_its_file")
+        .env(CHILD, data.path())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && said.contains("1 passed"),
+        "{said}"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), key);
+}
+
 /// No purpose session reads the key its token is made from: with it, it could make any session's.
 #[test]
 fn no_purpose_session_reads_the_mcp_key() {

@@ -860,3 +860,35 @@ test("a split pane with a long title keeps its buttons in the pane", async ({ pa
     await setCommands(page, "");
   }
 });
+
+test("Revoke agents' access asks first, then says it is done", async ({
+  page,
+}) => {
+  await page.goto("/?section=terminals");
+  let revokes = 0;
+  page.on("request", (r) => {
+    if (r.url().endsWith("/RevokeAgentAccess")) revokes++;
+  });
+  const revoke = page.getByRole("button", { name: "Revoke agents' access" });
+  const said = page.getByTestId("revoked");
+
+  let asked = "";
+  page.once("dialog", (d) => {
+    asked = d.message();
+    void d.dismiss();
+  });
+  await revoke.click();
+  expect(asked).toContain("Every running agent loses Anvil's tools");
+  await expect(said).toBeEmpty();
+  expect(revokes).toBe(0);
+
+  page.once("dialog", (d) => void d.accept());
+  await revoke.click();
+  await expect(said).toContainText("Revoked.");
+  expect(revokes).toBe(1);
+
+  await page.route("**/RevokeAgentAccess", (route) => route.abort());
+  page.once("dialog", (d) => void d.accept());
+  await revoke.click();
+  await expect(said).toContainText("Not revoked:");
+});

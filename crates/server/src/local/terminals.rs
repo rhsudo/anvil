@@ -472,6 +472,12 @@ impl Terminals {
             .unwrap_or(false)
     }
 
+    /// Ends every session's access to Anvil: their MCP tokens stop working until their CLIs are started again. The CLIs
+    /// keep running.
+    pub async fn revoke_access(&self) -> Result<(), AppError> {
+        self.server.send(RevokeAccess).await.map_err(down)?
+    }
+
     /// A running session's last input and output, from a list asked of the helper now; `None` when it isn't running.
     /// Never the last regular list: it may be 2 s old, and a line typed into a session judged idle from it lands in
     /// what the reader typed since (ANVI-204).
@@ -870,6 +876,7 @@ pub struct StopAll;
 pub struct Dismiss(pub String);
 pub struct Running(pub String);
 pub struct MaySpeak(pub String);
+pub struct RevokeAccess;
 /// A running session's activity, as the helper's last list said.
 pub struct ActivityOf(pub String);
 pub struct SyncNow;
@@ -892,6 +899,7 @@ requests!(TerminalsServer, Call {
     Dismiss => Result<(), AppError>, timeout = INFINITY;
     Running => bool, timeout = INFINITY;
     MaySpeak => bool, timeout = INFINITY;
+    RevokeAccess => Result<(), AppError>, timeout = INFINITY;
     ActivityOf => Option<Activity>, timeout = INFINITY;
     SyncNow => (), timeout = INFINITY;
     RestartHelper => (), timeout = INFINITY;
@@ -1106,6 +1114,16 @@ impl HandleCall<MaySpeak> for TerminalsServer {
         Reply::now(open.unwrap_or_else(|e| {
             eprintln!("anvil: reading whether session {id} runs failed: {e}");
             false
+        }))
+    }
+}
+
+impl HandleCall<RevokeAccess> for TerminalsServer {
+    async fn handle_call(&mut self, _: RevokeAccess, _: &Ctx<Self>) -> Reply<Self, RevokeAccess> {
+        Reply::now(self.shared.cli.rotate().map_err(|e| {
+            AppError::Precondition(format!(
+                "Agents still have their access: Anvil could not write a new key: {e}"
+            ))
         }))
     }
 }
