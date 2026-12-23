@@ -164,6 +164,11 @@ impl CliDirs {
         Secret(session_token(&self.key.borrow().0, session))
     }
 
+    /// `text` (what `session`'s terminal showed) with its MCP token masked, to be stored.
+    pub fn redact(&self, session: &str, text: &str) -> String {
+        mask(&self.session_token(session).0, text)
+    }
+
     pub fn dir(&self, kind: Kind) -> PathBuf {
         self.root.join(kind.as_str())
     }
@@ -604,6 +609,27 @@ pub fn session_token(key: &str, session: &str) -> String {
     outer.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// `text` with `*` over every letter and digit that is part of a run of 8 or more from `token`. What stands between them
+/// is skipped: a CLI breaks a long word over lines, with its own indents and borders.
+fn mask(token: &str, text: &str) -> String {
+    const RUN: usize = 8;
+    let bytes = text.as_bytes();
+    let mut out = bytes.to_vec();
+    let at: Vec<usize> = (0..bytes.len())
+        .filter(|&i| bytes[i].is_ascii_alphanumeric())
+        .collect();
+    for run in at.windows(RUN) {
+        if token
+            .as_bytes()
+            .windows(RUN)
+            .any(|piece| run.iter().zip(piece).all(|(&i, c)| bytes[i] == *c))
+        {
+            run.iter().for_each(|&i| out[i] = b'*');
+        }
+    }
+    String::from_utf8(out).expect("only ASCII was replaced, with ASCII")
+}
+
 /// Only a work session the reader steers gets the reader's research servers.
 fn researches(purpose: Purpose, driver: Driver) -> bool {
     purpose == Purpose::Work && driver == Driver::Steered
@@ -939,6 +965,26 @@ mod tests {
             session_token(&"a".repeat(64), "s"),
             "2c466770f93f9e650f6a308f7816353c3af9b87baf940c16875d1d6ff7241422"
         );
+    }
+
+    #[test]
+    fn a_token_on_a_screen_is_masked_however_it_is_wrapped() {
+        let token = session_token(&"a".repeat(64), "s");
+        let stars = "*".repeat(64);
+        assert_eq!(
+            mask(&token, &format!("ANVIL_MCP_TOKEN={token}\nPATH=/bin")),
+            format!("ANVIL_MCP_TOKEN={stars}\nPATH=/bin")
+        );
+        // Broken by the CLI itself, the last piece shorter than a run.
+        let boxed = |t: &str| format!("│ {} │\n│   {} │\n│   {} │", &t[..30], &t[30..60], &t[60..]);
+        assert_eq!(mask(&token, &boxed(&token)), boxed(&stars));
+        // Cut short, at either end.
+        assert_eq!(
+            mask(&token, &format!("{}… {}", &token[..12], &token[50..])),
+            format!("{}… {}", &stars[..12], &stars[50..])
+        );
+        let other = format!("é ✓ {}", session_token(&"a".repeat(64), "t"));
+        assert_eq!(mask(&token, &other), other);
     }
 
     #[test]

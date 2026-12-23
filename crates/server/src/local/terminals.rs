@@ -1671,6 +1671,39 @@ impl TerminalsServer {
         r
     }
 
+    /// Saves what a list reports once: the sessions that ended (but `restarting`, whose row runs on) and the screens
+    /// that changed. The only writer of `last_screen`: a CLI may have printed its environment, so each session's MCP
+    /// token is masked.
+    async fn save_screens(
+        &self,
+        listed: &pty::Listed,
+        restarting: Option<&str>,
+    ) -> Result<(), sqlx::Error> {
+        let Shared { pool, cli, .. } = &*self.shared;
+        for e in &listed.ended {
+            if restarting == Some(e.id.as_str()) {
+                continue;
+            }
+            sqlx::query(ENDED_ROW)
+                .bind(now_ms())
+                .bind(e.code)
+                .bind(cli.redact(&e.id, &e.screen))
+                .bind(&e.id)
+                .execute(pool)
+                .await?;
+        }
+        for l in &listed.running {
+            if let Some(screen) = &l.screen {
+                sqlx::query("UPDATE terminals SET last_screen = ? WHERE id = ?")
+                    .bind(cli.redact(&l.id, screen))
+                    .bind(&l.id)
+                    .execute(pool)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Whether the helper was listed: `false` when a live helper's answer was slow or garbled.
     async fn sync_rows(&mut self) -> Result<bool, sqlx::Error> {
         let pool = &self.shared.pool;
@@ -1699,24 +1732,7 @@ impl TerminalsServer {
                 }
             }
         };
-        for e in &listed.ended {
-            sqlx::query(ENDED_ROW)
-                .bind(now_ms())
-                .bind(e.code)
-                .bind(&e.screen)
-                .bind(&e.id)
-                .execute(pool)
-                .await?;
-        }
-        for l in &listed.running {
-            if let Some(screen) = &l.screen {
-                sqlx::query("UPDATE terminals SET last_screen = ? WHERE id = ?")
-                    .bind(screen)
-                    .bind(&l.id)
-                    .execute(pool)
-                    .await?;
-            }
-        }
+        self.save_screens(&listed, None).await?;
         // Rows still open that the helper does not run died with it (a crash, a reboot, an Anvil before the helper).
         let open: Vec<String> =
             sqlx::query_scalar("SELECT id FROM terminals WHERE ended_ms IS NULL")
@@ -2352,28 +2368,8 @@ impl TerminalsServer {
                 list: Some(listed), ..
             }) = self.request(&Request::List).await
             {
-                for e in &listed.ended {
-                    if e.id == id {
-                        stopped = true;
-                    } else {
-                        sqlx::query(ENDED_ROW)
-                            .bind(now_ms())
-                            .bind(e.code)
-                            .bind(&e.screen)
-                            .bind(&e.id)
-                            .execute(&self.shared.pool)
-                            .await?;
-                    }
-                }
-                for l in &listed.running {
-                    if let Some(screen) = &l.screen {
-                        sqlx::query("UPDATE terminals SET last_screen = ? WHERE id = ?")
-                            .bind(screen)
-                            .bind(&l.id)
-                            .execute(&self.shared.pool)
-                            .await?;
-                    }
-                }
+                stopped = listed.ended.iter().any(|e| e.id == id);
+                self.save_screens(&listed, Some(id)).await?;
                 if stopped {
                     break;
                 }
