@@ -1082,3 +1082,122 @@ async fn an_own_comment_during_a_check_hides_no_other() {
     comments(2, 0);
     assert_eq!(t.check().await, 1, "the reader's");
 }
+
+/// It's a Plan's comment on a PR it links to an issue.
+const LINKED: &str =
+    "Linked to an issue in It's a Plan:\n\n- [ANVI-19](https://plan.example/rh/issue/ANVI-19)";
+
+impl T {
+    /// PR #1's conversation is `bodies`, and its forge counts them.
+    fn commented(&self, bodies: &[&str]) {
+        let mut f = self.forge.lock().unwrap();
+        f.prs[0]["comments"] = json!(bodies.len());
+        let said = bodies.iter().enumerate().map(|(i, body)| {
+            json!({ "id": i + 1, "type": "comment", "created_at": "2026-12-08T00:00:00Z",
+                    "user": { "login": LOGIN }, "body": body })
+        });
+        f.timeline.insert(key("o/r", 1), said.collect());
+    }
+
+    /// The repository session is the point of contact, and answers everything.
+    async fn contact_decides(&self) {
+        self.a
+            .call(
+                "SettingsService/UpdateSettings",
+                json!({ "settings": { "forgejoBaseUrl": self.base, "prInactivityDays": 30,
+                                      "agents": { "contact": "AGENT_KIND_CLAUDE", "contactDecides": true } } }),
+            )
+            .await;
+    }
+}
+
+/// ANVIL-375: It's a Plan's own comment on a PR it links is no one's to act on. A person's is, also beside it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trackers_link_comment_tells_no_one() {
+    let t = setup(false).await;
+    t.contact_decides().await;
+    work_session(&t).await;
+    let mut s = t.view().await;
+    read_until(&mut s, "ready").await;
+
+    // One issue or several, with and without a page to link to, whatever the instance is called.
+    let several = "Linked to issues in Our plans:\n\n- ANVI-19\n- ANVI-20";
+    t.commented(&[LINKED]);
+    assert_eq!(t.check().await, 0);
+    t.commented(&[LINKED, several]);
+    assert_eq!(t.check().await, 0);
+
+    t.commented(&[LINKED, several, "Rename it."]);
+    assert_eq!(t.check().await, 1, "a person's");
+    let out = told(&mut s, "then wake work session").await;
+    assert_eq!(out.matches("#1 has a new comment").count(), 1, "{out:?}");
+    assert_eq!(t.check().await, 0, "once");
+
+    // A later link comment, then one that comes together with a person's.
+    let mut all = vec![LINKED, several, "Rename it.", LINKED];
+    t.commented(&all);
+    assert_eq!(t.check().await, 0);
+    all.extend([LINKED, "And this."]);
+    t.commented(&all);
+    assert_eq!(t.check().await, 1, "together with a link comment");
+
+    // A person's words under the link's, or in its form, are a person's.
+    for person in [
+        "Linked to an issue in It's a Plan:\n\n- ANVI-19\n\nIs that the right one?",
+        "Linked to an issue in It's a Plan:",
+        "Linked to an issue in It's a Plan:\n\n- rename it",
+    ] {
+        all.push(person);
+        t.commented(&all);
+        assert_eq!(t.check().await, 1, "{person:?}");
+    }
+}
+
+/// A count recorded before Anvil knew the link comment has it in: the next person's comment is still told.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_comment_counted_before_the_link_was_known_hides_no_other() {
+    let t = setup(false).await;
+    sqlx::query(
+        "INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) \
+         VALUES (0, 'system', 'forgejo', 'goal', ?, 'pr_event', 'null', ?)",
+    )
+    .bind(GOAL)
+    .bind(json!({ "group": 1, "pr": 1, "kind": "comment", "count": 1 }).to_string())
+    .execute(&t.a.actors.pool)
+    .await
+    .unwrap();
+    t.commented(&[LINKED]);
+    assert_eq!(t.check().await, 0);
+    t.commented(&[LINKED, "Rename it."]);
+    assert_eq!(t.check().await, 1, "the reader's");
+}
+
+/// The point of contact builds no goal, so it names the pull request whose comment it was told of.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_contact_reads_a_pull_requests_comments_by_number() {
+    let t = setup(false).await;
+    t.contact_decides().await;
+    let work = work_session(&t).await;
+    // The goal is its work session's alone.
+    sqlx::query("UPDATE goal_groups SET session_id = ? WHERE goal_id = ? AND n = 1")
+        .bind(&work)
+        .bind(GOAL)
+        .execute(&t.a.actors.pool)
+        .await
+        .unwrap();
+    let mut s = t.view().await;
+    read_until(&mut s, "ready").await;
+    t.commented(&["Rename it."]);
+    assert_eq!(t.check().await, 1);
+    told(&mut s, "#1 has a new comment (pr_comments 1)").await;
+
+    let socket = t._dir.path().join("anvil.sock");
+    anvil_server::local::mcp::serve(&socket, &t.a.actors).unwrap();
+    let token = std::fs::read_to_string(t._dir.path().join("cli/mcp-key")).unwrap();
+    let read =
+        async |args| support::goals::mcp(&socket, &token, &t.session, "pr_comments", args).await;
+    let got = read(json!({ "pr": 1 })).await;
+    assert!(got.contains("Rename it."), "{got}");
+    let got = read(json!({})).await;
+    assert!(got.contains("works on no goal"), "{got}");
+}
