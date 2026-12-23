@@ -499,7 +499,7 @@ impl CliDirs {
         if sandboxed {
             settings.insert("sandbox".into(), Sandbox::new(cwd, setup).claude());
         }
-        let mut deny = denied(setup, sandboxed);
+        let mut deny = denied(cwd, setup, sandboxed);
         // An unattended session asks through Anvil's inbox (inbox_send), where the point of contact or the reader
         // answers: Claude Code's own question dialog waits in a terminal no one may be watching. New issue is the
         // reader's own conversation, so it keeps it.
@@ -580,7 +580,7 @@ impl CliDirs {
 }
 
 /// Writes a new random key to `file`, mode 0600. Over the old one, never emptied first: a write that fails leaves it
-/// whole. No temporary file: sessions are denied the key by its path (`credential_paths`).
+/// whole. No temporary file: sessions are denied the key by its path (`private_paths`).
 fn new_key(file: &Path) -> std::io::Result<Secret> {
     let key = crate::local::terminals::random_hex(32);
     let mut f = std::fs::OpenOptions::new()
@@ -664,10 +664,10 @@ fn research_servers(kind: Kind) -> Option<Value> {
 
 /// A purpose session's denied tools: disk-wide searches always; a setup session's file tools too, and, with no OS
 /// sandbox to keep its shell commands out of the checkout, the shell itself (it reads with Read, Grep and Glob).
-fn denied(setup: bool, sandboxed: bool) -> Vec<String> {
+fn denied(cwd: &Path, setup: bool, sandboxed: bool) -> Vec<String> {
     let mut deny = disk_wide_searches();
     // The file tools too: the sandbox holds only shell commands. `//` is an absolute path in a rule.
-    for p in credential_paths() {
+    for p in private_paths().into_iter().chain(beside_memory(cwd)) {
         let p = p.to_string_lossy();
         deny.extend([format!("Read(/{p})"), format!("Read(/{p}/**)")]);
     }
@@ -682,8 +682,11 @@ fn denied(setup: bool, sandboxed: bool) -> Vec<String> {
 
 /// What no purpose session may read (issue 087b41f0): the reader's Forgejo token where tea and git keep it, gh's, and
 /// Anvil's database, which holds the Forgejo token and the itsaplan key. And the key every session's MCP
-/// token is made from: with it, a session could speak for any other. Anvil writes to Forgejo for its sessions.
-pub(crate) fn credential_paths() -> Vec<PathBuf> {
+/// token is made from: with it, a session could speak for any other. Anvil writes to Forgejo for its sessions. Nor what
+/// the reader typed in shells, REPLs and database clients, pi's folder (their conversations, memories and sign-ins) and
+/// Claude Code's config, which can hold MCP servers' keys. Claude Code's folder has exceptions: `beside_memory` for
+/// file tools, `Sandbox` for commands.
+pub(crate) fn private_paths() -> Vec<PathBuf> {
     let home = dirs::home_dir().unwrap_or_default();
     let db = crate::startup::db_path(std::env::var_os("ANVIL_DB"));
     let mut paths: Vec<PathBuf> = [
@@ -692,6 +695,21 @@ pub(crate) fn credential_paths() -> Vec<PathBuf> {
         ".netrc",
         ".git-credentials",
         ".config/git/credentials",
+        ".pi",
+        ".claude.json",
+        // Its backups. A last `*` is any text, for both CLIs' rules and sandboxes and for `anvil-sandbox.ts`.
+        ".claude.json.*",
+        ".zsh_history",
+        ".zsh_sessions",
+        ".bash_history",
+        ".bash_sessions",
+        ".local/share/fish",
+        ".local/share/atuin",
+        ".python_history",
+        ".node_repl_history",
+        ".psql_history",
+        ".mysql_history",
+        ".sqlite_history",
     ]
     .map(|p| home.join(p))
     .into();
@@ -701,6 +719,43 @@ pub(crate) fn credential_paths() -> Vec<PathBuf> {
         paths.push(name.into());
     }
     paths.push(db.with_file_name("cli").join("mcp-key"));
+    paths
+}
+
+/// A folder's entries; none when it can't be read.
+fn entries(dir: &Path) -> impl Iterator<Item = PathBuf> + use<> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+}
+
+/// The reader's Claude Code folder for Claude Code's file tools: everything in it but the memory of `cwd`'s repository
+/// (`reader_memory`) and Claude Code's own program. A deny rule takes no exception, so each entry beside the way to the
+/// memory gets one. Transcripts and session folders get a pattern instead: it covers those written later, and the
+/// settings are one argument, whose length the OS limits.
+// shortcut: another repository's memory folder made while a session runs is readable by its file tools (never by its
+// commands), until Claude Code's deny rules take exceptions.
+fn beside_memory(cwd: &Path) -> Vec<PathBuf> {
+    let (Some(config), Some(memory)) = (reader_config(), reader_memory(cwd)) else {
+        return vec![];
+    };
+    let projects = config.join("projects");
+    let mut paths = vec![
+        config.join("history.jsonl"),
+        projects.join("*/*.jsonl"),
+        projects.join("*/*-*-*-*-*"),
+    ];
+    let local = config.join("local");
+    for dir in memory.ancestors().skip(1).take(3) {
+        paths.extend(entries(dir).filter(|p| {
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            let covered = p.parent() == memory.parent()
+                && (name.ends_with(".jsonl") || name.matches('-').count() >= 4);
+            !covered && !memory.starts_with(p) && *p != local
+        }));
+    }
     paths
 }
 
@@ -730,25 +785,22 @@ pub(crate) fn disk_wide_search_patterns() -> Vec<String> {
 /// The reader's Claude Code memory for the repository holding `cwd`: `<their config>/projects/<repo>/memory`, where
 /// `<repo>` is the main checkout's path with every other character than a letter or digit as `-` (as Claude Code names
 /// it; a worktree's sessions share it).
-fn reader_memory(cwd: &Path) -> Option<String> {
-    let config = match std::env::var_os("CLAUDE_CONFIG_DIR") {
-        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => dirs::home_dir()?.join(".claude"),
-    };
+fn reader_memory(cwd: &Path) -> Option<PathBuf> {
     let repo = repo_root(cwd);
     let name: String = repo
         .to_string_lossy()
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
-    Some(
-        config
-            .join("projects")
-            .join(name)
-            .join("memory")
-            .to_string_lossy()
-            .into_owned(),
-    )
+    Some(reader_config()?.join("projects").join(name).join("memory"))
+}
+
+/// The reader's own Claude Code folder.
+fn reader_config() -> Option<PathBuf> {
+    match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(dir) if !dir.is_empty() => Some(dir.into()),
+        _ => Some(dirs::home_dir()?.join(".claude")),
+    }
 }
 
 /// The main checkout of the repository holding `cwd`: a worktree's `.git` file names `<main>/.git/worktrees/<name>`;
@@ -784,8 +836,12 @@ pub struct Sandbox {
     temp: Vec<String>,
     writable: Vec<PathBuf>,
     denied: Vec<PathBuf>,
-    /// Never read, by commands or file tools: the reader's credentials (`credential_paths`).
+    /// Never read by commands, nor by pi's file tools: `private_paths` and the reader's Claude Code folder.
     unreadable: Vec<PathBuf>,
+    /// Readable inside those: where each CLI may keep its own program.
+    programs: Vec<PathBuf>,
+    /// Claude Code's commands also read the memory it is given (`reader_memory`).
+    memory: Option<PathBuf>,
     domains: Vec<String>,
 }
 
@@ -822,18 +878,27 @@ impl Sandbox {
             format!("/tmp/claude-{uid}"),
             format!("/private/tmp/claude-{uid}"),
         ];
+        let mut unreadable = private_paths();
+        let mut programs = vec![home.join(".pi/agent/bin")];
+        if let Some(config) = reader_config() {
+            programs.push(config.join("local"));
+            unreadable.push(config);
+        }
         Self {
             folder: (!read_only).then(|| cwd.to_owned()),
             temp,
             writable,
             denied,
-            unreadable: credential_paths(),
+            unreadable,
+            programs,
+            memory: reader_memory(cwd),
             domains,
         }
     }
 
     /// Claude Code's `sandbox` setting: it adds the session's folder and its temp folder to the writable paths itself.
     fn claude(&self) -> Value {
+        let readable: Vec<_> = self.programs.iter().chain(&self.memory).collect();
         json!({
             "enabled": true,
             "failIfUnavailable": true,
@@ -841,7 +906,12 @@ impl Sandbox {
             // No escape: a command that may leave the sandbox could read the credentials denyRead hides.
             "allowUnsandboxedCommands": false,
             "network": { "allowLocalBinding": true, "allowedDomains": self.domains, "allowUnixSockets": self.temp },
-            "filesystem": { "allowWrite": self.writable, "denyWrite": self.denied, "denyRead": self.unreadable },
+            "filesystem": {
+                "allowWrite": self.writable,
+                "denyWrite": self.denied,
+                "denyRead": self.unreadable,
+                "allowRead": readable,
+            },
         })
     }
 
@@ -868,7 +938,12 @@ impl Sandbox {
                 "allowUnixSockets": self.temp,
                 "allowLocalBinding": true,
             },
-            "filesystem": { "denyRead": self.unreadable, "allowWrite": writable, "denyWrite": self.denied },
+            "filesystem": {
+                "denyRead": self.unreadable,
+                "allowRead": self.programs,
+                "allowWrite": writable,
+                "denyWrite": self.denied,
+            },
         })
     }
 
@@ -1030,7 +1105,9 @@ mod tests {
 
     #[test]
     fn a_setup_session_without_a_sandbox_has_no_shell() {
-        let has = |setup, sandboxed| denied(setup, sandboxed).contains(&"Bash".to_owned());
+        let has = |setup, sandboxed| {
+            denied(Path::new("/"), setup, sandboxed).contains(&"Bash".to_owned())
+        };
         assert!(
             has(true, false),
             "no sandbox: setup can't write through the shell"
