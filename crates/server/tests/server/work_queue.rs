@@ -570,6 +570,288 @@ async fn a_queued_group_the_reader_cancels_leaves_the_queue() {
     assert_eq!(group_one(&a, &goal).await.0, "not_started");
 }
 
+/// A goal waiting on something only the reader can answer holds no head: with the point of contact answering
+/// everything, a waiting proposal is the contact's to decide except a goal's setup — so its facts, undecided, must
+/// not hold the queue overnight (ANVIL-327's night). The goal goes on when the reader decides; the item started
+/// past it is untouched.
+#[tokio::test]
+async fn the_queue_moves_past_a_setup_goal_whose_facts_wait_on_the_reader() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    // One pool agent to run the head and a point of contact answering everything, in one save.
+    contact_with(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    // The reader set up a goal in the repository: its setup holds the queue's head.
+    let held = issue(&a, true).await;
+    let (_, session) = start_setup(&a, &held).await;
+    let bug = issue(&a, true).await;
+    queue(&a, &bug).await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(
+        item(&a, &bug).await.0,
+        "queued",
+        "the setup goal holds the head"
+    );
+    // Its facts wait on the reader's decision — the contact cannot decide them: the queue moves past the goal.
+    let facts = a.tool(&session, "propose_facts", json!({ "facts": facts() }));
+    waiting(&a, &session, "facts").await;
+    assert_eq!(
+        item_until(&a, &bug, |i| i.0 == "running").await.0,
+        "running",
+        "a facts decision the contact cannot make does not hold the queue"
+    );
+    // The reader decides: the goal is no longer waiting, its session has its answer, and the started item stays.
+    decide(&a, &session, "DECISION_APPROVE", "", accepted()).await;
+    assert!(
+        facts.await.unwrap().starts_with("accepted"),
+        "the setup goes on"
+    );
+    assert_eq!(item(&a, &bug).await.0, "running");
+}
+
+/// With no point of contact answering, an asked step of a running group is the reader's to tick: the goal waits and
+/// the queue moves past it. A group that is building (nothing asked) still holds the head.
+#[tokio::test]
+async fn the_queue_moves_past_a_goal_whose_running_group_asks_the_reader() {
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
+    let (goal, _) = crate::goals::ready_groups(&a).await;
+    let session = crate::goals::start_group(&a, &goal, 1).await;
+    let bug = issue(&a, true).await;
+    queue(&a, &bug).await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(
+        item(&a, &bug).await.0,
+        "queued",
+        "a goal that is building holds the head"
+    );
+    // Its group completes the verify step and asks the reader to tick the manual one: the goal now waits.
+    let wt = crate::goals::worktree(&a, &goal, 1);
+    std::fs::write(wt.join("a.txt"), "a\n").unwrap();
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &session,
+        "complete_step",
+        json!({ "id": "1.1" }),
+    )
+    .await;
+    assert!(r.starts_with("passed"), "{r}");
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(
+        item(&a, &bug).await.0,
+        "queued",
+        "a step done and none asked is not a wait"
+    );
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &session,
+        "complete_step",
+        json!({ "id": "1.2", "ask": "Run the app and read the log." }),
+    )
+    .await;
+    assert!(r.contains("in the reader's inbox"), "{r}");
+    assert_eq!(
+        item_until(&a, &bug, |i| i.0 == "running").await.0,
+        "running",
+        "the asked step waits on the reader alone: the queue moves past"
+    );
+}
+
+/// A queued goal whose running group proposes a plan that changes the reader's accepted facts waits on the reader
+/// alone even with the contact answering everything: the next queued item starts beside it, and when the reader
+/// decides, both go on — each running item settles on its own row.
+#[tokio::test]
+async fn the_queue_moves_past_a_queued_goal_whose_plan_changes_its_facts() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    contact_with(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    // The reader set up a goal and its issue is queued: the queue adopts it and starts its group 1.
+    let mine = issue(&a, true).await;
+    let (goal, session) = start_setup(&a, &mine).await;
+    through_plan_with(&a, &session, "DECISION_APPROVE", crate::goals::GROUPS).await;
+    queue(&a, &mine).await;
+    let (_, adopted, _) = item_until(&a, &mine, |i| i.0 == "running").await;
+    assert_eq!(adopted, goal);
+    let mut started = group_one(&a, &goal).await;
+    for _ in 0..300 {
+        if started.0 == "running" && !started.1.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        started = group_one(&a, &goal).await;
+    }
+    assert_eq!(started.0, "running", "{started:?}");
+    let plan = started.1.clone();
+    let bug = issue(&a, true).await;
+    queue(&a, &bug).await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(
+        item(&a, &bug).await.0,
+        "queued",
+        "a goal planning its group holds the head"
+    );
+    // The group's plan changes the fact the reader accepted: its decision is the reader's alone.
+    let md = crate::goals::outline_plan(&a, &goal, 1).await.replacen(
+        "scrolls smoothly",
+        "scrolls fast",
+        1,
+    );
+    let call = a.tool(&plan, "propose_steps", json!({ "markdown": md }));
+    waiting(&a, &plan, "draft").await;
+    assert_eq!(
+        item_until(&a, &bug, |i| i.0 == "running").await.0,
+        "running",
+        "the queue moves past a goal waiting on a facts decision"
+    );
+    // The reader decides: the goal goes on beside the item that started past it, and neither stops the other.
+    decide(&a, &plan, "DECISION_APPROVE", "", serde_json::Value::Null).await;
+    assert!(
+        call.await.unwrap().starts_with("approved"),
+        "the group builds on"
+    );
+    // Waited out a few runner passes: the answered goal and the item started past it both still run.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(
+        item(&a, &mine).await.0,
+        "running",
+        "the answered goal is still the queue's running item"
+    );
+    assert_eq!(
+        item(&a, &bug).await.0,
+        "running",
+        "the item started past it was not stopped or skipped"
+    );
+    // And the repository is one running item again: the answered goal holds the head by itself. The passed item
+    // leaves the queue (its group closed, as the sibling tests do), so what keeps a third one queued is the resumed
+    // goal counted again, not a busy agent: the pool's one agent stands free once the passed item is done.
+    let (_, bug_goal, _) = item(&a, &bug).await;
+    let third = issue(&a, true).await;
+    ready(&a, &third).await;
+    a.ok(
+        "WorkService/AddWork",
+        json!({ "issueId": third, "oneShot": true }),
+    )
+    .await;
+    sqlx::query("UPDATE goal_groups SET state = 'closed' WHERE goal_id = ?")
+        .bind(&bug_goal)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    // A recorded change wakes the runner, as the close's does.
+    a.ok(
+        "IssueService/AddIssueComment",
+        json!({ "id": bug, "body": "closed" }),
+    )
+    .await;
+    assert_eq!(
+        item_until(&a, &bug, |i| i.0 == "done").await.0,
+        "done",
+        "the passed item leaves once its group closes"
+    );
+    // Waited as long as a start takes: the resumed goal holds the third, as any running item does.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(
+        item(&a, &third).await.0,
+        "queued",
+        "the answered goal holds the head again: no third one starts early"
+    );
+}
+
+/// With no point of contact answering (the default), any waiting proposal is the reader's to decide: a queued
+/// one-shot whose group plan waits does not hold the next item. The decides-off branch of `waiting_goals`: with
+/// it dropped, the default configuration would hold the queue again on an ordinary plan.
+#[tokio::test]
+async fn the_queue_moves_past_a_goal_whose_plan_waits_for_the_reader_with_no_contact() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    // Two agents: the running one-shot holds one, the second item starts on the other.
+    agents(&a, &[("AGENT_KIND_CLAUDE", ""), ("AGENT_KIND_CLAUDE", "")]).await;
+    let first = issue(&a, true).await;
+    ready(&a, &first).await;
+    a.ok(
+        "WorkService/AddWork",
+        json!({ "issueId": first, "oneShot": true }),
+    )
+    .await;
+    control(&a, &first, "WORK_CONTROL_STARTED").await;
+    let (_, goal, _) = item_until(&a, &first, |i| i.0 == "running").await;
+    let mut started = group_one(&a, &goal).await;
+    for _ in 0..300 {
+        if started.0 == "running" && !started.1.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        started = group_one(&a, &goal).await;
+    }
+    assert_eq!(started.0, "running", "{started:?}");
+    // Its plan is up: no contact exists, so that decision is the reader's alone.
+    let call = a.tool(
+        &started.1,
+        "propose_steps",
+        json!({ "markdown": ONE_SHOT_PLAN }),
+    );
+    waiting(&a, &started.1, "draft").await;
+    let second = issue(&a, true).await;
+    queue(&a, &second).await;
+    assert_eq!(
+        item_until(&a, &second, |i| i.0 == "running").await.0,
+        "running",
+        "with no contact, a waiting plan does not hold the queue"
+    );
+    drop(call);
+}
+
+/// The queue runs one item at a time on purpose. A running one-shot whose group plan merely waits on the point of
+/// contact (a plan that names no accepted fact) is NOT waiting on the reader alone, so it still holds the next item.
+/// This passes today; it fails the moment the rule counts every waiting proposal.
+#[tokio::test]
+async fn a_queued_goal_whose_plan_waits_for_the_contact_still_holds_the_queue() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    // Two agents so a free one is never the reason the next item waits; the contact answers everything.
+    contact_with(&a, &[("AGENT_KIND_CLAUDE", ""), ("AGENT_KIND_CLAUDE", "")]).await;
+    let first = issue(&a, true).await;
+    ready(&a, &first).await;
+    a.ok(
+        "WorkService/AddWork",
+        json!({ "issueId": first, "oneShot": true }),
+    )
+    .await;
+    control(&a, &first, "WORK_CONTROL_STARTED").await;
+    let (_, goal, _) = item_until(&a, &first, |i| i.0 == "running").await;
+    let mut started = group_one(&a, &goal).await;
+    for _ in 0..300 {
+        if started.0 == "running" && !started.1.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        started = group_one(&a, &goal).await;
+    }
+    // Its group plan is up for the contact's decision: an ordinary departing plan, not a facts change.
+    let call = a.tool(
+        &started.1,
+        "propose_steps",
+        json!({ "markdown": ONE_SHOT_PLAN }),
+    );
+    waiting(&a, &started.1, "draft").await;
+    let second = issue(&a, true).await;
+    ready(&a, &second).await;
+    a.ok(
+        "WorkService/AddWork",
+        json!({ "issueId": second, "oneShot": true }),
+    )
+    .await;
+    // Wait as long as a start would take: the second stays queued, a contact-decidable plan holds the head.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(
+        item(&a, &second).await.0,
+        "queued",
+        "the contact can decide this plan, so the goal does not wait on the reader alone"
+    );
+    drop(call);
+}
+
 async fn commands(a: &Anvil, claude: &str, pi: &str) {
     a.ok(
         "SettingsService/UpdateSettings",

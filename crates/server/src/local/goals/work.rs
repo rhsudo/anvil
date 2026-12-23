@@ -11,6 +11,7 @@ use serde_json::json;
 use super::{GoalsServer, goal, now_ms};
 use crate::actors::AppError;
 use crate::local::ledger::{self, Actor, Change, Subject};
+use crate::local::proposals::readers_alone;
 use crate::otp::{Ctx, HandleCall, Reply};
 use crate::proto::anvil::v1 as pb;
 use crate::proto::anvil::v1::{
@@ -53,6 +54,19 @@ pub(super) fn watch_ledger(mut rx: watch::Receiver<u64>, me: &Ctx<GoalsServer>) 
     me.monitor(
         tokio::spawn(async move { rx.changed().await.ok().map(|()| rx) }),
         |got| Info::Ledger(got.ok().flatten()),
+    );
+}
+
+/// Waits for the board's proposals to change, then hands its receiver to the server (`handle_info`): what a goal
+/// waits on changes with every proposal put and decided, and a proposal is put after the ledger commit that woke
+/// the last pass, so the queue needs this watch to move past a waiting goal at once.
+pub(super) fn watch_board(
+    mut rx: watch::Receiver<pb::WatchProposalsResponse>,
+    me: &Ctx<GoalsServer>,
+) {
+    me.monitor(
+        tokio::spawn(async move { rx.changed().await.ok().map(|()| rx) }),
+        |got| Info::Proposals(got.ok().flatten()),
     );
 }
 
@@ -1575,6 +1589,8 @@ impl HandleCall<goal::RemoveWork> for GoalsServer {
 pub enum Info {
     /// A ledger revision: a goal or an issue changed.
     Ledger(Option<watch::Receiver<u64>>),
+    /// The board changed: a proposal started or stopped waiting, so what a goal waits on did.
+    Proposals(Option<watch::Receiver<pb::WatchProposalsResponse>>),
     /// The terminals' list changed: a setup session may have given up (`crashing`).
     Sessions(Option<watch::Receiver<WatchTerminalsResponse>>),
     /// A queued goal's group 1 start, sent to this server from a task, answered.
@@ -1845,6 +1861,8 @@ impl GoalsServer {
         using.extend(named_runs.into_iter().map(|(p, _)| p));
         // Every pool agent was busy at an earlier head: what holds them, for every later head.
         let mut full: Option<Vec<String>> = None;
+        // Goals waiting on an answer only the reader can give: they hold no head this pass.
+        let waiting = self.waiting_goals().await?;
         let heads: Vec<(String, Option<String>, Option<i64>, bool)> = sqlx::query_as(
             "SELECT cwd, issue_id, lane_id, one_shot FROM work_queue w WHERE state = ?1 AND position = \
              (SELECT MIN(position) FROM work_queue x WHERE x.cwd = w.cwd AND x.state = ?1) ORDER BY cwd",
@@ -1855,7 +1873,9 @@ impl GoalsServer {
         for (cwd, issue_id, lane_id, mut one_shot) in heads {
             let mut item = item_of(issue_id, lane_id)?;
             // Only a started queue starts an item: neither a red main's fix nor an adopted goal runs in a stopped one.
-            if self.control(&cwd).await? != Control::Started || self.runs_item(&cwd).await? {
+            if self.control(&cwd).await? != Control::Started
+                || self.runs_item(&cwd, &waiting).await?
+            {
                 continue;
             }
             // Main's CI holds the queue: only its fix one-shot runs, wherever it is in the queue.
@@ -1908,7 +1928,7 @@ impl GoalsServer {
                     continue;
                 }
             };
-            if let Some((goal, title)) = self.busy_goal(&cwd).await? {
+            if let Some((goal, title)) = self.busy_goal(&cwd, &waiting).await? {
                 self.hold(&cwd, Hold::AnotherGoal { goal, title });
                 continue;
             }
@@ -2096,23 +2116,64 @@ impl GoalsServer {
 
     /// The first goal a repository runs outside its queue: any goal in setup, or ready with a group started and not
     /// [`FINISHED`] for the queue, its id and title. An approved goal with no group started runs nothing yet, queued or
-    /// not. A running queued item is `runs_item`'s.
-    async fn busy_goal(&self, cwd: &str) -> Result<Option<(String, String)>, sqlx::Error> {
+    /// not. A running queued item is `runs_item`'s. A goal in [`Self::waiting_goals`] holds nothing: the queue moves
+    /// past it and it goes on when answered.
+    async fn busy_goal(
+        &self,
+        cwd: &str,
+        waiting: &HashSet<String>,
+    ) -> Result<Option<(String, String)>, sqlx::Error> {
         let sql = format!(
             "SELECT g.id, g.title FROM goals g WHERE g.cwd = ?1 AND (g.progress = ?3 OR (g.progress = ?4 AND EXISTS \
                (SELECT 1 FROM goal_groups x WHERE x.goal_id = g.id AND x.state != 'not_started'))) AND NOT {FINISHED} \
              AND NOT EXISTS (SELECT 1 FROM work_queue x WHERE x.goal_id = g.id AND x.state = ?2) \
              AND NOT EXISTS (SELECT 1 FROM work_queue x WHERE x.issue_id = g.issue_id AND x.state = ?2) \
              AND NOT EXISTS (SELECT 1 FROM work_queue x WHERE x.lane_id = g.lane_id AND x.state = ?2) \
-             ORDER BY g.created_ms LIMIT 1"
+             ORDER BY g.created_ms"
         );
-        sqlx::query_as(&sql)
+        let rows: Vec<(String, String)> = sqlx::query_as(&sql)
             .bind(cwd)
             .bind(Stage::Queued.as_str())
             .bind(Progress::Setup.as_str())
             .bind(Progress::Ready.as_str())
-            .fetch_optional(&self.pool)
-            .await
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().find(|(id, _)| !waiting.contains(id)))
+    }
+
+    /// The goals waiting on an answer only the reader can give (plan 28e7c740 item 8: the queue moves on past a
+    /// blocked goal, it goes on when answered). With the point of contact answering everything (Settings › Agents),
+    /// its `decide` covers all but what [`readers_alone`](crate::local::proposals::readers_alone) keeps for the
+    /// reader, so only that blocks: a waiting proposal of that line. With the setting off, any waiting proposal of
+    /// the goal, or an asked step of its running group, waits on the reader. Inbox threads are never the signal: a
+    /// session may have written the contact and asked the reader nothing (ANVIL-369), and an asked step goes to the
+    /// contact to tick when it answers everything. A goal that waits holds neither `busy_goal` nor `runs_item`, and
+    /// answers arrive to its own live session: each running item settles on its own row, so the goal goes on beside
+    /// the item that started past it.
+    async fn waiting_goals(&self) -> Result<HashSet<String>, sqlx::Error> {
+        let decides = crate::actors::contact(&self.pool)
+            .await?
+            .is_some_and(|c| c.decides);
+        let mut set: HashSet<String> = self
+            .board
+            .watch()
+            .borrow()
+            .proposals
+            .iter()
+            .filter(|p| !p.goal_id.is_empty() && (!decides || readers_alone(p)))
+            .map(|p| p.goal_id.clone())
+            .collect();
+        if !decides {
+            let asked: Vec<String> = sqlx::query_scalar(
+                "SELECT DISTINCT s.goal_id FROM goal_steps s JOIN goal_groups gg \
+                 ON gg.goal_id = s.goal_id AND gg.n = s.group_n AND gg.state = 'running' \
+                 WHERE s.asked_ms IS NOT NULL AND s.done_ms IS NULL AND s.replaced_ms IS NULL",
+            )
+            .fetch_all(&self.pool)
+            .await?;
+            set.extend(asked);
+        }
+        Ok(set)
     }
 
     /// A head's first hold this pass; a later one doesn't replace it.
@@ -2249,13 +2310,17 @@ impl GoalsServer {
         .await
     }
 
-    /// Whether a repository's queue runs an item.
-    async fn runs_item(&self, cwd: &str) -> Result<bool, sqlx::Error> {
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM work_queue WHERE cwd = ? AND state = ?)")
-            .bind(cwd)
-            .bind(Stage::Running.as_str())
-            .fetch_one(&self.pool)
-            .await
+    /// Whether a repository's queue runs an item. A running item whose goal waits on the reader alone (in
+    /// [`Self::waiting_goals`]) holds no head: the queue moves past it, and it goes on when answered. Once it stops
+    /// waiting nothing new starts past it, so the repository is one running item again.
+    async fn runs_item(&self, cwd: &str, waiting: &HashSet<String>) -> Result<bool, sqlx::Error> {
+        let goals: Vec<String> =
+            sqlx::query_scalar("SELECT goal_id FROM work_queue WHERE cwd = ? AND state = ?")
+                .bind(cwd)
+                .bind(Stage::Running.as_str())
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(goals.iter().any(|g| !waiting.contains(g)))
     }
 
     /// The item's goal the reader set up and approved (ready): an issue's or a lane's.

@@ -3318,7 +3318,7 @@ impl Mcp {
             _ => return Err(AppError::Invalid("`decision` is approve or revise.".into())),
         };
         let by = Actor::Session(session.to_owned());
-        use crate::local::proposals::ProposalKind;
+        use crate::local::proposals::{ProposalKind, readers_alone};
         let kind = ProposalKind::of(&p)
             .ok_or_else(|| AppError::Invalid(format!("Unknown proposal kind: {}", p.kind)))?;
         if !conditions.is_empty() && kind != ProposalKind::Draft {
@@ -3327,34 +3327,40 @@ impl Mcp {
                     .into(),
             ));
         }
-        match kind {
-            ProposalKind::Itsaplan => Err(AppError::Invalid(
-                "Writes to itsaplan stay the reader's.".into(),
-            )),
-            ProposalKind::Issue => {
-                self.issues.decide(target, decision, feedback, by).await?;
-                Ok(format!(
-                    "decided: the issue proposal, {}.",
-                    args["decision"]
-                ))
-            }
-            ProposalKind::Interview | ProposalKind::Facts | ProposalKind::Plan => {
-                Err(AppError::Precondition(format!(
+        // What the reader alone decides is the one shared line (`readers_alone`): an itsaplan write, a goal's setup,
+        // and a group plan that changes its facts. The contact decides the rest in the reader's place.
+        if readers_alone(&p) {
+            return Err(match kind {
+                ProposalKind::Itsaplan => AppError::Invalid(
+                    "Writes to itsaplan stay the reader's.".into(),
+                ),
+                ProposalKind::Draft => AppError::Precondition(
+                    "A group plan that changes its facts is the reader's to decide, on the goal page: Anvil leaves it \
+                     waiting for them."
+                        .into(),
+                ),
+                k => AppError::Precondition(format!(
                     "A goal's {} is the reader's to decide, on the goal page: Anvil leaves it waiting for them.",
-                    kind.as_str()
-                )))
-            }
-            ProposalKind::Draft | ProposalKind::Verify => {
-                self.goals
-                    .decide(target, decision, feedback, "", &conditions, by)
-                    .await?;
-                Ok(format!(
-                    "decided: the {} proposal, {}.",
-                    kind.as_str(),
-                    args["decision"]
-                ))
-            }
+                    k.as_str()
+                )),
+            });
         }
+        // Only the contact-decidable kinds are left: an issue, a group plan, a verify correction.
+        if kind == ProposalKind::Issue {
+            self.issues.decide(target, decision, feedback, by).await?;
+            return Ok(format!(
+                "decided: the issue proposal, {}.",
+                args["decision"]
+            ));
+        }
+        self.goals
+            .decide(target, decision, feedback, "", &conditions, by)
+            .await?;
+        Ok(format!(
+            "decided: the {} proposal, {}.",
+            kind.as_str(),
+            args["decision"]
+        ))
     }
 
     /// The orchestrator's queue tools: only the session orchestrating its repository, while the switch is on.

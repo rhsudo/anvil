@@ -8,7 +8,6 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use anvil_core::local::plan::Departure;
 use anvil_core::local::terminal::TypeOutcome;
 use anvil_core::workbench::{PrState, Role};
 use serde_json::{Value, json};
@@ -655,7 +654,7 @@ impl NotifyServer {
         };
         let proposals = self.issues.watch().borrow().proposals.clone();
         let sessions = self.terminals.watch().borrow().sessions.clone();
-        use crate::local::proposals::ProposalKind;
+        use crate::local::proposals::{ProposalKind, readers_alone};
         // A proposal is one session's stage and number: a goal setup numbers each stage from 1, so its facts follow
         // its interview as n = 1 again. A key is kept only while its proposal waits.
         let key = |p: &crate::proto::anvil::v1::Proposal| {
@@ -664,18 +663,9 @@ impl NotifyServer {
         };
         let waiting: HashSet<String> = proposals.iter().map(key).collect();
         self.told_proposals.retain(|k| waiting.contains(k));
-        // itsaplan writes and a goal's setup (its interview, facts and plan) are the reader's alone.
-        for p in proposals.iter().filter(|p| {
-            !matches!(
-                ProposalKind::of(p),
-                Some(
-                    ProposalKind::Itsaplan
-                        | ProposalKind::Interview
-                        | ProposalKind::Facts
-                        | ProposalKind::Plan
-                )
-            )
-        }) {
+        // What the reader alone decides (itsaplan writes, a goal's setup, a plan that changes its facts) is not the
+        // contact's: `readers_alone` is the one line, shared with the contact's `decide` and the work queue.
+        for p in proposals.iter().filter(|p| !readers_alone(p)) {
             let key = key(p);
             let Some(s) = sessions.iter().find(|s| s.id == p.session_id) else {
                 continue;
@@ -683,11 +673,8 @@ impl NotifyServer {
             let Some(contact) = self.terminals.repo_session(&s.repo, c.kind) else {
                 continue;
             };
-            // Its own proposal waits for the reader, as does a group plan that changes its facts.
-            if contact == p.session_id
-                || crate::local::goals::departed(p) == Some(Departure::Facts)
-                || !self.told_proposals.insert(key)
-            {
+            // Its own proposal waits for the reader, and a key is told once while it waits.
+            if contact == p.session_id || !self.told_proposals.insert(key) {
                 continue;
             }
             let kind = match ProposalKind::of(p) {

@@ -62,6 +62,26 @@ impl ProposalKind {
     }
 }
 
+/// How a waiting group plan (`p`, a draft) departs from its group in the goal plan, as `propose_draft` stored it.
+pub(crate) fn departure(p: &Proposal) -> Option<anvil_core::local::plan::Departure> {
+    let json: serde_json::Value = serde_json::from_str(&p.json).ok()?;
+    anvil_core::local::plan::Departure::parse(json["departure"].as_str()?)
+}
+
+/// The proposals the reader alone decides: a goal's setup (its interview, facts and plan), an itsaplan write, and a
+/// group plan that changes its facts. Everything else the point of contact may decide in the reader's place when it
+/// answers everything (Settings › Agents): `tell_contact`, the contact's `decide` and the work queue's rule for
+/// moving past a waiting goal all read this one line.
+pub(crate) fn readers_alone(p: &Proposal) -> bool {
+    use ProposalKind::*;
+    use anvil_core::local::plan::Departure;
+    match ProposalKind::of(p) {
+        Some(Issue | Verify) => false,
+        Some(Draft) => departure(p) == Some(Departure::Facts),
+        Some(Itsaplan | Interview | Facts | Plan) | None => true,
+    }
+}
+
 /// What the agent learns from the reader.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {

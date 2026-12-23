@@ -24,7 +24,7 @@ use crate::forge::{Forge, Forges, forge_for};
 use crate::local::issues::Issues;
 use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
 use crate::local::notify::PrChange;
-use crate::local::proposals::{Answer, Board, ProposalKind};
+use crate::local::proposals::{Answer, Board, ProposalKind, readers_alone};
 use crate::local::terminals::{Purpose, SessionState, StartSession, Terminals};
 use crate::local::terminals::{StallCandidate, StallState};
 use crate::otp::{
@@ -2198,6 +2198,7 @@ impl GenServer for GoalsServer {
         ctx: &Ctx<Self>,
     ) -> Result<Self, String> {
         work::watch_ledger(ledger.watch(), ctx);
+        work::watch_board(board.watch(), ctx);
         work::watch_sessions(terminals.watch(), ctx);
         let server = Self {
             pool,
@@ -2247,6 +2248,11 @@ impl GenServer for GoalsServer {
             work::Info::Ledger(rx) => {
                 if let Some(rx) = rx {
                     work::watch_ledger(rx, me);
+                }
+            }
+            work::Info::Proposals(rx) => {
+                if let Some(rx) = rx {
+                    work::watch_board(rx, me);
                 }
             }
             work::Info::Sessions(rx) => {
@@ -4125,9 +4131,7 @@ impl GoalsServer {
                 .map_err(|e| AppError::Invalid(format!("The answer is not JSON: {e}")))?
         };
         // A group plan that changes its facts changes what the goal makes true: the reader's alone.
-        if kind == Some(ProposalKind::Draft)
-            && matches!(by, Actor::Session(_))
-            && departed(&p) == Some(Departure::Facts)
+        if kind == Some(ProposalKind::Draft) && matches!(by, Actor::Session(_)) && readers_alone(&p)
         {
             return Err(AppError::Precondition(
                 "A group plan that changes its facts is the reader's to decide, on the goal page: Anvil leaves it \
@@ -5274,12 +5278,6 @@ async fn end_live_work_session(
         terminals.end(session, to.as_str()).await?;
     }
     Ok(())
-}
-
-/// How a waiting group plan (`p`, a draft) departs from its group in the goal plan, as `propose_draft` stored it.
-pub(crate) fn departed(p: &Proposal) -> Option<Departure> {
-    let json: Value = serde_json::from_str(&p.json).ok()?;
-    Departure::parse(json["departure"].as_str()?)
 }
 
 #[cfg(test)]
