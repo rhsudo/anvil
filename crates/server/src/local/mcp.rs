@@ -367,7 +367,7 @@ fn setup_tools() -> Vec<Tool> {
     vec![
         tool(
             "propose_interview",
-            "Ask the reader the questions the issue leaves open, each with options and your recommended answer; three at most unless a later one gives its reason.              Waits for their answers and returns them, notes included.",
+            "After the grill in the terminal: ask the reader the independent questions it left open (no answer changes another question or the direction), each with options and your recommended answer; three at most unless a later one gives its reason.              Waits for their answers and returns them, notes included.",
             json!({
                 "type": "object",
                 "properties": { "questions": { "type": "array", "items": {
@@ -745,7 +745,7 @@ fn group_tools() -> Vec<Tool> {
         tool(
             "group_close",
             "Close the group this session works on, once finish_group said finished but didn't close it (a Close that \
-             refused, now fixed): Anvil checks the commits, pushes the branch and opens its pull request.",
+             refused, now fixed): Anvil checks the commits and pushes them to the goal's pull request.",
             json!({ "type": "object", "properties": {} }),
         ),
         tool(
@@ -774,15 +774,15 @@ fn group_tools() -> Vec<Tool> {
             "Complete the next open step: Anvil runs its verify command in this worktree (up to 60 minutes; in its container when the \
              repository has scripts/in-container.sh) and ticks \
              the step only when it exits 0. A failing verify returns its output: fix the cause and call again. Only \
-             the next step is accepted. A manual step you check and tick yourself, with `evidence`: what you checked \
-             and saw. Only one you can't check goes to the reader, with `ask`: what they should check and how, as a \
+             the next step is accepted. A step with no command you check yourself and pass with `evidence`: what you \
+             checked and saw. `ask` is only for what a person must fix (a credential, a host down): it becomes a \
              blocker in their inbox.",
             json!({
                 "type": "object",
                 "properties": {
                     "id": { "type": "string", "description": "The step id, N.M." },
-                    "evidence": { "type": "string", "description": "A manual step: what you checked and saw." },
-                    "ask": { "type": "string", "description": "A manual step you can't check yourself: what the reader should check and how (markdown). It becomes a blocker in their inbox." }
+                    "evidence": { "type": "string", "description": "A step with no command: what you checked and saw." },
+                    "ask": { "type": "string", "description": "A step with no command that only a person can unblock: what they must fix, and how (markdown). It becomes a blocker in their inbox." }
                 },
                 "required": ["id"]
             }),
@@ -826,7 +826,7 @@ fn group_tools() -> Vec<Tool> {
              touched tests only, no second review). `finished`: the group is closed too (branch \
              pushed, the goal's pull request updated), and the goal's next group has started in this \
              session, worktree and branch: read its brief and go on; after the last group, call final_gate, then \
-             write_pr_description. Notes: short notes for the pull request (what changed, anything the reviewer should know).",
+             write_pr_description. Notes: short notes for the goal page (what changed, anything the reviewer should know).",
             json!({
                 "type": "object",
                 "properties": { "notes": { "type": "string" } },

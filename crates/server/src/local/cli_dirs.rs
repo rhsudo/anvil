@@ -1063,6 +1063,16 @@ mod tests {
     }
 
     #[test]
+    fn the_goal_setup_skill_grills_in_the_terminal_before_any_proposal() {
+        let (_, text) = SKILLS.iter().find(|(n, _)| *n == "goal-setup").unwrap();
+        let (_, rest) = text.split_once("## 1. Restate, then grill").unwrap();
+        let (grill, _) = rest.split_once("## 2. Interview").unwrap();
+        assert!(grill.contains("end your turn and wait for the answer"));
+        assert!(!text.contains("no one is watching"));
+        assert!(!text.contains("one group is one pull request"));
+    }
+
+    #[test]
     fn the_group_session_skill_says_no_report_reaches_the_pr_and_wip_stays() {
         let (_, text) = SKILLS.iter().find(|(n, _)| *n == "group-session").unwrap();
         for stale in [

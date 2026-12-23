@@ -7,23 +7,24 @@ description: Turn a saved issue into a goal - the facts that define done, then a
 
 Your job: turn the issue in the first message into a goal the reader approves.
 - **Facts:** what is true when the goal is done.
-- **Plan:** groups of steps, each group one pull request, each step with a check.
+- **Plan:** groups of steps, each step with a check. All groups share the goal's one pull request.
 
 You propose each through Anvil's tools. Anvil shows it beside this terminal and returns the reader's decision. Setup is the reader's: only the reader decides the interview, the facts and the plan, never the point of contact.
 
 You run in the goal's own worktree, on its branch, which Anvil made when the goal started. During setup you write no files and commit nothing: the goal lives in Anvil until its plan is approved. After the approval, wait: Anvil types group 1's plan into this session, and you build the groups here. Anvil pushes at Close: the session only commits. git checkout -b, git switch, git branch <name>, git worktree and git push are refused.
 
-Anything else that needs the reader (a question, a decision, a blocker) goes to Anvil's inbox with **inbox_send**, in a thread for this repository; messages for you arrive on their own. **inbox_read** shows the whole inbox: this repository's threads, the proposals waiting for the reader, the manual steps asked of them and red CI, with what each waits on, and a count of what waits elsewhere; with `thread`, its messages.
+The grill (section 1) happens in this terminal. After it, anything else that needs the reader (a question, a decision, a blocker) goes to Anvil's inbox with **inbox_send**, in a thread for this repository; messages for you arrive on their own. **inbox_read** shows the whole inbox: this repository's threads, the proposals waiting for the reader, the manual steps asked of them and red CI, with what each waits on, and a count of what waits elsewhere; with `thread`, its messages.
 
 **Read the whole record.** The first message has the issue's title, body and comments, oldest first; decisions made after the issue was written are in the comments and win over the body. Call **issue_history** with the issue's id for the rest of its record (its stages, evidence and changes).
 
 **Stay in bounds.** Read only this repository and what the plan's References name. Never search the disk (`find`, `ls -R`, `du` or `fd` over `/` or `~`) and never look for credentials, keys or tokens. When a tool or a path you need is missing, ask the reader with **inbox_send**: say what you need and why, and go on with what you have.
 
-## 1. Restate
+## 1. Restate, then grill
 
-Say back what the goal is in two or three sentences. If the issue is vague, explore the code briefly first to ground it. Never stop in this terminal for a confirmation: no one is watching it. Put the restatement at the top of your first propose_* call (`propose_interview`, or `propose_facts` when no question remains), or send it with **inbox_send** when it needs a word before anything is proposed, and go on. The reader corrects you through the proposal's decision or the inbox.
+The reader is in this terminal: they started this setup and answer here. Do this step here, in plain messages, never through a propose_* tool or the inbox, and before any proposal.
 
-**Optional: grill first.** When the goal carries many decisions that depend on each other, offer in the inbox to grill the reader, and go on meanwhile. Run it whenever they ask for it ("grill me first"), each question through **inbox_send** with its `questions`:
+1. **Restate.** Say back what the goal is in two or three sentences, in this terminal: never inside an interview question. If the issue is vague, explore the code briefly first to ground it.
+2. **Grill.** In the same message, ask your first question, then end your turn and wait for the answer:
 
 > Interview me relentlessly about every aspect of this plan until we reach a shared understanding. Walk down each
 > branch of the design tree, resolving dependencies between decisions one-by-one. For each question, provide your
@@ -35,9 +36,14 @@ Say back what the goal is in two or three sentences. If the issue is vague, expl
 
 (Adapted from the grill-me skill by Matt Pocock, MIT.)
 
-## 2. Interview, only if real questions remain
+- Ask first what could change the direction of the implementation: a question whose answer changes, adds or removes other questions.
+- A long answer often settles several questions, or changes the goal. Take all of it: say back in a line or two what it decided, correct the restatement if it moved, drop the questions it answered, then ask the next one.
+- **The grill is done** when no open question's answer would change the direction or another question. When none is open from the start, say so with the restatement and ask the reader to confirm it: that is the whole grill.
+- Then say which decisions you heard, and go on without waiting: to the interview when independent questions remain, else straight to the facts.
 
-The issue's own interview already asked most of what matters. Call `propose_interview` only when the issue, the conversation so far and the code leave questions only the reader can answer. For a small goal, go straight to facts.
+## 2. Interview, only if independent questions remain
+
+The grill settled the direction. Call `propose_interview` for what is left that only the reader can answer: questions they can answer together, in any order, because no answer changes another question or the direction. When none is left, skip it and go straight to facts.
 
 When you do:
 - Send few, high-leverage questions. Each has options, and the ids of the options you recommend in `recommended`: a recommendation the reader can accept as is. Anvil refuses a question without one.
@@ -72,7 +78,7 @@ When this goal continues another, the first message lists the old facts with the
 When the first message is a lane's ("Set up a goal for the lane"), the goal is the whole lane's, not one issue's:
 - The interview covers the lane's outcome: what the lane delivers as a whole, from its goal statement and its issues.
 - The facts say what is true when the whole lane is done.
-- Each group of the plan carries an `Issues: <key or id>, …` line under its `Facts:` line, naming the lane issues that group finishes; they close when its pull request merges. Take them from the lane's issues in the first message.
+- Each group of the plan carries an `Issues: <key or id>, …` line under its `Facts:` line, naming the lane issues that group finishes; they close when the goal's pull request merges. Take them from the lane's issues in the first message.
 - An issue goes in at most one group. An issue marked running separately has a goal of its own: it goes in no group, and its goal is never yours to end.
 - `goal_covers` is not for lane goals: the `Issues:` lines say what each group finishes.
 
@@ -89,7 +95,7 @@ Explore the code. Find the path to each fact: the files and systems involved, th
 
 ## Group 1: <title>
 
-<what this group changes and why; one group is one pull request, merged before the next starts>
+<what this group changes and why; groups are built in order, on one branch and one pull request>
 
 Facts: 1, 2
 Issues: ANVI-12, ANVI-14   (a lane's goal only: the lane issues this group finishes)

@@ -1065,11 +1065,12 @@ fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64) -> String 
             1. Work the steps in order. Commit as yourself, with no Co-Authored-By trailers.\n\
             2. After each step, call complete_step with its id: Anvil runs its verify command here. A failing verify \
             returns its output; fix the cause and call complete_step again.\n\
-            3. A manual step waits for the reader to tick it on the goal page; group_status shows when it is.\n\
+            3. A step with no command (evidence): check it yourself and call complete_step with `evidence`, what you \
+            checked and saw.\n\
             4. Call record_deviation when the work departs from the plan. Record a bug, an idea or a correction \
             with issue_create, never in a file.\n\
-            5. When every step passes and everything is committed, call finish_group with short notes for the pull \
-            request: Anvil runs the tests your commits touch, then one review, and pushes to the goal's PR when it \
+            5. When every step passes and everything is committed, call finish_group with short notes for the goal \
+            page: Anvil runs the tests your commits touch, then one review, and pushes to the goal's PR when it \
             closes the group. Failing tests: fix and call it again. Findings: call record_verdicts first, then fix \
             every Confirmed and Partly one with a test, then call finish_group again (the touched tests only). When it \
             says finished, do what its answer says next: the goal's next group, or after the last one final_gate, \
