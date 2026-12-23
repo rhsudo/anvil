@@ -38,8 +38,9 @@ each group's touched tests in this container before its push. Taking the prefix 
 `edited`), with everything in the table above. A Local PR works the same way: Anvil's local checks pass over a `WIP:`
 one. A skipped run is not a pass: `merge_pr` refuses on it, and no "CI passed" is recorded.
 
-`edited` also fires for a description. A run that passes saves a marker, `ci-passed-light-<head sha>`, in the Actions
-cache, so a later run of the same commit skips every step. A marker ignores later changes to the base: `main`'s own
+`edited` also fires for a description, and one edit of both title and description starts two `edited` runs on the same
+commit. A run that passes saves a marker, `ci-passed-light-<head sha>`, in the Actions cache, so the second run finds it
+and skips the rest. The lookup needs `zstd` installed first (Cache, below). A marker ignores later changes to the base: `main`'s own
 full run after the merge covers those.
 
 The title is untrusted text: only the job's `if` reads it, never a step (`scripts/pr-workflow.test.sh`).
@@ -66,7 +67,7 @@ the Rust cache keeps. The job installs `lsof` for the test's no-TCP-port check.
 - `rust-v2-<hash of rust-toolchain.toml and Cargo.lock>` (bump `v2` when build settings change, or the old entry keeps matching): `~/.rustup`, `~/.cargo/{bin,registry/index,registry/cache,git}` (not `registry/src`: cargo re-extracts it), `target/`
 - `node-<hash of the three package-lock.json files>` (the root's, `packages/web/`'s and `packages/design-system/`'s): `~/.npm`, `~/.cache/ms-playwright`
 
-Entries are zstd-compressed: the first step installs `zstd`, without which `actions/cache` falls back to single-core gzip (saving the 4.8 GB Rust entry took over 8 minutes). The compression is part of an entry's version, so gzip entries from before never match.
+Entries are zstd-compressed: `zstd` is installed before any cache step (in `pr.yml`, before the marker's lookup too), without which `actions/cache` falls back to single-core gzip (saving the 4.8 GB Rust entry took over 8 minutes). The compression is part of an entry's version, so a lookup without `zstd` never finds an entry saved with it.
 
 A changed lockfile misses its exact key, restores the newest older entry (`restore-keys`), and saves a new one after the run. `just act` uses act's own local cache, so the first local run is slow and later ones take seconds.
 

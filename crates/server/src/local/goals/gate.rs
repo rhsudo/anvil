@@ -1139,7 +1139,8 @@ impl GoalsServer {
         let issue = self
             .goal_issue(&got.goal.as_option().cloned().unwrap_or_default())
             .await?;
-        // One edit, body and title together: taking `WIP:` off starts the PR's CI, once.
+        // One edit, body and title together: taking `WIP:` off starts the PR's CI. Forgejo starts two
+        // runs for it, and the second skips a commit the first passed (docs/continuous-integration.md).
         let edit = crate::forge::PrEdit {
             body: Some(body(&m.body, &issue)),
             title: Some(m.title.trim().to_owned()),
