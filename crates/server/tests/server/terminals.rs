@@ -391,6 +391,62 @@ async fn an_ended_session_keeps_only_its_visible_screen() {
     );
 }
 
+/// The stored screen is read by anything that reads the database: it never holds the session's MCP token.
+#[tokio::test]
+async fn a_session_that_prints_its_environment_leaves_no_token_in_its_row() {
+    pty_or_skip!();
+    let (dir, base) = setup().await;
+    let prints = r#"sh -c 'env | grep ^ANVIL_; printf %s "$ANVIL_MCP_TOKEN" | fold -w 20; printf "\nready\n"; exec cat' fake"#;
+    let (status, _) = call(
+        &base,
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "terminals": { "claudeCommand": prints } } }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let id = start(&base, dir.path(), "").await;
+    let key = std::fs::read_to_string(dir.path().join("cli/mcp-key")).unwrap();
+    let token = anvil_server::local::cli_dirs::session_token(&key, &id);
+    let clean = |screen: &str| {
+        assert!(
+            screen.contains(&format!("ANVIL_SESSION={id}")) && screen.contains("ANVIL_MCP_TOKEN="),
+            "the environment was printed: {screen:?}"
+        );
+        for piece in [&token[..20], &token[20..40], &token[40..60]] {
+            assert!(!screen.contains(piece), "the token was kept");
+        }
+    };
+    let pool = sqlx::SqlitePool::connect(&format!(
+        "sqlite://{}",
+        dir.path().join("anvil.db").display()
+    ))
+    .await
+    .unwrap();
+    let row = async || -> String {
+        sqlx::query_scalar("SELECT last_screen FROM terminals WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+
+    // While it runs, a list saves its screen (every 2 s).
+    let mut running = String::new();
+    for _ in 0..100 {
+        running = row().await;
+        if running.contains("ready") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    clean(&running);
+
+    call(&base, "TerminalService/StopTerminal", json!({ "id": id })).await;
+    let l = list_until(&base, |l| l[0]["endedAt"].is_string()).await;
+    clean(l[0]["lastScreen"].as_str().unwrap());
+    clean(&row().await);
+}
+
 fn alive(pid: u32) -> bool {
     // SAFETY: signal 0 only checks that the process exists.
     unsafe { libc::kill(pid as i32, 0) == 0 }
