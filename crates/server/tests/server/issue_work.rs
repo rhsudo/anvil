@@ -8,12 +8,12 @@ use crate::local_prs::{Setup, git, setup};
 use crate::support::call;
 use crate::terminals::{list_until, may_open_pty};
 
-/// A saved issue about the setup's repository: its id.
+/// A saved bug about the setup's repository: its id.
 async fn issue(s: &Setup, title: &str) -> String {
     let (status, r) = call(
         &s.base,
         "IssueService/CreateIssue",
-        json!({ "cwd": s.path(), "type": "work", "title": title, "body": "By hand." }),
+        json!({ "cwd": s.path(), "type": "bug", "title": title, "body": "By hand." }),
     )
     .await;
     assert_eq!(status, 200, "{r}");

@@ -97,6 +97,8 @@ export async function acceptedFacts(page: Page, dir: string, sessions: string[])
 	await page.getByRole('button', { name: 'Add', exact: true }).click();
 	await expect(page.getByRole('region', { name: basename(dir), exact: true }).getByTestId('worktree')).toBeVisible();
 	await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: `New issue in ${basename(dir)}` }).click();
+	// A bug never gets a goal; a Work issue's own session would read `Work: …`, as the goal's work session does.
+	await page.getByRole('group', { name: 'Type' }).getByRole('button', { name: 'Idea' }).click();
 	await page.getByTestId('editor').locator('.monaco-editor').click();
 	await page.keyboard.type('One file is missing');
 	await page.getByRole('button', { name: 'Start with Claude Code' }).click();

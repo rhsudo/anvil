@@ -826,7 +826,7 @@ async fn overview_report_lists_the_whole_work_queue() {
     for id in ["q1", "q2", "q3", "q4"] {
         sqlx::query(
             "INSERT INTO issues (id, cwd, repo, session_id, kind, title, body, progress, created_ms, updated_ms, \
-             type, state, ready) VALUES (?, ?, ?, '', 'claude', ?, 'x', 'saved', ?, ?, 'work', 'open', 1)",
+             type, state, ready) VALUES (?, ?, ?, '', 'claude', ?, 'x', 'saved', ?, ?, 'bug', 'open', 1)",
         )
         .bind(id)
         .bind(&r)

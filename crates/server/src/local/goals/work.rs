@@ -19,7 +19,7 @@ use crate::proto::anvil::v1::{
     WorkItem, WorkRepository, WorkState,
 };
 use anvil_core::local::goal::{Owner, Progress};
-use anvil_core::local::issue::State as IssueState;
+use anvil_core::local::issue::{State as IssueState, Type as IssueType};
 use anvil_core::local::terminal::Kind;
 use tokio::sync::watch;
 
@@ -47,6 +47,18 @@ fn named_item(item: &Owner) -> String {
         Owner::Issue(id) => format!("Issue {id}"),
         Owner::Lane(id) => format!("Lane {id}"),
     }
+}
+
+/// The queue runs a Work or Idea issue only as the goal the reader set up, never as a one-shot.
+fn refuse_one_shot(got: &pb::GetIssueResponse) -> Result<(), AppError> {
+    if super::issue_type(got)?.one_shots() {
+        return Ok(());
+    }
+    Err(AppError::Precondition(
+        "The work queue runs a Work or Idea issue only as its goal, never as a one-shot: the reader sets the goal up \
+         first (its interview, facts and plan)."
+            .into(),
+    ))
 }
 
 /// Waits for the ledger's next revision, then hands its receiver to the server (`handle_info`).
@@ -707,12 +719,19 @@ impl GoalsServer {
                             .into(),
                     ));
                 }
-                // Only a goal the reader approved runs from the queue (adopted at its turn); a one-shot needs none.
+                if one_shot {
+                    refuse_one_shot(&got)?;
+                }
+                // Only a goal the reader approved runs from the queue (adopted at its turn).
                 if !one_shot && self.live_goal(item).await?.is_none() {
                     return Err(AppError::Precondition(
-                        "This issue has no goal with an approved plan: set up its goal and approve its plan first, or \
-                         queue it as a one-shot."
-                            .into(),
+                        if super::issue_type(&got)? == IssueType::Bug {
+                            "A bug never gets a goal of its own: queue it as a one-shot."
+                        } else {
+                            "This issue has no goal with an approved plan: the reader sets up its goal and approves \
+                             its plan first."
+                        }
+                        .into(),
                     ));
                 }
                 if !one_shot && agent.is_some() {
@@ -1295,8 +1314,9 @@ impl GoalsServer {
         let command = self.terminals.command(parsed).await?;
         let prompt = format!(
             "A follow-up to goal \"{title}\" ({goal_id}), whose pull request is in review: ask the reader what \
-             should follow, then propose_issue. Once the reader saves it, it is its own issue: the reader sets up its \
-             goal, or queues it as a one-shot, from its page. The work queue takes no goal the reader hasn't approved."
+             should follow, then propose_issue. Once the reader saves it, it is its own issue: from its page the reader \
+             sets up the goal of a Work or Idea issue, or queues a bug as a one-shot. The work queue takes no goal \
+             the reader hasn't approved."
         );
         let session = self
             .terminals
@@ -1321,8 +1341,8 @@ impl GoalsServer {
         Ok(session.id)
     }
 
-    /// A follow-up session's saved issue: the inbox says to set up its goal or queue it as a one-shot. The work queue
-    /// takes no goal the reader hasn't approved, so it doesn't join the queue on its own.
+    /// A follow-up session's saved issue: the inbox says to set up its goal, or queue a bug as a one-shot. The work
+    /// queue takes no goal the reader hasn't approved, so it doesn't join the queue on its own.
     async fn tell_follow_ups(&self) -> Result<(), AppError> {
         let saved: Vec<(String, String, String, String)> = sqlx::query_as(
             "SELECT f.session_id, i.id, i.cwd, i.title FROM work_follow_ups f \
@@ -1332,8 +1352,9 @@ impl GoalsServer {
         .await?;
         for (session, issue, cwd, title) in saved {
             let body = format!(
-                "Follow-up issue {issue} (\"{title}\") is saved. Set up its goal from its page, or queue it as a \
-                 one-shot: the work queue takes no goal the reader hasn't approved."
+                "Follow-up issue {issue} (\"{title}\") is saved. Set up its goal from its page if it is a Work or \
+                 Idea issue, or queue it as a one-shot if it is a bug: the work queue takes no goal the reader hasn't \
+                 approved."
             );
             self.post(&cwd, "A follow-up is saved", &body).await;
             sqlx::query("DELETE FROM work_follow_ups WHERE session_id = ?")
@@ -2083,7 +2104,12 @@ impl GoalsServer {
         agent: &Agent,
         cwd: &str,
     ) -> Result<HeadStart, AppError> {
-        match self.startable(issue_id).await.map(drop) {
+        // Its type again: it may have changed since it was queued.
+        match self
+            .startable(issue_id)
+            .await
+            .and_then(|got| refuse_one_shot(&got))
+        {
             Ok(()) => {}
             Err(AppError::Invalid(why) | AppError::Precondition(why)) => {
                 let body = format!("Issue {issue_id} left the work queue: {why}");

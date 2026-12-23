@@ -178,7 +178,7 @@ async function seed(page: Page): Promise<Seed> {
 	const [alpha, bravo] = [repo(), repo()];
 	for (const path of [alpha, bravo]) expect((await api(page, 'LocalService/AddRepo', { path })).ok()).toBe(true);
 	const issue = async (cwd: string, title: string) =>
-		(await (await api(page, 'IssueService/CreateIssue', { cwd, type: 'work', title, body: 'x' })).json()).issue.id as string;
+		(await (await api(page, 'IssueService/CreateIssue', { cwd, type: 'bug', title, body: 'x' })).json()).issue.id as string;
 	const ok = async (method: string, body: object) => expect((await api(page, method, body)).ok()).toBe(true);
 	const queue = async (id: string) => {
 		await ok('IssueService/SetIssueReady', { id, ready: true });

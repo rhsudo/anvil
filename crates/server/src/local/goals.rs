@@ -38,7 +38,7 @@ use crate::proto::anvil::v1::{
 use crate::review::queue::Clock;
 use crate::{casts, requests};
 use anvil_core::local::goal::{LaneMark, Owner, Progress};
-use anvil_core::local::issue::State as IssueState;
+use anvil_core::local::issue::{State as IssueState, Type as IssueType};
 use anvil_core::local::plan::{self, Departure, Plan};
 use anvil_core::local::terminal::{Kind, TypeOutcome, uuid_v4};
 use review::ReviewFailure;
@@ -168,6 +168,15 @@ fn word(decision: Decision) -> Option<&'static str> {
 /// Why a lane's goal is not continued: its next goal starts from the lane page.
 const LANE_NEXT: &str =
     "A lane's goal is set up from its lane page (Set up goal), not continued here.";
+
+/// Why a bug's goal setup is refused.
+const BUG_GOAL: &str = "A bug never gets a goal of its own: run it as a one-shot.";
+
+/// An issue's type, parsed once.
+fn issue_type(got: &crate::proto::anvil::v1::GetIssueResponse) -> Result<IssueType, AppError> {
+    let text = got.issue.as_option().map_or("", |i| i.r#type.as_str());
+    IssueType::parse(text).ok_or_else(|| AppError::Invalid(format!("No type {text:?}.")))
+}
 
 /// A goal's row as Set up, Continue and One-shot make it.
 #[derive(Clone, Copy)]
@@ -3073,8 +3082,8 @@ impl GoalsServer {
         .await
     }
 
-    /// Set up goal on a saved issue (Start goal, goal_create, the work queue): its work session gets the issue as its
-    /// prompt.
+    /// Set up goal on a saved issue (Start goal, goal_create): its work session gets the issue as its prompt. Refused
+    /// for a bug, which runs as a one-shot.
     pub(super) async fn start_setup(
         &mut self,
         issue_id: &str,
@@ -3083,6 +3092,9 @@ impl GoalsServer {
         me: &Ctx<Self>,
     ) -> Result<Goal, AppError> {
         let got = self.startable(issue_id).await?;
+        if issue_type(&got)? == IssueType::Bug {
+            return Err(AppError::Precondition(BUG_GOAL.into()));
+        }
         let issue = got.issue.as_option().cloned().unwrap_or_default();
         let feedback = got
             .stages
@@ -3771,6 +3783,17 @@ impl GoalsServer {
         };
         ledger::record(&mut tx, &Actor::Reader, change).await?;
         self.ledger.commit(tx).await
+    }
+
+    /// Whether `goal` began as a one-shot, as its `created` event says.
+    async fn was_one_shot(&self, goal: &str) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE subject = 'goal' AND subject_id = ? AND action = 'created' \
+             AND json_extract(to_json, '$.oneShot'))",
+        )
+        .bind(goal)
+        .fetch_one(self.pool())
+        .await
     }
 
     /// Whether the reader ever accepted `goal`'s facts, an empty list too: false for a one-shot, which has no setup.
@@ -4588,6 +4611,10 @@ impl GoalsServer {
         // One live goal per issue, as for Set up goal: a second Continue while the first sets up is refused.
         self.refuse_live(issue_id).await?;
         let got = self.issues.get(issue_id).await?;
+        // A goal a bug already has goes on; its one-shot never becomes one.
+        if issue_type(&got)? == IssueType::Bug && self.was_one_shot(id).await? {
+            return Err(AppError::Precondition(BUG_GOAL.into()));
+        }
         let issue = got.issue.as_option().cloned().unwrap_or_default();
         let mut prompt = format!(
             "Use the goal-setup skill. Set up a goal that continues the goal \"{}\" ({}{}).\n\n# The issue: {} ({}; \

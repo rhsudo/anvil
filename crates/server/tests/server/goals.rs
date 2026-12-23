@@ -5165,7 +5165,7 @@ async fn the_orchestrator_queues_without_a_budget_and_no_other_session_can() {
     // The reader approved these proposals, so they are groomed and the point of contact queues them.
     let mut queued = vec![];
     for _ in 0..7 {
-        queued.push(issue(&a, true).await);
+        queued.push(issue_of(&a, "bug").await);
     }
     for id in &queued {
         let got = call(
@@ -5198,7 +5198,7 @@ async fn the_orchestrator_queues_without_a_budget_and_no_other_session_can() {
     let created = call(
         orchestrator.clone(),
         "issue_create",
-        json!({ "type": "work", "title": "The contact's own", "body": "B." }),
+        json!({ "type": "bug", "title": "The contact's own", "body": "B." }),
     )
     .await;
     assert!(created.starts_with("created"), "{created}");
@@ -5272,6 +5272,11 @@ async fn the_orchestrator_queues_without_a_budget_and_no_other_session_can() {
     }
     // The reader's own Add reads as the reader's.
     ready(&a, &theirs).await;
+    a.ok(
+        "IssueService/SetIssueType",
+        json!({ "id": theirs, "type": "bug" }),
+    )
+    .await;
     a.ok(
         "WorkService/AddWork",
         json!({ "issueId": theirs, "oneShot": true }),

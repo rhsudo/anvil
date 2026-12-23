@@ -159,20 +159,24 @@
 
 	// A goal being set up or worked on hides the split button (Anvil refuses a second one).
 	const live = $derived(goals.some((g) => ['setup', 'ready'].includes(g.progress)));
-	// The work queue takes only a goal whose plan the reader approved; a one-shot needs none.
+	// The work queue takes a goal whose plan the reader approved, or a bug or a correction as a one-shot.
 	const approved = $derived(goals.some((g) => g.progress === 'ready'));
 	const startable = $derived(!!got?.issue && (got.issue.progress === 'saved' || got.issue.progress === 'filed') && (got.issue.state === 'open' || got.issue.state === 'in_progress') && !live);
 
-	// The split button's choices: set up a goal or one-shot it, with which CLI, and (one-shot only) a PR at start.
-	let mode = $state<'setup' | 'oneshot'>('setup');
+	const oneShots = $derived(got?.issue?.type === 'bug' || got?.issue?.type === 'correction');
+
+	// The split button's choices: set up a goal or one-shot it, with which CLI, and (one-shot only) a PR at start. A
+	// bug never gets a goal.
+	let picks = $state<'setup' | 'oneshot'>('setup');
+	const mode = $derived(got?.issue?.type === 'bug' ? 'oneshot' : picks);
 	let cli = $state<'claude' | 'pi'>('claude');
 	let openPr = $state(false);
 	const startLabel = $derived(`${mode === 'setup' ? 'Set up goal' : 'One-shot'} with ${cli === 'claude' ? 'Claude Code' : 'pi'}`);
 	const chosen = (on: boolean) => (on ? '✓' : undefined);
 	const startItems = $derived([
 		{ caption: 'Mode' },
-		{ label: 'Set up goal', hint: chosen(mode === 'setup'), onselect: () => (mode = 'setup') },
-		{ label: 'One-shot', hint: chosen(mode === 'oneshot'), onselect: () => (mode = 'oneshot') },
+		...(got?.issue?.type === 'bug' ? [] : [{ label: 'Set up goal', hint: chosen(mode === 'setup'), onselect: () => (picks = 'setup') }]),
+		{ label: 'One-shot', hint: chosen(mode === 'oneshot'), onselect: () => (picks = 'oneshot') },
 		{ caption: 'CLI' },
 		{ label: 'Claude Code', hint: chosen(cli === 'claude'), onselect: () => (cli = 'claude') },
 		{ label: 'pi', hint: chosen(cli === 'pi'), onselect: () => (cli = 'pi') },
@@ -506,10 +510,11 @@
 											<button type="button" class={btn('secondary')} onclick={() => enqueue(false)}>Queue</button>
 											<button type="button" class={btn('ghost')} onclick={() => enqueue(true)}>Queue next</button>
 										{/if}
-										{#if !live && assistant()}<button type="button" class={btn('ghost')} title="One group, no interview or facts" onclick={() => enqueue(false, true)}>Queue as one-shot</button>{/if}
+										{#if oneShots && !live && assistant()}<button type="button" class={btn('ghost')} title="One group, no interview or facts" onclick={() => enqueue(false, true)}>Queue as one-shot</button>{/if}
 									{/if}
 									{#if i.ready}<button type="button" class={btn('ghost')} title="Only an issue marked ready can be queued" onclick={() => markReady(false)}>Not ready</button>{/if}
 								</div>
+								{#if i.ready && place < 0 && !approved && !oneShots && assistant()}<p class="m-0 {caption}" data-testid="queue-needs-goal">A Work or Idea issue queues once you have set up its goal: its interview, facts and plan.</p>{/if}
 								{#if i.ready || place >= 0}
 									<Checkbox
 										full

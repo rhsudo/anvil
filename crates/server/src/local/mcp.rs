@@ -551,8 +551,8 @@ fn repo_tools() -> Vec<Tool> {
         tool(
             "queue_add",
             "For the orchestrator: queue an open issue of this repository at the end, as a one-shot (one group, no \
-             interview or facts) or a goal whose plan the reader approved (the queue takes no other goal). Check first \
-             that main hasn't done it already.",
+             interview or facts) for a bug or a correction, or as the goal whose plan the reader approved. A Work or Idea \
+             issue queues only as its goal, and a bug never gets one. Check first that main hasn't done it already.",
             json!({
                 "type": "object",
                 "properties": {
@@ -650,9 +650,9 @@ fn repo_tools() -> Vec<Tool> {
         ),
         tool(
             "goal_create",
-            "Create a goal from a saved issue of this repository. Anvil makes the goal's worktree and starts its own \
-             work session there, which sets it up; the reader answers its interview and decides its facts and plan on \
-             the goal page. This session sets nothing up: the reply names the work session.",
+            "Create a goal from a saved issue of this repository, never a bug (it runs as a one-shot). Anvil makes \
+             the goal's worktree and starts its own work session there, which sets it up; the reader answers its \
+             interview and decides its facts and plan on the goal page. This session sets nothing up: the reply names the work session.",
             json!({
                 "type": "object",
                 "properties": { "issue": { "type": "string", "description": ID_DOC } },

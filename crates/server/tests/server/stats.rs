@@ -569,10 +569,10 @@ fn tiles(v: &Value) -> [i64; 6] {
     .map(|k| n(&t[k]))
 }
 
-/// A ready issue queued in its repository.
+/// A ready bug queued in its repository.
 async fn queued(a: &Anvil, id: &str, repo: &str) {
     issue(a, id, repo, "open", NOW).await;
-    sqlx::query("UPDATE issues SET ready = 1 WHERE id = ?")
+    sqlx::query("UPDATE issues SET ready = 1, type = 'bug' WHERE id = ?")
         .bind(id)
         .execute(&a.actors.pool)
         .await
