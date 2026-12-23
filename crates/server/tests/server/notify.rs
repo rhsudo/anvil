@@ -1048,13 +1048,14 @@ async fn what_waits_for_the_contact_outlives_the_contact_and_a_restart() {
             .unwrap()
             .1
             == SessionState::Running
+            // Forgotten just after the wake, so not yet when the session is first seen running.
+            && stored().await.is_empty()
         {
-            assert!(stored().await.is_empty(), "told once");
             return;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    panic!("the work session never woke");
+    panic!("the work session never woke, or its line is still stored");
 }
 
 /// The goal's own comment, posted while a check reads the PR, is never taken for someone else's, so the reader's next one

@@ -470,7 +470,9 @@ Supersedes the local tests, the base run and Skip above (goal anvil-does-the-upk
   lasting fix is `record_verdicts` storing each verdict as an enum); a describe session that crashes and is never
   cancelled sends no "ended without writing" notice, it only shows `crashing` in the dock.
   *Superseded 2026-12-22 (ANVIL-365 group 7):* the describe session is gone; the work session writes the title and
-  description after the final gate (The final gate, below).
+  description after the final gate (The final gate, below). *Amended 2026-12-23 (ANVIL-373):* "Ready to merge" waits for
+  the PR's CI to pass at the gated head, where the commit has a CI workflow; the description used to post it as CI
+  started.
 - *Checkpoints.* Each group's review stage is its checkpoint: commits (`base..head`, no merges), CI at its head, the
   findings, the verdicts and the fixes. The goal page shows it as `checkpoint N`; the PR's description lists every
   group's under `## Checkpoints`. *Superseded 2026-12-16 (ANVI-245):* checkpoints stay on the goal page only.

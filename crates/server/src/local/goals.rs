@@ -48,6 +48,13 @@ use sqlx::SqlitePool;
 /// Interview questions a setup may ask without a reason (each later one names why the code can't answer it).
 const INTERVIEW_LIMIT: usize = 3;
 
+/// Why a PR waits for no CI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CiEnd {
+    Passed,
+    NoneRan,
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1128,6 +1135,16 @@ impl Goals {
         self.server.send(msg).await.map_err(down)?
     }
 
+    /// The goal's PR has no CI left to wait for at `head`: "Ready to merge" goes out, once (the PR watcher).
+    pub async fn ci_ended(&self, goal: &str, head: &str, ci: CiEnd) -> Result<(), AppError> {
+        let msg = goal::CiEnded {
+            goal: goal.to_owned(),
+            head: head.to_owned(),
+            ci,
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
     /// `write_pr_description`, from the goal's work session once its final gate passed.
     pub async fn write_description(
         &self,
@@ -2032,6 +2049,12 @@ pub mod goal {
     pub struct StopReview {
         pub session: String,
     }
+    /// The goal's PR has no CI left to wait for at `head`.
+    pub struct CiEnded {
+        pub goal: String,
+        pub head: String,
+        pub ci: super::CiEnd,
+    }
     /// `write_pr_description`: the PR's title and description.
     pub struct WriteDescription {
         pub session: String,
@@ -2161,6 +2184,7 @@ pub mod goal {
         ReviewResult => Result<Option<String>, AppError>, timeout = INFINITY;
         StopReview => Result<(), AppError>, timeout = INFINITY;
         WriteDescription => Result<(), AppError>, timeout = INFINITY;
+        CiEnded => Result<(), AppError>, timeout = INFINITY;
         AddWork => Result<(), AppError>;
         SetWorkMerge => Result<(), AppError>;
         SetWorkControl => Result<(), AppError>;

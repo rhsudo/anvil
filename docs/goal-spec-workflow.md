@@ -194,6 +194,11 @@ flowchart TD
 - **CI runs once per head, in one place.** A forge PR's CI is the forge's; a Local PR's CI is the local checks. Anvil
   never runs both on one commit, and a head that already passed is not run again.
 - **The work session writes the PR's final title and description** (`write_pr_description`) once the final gate passed.
+- **Anvil posts "Ready to merge" to the inbox once per goal**, when CI passed at the commit the final gate passed at,
+  also after a fix round. Red CI posts nothing: it wakes the session. A goal with no pull request, or a commit with no
+  workflow files, has no CI to wait for: it is posted at once. With workflow files but no run on the pull request, it is
+  posted at the watcher's second look at that head. A Local PR's own checks gate decides for it, not its listed jobs. The PR watcher
+  reports CI's end; the goals actor decides and posts.
 - **The merge** is the reader's, or the contact's through `merge_pr` when "merges PRs" is on and every gate passes.
 
 ## Flow, steered
@@ -244,6 +249,7 @@ sequenceDiagram
     W->>A: write_pr_description
     A->>F: WIP removed, CI runs once
     F-->>R: CI, merge state
+    A-->>R: "Ready to merge" in the inbox, once CI passed
     W->>W: idle: at rest, its CLI stopped
     F-->>W: red CI, findings, a comment, a conflict: Anvil wakes it
     W->>A: fix, commit, final_gate again

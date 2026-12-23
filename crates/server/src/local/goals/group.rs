@@ -2776,7 +2776,7 @@ async fn close(
     Ok(closed)
 }
 
-/// When no group of the goal is still to run and its PR is out of `WIP:` (its description written, or no PR), each
+/// When no group of the goal is still to run and its PR is out of `WIP:` with its CI ended well (or no PR), each
 /// group's review session checked that group's facts, so an inbox thread tells the reader it is ready to merge. Anvil is the
 /// author: a notice, not a session's question, so the goal waits on the merge, not on an answer.
 pub(super) async fn ready_to_merge(
@@ -2784,6 +2784,7 @@ pub(super) async fn ready_to_merge(
     inbox: &crate::local::inbox::Inbox,
     goal: &str,
     missing: &str,
+    ci: CiEnd,
 ) -> Result<(), AppError> {
     let left: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM goal_groups WHERE goal_id = ? AND state IN ('not_started', 'running'))",
@@ -2810,10 +2811,13 @@ pub(super) async fn ready_to_merge(
         Some((_, n)) => format!("Local PR #{n}"),
         None => url,
     });
+    let ci = match ci {
+        CiEnd::Passed => "its CI passed",
+        CiEnd::NoneRan => "no CI ran on it",
+    };
     let body = match named {
         Some(pr) => format!(
-            "The final gate of **{title}** passed and its description is written: {pr} is ready to merge once its CI \
-             passes. It is out of `WIP:`, so CI, where the repository has any, starts now.{missing}"
+            "The final gate of **{title}** passed and its description is written: {pr} is ready to merge: {ci}.{missing}"
         ),
         None => format!(
             "The final gate of **{title}** passed. The goal has no pull request: its branch is ready.{missing}"
