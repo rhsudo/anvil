@@ -124,6 +124,8 @@ test('Sign out asks first only while an agent session runs', async ({ page }) =>
 		for (const id of ids) await api(page, 'TerminalService/StopTerminal', { id });
 		await setCommands(page, '');
 	}
+	// Until the list has seen the agent end, the next test's Sign out would ask too.
+	await expect(page.getByTestId('terminal-count')).toHaveCount(0);
 });
 
 test('a sign-out whose revoke fails says so and shows the reader signed out', async ({ page }) => {
