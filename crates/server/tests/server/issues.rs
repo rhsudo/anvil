@@ -147,12 +147,12 @@ async fn mcp_refuses_calls_without_the_token_or_from_another_session() {
         assert!(!refused.contains(&token) && !refused.contains("not-the-token"));
     }
 
-    for session in ["no-such-session", ordinary.as_str()] {
+    for (session, why) in [
+        ("no-such-session", "this session isn't running"),
+        (ordinary.as_str(), "only in a running New issue session"),
+    ] {
         let r = mcp(&a.socket(), Some(&token), session, propose("x")).await;
-        assert!(
-            answer(&r).contains("only in a running New issue session"),
-            "{session}: {r}"
-        );
+        assert!(answer(&r).contains(why), "{session}: {r}");
     }
     let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM issues")
         .fetch_one(&a.pool().await)
@@ -698,6 +698,72 @@ async fn a_session_refused_for_its_token_is_told_to_resume_and_resuming_works() 
                    "io.modelcontextprotocol/clientCapabilities": {} } } });
     let r = mcp(&a.socket(), Some(&a.token()), &session, list).await;
     assert!(r["result"]["tools"].is_array(), "{r}");
+}
+
+/// A session's token opens Anvil only while the session runs: paused or stopped, whoever kept it gets nothing, on a
+/// connection already open too. Resumed, the session has its access back.
+#[tokio::test]
+async fn a_sessions_token_opens_nothing_while_it_is_not_running() {
+    use tokio::io::AsyncWriteExt;
+    const REFUSED: &str = "this session isn't running";
+    let a = setup().await;
+    let work = tempfile::tempdir().unwrap();
+    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "issue_list", "arguments": {},
+                    "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                               "io.modelcontextprotocol/clientCapabilities": {} } } });
+    let set = async |method: &str, session: &str| {
+        let method = format!("TerminalService/{method}");
+        let (status, r) = call(&a.base, &method, json!({ "id": session })).await;
+        assert_eq!(status, 200, "{method}: {r}");
+    };
+    // What a tool call on a new connection hears.
+    let calls = async |session: &str| {
+        answer(&mcp(&a.socket(), Some(&a.token()), session, list.clone()).await)
+    };
+    // Whether it comes to be refused (or not): an ordinary session's end, and a resumed CLI, take a moment.
+    let becomes = async |session: &str, refused: bool| {
+        for _ in 0..100 {
+            if calls(session).await.contains(REFUSED) == refused {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("{session}: refused never became {refused}");
+    };
+
+    let issue = start(&a.base, "claude", work.path(), "issue").await;
+    let (_relay, mut stdin, mut lines) =
+        support::mcp_relay_open(&a.socket(), &a.token(), &issue, &list).await;
+    let open = lines.next_line().await.unwrap().unwrap();
+    assert!(!open.contains(REFUSED), "running: {open}");
+    for kind in ["stop", "inbox", "plan"] {
+        let r = crate::socket::answer(&a.socket(), kind, &issue, &a.own(&issue)).await;
+        assert!(!r.is_empty() && !r.contains("error"), "{kind}: {r}");
+    }
+
+    set("PauseSession", &issue).await;
+    stdin
+        .write_all(format!("{list}\n").as_bytes())
+        .await
+        .unwrap();
+    let open = lines.next_line().await.unwrap().unwrap();
+    assert!(open.contains(REFUSED), "the open connection: {open}");
+    let fresh = calls(&issue).await;
+    assert!(fresh.contains(REFUSED), "a new connection: {fresh}");
+    for kind in ["stop", "inbox", "plan"] {
+        let r = crate::socket::answer(&a.socket(), kind, &issue, &a.own(&issue)).await;
+        assert!(r.contains(REFUSED), "{kind}: {r}");
+    }
+
+    set("ResumeSession", &issue).await;
+    becomes(&issue, false).await;
+
+    let ordinary = start(&a.base, "claude", work.path(), "").await;
+    let r = calls(&ordinary).await;
+    assert!(!r.contains(REFUSED), "ordinary, running: {r}");
+    set("StopTerminal", &ordinary).await;
+    becomes(&ordinary, true).await;
 }
 
 #[tokio::test]

@@ -462,6 +462,16 @@ impl Terminals {
             .unwrap_or(false)
     }
 
+    /// Whether a session's MCP token opens Anvil now: only while it runs. From its row, not the helper's last list:
+    /// just after an Anvil restart that list is empty, and every session would be refused. A server that is down
+    /// refuses.
+    pub async fn may_speak(&self, id: &str) -> bool {
+        self.server
+            .send(MaySpeak(id.to_owned()))
+            .await
+            .unwrap_or(false)
+    }
+
     /// A running session's last input and output, from a list asked of the helper now; `None` when it isn't running.
     /// Never the last regular list: it may be 2 s old, and a line typed into a session judged idle from it lands in
     /// what the reader typed since (ANVI-204).
@@ -859,6 +869,7 @@ pub struct Stop(pub String);
 pub struct StopAll;
 pub struct Dismiss(pub String);
 pub struct Running(pub String);
+pub struct MaySpeak(pub String);
 /// A running session's activity, as the helper's last list said.
 pub struct ActivityOf(pub String);
 pub struct SyncNow;
@@ -880,6 +891,7 @@ requests!(TerminalsServer, Call {
     StopAll => (), timeout = INFINITY;
     Dismiss => Result<(), AppError>, timeout = INFINITY;
     Running => bool, timeout = INFINITY;
+    MaySpeak => bool, timeout = INFINITY;
     ActivityOf => Option<Activity>, timeout = INFINITY;
     SyncNow => (), timeout = INFINITY;
     RestartHelper => (), timeout = INFINITY;
@@ -1072,6 +1084,29 @@ impl HandleCall<Dismiss> for TerminalsServer {
 impl HandleCall<Running> for TerminalsServer {
     async fn handle_call(&mut self, Running(id): Running, _: &Ctx<Self>) -> Reply<Self, Running> {
         Reply::now(self.live.contains_key(&id))
+    }
+}
+
+impl HandleCall<MaySpeak> for TerminalsServer {
+    async fn handle_call(
+        &mut self,
+        MaySpeak(id): MaySpeak,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, MaySpeak> {
+        // Paused, at rest or closed counts at once, before its CLI is gone. An ordinary session has no state.
+        let open = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM terminals WHERE id = ? AND ended_ms IS NULL \
+             AND (purpose = ? OR state = ?))",
+        )
+        .bind(&id)
+        .bind(Purpose::Ordinary.as_str())
+        .bind(SessionState::Running.as_str())
+        .fetch_one(&self.shared.pool)
+        .await;
+        Reply::now(open.unwrap_or_else(|e| {
+            eprintln!("anvil: reading whether session {id} runs failed: {e}");
+            false
+        }))
     }
 }
 
