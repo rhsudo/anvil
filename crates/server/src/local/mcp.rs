@@ -1,7 +1,7 @@
 //! Anvil's MCP server and Stop hook (goals/new-issue, goals/tauri group 5), for the agent CLIs Anvil starts. Both
 //! answer on a Unix socket beside the database (`socket_path`, mode 0600), which the CLIs reach through `anvil mcp`
-//! and `anvil hook stop` (`relay`). Each connection opens with one line, a `Hello` naming its kind, Anvil's MCP token
-//! (`cli_dirs`) and its terminal session; both reach the CLI through the session's environment.
+//! and `anvil hook stop` (`relay`). Each connection opens with one line, a `Hello` naming its kind, its terminal
+//! session and that session's own MCP token (`cli_dirs`); both reach the CLI through the session's environment.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -22,7 +22,8 @@ use tokio::net::{UnixListener, UnixStream};
 
 use crate::actors::AppError;
 use crate::ai::review::AiReviews;
-use crate::forge::{Forge, Secret, forge_for};
+use crate::forge::{Forge, forge_for};
+use crate::local::cli_dirs::CliDirs;
 use crate::local::goals::{Goals, OPEN_PR_LIMIT, OwnComment};
 use crate::local::issues::{Answer, Issues, NO_LANE, Resolved};
 use crate::local::ledger::Actor;
@@ -74,6 +75,10 @@ const HELLO_WAIT: Duration = Duration::from_secs(10);
 const ID_DOC: &str =
     "Its Anvil key (ANVI-12, any case), its id, a prefix of it, or its itsaplan key (ANV-12).";
 
+/// The refusal of a token that isn't the named session's: a session started before each had its own, say.
+const WRONG_TOKEN: &str = "Anvil refused the call: wrong or missing MCP token. This session's access to Anvil no \
+     longer matches: end its CLI and resume it from Anvil (Restart, or Pause or Stop, then Resume).";
+
 /// The first line of every connection (`relay` writes it).
 #[derive(Serialize, Deserialize)]
 pub struct Hello {
@@ -101,7 +106,7 @@ pub fn serve(path: &Path, actors: &crate::Actors) -> std::io::Result<()> {
     let listener = UnixListener::bind(path)?;
     // Only the reader's own processes: the token is the second lock.
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    let token = actors.terminals.cli().token().clone();
+    let cli = actors.terminals.cli().clone();
     let mcp = Mcp {
         issues: actors.issues.clone(),
         itsaplan: crate::itsaplan::Itsaplan::new(actors.pool.clone()),
@@ -123,7 +128,7 @@ pub fn serve(path: &Path, actors: &crate::Actors) -> std::io::Result<()> {
         loop {
             match listener.accept().await {
                 Ok((stream, _)) => {
-                    tokio::spawn(connection(stream, mcp.clone(), token.clone()));
+                    tokio::spawn(connection(stream, mcp.clone(), cli.clone()));
                 }
                 // Out of file descriptors, say: keep serving once some are free, as axum's `serve` does.
                 Err(e) => {
@@ -138,7 +143,7 @@ pub fn serve(path: &Path, actors: &crate::Actors) -> std::io::Result<()> {
 
 /// One connection: the hello, then an MCP session or one Stop hook answer. A connection that fails just ends: its
 /// relay tells the CLI.
-async fn connection(stream: UnixStream, mut mcp: Mcp, token: Secret) {
+async fn connection(stream: UnixStream, mut mcp: Mcp, cli: CliDirs) {
     let (read, mut write) = stream.into_split();
     let mut read = BufReader::new(read);
     let mut line = String::new();
@@ -159,7 +164,7 @@ async fn connection(stream: UnixStream, mut mcp: Mcp, token: Secret) {
                 .unwrap_or_default();
         }
     };
-    // Pair's tool calls carry Pair's own per-chat token, never the global MCP token: they are checked by PairActor,
+    // Pair's tool calls carry Pair's own per-chat token, never an MCP token: they are checked by PairActor,
     // before the MCP token is required for every other kind.
     if hello.kind == "pair" {
         let answer = match mcp
@@ -173,8 +178,10 @@ async fn connection(stream: UnixStream, mut mcp: Mcp, token: Secret) {
         let _ = write.write_all(reply(answer).as_bytes()).await;
         return;
     }
+    // The token is made from the session's id, so a hello can only speak for the session its CLI was started as.
+    let token = cli.session_token(&hello.session);
     if !same(hello.token.as_bytes(), token.0.as_bytes()) {
-        let refused = json!({ "error": "Anvil refused the call: wrong or missing MCP token" });
+        let refused = json!({ "error": WRONG_TOKEN });
         return write
             .write_all(reply(refused).as_bytes())
             .await

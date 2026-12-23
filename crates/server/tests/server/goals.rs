@@ -2767,7 +2767,7 @@ async fn the_stop_hook_sends_a_group_session_with_open_steps_back_once() {
     let (goal, _) = ready_groups(&b).await;
     let session = start_group(&b, &goal, 1).await;
     let socket = b.socket();
-    let token = b.token();
+    let token = anvil_server::local::cli_dirs::session_token(&b.token(), &session);
     let pi = |hello: Value| {
         let extension = b.dir.path().join("cli/pi/extensions/anvil-stop.ts");
         let socket = socket.clone();
@@ -3111,7 +3111,9 @@ async fn a_group_waits_for_its_plan_in_anvil_and_records_issues_through_its_tool
         )
         .arg(extension)
         .arg(&socket)
-        .arg(&token)
+        .arg(anvil_server::local::cli_dirs::session_token(
+            &token, &session,
+        ))
         .arg(&session)
         .arg("First plan.")
         .output()

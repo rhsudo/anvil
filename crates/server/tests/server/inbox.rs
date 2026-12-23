@@ -661,7 +661,10 @@ async fn the_stop_hook_gives_up_after_two_nudges_posts_an_inbox_card_and_fails_t
     let out = tokio::process::Command::new("node")
         .args(["--input-type=module", "-e", script])
         .arg(&extension)
-        .env("ANVIL_MCP_TOKEN", a.token())
+        .env(
+            "ANVIL_MCP_TOKEN",
+            anvil_server::local::cli_dirs::session_token(&a.token(), &review),
+        )
         .env("ANVIL_SESSION", &review)
         .output()
         .await
@@ -2073,7 +2076,11 @@ async fn inbox_read_never_shows_a_token_or_a_key() {
 
     let secrets = [
         ("the Forgejo token", support::TOKEN.to_owned()),
-        ("the MCP token", a.token()),
+        ("the MCP key", a.token()),
+        (
+            "the session's MCP token",
+            anvil_server::local::cli_dirs::session_token(&a.token(), &s),
+        ),
         ("the terminal token", terminal),
         ("the itsaplan key", support::itsaplan::key()),
     ];

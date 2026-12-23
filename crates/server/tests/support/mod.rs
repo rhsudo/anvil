@@ -1058,8 +1058,9 @@ pub async fn mcp_relay_open(
     (child, stdin, lines)
 }
 
-/// Starts `anvil <args>` as an agent CLI does: the MCP token (when given) and the session in its environment.
-fn relay(args: &[&str], token: Option<&str>, session: &str) -> tokio::process::Child {
+/// Starts `anvil <args>` as an agent CLI does: the session and its own token, made from `key` (Anvil's `cli/mcp-key`;
+/// none without it), in its environment.
+fn relay(args: &[&str], key: Option<&str>, session: &str) -> tokio::process::Child {
     let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_anvil"));
     cmd.args(args)
         .env_remove("ANVIL_MCP_TOKEN")
@@ -1068,8 +1069,9 @@ fn relay(args: &[&str], token: Option<&str>, session: &str) -> tokio::process::C
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    if let Some(t) = token {
-        cmd.env("ANVIL_MCP_TOKEN", t);
+    if let Some(key) = key {
+        let token = anvil_server::local::cli_dirs::session_token(key, session);
+        cmd.env("ANVIL_MCP_TOKEN", token);
     }
     cmd.spawn().unwrap()
 }

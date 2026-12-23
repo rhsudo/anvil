@@ -10,6 +10,7 @@ use anvil_core::local::terminal::Kind;
 
 use crate::local::terminals::{Driver, Purpose};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::forge::Secret;
 
@@ -113,20 +114,26 @@ const WAIT_S: u64 = 24 * 60 * 60;
 #[derive(Clone, Debug)]
 pub struct CliDirs {
     root: PathBuf,
-    token: Secret,
+    /// What each session's MCP token is made from (`session_token`); it never leaves Anvil.
+    key: Secret,
     /// Whether this machine can sandbox (`sandbox_available`); a test swaps it.
     can_sandbox: fn() -> Result<(), String>,
 }
 
 impl CliDirs {
-    /// Opens `<data>/cli`, creating the MCP token on first use (mode 0600). The token stays across restarts, so a
+    /// Opens `<data>/cli`, creating the MCP key on first use (mode 0600). The key stays across restarts, so a
     /// session that outlived an Anvil restart in the terminal helper can still reach Anvil's socket.
     pub fn open(data: &Path) -> std::io::Result<Self> {
         let root = data.join("cli");
         std::fs::create_dir_all(&root)?;
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
-        let file = root.join("mcp-token");
-        let token = match std::fs::read_to_string(&file) {
+        // The one token every session once shared: sessions still know it, so it opens nothing and makes no key.
+        match std::fs::remove_file(root.join("mcp-token")) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        let file = root.join("mcp-key");
+        let key = match std::fs::read_to_string(&file) {
             Ok(t) if t.trim().len() == 64 => t.trim().to_owned(),
             _ => {
                 let t = crate::local::terminals::random_hex(32);
@@ -142,14 +149,14 @@ impl CliDirs {
         };
         Ok(Self {
             root,
-            token: Secret(token),
+            key: Secret(key),
             can_sandbox: sandbox_available,
         })
     }
 
-    /// The token every connection to Anvil's socket must name. Never log it.
-    pub fn token(&self) -> &Secret {
-        &self.token
+    /// The token a connection to Anvil's socket must name to speak for `session`. Never log it.
+    pub fn session_token(&self, session: &str) -> Secret {
+        Secret(session_token(&self.key.0, session))
     }
 
     pub fn dir(&self, kind: Kind) -> PathBuf {
@@ -184,11 +191,11 @@ impl CliDirs {
         }
     }
 
-    /// An ordinary terminal session's environment: the MCP token and its id, as a purpose session gets them, without
+    /// An ordinary terminal session's environment: its own MCP token and its id, as a purpose session gets them, without
     /// Anvil's CLI directory (the reader's own setup runs).
     pub fn terminal_env(&self, session: &str) -> Vec<(String, String)> {
         vec![
-            ("ANVIL_MCP_TOKEN".to_owned(), self.token.0.clone()),
+            ("ANVIL_MCP_TOKEN".to_owned(), self.session_token(session).0),
             ("ANVIL_SESSION".to_owned(), session.to_owned()),
         ]
     }
@@ -513,7 +520,7 @@ impl CliDirs {
         })
     }
 
-    /// What a purpose session's environment gets: its CLI directory, the MCP token and its own id. pi's also gets its
+    /// What a purpose session's environment gets: its CLI directory, its own MCP token and its id. pi's also gets its
     /// sandbox (`ANVIL_SANDBOX`, sandbox-runtime's config) and purpose (`ANVIL_PURPOSE`) for `anvil-sandbox.ts`, and
     /// the temp folder its commands use (`CLAUDE_CODE_TMPDIR`, which sandbox-runtime reads).
     pub fn env(
@@ -525,7 +532,7 @@ impl CliDirs {
         session: &str,
     ) -> Vec<(String, String)> {
         let mut env = vec![
-            ("ANVIL_MCP_TOKEN".to_owned(), self.token.0.clone()),
+            ("ANVIL_MCP_TOKEN".to_owned(), self.session_token(session).0),
             ("ANVIL_SESSION".to_owned(), session.to_owned()),
         ];
         let dir = self.dir(kind).to_string_lossy().into_owned();
@@ -560,6 +567,20 @@ impl CliDirs {
         }
         env
     }
+}
+
+/// HMAC-SHA256 (RFC 2104) of `session`, in hex. `key` is 64 characters, SHA-256's block, so it needs no padding.
+pub fn session_token(key: &str, session: &str) -> String {
+    let pad = |x: u8| key.bytes().map(|b| b ^ x).collect::<Vec<u8>>();
+    let inner = Sha256::new()
+        .chain_update(pad(0x36))
+        .chain_update(session)
+        .finalize();
+    let outer = Sha256::new()
+        .chain_update(pad(0x5c))
+        .chain_update(inner)
+        .finalize();
+    outer.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Only a work session the reader steers gets the reader's research servers.
@@ -613,7 +634,8 @@ fn denied(setup: bool, sandboxed: bool) -> Vec<String> {
 }
 
 /// What no purpose session may read (issue 087b41f0): the reader's Forgejo token where tea and git keep it, gh's, and
-/// Anvil's database, which holds the Forgejo token and the itsaplan key. Anvil writes to Forgejo for its sessions.
+/// Anvil's database, which holds the Forgejo token and the itsaplan key. And the key every session's MCP
+/// token is made from: with it, a session could speak for any other. Anvil writes to Forgejo for its sessions.
 pub(crate) fn credential_paths() -> Vec<PathBuf> {
     let home = dirs::home_dir().unwrap_or_default();
     let db = crate::startup::db_path(std::env::var_os("ANVIL_DB"));
@@ -631,6 +653,7 @@ pub(crate) fn credential_paths() -> Vec<PathBuf> {
         name.push(suffix);
         paths.push(name.into());
     }
+    paths.push(db.with_file_name("cli").join("mcp-key"));
     paths
 }
 
@@ -887,6 +910,15 @@ fn merge(path: &Path, keys: &[&str], entry: Value) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sessions_token_is_the_hmac_of_its_id() {
+        // printf %s s | openssl dgst -sha256 -hmac <64 times "a">
+        assert_eq!(
+            session_token(&"a".repeat(64), "s"),
+            "2c466770f93f9e650f6a308f7816353c3af9b87baf940c16875d1d6ff7241422"
+        );
+    }
 
     #[test]
     fn the_group_session_skill_says_no_report_reaches_the_pr_and_wip_stays() {

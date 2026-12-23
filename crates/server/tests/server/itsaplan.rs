@@ -625,7 +625,7 @@ async fn comment_and_move() {
 
 /// One `tools/call` through the relay an agent CLI runs: the tool's text and whether it is an error.
 async fn tool(dir: &Path, session: &str, args: serde_json::Value) -> (String, bool) {
-    let token = std::fs::read_to_string(dir.join("cli/mcp-token")).unwrap();
+    let token = std::fs::read_to_string(dir.join("cli/mcp-key")).unwrap();
     let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": { "name": "propose_itsaplan", "arguments": args,
                     "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28",

@@ -1,7 +1,7 @@
 //! The subcommands an Anvil binary (the server's `anvil`, the app's `anvil-app`) runs instead of Anvil, before any
 //! runtime or window starts: the terminal helper, and the agent CLIs' way to Anvil's socket (goals/tauri, group 5).
 //! `mcp` is an MCP server over stdio for Claude Code and pi; `hook stop` is Claude Code's Stop hook. Both name the
-//! MCP token and the session from their environment (`cli_dirs::CliDirs::env`) and never print the token. `hook git`
+//! session and its MCP token from their environment (`cli_dirs::CliDirs::env`) and never print the token. `hook git`
 //! is the branch guard: Anvil makes branches and worktrees and pushes, so a session's Bash may not.
 
 use std::io::{self, BufRead, BufReader, Stdout, Write};

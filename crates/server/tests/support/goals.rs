@@ -68,7 +68,7 @@ impl Anvil {
     }
 
     pub fn token(&self) -> String {
-        std::fs::read_to_string(self.dir.path().join("cli/mcp-token")).unwrap()
+        std::fs::read_to_string(self.dir.path().join("cli/mcp-key")).unwrap()
     }
 
     pub async fn pool(&self) -> sqlx::SqlitePool {
@@ -195,7 +195,7 @@ async fn reviewer(base: String, dir: std::path::PathBuf) {
             {
                 continue;
             }
-            let (socket, token) = (dir.join("anvil.sock"), dir.join("cli/mcp-token"));
+            let (socket, token) = (dir.join("anvil.sock"), dir.join("cli/mcp-key"));
             if council {
                 let report = std::fs::read_to_string(dir.join("council.json")).unwrap_or_default();
                 let Ok(challenges) = serde_json::from_str::<Value>(&report) else {

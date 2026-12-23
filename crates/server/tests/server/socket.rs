@@ -16,7 +16,7 @@ async fn the_socket_is_the_readers_alone_and_http_no_longer_reaches_mcp_or_the_s
         .mode();
     assert_eq!(mode & 0o777, 0o600);
 
-    let token = std::fs::read_to_string(dir.path().join("cli/mcp-token")).unwrap();
+    let token = std::fs::read_to_string(dir.path().join("cli/mcp-key")).unwrap();
     for path in ["/mcp", "/hook/stop"] {
         let res = reqwest::Client::new()
             .post(format!("{base}{path}"))
@@ -96,11 +96,14 @@ async fn the_mcp_relay_outlives_an_anvil_restart() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("anvil.db");
     let mut anvil = anvil_process(&db);
-    let token = std::fs::read_to_string(dir.path().join("cli/mcp-token")).unwrap();
+    let token = std::fs::read_to_string(dir.path().join("cli/mcp-key")).unwrap();
     // As Claude Code: one relay for the whole session, with the full handshake.
     let mut relay = tokio::process::Command::new(env!("CARGO_BIN_EXE_anvil"))
         .args(["mcp", &dir.path().join("anvil.sock").to_string_lossy()])
-        .env("ANVIL_MCP_TOKEN", &token)
+        .env(
+            "ANVIL_MCP_TOKEN",
+            anvil_server::local::cli_dirs::session_token(&token, "s"),
+        )
         .env("ANVIL_SESSION", "s")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -228,4 +231,42 @@ async fn a_call_anvil_held_when_it_went_gets_an_error_at_once() {
         "{answer}"
     );
     drop(stdin);
+}
+
+/// Anvil's one-line answer to a hello of `kind` naming `session` with `token`.
+async fn answer(socket: &std::path::Path, kind: &str, session: &str, token: &str) -> String {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let mut anvil = tokio::net::UnixStream::connect(socket).await.unwrap();
+    let hello = json!({ "kind": kind, "token": token, "session": session });
+    anvil
+        .write_all(format!("{hello}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut line = String::new();
+    tokio::io::BufReader::new(anvil)
+        .read_line(&mut line)
+        .await
+        .unwrap();
+    line
+}
+
+/// A session's token is its own: with it, an agent can't name another session, and the key it is made from opens none.
+#[tokio::test]
+async fn a_sessions_token_opens_only_its_own_session() {
+    let dir = tempfile::tempdir().unwrap();
+    support::serve(&dir.path().join("anvil.db")).await;
+    let socket = dir.path().join("anvil.sock");
+    let cli = anvil_server::local::cli_dirs::CliDirs::open(dir.path()).unwrap();
+    let env = cli.terminal_env("a");
+    let (_, own) = env.iter().find(|(k, _)| k == "ANVIL_MCP_TOKEN").unwrap();
+    let key = std::fs::read_to_string(dir.path().join("cli/mcp-key")).unwrap();
+    for kind in ["mcp", "stop", "inbox", "plan"] {
+        let ok = answer(&socket, kind, "a", own).await;
+        assert!(!ok.is_empty() && !ok.contains("refused"), "{kind}: {ok}");
+        for (session, token, what) in [("b", own, "another session"), ("a", &key, "the key")] {
+            let no = answer(&socket, kind, session, token).await;
+            assert!(no.contains("refused"), "{kind}, {what}: {no}");
+            assert!(!no.contains(token.as_str()), "{kind}, {what}: shows it");
+        }
+    }
 }
