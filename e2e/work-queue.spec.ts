@@ -83,14 +83,17 @@ test('an issue not ready shows only Mark ready for work; marked, Queue as one-sh
 	await page.getByRole('button', { name: 'Not ready', exact: true }).click();
 	await expect(mark).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Queue', exact: true })).toHaveCount(0);
-	// Queued, then its mark cleared: it stays queued, and can be marked ready again from its page.
+	// Queued, then its mark cleared: it leaves the queue at once, and marking it again doesn't queue it.
 	await mark.click();
 	await page.getByRole('button', { name: 'Queue as one-shot', exact: true }).click();
-	await page.getByRole('button', { name: 'Not ready', exact: true }).click();
 	await expect(page.getByTestId('queued')).toBeVisible();
+	await page.getByRole('button', { name: 'Not ready', exact: true }).click();
+	await expect(mark).toBeVisible();
+	await expect(page.getByTestId('queued')).toHaveCount(0);
+	await expect(page.getByText('Reason: marked not ready')).toBeVisible();
 	await mark.click();
-	await expect(page.getByRole('button', { name: 'Not ready', exact: true })).toBeVisible();
-	await api(page, 'WorkService/RemoveWork', { issueId: id });
+	for (const o of options) await expect(o).toBeVisible();
+	await expect(page.getByTestId('queued')).toHaveCount(0);
 });
 
 test("Follow-up on a goal page: the saved issue doesn't join the queue, and the inbox says to set up its goal or queue it as a one-shot", async ({ page }) => {
@@ -297,7 +300,7 @@ test('"merges PRs" in Settings, and the queue\'s "I merge this one" mark when ad
 	await api(page, 'WorkService/RemoveWork', { issueId: id });
 });
 
-test('"Since you left" on the Work page: an item that runs, then the same item done, with its PR', async ({ page }) => {
+test('"Since you left" on the Work page: an item that runs, then the same item done, with its PR', async ({ page, browser, baseURL }) => {
 	test.setTimeout(120_000);
 	await setCommands(page, fake);
 	const dir = repo();
@@ -316,6 +319,20 @@ test('"Since you left" on the Work page: an item that runs, then the same item d
 	await expect(item).toContainText('running');
 	// Its PR opened when the goal's plan was approved.
 	await expect(item).toContainText('#1 open');
+
+	// Its mark cleared while it runs: it goes on, and its page says where to stop it. In a browser of its own, so the
+	// Work page stays open: two tabs' streams would use up one browser's connections to the server.
+	const other = await browser.newContext({ baseURL });
+	const own = await other.newPage();
+	await own.goto(`/local/issue?id=${id}`);
+	await own.getByRole('button', { name: 'Not ready', exact: true }).click();
+	await expect(own.getByRole('button', { name: 'Mark ready for work' })).toBeVisible();
+	await expect(own.getByTestId('queued')).toContainText('Running from the work queue');
+	await own.getByRole('link', { name: 'Still running: end its goal to stop it' }).click();
+	await expect(own).toHaveURL(new RegExp(`/local/goal\\?id=${goal}$`));
+	await expect(own.getByRole('button', { name: 'End goal here…' })).toBeVisible();
+	await other.close();
+	await expect(item).toContainText('running');
 
 	// Its goal ends: the item leaves the queue, and the report says why in plain words, live. End waits out the
 	// start of group 1 the queue began.

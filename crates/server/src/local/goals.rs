@@ -741,6 +741,12 @@ impl Goals {
         self.server.send(msg).await.map_err(down)?
     }
 
+    /// The reader marked the issue not ready: a waiting item leaves the queue, a running one goes on.
+    pub async fn unready(&self, issue: &str) -> Result<(), AppError> {
+        let msg = goal::Unready(issue.to_owned());
+        self.server.send(msg).await.map_err(down)?
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn child_spec(
         &self,
@@ -2125,6 +2131,8 @@ pub mod goal {
         pub item: Owner,
         pub actor: Actor,
     }
+    /// The issue's ready mark was cleared.
+    pub struct Unready(pub String);
     pub struct FollowUp {
         pub goal_id: String,
     }
@@ -2199,6 +2207,7 @@ pub mod goal {
         ContactMerged => Result<(), AppError>;
         MoveWork => Result<(), AppError>;
         RemoveWork => Result<(), AppError>;
+        Unready => Result<(), AppError>;
         // Starts a CLI.
         SetOrchestration => Result<String, AppError>, timeout = INFINITY;
         OrchestratorAdd => Result<String, AppError>;

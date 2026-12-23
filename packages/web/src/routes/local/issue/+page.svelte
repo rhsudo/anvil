@@ -120,6 +120,8 @@
 				return { text: 'archived it', body: text(to.why) };
 			case 'created':
 				return { text: `recorded it: ${words(to.type)}, open`, body: text(to.replaces) ? `Was: ${text(to.replaces)}` : '' };
+			case 'unqueued':
+				return { text: 'unqueued', body: to.reason ? `Reason: ${text(to.reason)}` : '' };
 			case 'merge_mark':
 				return { text: to.readerMerges === true ? 'will merge its PR' : 'left its merge to the point of contact', body: '' };
 			case 'linked':
@@ -215,6 +217,8 @@
 	// Where this issue is in its repository's work queue: 0 running, 1 next, …; -1 not queued.
 	let place = $state(-1);
 	let queuedOneShot = $state(false);
+	/** The goal its running item works on. */
+	let runningGoal = $state('');
 	/** "I merge this one": the reader merges its PR, never the point of contact. Set before queueing, or on the item. */
 	let readerMerges = $state(false);
 	/** The issue's named agent, a copy of one in Settings › Agents: none, the pool's turn picks. */
@@ -247,6 +251,7 @@
 					const mine = r.repositories.flatMap((repo) => repo.items.filter((i) => i.issueId === id).map((i) => ({ i, at: i.state === WorkState.RUNNING ? 0 : repo.items.filter((x) => x.state === WorkState.QUEUED).indexOf(i) + 1 })));
 					place = mine[0]?.at ?? -1;
 					queuedOneShot = mine[0]?.i.oneShot ?? false;
+					runningGoal = place === 0 ? (mine[0]?.i.goalId ?? '') : '';
 					if (mine[0]) {
 						readerMerges = mine[0].i.readerMerges;
 						const a = mine[0].i.agent;
@@ -501,9 +506,9 @@
 							<div class="flex flex-col gap-2.5" role="group" aria-label="Queue">
 								{#if place >= 0}<a data-testid="queued" class="{caption} hover:text-foreground" href={resolve('/work')}>{place === 0 ? 'Running from the work queue' : `Queued: ${place === 1 ? 'next' : `number ${place}`} in its repository`}{queuedOneShot && assistant() ? ', as a one-shot' : ''}</a>{/if}
 								{#if i.ready && GROOMED[i.groomed]}<p class="m-0 {caption}" data-testid="issue-groomed">Ready for work: {GROOMED[i.groomed]}</p>{/if}
-								<!-- A queued item stays queued when its mark is cleared. -->
 								<div class="flex flex-wrap items-center gap-1.5">
 									{#if !i.ready}<button type="button" class={btn('secondary')} onclick={() => markReady(true)}>Mark ready for work</button>{/if}
+									{#if !i.ready && runningGoal}<a data-testid="still-running" class="{caption} hover:text-foreground hover:underline" href="{resolve('/local/goal')}?id={encodeURIComponent(runningGoal)}">Still running: end its goal to stop it</a>{/if}
 									{#if (i.ready || place >= 0) && place < 0}
 										<!-- An approved goal runs as it is when its turn comes. -->
 										{#if approved}

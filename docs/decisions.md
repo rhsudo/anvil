@@ -916,6 +916,10 @@ The reader queues issues and answers the inbox; agents do the rest. It replaces 
   default, with no row): nothing new starts, not even a red main's fix or an adopted goal; a running goal carries on.
   Stopping after the current goal: Stopped once its running item leaves the queue. The goals server owns both
   (`local/goals/work.rs`), and the item's state is an enum (`Stage`).
+- **Clearing "Ready for work" takes a waiting item out** (decided 2026-12-23): the issues server clears the mark, then
+  tells the goals server, which records `unqueued` with the reason "marked not ready". A running item goes on, and the
+  issue's page links to its goal, where End goal here stops it. Marking the issue ready again doesn't queue it. Why: not
+  ready means "don't work on this", and removing it took a second action.
 - **The runner** runs on the goals server after every queue change, ledger revision and terminals list change:
   - A repository runs one goal at a time: no running item, and no goal in setup or ready with a group still to close
     (a goal set up by hand counts too). Repositories run side by side, one goal per agent.

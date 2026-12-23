@@ -711,7 +711,7 @@ impl GoalsServer {
         let cwd = match item {
             Owner::Issue(issue_id) => {
                 let got = self.workable(issue_id).await?;
-                // Here and not in `workable`: clearing the mark leaves an item already queued where it is.
+                // Here and not in `workable`: a running item goes on when its mark is cleared (`goal::Unready`).
                 if !got.issue.as_option().is_some_and(|i| i.ready) {
                     return Err(AppError::Precondition(
                         "This issue isn't marked ready for work, and only the reader grooms an issue: by creating \
@@ -1203,7 +1203,13 @@ impl GoalsServer {
         Ok(())
     }
 
-    async fn remove_work(&self, item: &Owner, actor: &Actor) -> Result<(), AppError> {
+    /// `reason`: why, when it isn't the queue's own Remove.
+    async fn remove_work(
+        &self,
+        item: &Owner,
+        actor: &Actor,
+        reason: Option<&str>,
+    ) -> Result<(), AppError> {
         self.queued_cwd(item).await?;
         let mut tx = crate::begin(&self.pool).await?;
         sqlx::query(&format!("DELETE FROM work_queue WHERE {ITEM}"))
@@ -1217,11 +1223,28 @@ impl GoalsServer {
             id: &id,
             action: "unqueued",
             from: serde_json::Value::Null,
-            to: serde_json::Value::Null,
+            to: reason.map_or(serde_json::Value::Null, |r| json!({ "reason": r })),
         };
         ledger::record(&mut tx, actor, change).await?;
         self.ledger.commit(tx).await?;
         Ok(())
+    }
+
+    /// The reader cleared the item's ready mark: it leaves the queue if it waits there; a running one goes on.
+    async fn unready(&self, item: Owner) -> Result<(), AppError> {
+        let state: Option<String> =
+            sqlx::query_scalar(&format!("SELECT state FROM work_queue WHERE {ITEM}"))
+                .bind(item.issue())
+                .bind(item.lane())
+                .fetch_optional(&self.pool)
+                .await?;
+        match state.map(|s| Stage::parse(&s)).transpose()? {
+            Some(Stage::Queued) => {
+                self.remove_work(&item, &Actor::Reader, Some("marked not ready"))
+                    .await
+            }
+            Some(Stage::Running | Stage::Done) | None => Ok(()),
+        }
     }
 
     /// `goal_covers`: the goal this session sets up (or works on a group of) covers these issues too. Each must be
@@ -1600,7 +1623,19 @@ impl HandleCall<goal::RemoveWork> for GoalsServer {
         m: goal::RemoveWork,
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::RemoveWork> {
-        let r = self.remove_work(&m.item, &m.actor).await;
+        let r = self.remove_work(&m.item, &m.actor, None).await;
+        self.publish_work().await;
+        Reply::now(r)
+    }
+}
+
+impl HandleCall<goal::Unready> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        goal::Unready(issue): goal::Unready,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::Unready> {
+        let r = self.unready(Owner::Issue(issue)).await;
         self.publish_work().await;
         Reply::now(r)
     }

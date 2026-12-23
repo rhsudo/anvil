@@ -10,6 +10,7 @@ use tokio::sync::watch;
 
 use crate::actors::AppError;
 use crate::forge::{Forge, ForgeError, Forges, RepoForge, Tracker, forge_for};
+use crate::local::goals::Goals;
 use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
 pub use crate::local::proposals::Answer;
 use crate::local::proposals::{Board, ProposalKind};
@@ -60,11 +61,12 @@ impl Issues {
         }
     }
 
-    pub fn child_spec(&self, pool: SqlitePool, forges: Handle<Forges>) -> ChildSpec {
+    /// `goals` starts later: it is only called when the reader clears a ready mark.
+    pub fn child_spec(&self, pool: SqlitePool, forges: Handle<Forges>, goals: Goals) -> ChildSpec {
         ChildSpec::worker(
             "issues",
             &self.server,
-            (pool, self.board.clone(), self.ledger.clone(), forges),
+            (pool, self.board.clone(), self.ledger.clone(), forges, goals),
         )
     }
 
@@ -655,19 +657,20 @@ pub enum Info {
 }
 
 impl GenServer for IssuesServer {
-    type Args = (SqlitePool, Board, Ledger, Handle<Forges>);
+    type Args = (SqlitePool, Board, Ledger, Handle<Forges>, Goals);
     type Call = issue::Call;
     type Cast = issue::Cast;
     type Info = Info;
 
     async fn init(
-        (pool, board, ledger, forges): Self::Args,
+        (pool, board, ledger, forges, goals): Self::Args,
         _: &Ctx<Self>,
     ) -> Result<Self, String> {
         let db = Db {
             pool,
             ledger,
             forges,
+            goals,
         };
         // A failed copy leaves those lanes unset; the next start tries again.
         if let Err(e) = db.backfill_lanes().await {
@@ -1348,6 +1351,8 @@ struct Db {
     pool: SqlitePool,
     ledger: Ledger,
     forges: Handle<Forges>,
+    /// The work queue's owner.
+    goals: Goals,
 }
 
 pub struct IssuesServer {
@@ -2915,6 +2920,10 @@ impl Db {
             ledger::record(&mut tx, &Actor::Reader, change).await?;
         }
         self.ledger.commit(tx).await?;
+        // After the commit: an add from now on is refused as not ready, so none slips in behind the removal.
+        if !to {
+            self.goals.unready(id).await?;
+        }
         self.issue(id).await
     }
 
@@ -3141,6 +3150,7 @@ mod tests {
                 pool: pool.clone(),
                 ledger: Ledger::default(),
                 forges: Handle::new(),
+                goals: Goals::new(Board::default(), Ledger::default()),
             },
             board: stopped_board().await,
             filing: HashSet::new(),
