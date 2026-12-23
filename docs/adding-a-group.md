@@ -1,7 +1,7 @@
 # Adding a feature group
 
 The wiring every plan group repeats, taken from G2a (the queue). Follow it top to bottom; each step names the file and
-the G2a code to copy. Line numbers are as of G2a and drift; search for the named symbol.
+the G2a code to copy: search for the named symbol. The Invariants in AGENTS.md win over any older code you copy from.
 
 ## 0. Before planning: drift check
 
@@ -14,10 +14,10 @@ rows that changed.
 
 1. Add `proto/anvil/v1/<area>.proto` (`package anvil.v1;`, one `<Area>Service`). Request/response names must be unique
    in the package: `buf lint` (STANDARD) rejects a second `WatchRequest`, so name streams `<Area>ServiceWatchRequest`.
-2. Enum-like fields are `string`s holding the donor's values, documented beside the field (`queue.proto`). Core serde
-   types then convert to and from proto messages through proto3 JSON: `convert` in `crates/server/src/review/queue.rs:52`.
-   Use `uint32` for counts the core holds as numbers; 64-bit proto ints are JSON strings and `bigint` in the browser.
-3. List the file in `crates/server/build.rs:3` (`.files(&[…])`).
+2. States, kinds and outcomes are proto `enum`s, matched by a Rust enum (Invariant 9; `work.proto`). `queue.proto` and
+   other older files hold them as `string`s: don't copy that. Core serde types convert to
+   and from proto messages through proto3 JSON: `convert` in `crates/server/src/review/queue.rs`. Use `uint32` for counts the core holds as numbers; 64-bit proto ints are JSON strings and `bigint` in the browser.
+3. List the file in `crates/server/build.rs` (`.files(&[…])`).
 4. `cd packages/web && npm run gen` regenerates `packages/web/src/client/` (checked in; never edit it). Then
    `packages/web/node_modules/.bin/buf lint && packages/web/node_modules/.bin/buf breaking --against '.git#branch=main'`.
 
@@ -30,7 +30,9 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
 
 ## 3. Server
 
-1. **Forgejo calls** go in `crates/server/src/forgejo/host.rs` only, returning core types, errors through `classify`.
+1. **Forge calls** go through the `Forge` trait (`crates/server/src/forge/mod.rs`), implemented for Forgejo
+   (`forgejo/host.rs`, errors through `classify`) and for Local PRs (`forge/local.rs`). Add an operation to the trait and
+   to both, never a call straight to Forgejo: a feature must work with no forge at all (Invariant 10).
    `forgejo-api`'s `.all()` needs an `x-total-count` header on every page or it fails.
 2. **State** lives in a `gen_server` (`crates/server/src/otp`, `docs/decisions.md` "OTP actors"): `init` loads it
    from SQLite (a restart reloads it), handlers stay short, and a long wait is a deferred reply or a monitored task.
@@ -43,27 +45,26 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    worker under it never calls the server that starts it (it casts), or `start_child` would wait on itself (a
    server calling itself is refused with `CallError::Deadlock`; a cycle through another server is not caught). The
    exception to short handlers: the terminals server holds its mailbox while the helper spawns a CLI (up to 5 s),
-   since one at a time is what keeps an id from being spawned twice. Older components are still `Arc<Inner>` handles until the migration
-   converts them; write new ones as gen_servers. Settings helpers `get`, `load`, `base` are `pub(crate)` in
-   `actors.rs:48,112,418`.
+   since one at a time is what keeps an id from being spawned twice. Settings helpers `get`,
+   `load`, `base` are `pub(crate)` in `actors.rs`.
 3. **Persistence**: add `crates/server/migrations/NNNN_<area>.sql`; JSON columns hold core serde types. Write through
-   an awaited call inside the handler (`QueueActor::commit`, `review/queue.rs:715`) so the write lands before the next
+   an awaited call inside the handler (`QueueActor::commit`, `review/queue.rs`) so the write lands before the next
    message and a reload never misses it.
    **Issues and goals are a ledger** (`docs/decisions.md`, The issue ledger): every write to `issues`, `issue_*`,
    `goals` or `goal_*` opens a transaction, makes the change, calls `ledger::record` with the actor and a
    `{from, to}` snapshot, and commits with `Ledger::commit` (which moves the revision `WatchIssue` follows). A helper
    that takes the caller's `Transaction` may write without recording; its caller records. Nothing is deleted from
    them: archive, or give the row a state the lists skip. `ledger.rs`'s scan test fails on a write without its event.
-4. **Events**: add a variant to `Event` (`actors.rs:485`) and cast it with `Publish` (`actors.rs:518`). The bus replays
+4. **Events**: add a variant to `Event` (`actors.rs`) and cast it with `Publish` (`actors.rs`). The bus replays
    the latest queue snapshot to new subscribers; do the same for any state a fresh page needs at once.
 5. **Register** the server: a `Handle` field in `Actors` and a `ChildSpec` under the root in `start_actors_with`
-   (`lib.rs:70,108`), after the servers it calls (the root is `rest_for_one`). Inject the clock (`review::queue::Clock`) and
+   (`lib.rs`), after the servers it calls (the root is `rest_for_one`). Inject the clock (`review::queue::Clock`) and
    intervals there so tests control time.
 6. **Controller**: a struct in `rpc/` implementing the generated trait (`QueueSvc`, `rpc/queue.rs`); it only
-   sends messages and maps errors with `app_error` (`rpc/mod.rs`). Register it in `app()` (`lib.rs:93`) and import
-   `<Area>ServiceExt` (`lib.rs:26`).
+   sends messages and maps errors with `app_error` (`rpc/mod.rs`). Register it in `app()` (`lib.rs`) and import
+   `<Area>ServiceExt` (`lib.rs`).
 7. **Job logs** (G5c) are the one large blob store: table `job_logs` (`migrations/0005_job_logs.sql`), zstd through
-   `crates/server/src/forgejo/job_logs.rs` (`read`, `store`, `prune`). Store only a completed job's log, keyed
+   `crates/server/src/forge/job_logs.rs` (`read`, `store`, `prune`). Store only a completed job's log, keyed
    (repo, job, attempt): Forgejo reruns a job in place under the same id, so the attempt keeps the earlier log. Limits
    come from Settings (`actors::job_logs`); with none set, nothing is pruned. The mock (`tests/support/mod.rs`) serves
    runs by `head_sha`, a run's jobs as a bare array without steps (as Forgejo does), single jobs with steps, and logs by
@@ -95,7 +96,7 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    output is shown as plain text, never Markdown. The fake pi answers `<anvil-briefing:id>` from
    `briefing-reply.txt` and `<anvil-overview:id>` from `overview-reply.txt`.
 
-11. **Writes to Forgejo** (G10): a write is a `forgejo/host.rs` function that returns Forgejo's own refusal text
+11. **Writes to Forgejo** (G10): behind the trait, a write is a `forgejo/host.rs` function that returns Forgejo's own refusal text
    (`create_review`), since a 403 or 422 from a write means something to the user. A write never retries. The page
    never guesses the result: every comment request (`review/comments.rs`, one `Comments` message on `PrActor` with an `Op`)
    reads the PR's diff and code comments again after writing and answers with them. Forgejo's API has no line
@@ -183,15 +184,15 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
   <name>;` line in its `main.rs` (one link and one copy of every dependency; 38 binaries were 5.8 GB per build). Run it
   with `scripts/in-container.sh cargo test -p anvil-server --test server -- <name>::` (from a session: `run_tests`
   with the command; tests never run on the Mac, AGENTS.md Tests). A test that changes the process's environment (`HOME`,
-  `ANVIL_PI`, a token) gets a binary of its own beside the folder, as `agent.rs`, `cli_dirs.rs` and `workbench.rs` do:
+  `ANVIL_PI`, a token) gets a binary of its own beside the folder, as `agent.rs`, `cli_dirs.rs`, `local_checks.rs` and `workbench.rs` do:
   in the shared binary it would leak into tests running at the same time.
 - **Fixtures must match what Forgejo reports**: a direct review request names the user in `requested_reviewers`; a
   PR's checks drive its merge state. `crates/server/tests/server/overview.rs` has a fixture with one PR per Overview lane.
-- **Server against a mock Forgejo**: `crates/server/tests/support/mod.rs`. `start()` (`:96`) is a stateful axum
-  Forgejo that records every path; `anvil()` (`:234`) starts Anvil with a test clock; `Anvil::snapshot` (`:251`)
+- **Server against a mock Forgejo**: `crates/server/tests/support/mod.rs`. `start()` is a stateful axum
+  Forgejo that records every path; `anvil()` starts Anvil with a test clock; `Anvil::snapshot`
   waits for an event as the UI would get it; `Anvil::call` posts to the ConnectRPC JSON API. Restart survival:
   start a second `anvil()` on the same database file.
-- **Playwright**: a `node:http` mock Forgejo in the spec (`e2e/queue.spec.ts:35`); strip the `?` forgejo-api appends
+- **Playwright**: a `node:http` mock Forgejo in the spec (`e2e/queue.spec.ts`); strip the `?` forgejo-api appends
   and send `x-total-count` on lists. Each spec file starts on its own server and database (`e2e/anvil.ts`), so each
   signs in itself.
 - **Diffs in mocks**: the server reads hunks from `GET /repos/{o}/{r}/pulls/{n}.diff` and file text from
@@ -250,9 +251,9 @@ Every job of the workflow needs the `if`. Without these lines CI runs on each gr
 
 ## 5. UI
 
-1. One line in `packages/web/src/lib/api.ts` (`queue`, `:13`).
+1. One line in `packages/web/src/lib/api.ts` (`queue`).
 2. Streams: a `$state` store fed by one `for await` loop that reconnects (`packages/web/src/lib/queue.svelte.ts`).
-3. Optimistic actions: one XState actor per action (`packages/web/src/lib/optimistic.ts:24,72`). It shows the expected value,
+3. Optimistic actions: one XState actor per action (`packages/web/src/lib/optimistic.ts`). It shows the expected value,
    settles when a snapshot reflects it, reverts on error, and never decides a domain result. An action whose own
    response is the answer (Viewed) uses `requestMachine` / `startRequest` in the same file
    (`packages/web/src/lib/review.svelte.ts`).

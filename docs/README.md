@@ -4,4 +4,4 @@ The files here are working notes for the AI agents that build Anvil: how a featu
 
 Why Anvil exists, and what it is not: [why.md](why.md).
 
-Docs for people who use or run Anvil are not written yet. Until they are, start with the [README](../README.md).
+Docs for people who use Anvil are not written yet. To build and run it, start with the [README](../README.md).
