@@ -1,14 +1,91 @@
 #!/bin/sh
 # Checks scripts/in-container.sh: a second run reuses the image and volumes, the container's build leaves the Mac's
-# target/ and packages/web/node_modules untouched, and without Docker it fails at once and runs nothing here. Needs Docker and
-# act. Run: sh scripts/in-container.test.sh
+# target/ and packages/web/node_modules untouched, and without Docker it fails at once and runs nothing here. The first
+# cases run on stand-in commands anywhere; in the container it ends after them, as the rest needs Docker and act.
+# Run: sh scripts/in-container.test.sh
 set -eu
 cd "$(dirname "$0")/.."
 fail=0
 bad() { echo "FAIL: $*" >&2; fail=1; }
 mkdir -p .scratch target packages/web/node_modules
 out=.scratch/in-container.out
-trap 'rm -f e2e/zz-in-container-probe.spec.ts .scratch/stamp .scratch/ran-on-host "$out" target/.mac-probe packages/web/node_modules/.mac-probe' EXIT
+stub=$(mktemp -d "$PWD/.scratch/stub.XXXXXX")
+trap 'rm -rf "$stub"; rm -f e2e/zz-in-container-probe.spec.ts .scratch/stamp .scratch/ran-on-host "$out" target/.mac-probe packages/web/node_modules/.mac-probe' EXIT
+
+# Stand-ins for docker, act, colima and df, first on PATH: each but df logs its call. $stub/gone: a volume of a gone
+# worktree exists. $stub/free: the Mac's free GB, which a trim replaces with $stub/trimmed when that exists.
+cat >"$stub/docker" <<EOF
+#!/bin/sh
+echo "docker \$*" >>"$stub/log"
+case "\$1 \$2" in
+  "volume ls") [ ! -e "$stub/gone" ] || echo gone-vol ;;
+  "volume inspect") echo /nonexistent/worktree ;;
+esac
+EOF
+cat >"$stub/act" <<EOF
+#!/bin/sh
+echo "act \$*" >>"$stub/log"
+EOF
+cat >"$stub/colima" <<EOF
+#!/bin/sh
+echo "colima \$*" >>"$stub/log"
+if read -r _; then echo "colima read stdin" >>"$stub/log"; fi
+[ ! -e "$stub/trimmed" ] || mv "$stub/trimmed" "$stub/free"
+EOF
+cat >"$stub/df" <<EOF
+#!/bin/sh
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+echo "/dev/disk 971350180 1 \$((\$(cat "$stub/free") * 1048576)) 1% /"
+EOF
+chmod +x "$stub/docker" "$stub/act" "$stub/colima" "$stub/df"
+echo 500 >"$stub/free"
+# Runs the wrapper on the stand-ins, with input the trim must leave alone.
+stubbed() { : >"$stub/log"; echo input | PATH="$stub:/usr/bin:/bin" scripts/in-container.sh "$@" >"$out" 2>&1; }
+trims() { grep -c '^colima ssh -- sudo fstrim -v /mnt/lima-colima$' "$stub/log" || true; }
+
+# A removed volume's space goes back to the Mac: one trim, and none when nothing was removed.
+touch "$stub/gone"
+stubbed --prune || { cat "$out"; bad "--prune with a gone worktree's volume failed"; }
+grep -q '^docker volume rm gone-vol$' "$stub/log" || bad "--prune kept a gone worktree's volume"
+[ "$(trims)" = 1 ] || { cat "$stub/log"; bad "a removed volume: want one trim"; }
+if grep -q 'read stdin' "$stub/log"; then bad "the trim read the caller's input"; fi
+rm "$stub/gone"
+stubbed --prune || { cat "$out"; bad "--prune with nothing to remove failed"; }
+[ "$(trims)" = 0 ] || bad "a trim with no volume removed"
+# Another Docker setup, without Colima: one line, and the prune still passes.
+touch "$stub/gone"
+mv "$stub/colima" "$stub/colima.off"
+stubbed --prune || { cat "$out"; bad "--prune without Colima failed"; }
+[ "$(grep -vc 'removed gone-vol' "$out")" = 1 ] && grep -q "couldn't trim Docker's disk" "$out" ||
+  { cat "$out"; bad "without Colima: want one line on the trim"; }
+mv "$stub/colima.off" "$stub/colima"
+rm "$stub/gone"
+
+# Too little free space on the Mac: one trim, then exit 3 (no container) before any starts, naming the space and the fix.
+starts() { grep -E '^(act|docker (build|run)) ' "$stub/log" || true; }
+echo 5 >"$stub/free"
+status=0
+stubbed true || status=$?
+[ "$status" = 3 ] || { cat "$out"; bad "5 GB free: want exit 3, got $status"; }
+grep -q 'only 5 GB free on this Mac.*--prune' "$out" || { cat "$out"; bad "5 GB free: the message lacks the space or the fix"; }
+[ -z "$(starts)" ] || bad "5 GB free: a container started: $(starts)"
+[ "$(trims)" = 1 ] || bad "5 GB free: want one trim before refusing"
+if grep -q 'read stdin' "$stub/log"; then bad "the trim before refusing read the caller's input"; fi
+stubbed --prune || { cat "$out"; bad "5 GB free: --prune was refused"; }
+# A trim that frees enough lets the run go on; so does enough space, with no trim.
+echo 60 >"$stub/trimmed"
+stubbed true || { cat "$out"; bad "a run whose trim freed enough space failed"; }
+starts | grep -q '^act ' || bad "a run whose trim freed enough space never reached act"
+[ "$(trims)" = 1 ] || bad "low space: want one trim"
+stubbed true || { cat "$out"; bad "a run with 60 GB free failed"; }
+starts | grep -q '^act ' || bad "a run with 60 GB free never reached act"
+[ "$(trims)" = 0 ] || bad "a trim with 60 GB free"
+
+if [ -n "${ANVIL_IN_CONTAINER:-}" ]; then
+  echo "not tested locally (macOS only): in-container.sh against a real Docker and act" >>"$ANVIL_SKIPPED"
+  [ $fail = 0 ] && echo "in-container: ok (stand-ins)"
+  exit $fail
+fi
 
 # Reuse: the second run builds nothing and finds what the first wrote in a volume.
 scripts/in-container.sh sh -c 'touch /root/.cargo/.probe' >"$out" 2>&1 || { cat "$out"; bad "first run failed"; }

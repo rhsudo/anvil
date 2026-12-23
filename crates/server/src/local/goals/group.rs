@@ -215,8 +215,8 @@ const CONTAINER: &str = "scripts/in-container.sh";
 pub enum Ran {
     Passed,
     Failed,
-    /// The container wrapper couldn't start the container (Docker or act missing or down): its exit 3, before act runs,
-    /// so nothing ran.
+    /// The container wrapper couldn't start the container (Docker or act missing or down, the Mac's disk nearly full):
+    /// its exit 3, before act runs, so nothing ran.
     NoContainer,
 }
 
@@ -4061,20 +4061,24 @@ impl GoalsServer {
     }
 
     /// After a verify or run_tests: the first run that finds the repository's container down tells the reader, once
-    /// until a run reaches it again.
+    /// per cause until a run reaches it again.
     fn container_ran(&mut self, cwd: &str, ran: Ran, output: &str) {
         if ran != Ran::NoContainer {
             self.no_container.remove(cwd);
             return;
         }
-        if !self.no_container.insert(cwd.to_owned()) {
+        // The wrapper's last line is its cause. Without its digits: a full disk's free space changes with every run.
+        let cause = output.trim().lines().last().unwrap_or_default();
+        let cause = cause.replace(|c: char| c.is_ascii_digit(), "");
+        if self.no_container.get(cwd) == Some(&cause) {
             return;
         }
+        self.no_container.insert(cwd.to_owned(), cause);
         let message = crate::local::inbox::Message {
             actor: Actor::System("anvil"),
             body: format!(
                 "A verify or run_tests in this repository could not start its container, so nothing ran (tests \
-                 never run on this Mac). Start Docker (`colima start`); they fail until then.\n\n```\n{}\n```",
+                 never run on this Mac). They fail until its cause is fixed:\n\n```\n{}\n```",
                 output.trim()
             ),
             tags: vec![],
@@ -4083,7 +4087,7 @@ impl GoalsServer {
         };
         let (inbox, cwd) = (self.inbox.clone(), cwd.to_owned());
         tokio::spawn(async move {
-            let subject = "Tests can't run: Docker is not running";
+            let subject = "Tests can't run: their container could not start";
             if let Err(e) = inbox.start_thread(&cwd, subject, message).await {
                 eprintln!("anvil: posting \"{subject}\" to the inbox failed: {e:?}");
             }

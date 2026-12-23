@@ -718,7 +718,7 @@ async fn run(
     if ran == Ran::NoContainer {
         return Err(AppError::Precondition(format!(
             "failed: the tests' container could not start, so nothing was verified:\n\n{}\n\nThe reader is told; call \
-             final_gate again once Docker runs.",
+             final_gate again once its cause is fixed.",
             tail(&output)
         )));
     }

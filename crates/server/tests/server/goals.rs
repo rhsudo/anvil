@@ -8989,7 +8989,7 @@ async fn run_tests_runs_only_through_the_worktrees_container_and_the_reader_can_
     assert!(r.starts_with("passed") && r.contains("again"), "{r}");
 }
 
-/// Docker down: the wrapper exits 3 before act runs. A verify and run_tests fail at once with its message, nothing runs
+/// Docker down, or the Mac's disk nearly full: the wrapper exits 3 before act runs. A verify and run_tests fail at once with its message, nothing runs
 /// here, and the reader hears of it once per outage.
 #[tokio::test]
 async fn with_docker_down_verify_and_run_tests_fail_at_once_and_the_inbox_hears_once() {
@@ -9003,7 +9003,7 @@ async fn with_docker_down_verify_and_run_tests_fail_at_once_and_the_inbox_hears_
     let wt = worktree(&a, &goal, 1);
     let down = "scripts/in-container.sh: Docker is not running: start it (colima start)";
     fake_container(&wt, &format!("echo '{down}' >&2\nexit 3"));
-    let subject = "Tests can't run: Docker is not running";
+    let subject = "Tests can't run: their container could not start";
     let notices = |i: &Value| {
         i["threads"]
             .as_array()
@@ -9046,13 +9046,37 @@ async fn with_docker_down_verify_and_run_tests_fail_at_once_and_the_inbox_hears_
         .await
         .unwrap();
     assert!(r.starts_with("passed"), "{r}");
-    fake_container(&wt, &format!("echo '{down}' >&2\nexit 3"));
+    // This one is the Mac's full disk: the notice quotes the wrapper's cause and never blames Docker.
+    let full = "scripts/in-container.sh: only 5 GB free on this Mac";
+    fake_container(&wt, &format!("echo '{full}' >&2\nexit 3"));
     let r = a
         .tool(&session, "run_tests", json!({ "command": "true" }))
         .await
         .unwrap();
     assert!(r.starts_with("failed"), "{r}");
-    inbox_until(&a, |i| notices(i) == 2).await;
+    let inbox = inbox_until(&a, |i| notices(i) == 2).await;
+    let notice = inbox["threads"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(Value::to_string)
+        .find(|t| t.contains(full))
+        .expect("a notice quoting the full disk");
+    assert!(!notice.contains("Docker"), "{notice}");
+
+    // Still no container: less free space is the same cause, told once; Docker going down is a new one, told at once.
+    for said in ["scripts/in-container.sh: only 4 GB free on this Mac", down] {
+        fake_container(&wt, &format!("echo '{said}' >&2\nexit 3"));
+        let r = a
+            .tool(&session, "run_tests", json!({ "command": "true" }))
+            .await
+            .unwrap();
+        assert!(r.starts_with("failed") && r.contains(said), "{r}");
+    }
+    inbox_until(&a, |i| notices(i) >= 3).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let inbox = inbox_until(&a, |_| true).await;
+    assert_eq!(notices(&inbox), 3, "{inbox}");
 }
 
 /// goal_create takes the issue by its Anvil key, as every issue tool does.

@@ -12,21 +12,40 @@ command -v docker >/dev/null || die "docker is not installed: brew install docke
 command -v act >/dev/null || die "act is not installed: brew install act"
 docker info >/dev/null 2>&1 || die "Docker is not running: start it (colima start)"
 [ $# -gt 0 ] || { echo "usage: $me <command…> | --prune" >&2; exit 2; }
+# Colima's disk is a sparse file on the Mac that keeps a removed volume's blocks until the VM trims it.
+trim() {
+  colima ssh -- sudo fstrim -v /mnt/lima-colima </dev/null 2>/dev/null ||
+    echo "in-container: couldn't trim Docker's disk (only Colima's can be): freed space may not return to the Mac" >&2
+}
 # Drops the per-worktree volumes whose worktree is gone (each is labelled with its worktree's path). Every run does
 # it first: a removed worktree's target volume holds several GB, and Docker's disk filled up on 2026-12-19.
 prune() {
+  local v p removed=
   for v in $(docker volume ls -q --filter label=anvil.worktree); do
     p="$(docker volume inspect -f '{{index .Labels "anvil.worktree"}}' "$v")"
     [ -d "$p" ] && continue
-    docker volume rm "$v" >/dev/null && echo "in-container: removed $v ($p is gone)" ||
+    if docker volume rm "$v" >/dev/null; then
+      echo "in-container: removed $v ($p is gone)"
+      removed=1
+    else
       echo "in-container: $v is in use, kept" >&2
+    fi
   done
+  [ -z "$removed" ] || trim
 }
 if [ "$1" = --prune ]; then
   prune
   exit 0
 fi
 prune
+# A full Mac disk fails a run halfway with a "disk I/O error" and stops every session: refuse first. One worktree's
+# volumes take up to 19 GB. An earlier trim may have failed, so trim once before refusing.
+min_gb=20
+free_gb() { df -Pk "$HOME" | awk 'NR == 2 { print int($4 / 1048576) }'; }
+[ "$(free_gb)" -ge $min_gb ] || trim
+free="$(free_gb)"
+[ "$free" -ge $min_gb ] ||
+  die "only $free GB free on this Mac, a run needs $min_gb GB: delete files, or remove finished worktrees and run $me --prune"
 
 cd "$(dirname "$0")/.."
 root="$(pwd -P)"
