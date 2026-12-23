@@ -79,6 +79,10 @@ const ID_DOC: &str =
 const WRONG_TOKEN: &str = "Anvil refused the call: wrong or missing MCP token. This session's access to Anvil no \
      longer matches: end its CLI and resume it from Anvil (Restart, or Pause or Stop, then Resume).";
 
+/// The refusal of a session's own token while the session isn't running.
+const NOT_RUNNING: &str = "Anvil refused the call: this session isn't running. Its access to Anvil comes back when the \
+     reader resumes it.";
+
 /// The first line of every connection (`relay` writes it).
 #[derive(Serialize, Deserialize)]
 pub struct Hello {
@@ -182,6 +186,15 @@ async fn connection(stream: UnixStream, mut mcp: Mcp, cli: CliDirs) {
     let token = cli.session_token(&hello.session);
     if !same(hello.token.as_bytes(), token.0.as_bytes()) {
         let refused = json!({ "error": WRONG_TOKEN });
+        return write
+            .write_all(reply(refused).as_bytes())
+            .await
+            .unwrap_or_default();
+    }
+    // An MCP session is asked at each call instead (`Mcp::call`): its connection can outlast the session's run, and a
+    // relay refused here never tries again.
+    if hello.kind != "mcp" && !mcp.terminals.may_speak(&hello.session).await {
+        let refused = json!({ "error": NOT_RUNNING });
         return write
             .write_all(reply(refused).as_bytes())
             .await
@@ -1318,6 +1331,9 @@ impl Mcp {
             return Ok(CallToolResult::error(vec![refusal]).into());
         }
         let session = self.session.clone();
+        if !self.terminals.may_speak(&session).await {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(NOT_RUNNING)]).into());
+        }
         let name = request.name.to_string();
         if matches!(
             name.as_str(),
