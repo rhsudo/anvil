@@ -45,7 +45,7 @@ The editor and the desktop app also need a VS Code server. To build it on an App
 2. Run `shasum -a 256` on that file, and put the result in `packages/workbench/server.json` under `darwin-arm64`.
 3. Run `just workbench-server` to unpack it.
 
-To review pull requests, add a Forgejo token in Settings.
+Local pull requests need no account. For Forgejo's, add a token in Settings.
 
 ## Development
 

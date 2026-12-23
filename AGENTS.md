@@ -1,6 +1,6 @@
 # Agent instructions — Anvil
 
-Anvil reviews pull requests on Forgejo. One Rust binary serves a Svelte UI over ConnectRPC to a browser tab; the Tauri app (`app/`) runs the same server in-process and its window talks to it over IPC. AI work runs through `pi`. It began as a port of an Electron app (the donor, below); that port is finished.
+Anvil is a personal code editor: VS Code's workbench, pull request review, an issue tracker, agent terminals, and goals that agents build from an issue to a merged pull request. It is pre-alpha. One Rust binary serves a Svelte UI over ConnectRPC to a browser tab; the Tauri app (`crates/desktop/`) runs the same server in-process and its window talks to it over IPC. Terminal sessions run Claude Code or `pi`; background AI work runs through `pi`.
 
 Plans and progress notes for each goal are local and not in this repository (`/goals/`, `.ai/`, ignored by `.gitignore`; a group's brief is in its worktree's `.anvil-goals/`, which Anvil excludes itself). A pull request's description is its public record: what changed, how it was tested, design choices and known limits. A reviewer gets the context from it and from this file.
 
@@ -15,7 +15,7 @@ Plans and progress notes for each goal are local and not in this repository (`/g
 7. Never log, print or return the Forgejo token, the itsaplan API key or the MCP token. The itsaplan key never reaches a session (`docs/decisions.md`, itsaplan). The terminal WebSocket's token is the one returned, by `GetTerminalToken` only, and is never logged or printed (`docs/decisions.md`, Agent terminals). The MCP token reaches only the terminal agents Anvil starts (Claude Code or pi, any purpose; never a shell or a scripted agent), through their environment (`docs/decisions.md`, "Terminal agents get Anvil's tools").
 8. Every server component with state is an OTP `gen_server` (`docs/decisions.md`, OTP actors). Its tables are read and written only through its messages: never by another component's query, an MCP tool's query or a free function no actor owns.
 9. States, kinds and outcomes are enums in Rust, never strings. Parse text once where it enters (the database, the wire, a host's JSON) and keep the names in the enum's own `as_str`/`name`.
-10. Anvil needs no remote service and no AI. With none set up (no forge, no itsaplan, no tracker, no model) it works the same way: issues, PRs (a branch merged locally, behind Anvil's own gates), checks and review state live in Anvil's database, and the editor works without AI. Forgejo, GitHub, itsaplan, Jira and the rest are adapters that add a service; none is the default and none is required. A forge's metadata is never committed to the repository. Local PRs and checks are still to build (issue ea8ea532, "The Local forge"): until then a PR needs Forgejo, and new work must not deepen that dependency.
+10. Anvil needs no remote service and no AI. With none set up (no forge, no itsaplan, no tracker, no model) it works the same way: issues, PRs (a branch merged locally, behind Anvil's own gates), checks and review state live in Anvil's database, and the editor works without AI. Forgejo, itsaplan and any later service are adapters; none is the default and none is required. A new feature works on Local PRs and local checks as it does on Forgejo's. A forge's metadata is never committed to the repository.
 
 ## What you may do without asking
 
@@ -110,17 +110,22 @@ The repo is on Forgejo (`origin` = `git.example.com/rh/anvil`). You may commit, 
 | File | Read when |
 |---|---|
 | `packages/design-system/README.md` | adding or changing a design-system component, or the storybook |
+| `docs/goal-spec-workflow.md` | anything in the goal flow: setup, groups, review, the final gate, the work queue. It is the source of truth: a change to the flow changes it in the same PR |
 | `docs/adding-a-group.md` | adding a feature: the proto → actor → service → UI wiring, mocks, tests |
 | `docs/decisions.md` | changing a library or a design choice recorded there |
 | `docs/continuous-integration.md` | CI, its cache, or the perf spec |
 | `docs/parity.md` | touching a screen or test ported from the donor: what was kept, changed or dropped |
+| `docs/parity-chase.md` | touching the workbench or the code index, ported from Chase |
+| `docs/search-engines.md` | changing web search's engines |
+| `docs/why.md` | deciding whether something belongs in Anvil |
 
 ## Layout
 
 ```
 proto/anvil/v1/            ConnectRPC schema
 crates/core/               domain logic, no I/O: queue/, pr/, diff/, code/, ai/, local/
-crates/server/             axum + SQLite: rpc/ (a ConnectRPC controller per service), forgejo/, review/, ai/ (pi), local/, otp/
+crates/server/             axum + SQLite: rpc/ (a ConnectRPC controller per service), forge/ (the forge trait and Local PRs),
+                           forgejo/, review/, ai/ (pi), local/ (issues, goals, the queue, inbox, terminals, MCP), search/, itsaplan/, otp/
 crates/desktop/            the Tauri app (`anvil-app`): the server in-process, the window loads packages/web/
 packages/web/              SvelteKit (static adapter), XState
 packages/web/src/client/   generated ConnectRPC client, never edited
@@ -132,4 +137,4 @@ e2e/                       Playwright
 
 ## Donor repo
 
-`/Users/me/workspace/gnosis`, the original Electron app at `3e1d1de3`. Read-only: never modify it or commit to it, and never use its name in identifiers. `docs/parity.md` names its files.
+Anvil began as a port of an Electron app, `/Users/me/workspace/gnosis` at `3e1d1de3`; the port is finished. That repository is read-only: never modify it or commit to it, and never use its name in identifiers. `docs/parity.md` names its files.
