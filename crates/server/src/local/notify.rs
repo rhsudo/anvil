@@ -347,6 +347,31 @@ pub(crate) fn line(said: &[String]) -> String {
     format!("[Anvil] {}.", said.join("; "))
 }
 
+/// The comment It's a Plan posts, as the reader, on a PR it links to issues: "Linked to an issue in <its name>:", then
+/// one `- KEY-1` or `- [KEY-1](url)` per issue. With anything else in it, it is a person's.
+fn is_link_comment(body: &str) -> bool {
+    let mut lines = body.lines().map(str::trim).filter(|l| !l.is_empty());
+    let head = lines.next().is_some_and(|l| {
+        l.ends_with(':')
+            && (l.starts_with("Linked to an issue in ") || l.starts_with("Linked to issues in "))
+    });
+    let issue = |l: &str| {
+        let Some(item) = l.strip_prefix("- ") else {
+            return false;
+        };
+        let key = match item.strip_prefix('[').and_then(|i| i.split_once("](")) {
+            Some((key, url)) if url.ends_with(')') => key,
+            _ => item,
+        };
+        !item.contains(char::is_whitespace)
+            && key.rsplit_once('-').is_some_and(|(project, n)| {
+                !project.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+            })
+    };
+    let mut issues = lines.peekable();
+    head && issues.peek().is_some() && issues.all(issue)
+}
+
 /// What changed on a goal's pull request: a `pr_event`'s kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PrChange {
@@ -425,6 +450,8 @@ struct SeenPr {
     review_ms: i64,
     /// The comments at the last one recorded, without the goal's own.
     comments: u64,
+    /// How many of those were a tracker's link comments; none for a count recorded before Anvil told them apart.
+    links: Option<u64>,
     /// Each conflict's head and base.
     conflicts: HashSet<(String, String)>,
 }
@@ -898,6 +925,7 @@ impl NotifyServer {
                 }
                 Some(PrChange::Comment) => {
                     seen.pr.comments = e["count"].as_u64().unwrap_or_default();
+                    seen.pr.links = e["links"].as_u64();
                 }
                 Some(PrChange::Conflict) => {
                     seen.pr.conflicts.insert((text("sha"), text("base")));
@@ -960,8 +988,8 @@ impl NotifyServer {
             crate::local::issues::StoredPr::Found(home, _) => home.key(),
             crate::local::issues::StoredPr::SignedOut => return Ok(found),
         };
-        let pr = forge_for(&self.forges, &repo)
-            .await?
+        let forge = forge_for(&self.forges, &repo).await?;
+        let pr = forge
             .pull(&repo, n as u64, Role::Author)
             .await
             .map_err(|e| AppError::Precondition(format!("{e:?}")))?;
@@ -975,7 +1003,7 @@ impl NotifyServer {
             })
             .await
             .map_err(|e| AppError::Precondition(format!("Anvil's PR server: {e:?}")))??;
-        self.read.insert((repo, n as u64), got.clone());
+        self.read.insert((repo.clone(), n as u64), got.clone());
         // Checks all skipped (a `WIP:` title's) are no result.
         let decided = got
             .checks
@@ -1040,13 +1068,29 @@ impl NotifyServer {
         // Read after the PR: each own comment is recorded before it is posted, so every one the PR counts is known here.
         let comments = all.saturating_sub(self.own_comments(g).await?);
         if comments > seen.pr.comments {
-            found.push(Found {
-                kind: PrChange::Comment,
-                to: with(json!({ "kind": PrChange::Comment.as_str(), "count": comments })),
-                said: format!("#{n} has a new comment (pr_comments)"),
-                wakes: true,
-                reports: true,
-            });
+            let links = forge
+                .summary_sources(&repo, n as u64)
+                .await
+                .map_err(|e| AppError::Precondition(format!("{e:?}")))?
+                .timeline
+                .iter()
+                .filter(|c| c["type"] == "comment")
+                .filter(|c| c["body"].as_str().is_some_and(is_link_comment))
+                .count() as u64;
+            // An old count is taken to have the links in: a comment told twice beats one never told.
+            let told = seen
+                .pr
+                .comments
+                .saturating_sub(seen.pr.links.unwrap_or(links));
+            if comments.saturating_sub(links) > told {
+                found.push(Found {
+                    kind: PrChange::Comment,
+                    to: with(json!({ "kind": PrChange::Comment.as_str(), "count": comments, "links": links })),
+                    said: format!("#{n} has a new comment (pr_comments {n})"),
+                    wakes: true,
+                    reports: true,
+                });
+            }
         }
         // Forgejo calls a draft unmergeable, and any PR while it still checks: only a second look at the same head counts.
         if pr.is_draft || pr.mergeable != Some(false) {

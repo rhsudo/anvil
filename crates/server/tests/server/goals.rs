@@ -6329,7 +6329,7 @@ async fn a_work_session_lives_until_its_issue_closes() {
         ],
     );
     set(json!({ "comments": 2 }));
-    wakes("[Anvil] #1 has a new comment (pr_comments).").await;
+    wakes("[Anvil] #1 has a new comment (pr_comments 1).").await;
     let read = mcp_call(&a, &session, "pr_comments", json!({})).await;
     assert!(read.contains("Rename it."), "{read}");
 

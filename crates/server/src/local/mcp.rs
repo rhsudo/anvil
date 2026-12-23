@@ -1118,9 +1118,12 @@ fn ledger_tools() -> Vec<Tool> {
         ),
         tool(
             "pr_comments",
-            "Your goal's pull request's comments, oldest first: the conversation, the reviews' text and the comments on \
-             lines (path:line), your own included. Read them when Anvil says the PR has a new comment.",
-            json!({ "type": "object", "properties": {} }),
+            "A pull request's comments, oldest first: the conversation, the reviews' text and the comments on lines \
+             (path:line), your own included. Read them when Anvil says the PR has a new comment.",
+            json!({
+                "type": "object",
+                "properties": { "pr": { "type": "integer", "description": "A pull request number in this repository; leave out for your goal's." } }
+            }),
         ),
         tool(
             "issue_find",
@@ -2446,7 +2449,13 @@ impl Mcp {
                 Ok(format!("commented on {url}."))
             }
             "pr_comments" => {
-                let (_, url, repo, number) = self.goal_pr(session).await?;
+                let (shown, repo, number) = if pr_arg(args)?.is_some() {
+                    let (repo, n, _) = self.ci_head(&cwd, args).await?;
+                    (format!("#{n}"), repo, n)
+                } else {
+                    let (_, url, repo, n) = self.goal_pr(session).await?;
+                    (url, repo, n)
+                };
                 let forge = forge_for(&self.forges, &repo).await?;
                 let refused = |e| AppError::Precondition(format!("The forge didn't answer: {e}"));
                 let got = forge
@@ -2484,12 +2493,12 @@ impl Mcp {
                     (c.created_at, format!("## {head}\n\n{}\n", c.body.trim()))
                 }));
                 if all.is_empty() {
-                    return Ok(format!("No comments on {url}."));
+                    return Ok(format!("No comments on {shown}."));
                 }
                 all.sort_by_key(|(at, _)| anvil_core::workbench::iso_ms(at));
                 let text: Vec<String> = all.into_iter().map(|(_, t)| t).collect();
                 Ok(format!(
-                    "Comments on {url}, oldest first.\n\n{}",
+                    "Comments on {shown}, oldest first.\n\n{}",
                     text.join("\n")
                 ))
             }
