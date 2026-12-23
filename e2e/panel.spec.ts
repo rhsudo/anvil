@@ -1,4 +1,5 @@
 import { expect, test } from './anvil.ts';
+import { choose, combobox } from './combobox.ts';
 import type { Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { basename, join } from 'node:path';
@@ -114,6 +115,36 @@ test('the repository session starts from the page, stays across pages, resumes, 
 		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });
 		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
 		for (const path of [a, b, c]) await api(page, 'LocalService/RemoveRepo', { path });
+		await settings(page, '', before);
+	}
+});
+
+test('the repository session with pi runs the picked model', async ({ page }) => {
+	await page.goto('/?section=forgejo');
+	const before = await page.getByLabel('Forgejo base URL').inputValue();
+	await settings(page, fake, FORGE);
+	const a = repo('panel-model-');
+	let id = '';
+	try {
+		expect((await api(page, 'LocalService/AddRepo', { path: a })).ok()).toBe(true);
+		await page.goto(`/local/review?path=${encodeURIComponent(a)}`);
+		const open = page.getByRole('button', { name: 'Open the console' });
+		await expect(panel(page).filter({ visible: true }).or(open)).toBeVisible();
+		if (await open.isVisible()) await open.click();
+		const rows = panel(page).getByRole('region', { name: 'Repository session' }).getByRole('listitem');
+		await expect(rows.filter({ hasText: 'Claude Code' }).getByRole('button', { name: 'Start with Claude Code' })).toBeVisible();
+		await expect(rows.filter({ hasText: 'Claude Code' }).getByRole('combobox')).toHaveCount(0);
+		await expect(combobox(page, "pi session's model")).toHaveText("pi's default");
+		await choose(page, "pi session's model", 'local/fast');
+		await panel(page).getByRole('button', { name: 'Start with pi' }).click();
+		await expect(screen(page)).toContainText(/--model\|local\/fast\|.*anvil-repo\.ts.*ready/);
+		id = new URL((await panel(page).getByRole('link', { name: 'Session page' }).getAttribute('href')) ?? '', 'http://x').searchParams.get('id') ?? '';
+	} finally {
+		if (id) {
+			await api(page, 'TerminalService/CancelSession', { id });
+			await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
+		}
+		await api(page, 'LocalService/RemoveRepo', { path: a });
 		await settings(page, '', before);
 	}
 });

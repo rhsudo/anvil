@@ -8271,6 +8271,100 @@ async fn agent_model_starts_the_setup_and_the_goals_groups_and_stays_for_their_r
     assert_eq!(model, "opus", "kept for a resume");
 }
 
+/// A session's launch: its argv, and the model its row keeps for a resume.
+async fn launched(a: &Anvil, session: &str) -> (String, String) {
+    sqlx::query_as("SELECT argv, model FROM terminals WHERE id = ?")
+        .bind(session)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn one_shot_and_continue_start_on_the_picked_model() {
+    let a = setup().await;
+    repository(&a);
+    let issue = issue(&a, true).await;
+    let r = a
+        .ok(
+            "GoalService/OneShot",
+            json!({ "issueId": issue, "kind": "pi", "model": "local/fast" }),
+        )
+        .await;
+    let old = r["goal"]["id"].as_str().unwrap().to_owned();
+    let (argv, model) = launched(&a, r["sessionId"].as_str().unwrap()).await;
+    assert!(argv.contains(r#""--model","local/fast""#), "{argv}");
+    assert_eq!(model, "local/fast", "kept for a resume");
+    assert_eq!(get_goal(&a, &old).await["goal"]["model"], "local/fast");
+
+    a.ok(
+        "GoalService/EndGoal",
+        json!({ "id": old, "reason": "scope changed" }),
+    )
+    .await;
+    let r = a
+        .ok(
+            "GoalService/ContinueGoal",
+            json!({ "id": old, "kind": "pi", "model": "local/plain" }),
+        )
+        .await;
+    let new = r["goal"]["id"].as_str().unwrap();
+    let (argv, model) = launched(&a, r["sessionId"].as_str().unwrap()).await;
+    assert!(argv.contains(r#""--model","local/plain""#), "{argv}");
+    assert_eq!(model, "local/plain", "kept for a resume");
+    assert_eq!(get_goal(&a, new).await["goal"]["model"], "local/plain");
+}
+
+#[tokio::test]
+async fn start_group_takes_a_model_only_when_it_makes_a_session() {
+    let a = setup().await;
+    repository(&a);
+    let issue = issue(&a, true).await;
+    let (goal, setup_session) = start_setup(&a, &issue).await;
+    through_plan_with(&a, &setup_session, "DECISION_APPROVE", GROUPS).await;
+
+    // The goal's work session is live: a start goes to it, whatever it runs.
+    let got = get_goal(&a, &goal).await;
+    assert!(got["goal"]["startsSession"].is_null(), "{got}");
+    let picked = json!({ "goalId": goal, "n": 1, "kind": "pi", "model": "local/fast" });
+    let why = a.refused("GoalService/StartGroup", picked.clone()).await;
+    assert!(why.contains("keeps its model"), "{why}");
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(group(&got, 1)["state"], "not_started");
+    assert_eq!(
+        got["goal"]["kind"], "claude",
+        "a refused start changes nothing"
+    );
+
+    // Without one, the start makes a session on the picked model, and the goal keeps the pick.
+    set_aside(&a, &setup_session).await;
+    assert_eq!(get_goal(&a, &goal).await["goal"]["startsSession"], true);
+    let start = |body: Value| {
+        let a = &a;
+        async move {
+            let r = a.ok("GoalService/StartGroup", body).await;
+            r["sessionId"].as_str().unwrap().to_owned()
+        }
+    };
+    let first = start(picked).await;
+    let (argv, model) = launched(&a, &first).await;
+    assert!(argv.contains(r#""--model","local/fast""#), "{argv}");
+    assert_eq!(model, "local/fast", "kept for a resume");
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(got["goal"]["kind"], "pi");
+    assert_eq!(got["goal"]["model"], "local/fast");
+
+    // A start naming none (the queue's, a tool's) uses the goal's; an empty one is the CLI's default.
+    set_aside(&a, &first).await;
+    let second = start(json!({ "goalId": goal, "n": 1, "kind": "pi" })).await;
+    assert_eq!(launched(&a, &second).await.1, "local/fast");
+    set_aside(&a, &second).await;
+    let third = start(json!({ "goalId": goal, "n": 1, "kind": "pi", "model": "" })).await;
+    let (argv, _) = launched(&a, &third).await;
+    assert!(!argv.contains("--model"), "{argv}");
+    assert!(get_goal(&a, &goal).await["goal"]["model"].is_null());
+}
+
 #[tokio::test]
 async fn covered_issues_close_on_merge() {
     let a = setup().await;

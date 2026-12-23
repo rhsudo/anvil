@@ -1,5 +1,6 @@
 import { editor, typeIn } from "./editor.ts";
 import { expect, test } from "./anvil.ts";
+import { choose, combobox } from "./combobox.ts";
 import type { Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { chmodSync, writeFileSync } from "node:fs";
@@ -409,6 +410,49 @@ test("New session resumes a conversation by its id", async ({ page }) => {
     await expect(screen(page)).toContainText(
       /argv:--mcp-config\|\/[^|]*\/terminal\/claude-mcp\.json\|--settings\|\/[^|]*\/terminal\/claude-repo-settings\.json\|--resume\|conv-42ready/,
     );
+    await stopAndDismiss(page);
+  } finally {
+    await setCommands(page, "");
+  }
+});
+
+test("New session with pi runs the picked model", async ({ page }) => {
+  await setCommands(page, fake);
+  try {
+    const dir = repo();
+    await page.goto("/local");
+    await page.getByRole("button", { name: "+ Repository" }).click();
+    await page.getByLabel("Repository folder").fill(dir);
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    await page
+      .getByRole("region", { name: basename(dir), exact: true })
+      .getByRole("button", { name: "New session in main" })
+      .click();
+    const form = page.getByRole("form", { name: "New session" });
+    const model = combobox(page, "pi model");
+    // Claude Code is picked first, then Shell: no model to pick.
+    await expect(form.getByRole("button", { name: "Start" })).toBeVisible();
+    await expect(model).toHaveCount(0);
+    await form.getByRole("radio", { name: "Shell" }).check();
+    await expect(model).toHaveCount(0);
+
+    await form.getByRole("radio", { name: "pi" }).check();
+    await expect(model).toHaveText("pi's default");
+    await model.click();
+    await expect(page.getByRole("option").first()).toHaveText("pi's default");
+    await page.keyboard.press("Escape");
+    await choose(page, "pi model", "local/fast");
+
+    // A conversation reopened by its id is sent no model.
+    await form.getByRole("button", { name: "Resume by id…" }).click();
+    const conversation = form.getByLabel("Resume a conversation (optional)");
+    await conversation.fill("conv-42");
+    await expect(model).toHaveCount(0);
+    await conversation.fill("");
+    await expect(model).toHaveText("local/fast");
+
+    await form.getByRole("button", { name: "Start" }).click();
+    await expect(screen(page)).toContainText(/argv:--model\|local\/fast\|/);
     await stopAndDismiss(page);
   } finally {
     await setCommands(page, "");

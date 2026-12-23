@@ -106,7 +106,7 @@ impl TerminalService for TerminalSvc {
                 cwd: r.cwd,
                 prompt: r.prompt,
                 command,
-                model: String::new(),
+                model: r.model,
                 size,
                 purpose,
                 // The reader's own session.

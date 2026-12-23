@@ -328,6 +328,12 @@ the reader works with them as with the others, and an agent that can file issues
   `pi --session-id`) with the environment and the server above, and the session keeps that id, so its own Resume
   reopens it again. This is how a conversation begun outside Anvil moves in with its history. A shell where the reader
   types `claude --resume` themselves gets none of it: Anvil did not start that CLI.
+- **The model of a pi session** (ANVIL-385). Every place where the reader starts pi (New session, the repository
+  session, New issue, Set up goal, One-shot, Continue, Start goal) shows one picker, `PiModel.svelte`: "pi's default"
+  first, then `ListModels`. The request's `model` is passed as `--model` and kept on the session's row, so Resume and
+  Restart run it again. A conversation reopened by its id gets no picker and no `--model`, as before. A shell
+  with a model is refused. Claude Code gets no picker (the requests would take one). `source-guards.test.ts` fails when
+  a page offers pi without the picker.
 - Known limit: an issue an ordinary session files keeps the session's folder; one started in a worktree lists under no
   repository on Local until that worktree is added (group sessions use their goal's folder instead).
 
@@ -412,7 +418,10 @@ changed twice since: "A group's review is a review session" and "finish_group ru
 - *Checkpoints.* Each group's review is its checkpoint on the goal page: its commits, the findings, the verdicts and
   the fixes. No group reports on the PR.
 - *Start goal.* The goal page has no per-group Start: Start goal before any group ran, Resume goal after, for the next
-  group that can start while none runs.
+  group that can start while none runs. The page offers the CLI and pi's model only when the start makes a session
+  (`Goal.starts_session`, Anvil's answer); pi and its model, picked there, become the goal's `kind` and `model`, and the picker
+  opens on the goal's own. While the work session is live, one button goes on in it, and a `StartGroup` naming a model is refused:
+  a running session's model doesn't change. A start naming none (the queue, `group_start`) uses the goal's.
 - *The PR's title* is main's squash-commit subject: an imperative line of at most 72 characters, no `WIP:`. Anvil
   refuses another and writes nothing, so the session can call `write_pr_description` again (The final gate, below).
 - *"Ready to merge"* reaches the inbox once the PR's CI has passed at the gated head, or when the commit has no CI

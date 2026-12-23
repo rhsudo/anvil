@@ -18,6 +18,7 @@
 	import NewTerminal from './NewTerminal.svelte';
 	import SearchPane from './SearchPane.svelte';
 	import PairPane from './PairPane.svelte';
+	import PiModel from './PiModel.svelte';
 	import SidePanel from './SidePanel.svelte';
 	import { dismissable, dismissEnded, dock, folderName, joinPair, joinSearch, joinShown, joinTab, kindLabel, openPair, openSearch, saveConsole, separate, sessionName, sessions, setExpanded, showAllSessions, showInDock, unsplit } from './terminals.svelte.ts';
 	import { isLive, isPane, isPairPane, isSearchPane, paneId, paneIdsOf, panesOf, sessionsOf, stateLabel, type Node, type Pane, type Side, type Split, type Tab } from './consoleLayout.ts';
@@ -179,7 +180,10 @@
 		if (side && side !== 'tab') joinShown(id, side);
 		else showInDock(id);
 	}
-	const start = (kind: string) => act(async () => started((await terminal.startTerminal({ kind, cwd: path, purpose: 'repo' })).session?.id ?? ''));
+	/** The model the repository's pi session starts on. */
+	let repoModel = $state('');
+	const start = (kind: string) =>
+		act(async () => started((await terminal.startTerminal({ kind, cwd: path, purpose: 'repo', model: kind === 'pi' ? repoModel : '' })).session?.id ?? ''));
 	const resume = (id: string) =>
 		act(async () => {
 			await terminal.resumeSession({ id });
@@ -401,6 +405,7 @@
 						{:else if s}
 							<button type="button" class={btn('primary')} disabled={busy} onclick={() => resume(s.id)}>Resume</button>
 						{:else}
+							{#if k.kind === 'pi'}<PiModel label="pi session's model" bind:value={repoModel} disabled={busy} />{/if}
 							<button type="button" class={btn('ghost')} aria-label="Start with {k.label}" disabled={busy} onclick={() => start(k.kind)}>Start</button>
 						{/if}
 					</li>

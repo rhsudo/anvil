@@ -1836,7 +1836,7 @@ impl Mcp {
             "group_start" => {
                 let work = self
                     .goals
-                    .start_group(&field("goal"), n, kind.as_str(), true)
+                    .start_group(&field("goal"), n, kind.as_str(), None, true)
                     .await?;
                 Ok(format!(
                     "started group {n}: the goal's work session ({work}) plans and builds it in the group's worktree. \
@@ -1856,7 +1856,7 @@ impl Mcp {
             "goal_continue" => {
                 let (goal, work) = self
                     .goals
-                    .continue_from(&field("goal"), kind.as_str())
+                    .continue_from(&field("goal"), kind.as_str(), "")
                     .await?;
                 Ok(format!(
                     "created goal {} ({}), continuing the old one. Its work session ({work}) sets it up in the goal's \
@@ -2095,7 +2095,7 @@ impl Mcp {
         if next && let Some((kind, _)) = work {
             return match self
                 .goals
-                .start_group(&goal, n + 1, kind.as_str(), false)
+                .start_group(&goal, n + 1, kind.as_str(), None, false)
                 .await
             {
                 Ok(_) => Ok(format!(

@@ -139,6 +139,8 @@ message StartTerminalRequest {
   // An ordinary Claude Code or pi session that reopens this conversation (the CLI's own id, from the reader's setup)
   // instead of starting one: its history comes back, with Anvil's MCP server added. The prompt is not sent.
   string resume = 8;
+  // The agent's model (`--model`), kept for its Resume and Restart. Empty: the CLI's own default. Rejected for a shell.
+  string model = 9;
 }
 
 message StartTerminalResponse {

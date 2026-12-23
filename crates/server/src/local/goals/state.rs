@@ -237,6 +237,14 @@ impl GoalsServer {
         .bind(s.fresh)
         .execute(&mut *tx)
         .await?;
+        if let Some((kind, model)) = &s.agent {
+            sqlx::query("UPDATE goals SET kind = ?, model = ? WHERE id = ?")
+                .bind(kind.as_str())
+                .bind(model)
+                .bind(goal)
+                .execute(&mut *tx)
+                .await?;
+        }
         if let Some((number, url)) = &s.pr {
             sqlx::query(
                 "UPDATE goal_groups SET pr_number = ?, pr_url = ? WHERE goal_id = ? AND n = ?",

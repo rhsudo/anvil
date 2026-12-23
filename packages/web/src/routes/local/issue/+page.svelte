@@ -19,6 +19,7 @@
 	import type { Goal } from '../../../client/anvil/v1/goal_pb.ts';
 	import IssueActions from '#lib/IssueActions.svelte';
 	import IssueState from '#lib/IssueState.svelte';
+	import PiModel from '#lib/PiModel.svelte';
 	import Stats from '#lib/Stats.svelte';
 	import { compact, short } from '#lib/duration.ts';
 	import { btn, Checkbox, Copyable, Icon, IconButton, input, PanelSection, PRTabs, SelectField, SplitButton, tag, toneText, toolbar, toolbarSpacer, type IconName, type Tone } from '@anvil/design-system';
@@ -172,6 +173,7 @@
 	let picks = $state<'setup' | 'oneshot'>('setup');
 	const mode = $derived(got?.issue?.type === 'bug' ? 'oneshot' : picks);
 	let cli = $state<'claude' | 'pi'>('claude');
+	let piModel = $state('');
 	let openPr = $state(false);
 	const startLabel = $derived(`${mode === 'setup' ? 'Set up goal' : 'One-shot'} with ${cli === 'claude' ? 'Claude Code' : 'pi'}`);
 	const chosen = (on: boolean) => (on ? '✓' : undefined);
@@ -189,7 +191,8 @@
 		starting = true;
 		error = '';
 		try {
-			const r = mode === 'setup' ? await goal.startSetup({ issueId: id, kind: cli }) : await goal.oneShot({ issueId: id, kind: cli, openPr });
+			const model = cli === 'pi' ? piModel : '';
+			const r = mode === 'setup' ? await goal.startSetup({ issueId: id, kind: cli, model }) : await goal.oneShot({ issueId: id, kind: cli, model, openPr });
 			showInDock(r.sessionId);
 		} catch (e) {
 			error = ConnectError.from(e).rawMessage;
@@ -460,7 +463,10 @@
 										<span class={caption}>{g.progress.replaceAll('_', ' ')}{#if compact(g.stats, Date.now())}&nbsp;·&nbsp;<span data-testid="stats-line">{compact(g.stats, Date.now())}</span>{/if}</span>
 									</a>
 								{/each}
-								{#if startable}<div class="w-fit"><SplitButton label={startLabel} items={startItems} disabled={starting} onclick={start} /></div>{/if}
+								{#if startable}
+									{#if cli === 'pi'}<PiModel bind:value={piModel} disabled={starting} />{/if}
+									<div class="w-fit"><SplitButton label={startLabel} items={startItems} disabled={starting} onclick={start} /></div>
+								{/if}
 							</section>
 						</PanelSection>
 					{/if}

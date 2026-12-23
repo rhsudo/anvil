@@ -9,12 +9,13 @@
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import { localPr, prHref, prLabel } from '#lib/prLinks.ts';
-	import { openSession, showInDock } from '#lib/terminals.svelte.ts';
+	import { kindLabel, openSession, sessions, showInDock } from '#lib/terminals.svelte.ts';
 	import { inboxList } from '#lib/inbox.svelte.ts';
 	import { ConnectError } from '@connectrpc/connect';
 	import { fences } from '#lib/diagrams/fences.ts';
 	import { goal, issue, work } from '#lib/api.ts';
 	import GroupSteps from '#lib/GroupSteps.svelte';
+	import PiModel from '#lib/PiModel.svelte';
 	import Stats from '#lib/Stats.svelte';
 	import { STAGE_TONES, STAGE_WORDS } from '#lib/goalStages.ts';
 	import { stallLabel } from '#lib/stall.ts';
@@ -119,6 +120,8 @@
 			got = await goal.getGoal({ id });
 		} catch (e) {
 			error = ConnectError.from(e).rawMessage;
+			// Refused on a page that is out of date (its session came back, say): show the goal as it is now.
+			got = await goal.getGoal({ id }).catch(() => got);
 		} finally {
 			busy = false;
 		}
@@ -203,9 +206,23 @@
 		return latest && (d.startsWith('approved') || d === 'recorded') ? [{ ...latest.s, recorded: d === 'recorded' }] : [];
 	}
 
-	async function continueAs(kind: string) {
+	// The CLI and model of a session Start or Continue makes, for this goal (`id`): until the reader picks, the goal's
+	// own CLI, and at Start its own model.
+	let picks = $state<{ id: string; cli?: 'claude' | 'pi'; model?: string }>({ id: '' });
+	const pick = $derived(picks.id === id ? picks : { id });
+	const cli = $derived(pick.cli ?? (got?.goal?.kind === 'pi' ? 'pi' : 'claude'));
+	const cliItems = $derived([
+		{ caption: 'CLI' },
+		...(['claude', 'pi'] as const).map((k) => ({ label: kindLabel(k), hint: cli === k ? '✓' : undefined, onselect: () => (picks = { ...pick, cli: k }) }))
+	]);
+	const startModel = $derived(pick.model ?? (got?.goal?.kind === 'pi' ? got.goal.model : ''));
+	const pickModel = (model: string) => (picks = { ...pick, model });
+	/** The CLI a start goes to while the goal's work session is live. */
+	const liveCli = $derived(sessions.list.find((s) => s.id === got?.goal?.sessionId)?.kind ?? got?.goal?.kind ?? '');
+
+	async function continueGoal() {
 		await act(async () => {
-			const r = await goal.continueGoal({ id, kind });
+			const r = await goal.continueGoal({ id, kind: cli, model: cli === 'pi' ? (pick.model ?? '') : '' });
 			showInDock(r.sessionId);
 		});
 	}
@@ -215,9 +232,11 @@
 		await act(async () => showInDock((await work.followUp({ goalId: id })).sessionId));
 	}
 
-	async function startGroup(n: number, kind: string) {
+	/** Starts group `n`: on the picked CLI and model when Anvil makes a session for it, else in the goal's live one. */
+	async function startGroup(n: number) {
 		await act(async () => {
-			const r = await goal.startGroup({ goalId: id, n, kind });
+			const starts = got?.goal?.startsSession;
+			const r = await goal.startGroup({ goalId: id, n, kind: starts ? cli : liveCli, model: starts && cli === 'pi' ? startModel : undefined });
 			showInDock(r.sessionId);
 		});
 	}
@@ -289,14 +308,20 @@
 									{@const verb = got.groups.every((x) => x.state === 'not_started') ? 'Start' : 'Resume'}
 									<div class={nextRow} data-testid="goal-start">
 										<div class={nextWords}><span class="text-[12px] text-muted-foreground">Next · group {next.n} of {got.groups.length}</span><span class="text-[15px]">{next.title}</span></div>
-										<SplitButton label="{verb} goal with Claude Code" items={[{ label: `${verb} with pi`, onselect: () => startGroup(next.n, 'pi') }]} disabled={busy} onclick={() => startGroup(next.n, 'claude')} />
+										{#if g.startsSession}
+											{#if cli === 'pi'}<PiModel bind:value={() => startModel, pickModel} disabled={busy} />{/if}
+											<SplitButton label="{verb} goal with {kindLabel(cli)}" items={cliItems} disabled={busy} onclick={() => startGroup(next.n)} />
+										{:else}
+											<button type="button" class={btn('primary')} disabled={busy} title="Goes on in the goal's work session" onclick={() => startGroup(next.n)}>{verb} goal with {kindLabel(liveCli)}</button>
+										{/if}
 									</div>
 								{/if}
 								{#if g.endedReason || g.progress === 'ended' || g.progress === 'done'}
 									<div class={nextRow}>
 										<div class={nextWords}><span class="text-[12px] text-muted-foreground">{g.progress === 'done' ? 'Done' : 'Ended here'}</span><span class="text-[15px]">{g.endedReason || 'Every group is in.'}</span></div>
 										{#if g.progress === 'ended' || g.progress === 'done'}
-											<SplitButton label="Continue as new goal with Claude Code" items={[{ label: 'Continue with pi', onselect: () => continueAs('pi') }]} disabled={busy} onclick={() => continueAs('claude')} />
+											{#if cli === 'pi'}<PiModel bind:value={() => pick.model ?? '', pickModel} disabled={busy} />{/if}
+											<SplitButton label="Continue as new goal with {kindLabel(cli)}" items={cliItems} disabled={busy} onclick={continueGoal} />
 										{/if}
 									</div>
 								{/if}

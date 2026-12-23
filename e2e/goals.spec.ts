@@ -1,6 +1,7 @@
 import { toSessionPage } from './dock.ts';
 import { editor, typeIn } from './editor.ts';
 import { expect, test } from './anvil.ts';
+import { choose, combobox } from './combobox.ts';
 import type { Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
@@ -524,6 +525,54 @@ test('One-shot from the issue page: a goal of one group whose session proposes i
 		await expect(page.getByRole('link', { name: 'Goal: Write the readme' })).toBeVisible();
 		await expect(page.getByRole('button', { name: 'More choices' })).toHaveCount(0);
 		expect(errors).toEqual([]);
+	} finally {
+		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });
+		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+		await setCommands(page, '');
+	}
+});
+
+test('the issue page and Continue run the picked pi model', async ({ page }) => {
+	await setCommands(page, fake);
+	const dir = repo();
+	const sessions: string[] = [];
+	try {
+		expect((await api(page, 'LocalService/AddRepo', { path: dir })).ok()).toBe(true);
+		const made = await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Pick a model', body: 'B.' })).json();
+		await page.goto(`/local/issue?id=${encodeURIComponent(made.issue.id)}`);
+		const model = combobox(page, 'pi model');
+		const pick = async (item: RegExp) => {
+			await page.getByRole('button', { name: 'More choices' }).click();
+			await page.getByRole('menuitem', { name: item }).click();
+		};
+		// No picker with Claude Code; with pi it shows, for a goal and for a one-shot.
+		await expect(page.getByRole('button', { name: 'Set up goal with Claude Code' })).toBeVisible();
+		await expect(model).toHaveCount(0);
+		await pick(/^pi/);
+		await expect(page.getByRole('button', { name: 'Set up goal with pi' })).toBeVisible();
+		await expect(model).toHaveText("pi's default");
+		await pick(/^One-shot/);
+		await choose(page, 'pi model', 'local/fast');
+		await page.getByRole('button', { name: 'One-shot with pi' }).click();
+		await toSessionPage(page);
+		sessions.push(sessionId(page));
+		await expect(screen(page)).toContainText(/argv:--model\|local\/fast\|/);
+
+		// The goal ended, a new one continues it on another model.
+		const goal = await goalOf(page);
+		expect((await api(page, 'GoalService/EndGoal', { id: goal, reason: 'Another model' })).ok()).toBe(true);
+		await page.goto(`/local/goal?id=${encodeURIComponent(goal)}`);
+		await expect(page.getByRole('button', { name: 'Continue as new goal with pi' })).toBeVisible();
+		await expect(model).toHaveText("pi's default");
+		await pick(/^Claude Code/);
+		await expect(model).toHaveCount(0);
+		await pick(/^pi/);
+		await choose(page, 'pi model', 'local/plain');
+		await page.getByRole('button', { name: 'Continue as new goal with pi' }).click();
+		await toSessionPage(page);
+		sessions.push(sessionId(page));
+		await expect(screen(page)).toContainText(/argv:--model\|local\/plain\|/);
 	} finally {
 		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });
 		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);

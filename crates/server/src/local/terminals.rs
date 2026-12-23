@@ -2017,6 +2017,9 @@ impl TerminalsServer {
                 "A shell cannot run a New issue, goal setup, plan, group, review or repository session.".into(),
             ));
         }
+        if kind == Kind::Shell && !model.trim().is_empty() {
+            return Err(AppError::Invalid("A shell runs no model.".into()));
+        }
         // New issue's type sets how much its session asks; a correction comes from its goal's page, not here.
         let issue_type = match (purpose, issue_type.as_str()) {
             (Purpose::Issue, "" | "work") => "work",
