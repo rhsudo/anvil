@@ -370,7 +370,7 @@ async fn touched_tests(goals: &Goals, session: &str, job: &mut Job) -> Result<To
         Ran::NoContainer => {
             return Err(AppError::Precondition(format!(
                 "failed: the touched tests' container could not start, so nothing ran and no review started:\n\n\
-                 {said}\n\nThe reader is told; call finish_group again once Docker runs."
+                 {said}\n\nThe reader is told; call finish_group again once its cause is fixed."
             )));
         }
     }

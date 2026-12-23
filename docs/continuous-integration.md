@@ -78,7 +78,8 @@ On the Mac, `scripts/test-changed.sh` and `scripts/ci.sh` re-run themselves thro
 - Cargo, rustup, npm, Playwright's browsers, each worktree's `target/` and `node_modules` live in Docker volumes, so the Mac's own are left alone.
 - Before every command it runs `scripts/prepare-worktree.sh`, so a fresh worktree's volumes get their `node_modules` and the workbench server (a no-op afterwards); a failure is printed and the command runs anyway.
 - It needs Docker (Colima) and `act`, and fails at once without them.
-- `scripts/in-container.sh --prune` drops the volumes of worktrees that are gone. Whenever Anvil removes a goal's worktree, it runs that from the main checkout, detached (a dead Docker is only logged). Volumes made before they were labelled (`anvil.worktree`) still need `docker volume rm` by hand.
+- With less than 20 GB free on the Mac it trims Colima's disk once, and if that doesn't free enough it exits 3 before any container starts, naming the free space.
+- `scripts/in-container.sh --prune` drops the volumes of worktrees that are gone, as every run does first, then trims Colima's disk (`fstrim`), which otherwise never returns their space to the Mac; with another Docker it says it can't and goes on. Whenever Anvil removes a goal's worktree, it runs that from the main checkout, detached (a dead Docker is only logged). Volumes made before they were labelled (`anvil.worktree`) still need `docker volume rm` by hand.
 
 Tests never run on the Mac: there they could reach the reader's real Claude Code (its config, sign-in and sessions) or
 other credentials. Every anvil-server test binary (`crates/server/tests/support/container.rs`) and Playwright

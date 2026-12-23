@@ -417,9 +417,9 @@ pub struct GoalsServer {
     plan_calls: HashMap<String, std::sync::Weak<()>>,
     /// The clock stall detection uses (injected in tests).
     clock: Clock,
-    /// Repositories whose container can't run now (Docker down): the inbox heard of it once; a run that reaches the
-    /// container clears it.
-    no_container: HashSet<String>,
+    /// Repositories whose container can't run now, with the cause the inbox last heard (Docker down, a full disk): each
+    /// cause is told once; a run that reaches the container clears it.
+    no_container: HashMap<String, String>,
     /// The work queue, as published to the page.
     work: Work,
     /// Anvil's inbox: the runner posts a skipped agent there.
@@ -2251,7 +2251,7 @@ impl GenServer for GoalsServer {
             issues,
             queue,
             busy: HashSet::new(),
-            no_container: HashSet::new(),
+            no_container: HashMap::new(),
             stops: HashMap::new(),
             nudges: HashMap::new(),
             plan_calls: HashMap::new(),
@@ -5365,7 +5365,7 @@ mod tests {
             queue: Handle::new(),
             board,
             busy: HashSet::new(),
-            no_container: HashSet::new(),
+            no_container: HashMap::new(),
             stops: HashMap::new(),
             nudges: HashMap::new(),
             plan_calls: HashMap::new(),
