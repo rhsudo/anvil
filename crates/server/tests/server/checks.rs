@@ -1,6 +1,6 @@
 //! The Checks tab through Anvil's API against the mock Forgejo: the head's Actions jobs (with steps) and other
 //! statuses, superseded runs, and job logs stored in SQLite (plan.md G5): fetched once, kept per attempt across a
-//! rerun, never stored while running, refused over the configured cap, pruned only when limits are set.
+//! rerun, never stored while running, refused over the configured cap, pruned to the limits (30 days and 500 MB until the reader sets others).
 
 use crate::support;
 
@@ -358,6 +358,44 @@ async fn a_running_jobs_log_streams_by_step_until_it_completes_and_is_stored() {
     );
     assert!(rx.recv().await.is_none(), "the stream ends");
     assert_eq!(log(&a, 21, 1).await["stored"], true);
+}
+
+/// Never saved, the limits are 30 days and 500 MB; an explicit 0/0 keeps everything. Migration 0088 clears only a 0/0
+/// saved before there was a default.
+#[tokio::test]
+async fn job_logs_have_a_default_limit_and_an_explicit_zero_keeps_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("a.db");
+    let (now, _) = clock(NOW);
+    let a = anvil(&db, now).await;
+    let limits = || async {
+        let s = a.call("SettingsService/GetSettings", json!({})).await;
+        s["settings"]["jobLogs"].clone()
+    };
+    let default = json!({"maxAgeDays": 30, "maxTotalMb": 500});
+    assert_eq!(limits().await, default);
+
+    let save = |days: u32| {
+        a.call(
+            "SettingsService/UpdateSettings",
+            json!({"settings": {"prInactivityDays": 30, "jobLogs": {"maxAgeDays": days, "maxTotalMb": 0}}}),
+        )
+    };
+    let pool = anvil_server::open_db(&db).await.unwrap();
+    let migrate = || async {
+        sqlx::raw_sql(include_str!("../../migrations/0088_job_log_limits.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    };
+    save(0).await;
+    assert_eq!(limits().await, json!({}), "0/0 keeps every log");
+    migrate().await;
+    assert_eq!(limits().await, default);
+
+    save(7).await;
+    migrate().await;
+    assert_eq!(limits().await, json!({"maxAgeDays": 7}));
 }
 
 mod pruning {

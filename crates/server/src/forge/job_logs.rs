@@ -1,5 +1,5 @@
 //! Stored Actions job logs (plan.md G5): fetched once a job has completed, kept zstd-compressed in `job_logs` by
-//! (repo, job, attempt), and pruned only by the limits in Settings › Job logs. With none set, every log is kept.
+//! (repo, job, attempt), and pruned to the limits in Settings › Job logs: 30 days and 500 MB by default, 0 keeps all.
 use sqlx::SqlitePool;
 
 const MB: u64 = 1024 * 1024;

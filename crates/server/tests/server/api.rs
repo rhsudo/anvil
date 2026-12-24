@@ -231,7 +231,7 @@ async fn health_and_settings_over_http() {
     let got = json!({"settings": {
         "forgejoBaseUrl": "https://forge.example",
         "codeIntelligence": {"enabled": true, "showScope": true},
-        "jobLogs": {},
+        "jobLogs": {"maxAgeDays": 30, "maxTotalMb": 500},
         "ai": {},
         "briefings": {},
         "modelCalls": {"atOnce": 1},

@@ -66,7 +66,7 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
 7. **Job logs** (G5c) are the one large blob store: table `job_logs` (`migrations/0005_job_logs.sql`), zstd through
    `crates/server/src/forge/job_logs.rs` (`read`, `store`, `prune`). Store only a completed job's log, keyed
    (repo, job, attempt): Forgejo reruns a job in place under the same id, so the attempt keeps the earlier log. Limits
-   come from Settings (`actors::job_logs`); with none set, nothing is pruned. The mock (`tests/support/mod.rs`) serves
+   come from Settings (`actors::job_logs`): 30 days and 500 MB by default, and 0 prunes nothing. The mock (`tests/support/mod.rs`) serves
    runs by `head_sha`, a run's jobs as a bare array without steps (as Forgejo does), single jobs with steps, and logs by
    `job:attempt`; `Forge.calls` counts log reads.
 8. **Agent sessions** (G6): `crates/server/src/ai/agent/` owns pi. `Agent` (in `Actors`) runs chats and `quick` one-shots

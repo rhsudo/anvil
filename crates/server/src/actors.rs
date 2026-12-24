@@ -505,21 +505,25 @@ async fn pair_settings(pool: &SqlitePool) -> Result<PairSettings, sqlx::Error> {
     })
 }
 
-/// Settings › Job logs (`{"maxAgeDays", "maxTotalMb"}`); 0 or unset keeps everything.
+/// Job logs kept when Settings › Job logs was never saved.
+const JOB_LOG_DAYS: u32 = 30;
+const JOB_LOG_MB: u32 = 500;
+
+/// Settings › Job logs (`{"maxAgeDays", "maxTotalMb"}`); 0 keeps everything, unset is the default limit.
 pub(crate) async fn job_logs(pool: &SqlitePool) -> Result<JobLogs, sqlx::Error> {
     let saved: serde_json::Value = get(pool, JOB_LOGS)
         .await?
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
-    let n = |k: &str| {
+    let n = |k: &str, default: u32| {
         saved
             .get(k)
             .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0) as u32
+            .map_or(default, |n| n as u32)
     };
     Ok(JobLogs {
-        max_age_days: n("maxAgeDays"),
-        max_total_mb: n("maxTotalMb"),
+        max_age_days: n("maxAgeDays", JOB_LOG_DAYS),
+        max_total_mb: n("maxTotalMb", JOB_LOG_MB),
         ..Default::default()
     })
 }
