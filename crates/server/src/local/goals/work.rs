@@ -1682,9 +1682,10 @@ pub enum Info {
     Proposals(Option<watch::Receiver<pb::WatchProposalsResponse>>),
     /// The terminals' list changed: a setup session may have given up (`crashing`).
     Sessions(Option<watch::Receiver<WatchTerminalsResponse>>),
-    /// A queued goal's group 1 start, sent to this server from a task, answered.
+    /// The start of a queued goal's group `n`, sent to this server from a task, answered.
     Started {
         goal: String,
+        n: i64,
         result: Result<String, AppError>,
     },
     /// An agent's probe answered.
@@ -1769,13 +1770,16 @@ pub(super) fn watch_sessions(
 }
 
 /// A goal `g` the queue is finished with, though it may not be merged: every group closed (its PR waits on the reader;
-/// each group's review session checked that group's facts), or the reader cancelled its group and none runs (its group
-/// went back to `not_started`: the queue doesn't start it again; the reader does, or ends the goal).
+/// each group's review session checked that group's facts), or the reader cancelled its group since its item was queued
+/// and none runs (its group went back to `not_started`: the queue doesn't start it again; the reader does, queues it
+/// again, or ends the goal).
 const FINISHED: &str = "((EXISTS (SELECT 1 FROM goal_groups x WHERE x.goal_id = g.id) \
          AND NOT EXISTS (SELECT 1 FROM goal_groups x WHERE x.goal_id = g.id AND x.state IN ('not_started', 'running'))) \
      OR (NOT EXISTS (SELECT 1 FROM goal_groups x WHERE x.goal_id = g.id AND x.state = 'running') \
-         AND COALESCE((SELECT json_extract(e.to_json, '$.cancelled') FROM events e WHERE e.subject = 'goal' \
-           AND e.subject_id = g.id AND e.action = 'group' ORDER BY e.at_ms DESC, e.id DESC LIMIT 1), 0) = 1))";
+         AND COALESCE((SELECT json_extract(e.to_json, '$.cancelled') AND e.at_ms > \
+             COALESCE((SELECT MAX(w.added_ms) FROM work_queue w WHERE w.goal_id = g.id), 0) \
+           FROM events e WHERE e.subject = 'goal' AND e.subject_id = g.id AND e.action = 'group' \
+           ORDER BY e.at_ms DESC, e.id DESC LIMIT 1), 0) = 1))";
 
 /// One row of the queue as the page shows it.
 #[derive(sqlx::FromRow)]
@@ -1866,8 +1870,8 @@ enum HeadStart {
 }
 
 impl GoalsServer {
-    /// Runs the queue: settles running items, starts group 1 of a queued goal whose plan is approved, and starts each
-    /// free repository's head issue with the next free agent in turn.
+    /// Runs the queue: settles running items, starts the next group of a queued goal whose plan is approved, and
+    /// starts each free repository's head issue with the next free agent in turn.
     pub(super) async fn run_queue(&mut self, me: &Ctx<Self>) {
         if let Err(e) = self.run_queue_once(me).await {
             eprintln!("anvil: running the work queue failed: {e:?}");
@@ -2485,18 +2489,24 @@ impl GoalsServer {
         self.ledger.commit(tx).await
     }
 
-    /// One running item: done once its goal's last group closed, or the goal stopped, and its group 1 started while
-    /// it waits (an adopted goal's plan is approved; a one-shot's is its issue).
+    /// One running item: done once its goal's last group closed, or the goal stopped, and its next group started while
+    /// it waits (an adopted goal's plan is approved; a one-shot's is its issue). After group 1 that is only a goal whose
+    /// groups haven't changed since it was queued: `finish_group` starts the group after one that closes meanwhile.
     async fn settle(&mut self, r: &Running, me: &Ctx<Self>) -> Result<Settled, AppError> {
         let sql = format!(
             "SELECT g.progress, g.kind, {FINISHED}, \
-             (SELECT state FROM goal_groups WHERE goal_id = g.id AND n = 1) FROM goals g WHERE g.id = ?"
+             (SELECT MIN(x.n) FROM goal_groups x WHERE x.goal_id = g.id AND x.state = 'not_started' \
+               AND NOT EXISTS (SELECT 1 FROM goal_groups y WHERE y.goal_id = g.id AND y.state = 'running') \
+               AND (x.n = 1 OR COALESCE((SELECT MAX(e.at_ms) FROM events e WHERE e.subject = 'goal' \
+                 AND e.subject_id = g.id AND e.action = 'group'), 0) <= \
+                 (SELECT MAX(w.added_ms) FROM work_queue w WHERE w.goal_id = g.id))) \
+             FROM goals g WHERE g.id = ?"
         );
-        let row: Option<(String, String, bool, Option<String>)> = sqlx::query_as(&sql)
+        let row: Option<(String, String, bool, Option<i64>)> = sqlx::query_as(&sql)
             .bind(&r.goal_id)
             .fetch_optional(&self.pool)
             .await?;
-        let Some((progress, kind, finished, group_one)) = row else {
+        let Some((progress, kind, finished, next)) = row else {
             self.finish_item(&r.item, "no goal").await?;
             return Ok(Settled::Done);
         };
@@ -2509,10 +2519,12 @@ impl GoalsServer {
             )
         {
             self.finish_item(&r.item, &progress_text).await?;
+            // Queued again, the goal's start is sent again, even one that failed.
+            self.starting.remove(&r.goal_id);
             return Ok(Settled::Done);
         }
         if progress == Some(Progress::Ready)
-            && group_one.as_deref() == Some("not_started")
+            && let Some(n) = next
             // Its PR is still opening: the queue looks again once that is over.
             && !self.busy.contains(&r.goal_id)
             && self.starting.insert(r.goal_id.clone())
@@ -2522,7 +2534,7 @@ impl GoalsServer {
             let start = tokio::spawn(async move {
                 let msg = goal::StartGroup {
                     goal_id: goal.clone(),
-                    n: 1,
+                    n,
                     kind,
                     model: None,
                     tell: true,
@@ -2534,9 +2546,10 @@ impl GoalsServer {
                 (goal, result)
             });
             me.monitor(start, move |got| match got {
-                Ok((goal, result)) => Info::Started { goal, result },
+                Ok((goal, result)) => Info::Started { goal, n, result },
                 Err(e) => Info::Started {
                     goal: failed,
+                    n,
                     result: Err(AppError::Precondition(format!("The start stopped: {e}"))),
                 },
             });
@@ -2735,9 +2748,9 @@ impl GoalsServer {
         }
     }
 
-    /// Group 1 of a queued goal didn't start: it isn't sent again (the reader starts it from the goal page), and
+    /// Group `n` of a queued goal didn't start: it isn't sent again (the reader starts it from the goal page), and
     /// the inbox says why.
-    pub(super) async fn group_one_failed(&self, goal: &str, e: &AppError) {
+    pub(super) async fn start_failed(&self, goal: &str, n: i64, e: &AppError) {
         let cwd: Result<Option<String>, sqlx::Error> =
             sqlx::query_scalar("SELECT cwd FROM goals WHERE id = ?")
                 .bind(goal)
@@ -2746,14 +2759,14 @@ impl GoalsServer {
         match cwd {
             Ok(Some(cwd)) => {
                 let body = format!(
-                    "Group 1 of queued goal {goal} didn't start: {}. Start it from the goal page.",
+                    "Group {n} of queued goal {goal} didn't start: {}. Start it from the goal page.",
                     reason(e)
                 );
                 self.post(
                     &cwd,
                     Settles::Work(goal.to_owned()),
                     true,
-                    "A queued goal's group 1 didn't start",
+                    &format!("A queued goal's group {n} didn't start"),
                     body,
                 )
                 .await;

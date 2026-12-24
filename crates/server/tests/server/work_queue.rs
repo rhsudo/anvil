@@ -570,6 +570,141 @@ async fn a_queued_group_the_reader_cancels_leaves_the_queue() {
     assert_eq!(group_one(&a, &goal).await.0, "not_started");
 }
 
+/// Waits until the goal's group `n` runs; its session.
+async fn group_runs(a: &Anvil, goal: &str, n: i64) -> String {
+    let pool = a.pool().await;
+    let mut last = (String::new(), String::new());
+    for _ in 0..300 {
+        last =
+            sqlx::query_as("SELECT state, session_id FROM goal_groups WHERE goal_id = ? AND n = ?")
+                .bind(goal)
+                .bind(n)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        if last.0 == "running" {
+            return last.1;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("group {n} never ran: {last:?}");
+}
+
+/// ANVIL-361: a cancel takes the item off the queue once; the reader queues the issue again, and that old cancel
+/// doesn't finish it before its group starts.
+#[tokio::test]
+async fn a_goal_queued_again_after_a_cancel_starts_that_group() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
+    let mine = issue_of(&a, "bug").await;
+    queue(&a, &mine).await;
+    let (_, goal, _) = item_until(&a, &mine, |i| i.0 == "running").await;
+    let session = group_runs(&a, &goal, 1).await;
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+    item_until(&a, &mine, |i| i.0 == "done").await;
+
+    queue(&a, &mine).await;
+    group_runs(&a, &goal, 1).await;
+    passes(&a, &mine).await;
+    let (state, adopted, _) = item(&a, &mine).await;
+    assert_eq!((state.as_str(), adopted), ("running", goal));
+}
+
+/// A goal whose first group closed before its issue was queued goes on with the next one: ready means its setup is
+/// finished, not its work.
+#[tokio::test]
+async fn a_goal_queued_between_groups_starts_its_next_group() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    let mine = issue(&a, true).await;
+    let (goal, session) = start_setup(&a, &mine).await;
+    through_plan_with(&a, &session, "DECISION_APPROVE", crate::goals::GROUPS).await;
+    sqlx::query("UPDATE goal_groups SET state = 'closed' WHERE goal_id = ? AND n = 1")
+        .bind(&goal)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    queue(&a, &mine).await;
+    group_runs(&a, &goal, 2).await;
+    passes(&a, &mine).await;
+    assert_eq!(item(&a, &mine).await.0, "running");
+}
+
+/// A group that closes while its item runs is followed by finish_group, which starts the next one itself: the queue
+/// leaves that group alone and keeps the item running.
+#[tokio::test]
+async fn a_group_closed_while_its_item_runs_leaves_the_next_to_finish_group() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    let mine = issue(&a, true).await;
+    let (goal, session) = start_setup(&a, &mine).await;
+    through_plan_with(&a, &session, "DECISION_APPROVE", crate::goals::GROUPS).await;
+    queue(&a, &mine).await;
+    group_runs(&a, &goal, 1).await;
+    // The close as `close_running` records it, without finish_group's start of group 2 after it.
+    for sql in [
+        "UPDATE goal_groups SET state = 'closed' WHERE goal_id = ? AND n = 1",
+        "INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) \
+         SELECT added_ms + 60000, 'reader', '', 'goal', goal_id, 'group', '{\"state\":\"running\"}', \
+         '{\"state\":\"closed\"}' FROM work_queue WHERE goal_id = ?",
+    ] {
+        let done = sqlx::query(sql)
+            .bind(&goal)
+            .execute(&a.pool().await)
+            .await
+            .unwrap();
+        assert_eq!(done.rows_affected(), 1);
+    }
+    passes(&a, &mine).await;
+    // Waited out as long as a start takes: still not started.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let next: String =
+        sqlx::query_scalar("SELECT state FROM goal_groups WHERE goal_id = ? AND n = 2")
+            .bind(&goal)
+            .fetch_one(&a.pool().await)
+            .await
+            .unwrap();
+    assert_eq!(next, "not_started");
+    assert_eq!(item(&a, &mine).await.0, "running");
+}
+
+/// A start that failed isn't sent again while its item runs; the goal queued again is a new try.
+#[tokio::test]
+async fn a_failed_start_is_sent_again_when_its_goal_is_queued_again() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    let mine = issue(&a, true).await;
+    let (goal, session) = start_setup(&a, &mine).await;
+    through_plan_with(&a, &session, "DECISION_APPROVE", crate::goals::GROUPS).await;
+    let wt = crate::goals::worktree(&a, &goal, 1);
+    let wt = wt.to_str().unwrap();
+    let branch = crate::goals::git(wt.as_ref(), &["branch", "--show-current"]);
+    crate::goals::git(a.work.path(), &["worktree", "remove", "--force", wt]);
+    queue(&a, &mine).await;
+    for _ in 0..300 {
+        if !threads(&a, "A queued goal's group 1 didn't start")
+            .await
+            .is_empty()
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(group_one(&a, &goal).await.0, "not_started");
+
+    // The reader puts it right, starts the group by hand and cancels it.
+    crate::goals::git(a.work.path(), &["worktree", "add", wt, &branch]);
+    let started = crate::goals::start_group_planning(&a, &goal, 1).await;
+    a.ok("TerminalService/CancelSession", json!({ "id": started }))
+        .await;
+    item_until(&a, &mine, |i| i.0 == "done").await;
+
+    queue(&a, &mine).await;
+    group_runs(&a, &goal, 1).await;
+}
+
 /// A goal waiting on something only the reader can answer holds no head: with the point of contact answering
 /// everything, a waiting proposal is the contact's to decide except a goal's setup — so its facts, undecided, must
 /// not hold the queue overnight (ANVIL-327's night). The goal goes on when the reader decides; the item started

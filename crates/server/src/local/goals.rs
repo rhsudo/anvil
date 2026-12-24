@@ -431,7 +431,7 @@ pub struct GoalsServer {
     work: Work,
     /// Anvil's inbox: the runner posts a skipped agent there.
     inbox: crate::local::inbox::Inbox,
-    /// Queued goals whose group 1 start is on its way (or failed), so it is sent once.
+    /// Queued goals whose next group's start is on its way (or failed), so it is sent once.
     starting: HashSet<String>,
     /// What the runner last learned about each agent, by its CLI, command and model (`probe_key`): a pool agent and
     /// an issue's named copy of it share one.
@@ -2369,11 +2369,11 @@ impl GenServer for GoalsServer {
                 }
             }
             // A failed start stays in `starting`, so it isn't sent again.
-            work::Info::Started { goal, result } => match result {
+            work::Info::Started { goal, n, result } => match result {
                 Ok(_) => {
                     self.starting.remove(&goal);
                 }
-                Err(e) => self.group_one_failed(&goal, &e).await,
+                Err(e) => self.start_failed(&goal, n, &e).await,
             },
             work::Info::Probed { key, can } => self.probed(key, can, me),
             work::Info::Recheck => {}

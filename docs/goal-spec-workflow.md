@@ -291,8 +291,9 @@ The same diagram, with two substitutions:
 - **Anvil's wake → the contact's**, for a session the queue drives: Anvil tells the contact what changed on the PR
   (CI's end, findings, a comment, a conflict), and the contact reports it in the inbox, then wakes the session with a
   message. With no contact that answers everything running, Anvil wakes the session itself, as in a steered run.
-- **The work queue resumes the work session** at group 1's plan, instead of the reader steering it. A one-shot or a
-  fix for a red main has no setup: the queue starts its work session at the group plan.
+- **The work queue resumes the work session** at the plan of the goal's next group not started, instead of the reader
+  steering it. A one-shot or a fix for a red main has no setup: the queue starts its work session at the group plan.
+  Cancelling the running group takes the item off the queue; queued again, the goal goes on with that group.
 
 ## Goal state has one owner
 
