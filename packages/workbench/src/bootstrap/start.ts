@@ -5,6 +5,8 @@ import { Uri } from '@codingame/monaco-vscode-editor-api';
 import { setupWorkers } from './workers.ts';
 import { buildServiceOverrides, initUserConfiguration } from '../platform/monaco/index.ts';
 import { hideUnsupportedCustomEditors } from '../platform/monaco/custom-editors.ts';
+import { explainMissingDebugger } from '../platform/monaco/debug.ts';
+import { logMissingServices } from '../platform/monaco/missing-services.ts';
 import { relaySocketFactory, type Relay } from '../platform/socket.ts';
 import { registerUserData, type UserData } from '../platform/user-data.ts';
 import { DEFAULT_COLOR_THEME, WORKBENCH_CONFIGURATION_DEFAULTS } from '../shell/layout.ts';
@@ -29,6 +31,8 @@ export type WorkbenchOptions = {
 /** Starts VS Code's workbench in `container` on `folder`. Once per page: the services cannot start twice. */
 export async function startWorkbench(container: HTMLElement, { folder, relay, userData, resources, webviewOrigin }: WorkbenchOptions): Promise<void> {
 	setupWorkers();
+	logMissingServices();
+	explainMissingDebugger();
 	await registerUserData(userData);
 	// Written only when there is no settings file yet: after that, the reader's own.
 	await initUserConfiguration(

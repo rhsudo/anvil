@@ -709,6 +709,16 @@ workspace is `vscode-remote`.
   (`<data>/workbench/data/Machine/settings.json`, the workbench's "Remote" settings) with
   `extensions.verifySignature: false` once, when the file doesn't exist yet. VSCodium does the same. The reader can
   turn it back on there.
+- **What extensions can drive** (decided 2026-12-24, ANVIL-176). Tasks (a code lens's "Run Test", `tasks.json`), the
+  Test Explorer and comment threads each come from their `monaco-vscode-*-service-override` package. The refactor
+  preview comes with the view package. `e2e/workbench-extensions.spec.ts` drives each through a small extension.
+  - **No debugger yet** (ANVIL-341). "Debug" says so in a notification (`platform/monaco/debug.ts`). The lens stays:
+    hiding it would hide a missing feature.
+  - **A missing service is logged.** `monaco-vscode-api` stands in for each service without an override with one that
+    throws, often where no one sees it. The build makes each announce its name first
+    (`packages/web/src/workbench/missing-services.ts`), and the workbench writes it once to the window log
+    (Developer: Show Window Log) and the console. A stand-in that quietly returns nothing is not logged. Builds only:
+    `vite dev` doesn't patch.
 - **Switching folders.** The one iframe moves to the new folder. First it asks the workbench to save its state, and
   waits at most 2 s. VS Code's own save on shutdown is not waited for, so without this a folder's open editors were
   lost.
