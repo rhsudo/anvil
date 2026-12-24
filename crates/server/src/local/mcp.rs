@@ -3124,6 +3124,18 @@ impl Mcp {
         }
         let synced = crate::local::merge::merge(&self.pr, &self.local_prs, &ready).await?;
         let local = matches!(ready.home, crate::local::issues::PrHome::Local(_));
+        if !local {
+            // Now, not at the watcher's next look: the contact may tell a session to take main right after this.
+            let fetched = async {
+                let forge = forge_for(&self.forges, &ready.repo).await?;
+                let main = forge.default_branch(&ready.repo).await;
+                let main = main.map_err(crate::review::pr::host_error(&ready.repo))?;
+                crate::local::fetch_branch(&repo, &main).await
+            };
+            if let Err(e) = fetched.await {
+                eprintln!("anvil: fetching {repo}'s default branch after a merge failed: {e:?}");
+            }
+        }
         // What "always sync" pushed after a Local merge; nothing pushed otherwise.
         let pushed = match &synced {
             None if local => " Nothing pushed: the repository isn't \"always sync\".".to_owned(),

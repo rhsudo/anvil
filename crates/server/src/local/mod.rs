@@ -237,6 +237,29 @@ pub(crate) async fn commit_of(cwd: &str, rev: &str) -> Option<String> {
     .filter(|s| !s.is_empty())
 }
 
+/// Fetches `branch` from origin into `refs/remotes/origin/<branch>`, which every worktree of the clone shares: no local
+/// branch or checkout moves (no tags, no submodules, no gc).
+pub(crate) async fn fetch_branch(cwd: &str, branch: &str) -> Result<(), AppError> {
+    let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
+    git(
+        cwd,
+        &[
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "maintenance.auto=false",
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--recurse-submodules=no",
+            "origin",
+            &refspec,
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
 /// The repository's empty tree (SHA-1 or SHA-256, as the repository uses).
 pub(crate) async fn empty_tree(cwd: &str) -> Result<String, AppError> {
     git_text(cwd, &["hash-object", "-t", "tree", "/dev/null"]).await

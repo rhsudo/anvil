@@ -31,6 +31,8 @@ struct Target {
     branch: String,
     /// The branch's scheduled workflow this is, and the commit its newest run took.
     scheduled: Option<(String, String)>,
+    /// The default branch's: every folder watched here that is a clone of `repo`.
+    clones: Vec<String>,
 }
 
 impl Target {
@@ -150,6 +152,7 @@ impl NotifyServer {
                     url,
                     branch: String::new(),
                     scheduled: None,
+                    clones: vec![],
                 });
             }
         }
@@ -160,7 +163,12 @@ impl NotifyServer {
         let base = crate::actors::load(&self.pool).await?.forgejo_base_url;
         for cwd in cwds {
             let repo = crate::local::issues::repo_of(&self.pool, &cwd).await;
-            if repo.is_empty() || out.iter().any(|t| t.repo == repo && t.number == 0) {
+            if repo.is_empty() {
+                continue;
+            }
+            let main = |t: &&mut Target| t.repo == repo && t.number == 0 && t.scheduled.is_none();
+            if let Some(t) = out.iter_mut().find(main) {
+                t.clones.push(cwd);
                 continue;
             }
             let forge = forge_for(&self.forges, &repo).await?;
@@ -186,9 +194,11 @@ impl NotifyServer {
                     name: format!("{branch} ({workflow})"),
                     branch: branch.clone(),
                     scheduled: Some((workflow, sha)),
+                    clones: vec![],
                 });
             }
             out.push(Target {
+                clones: vec![cwd.clone()],
                 cwd,
                 url,
                 repo,
@@ -255,11 +265,21 @@ impl NotifyServer {
         } else if t.branch.is_empty() {
             String::new()
         } else {
-            forge_for(&self.forges, &t.repo)
+            let head = forge_for(&self.forges, &t.repo)
                 .await?
                 .branch_head(&t.repo, &t.branch)
                 .await
-                .map_err(|e| AppError::Precondition(format!("{e:?}")))?
+                .map_err(|e| AppError::Precondition(format!("{e:?}")))?;
+            // A PR merged, by anyone: a work session's sandbox can't fetch, so its clone's `origin/<branch>` follows here.
+            let tracked = format!("refs/remotes/origin/{}", t.branch);
+            for cwd in &t.clones {
+                if crate::local::commit_of(cwd, &tracked).await.as_ref() != Some(&head)
+                    && let Err(e) = crate::local::fetch_branch(cwd, &t.branch).await
+                {
+                    eprintln!("anvil: fetching {} in {cwd} failed: {e:?}", t.branch);
+                }
+            }
+            head
         };
         let mut got = match self.read.get(&(t.repo.clone(), t.number)) {
             Some(got) if t.number > 0 => got.clone(),

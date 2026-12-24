@@ -83,7 +83,12 @@ A blocker (a question only the reader can answer) goes to the inbox with **inbox
 - Where the repository has `scripts/prepare-worktree.sh`, Anvil ran it here, outside your sandbox, as the group started
   (and the container runs it before every command): never run it yourself. If it failed, the brief says so under
   "Before the steps"; a build that needs it then goes to the reader with **inbox_send**.
-- A numbered file (a database migration, say) takes the number after the highest on the default branch (`git fetch`, then look at `origin/main`). After merging the default branch, if it added the same number, renumber yours (`git mv`), never its: the reader's database may already have applied it.
+- A numbered file (a database migration, say) takes the number after the highest on the default branch (look at `origin/main`). After merging the default branch, if it added the same number, renumber yours (`git mv`), never its: the reader's database may already have applied it.
+- To build on the current default branch, merge `origin/main` as it is here: Anvil fetches the default branch when a group
+  starts and after each merge on the forge (`merge_pr`'s at once, any other within about a minute). Don't run
+  `git fetch`: your sandbox can't reach the forge's credentials. A merge you were told of that isn't there after two
+  minutes means Anvil's fetch fails: ask with **inbox_send**. A goal whose pull request is Local builds on the local default
+  branch instead (`main`, not `origin/main`).
 - Call **group_status** whenever you lose track: every step, its verify, whether it is done, and the next one.
 - Claude Code: your shell commands run in the OS sandbox, unasked. They may write in this worktree, the repository's `.git`
   and the build caches, listen on local ports, and reach the package registries and the forge. Asking to leave it
