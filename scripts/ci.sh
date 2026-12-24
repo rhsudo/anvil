@@ -45,6 +45,8 @@ scripts/forge-guard.sh
 bash scripts/forge-guard.test.sh
 # What the workflows run and in which order, and what test-changed.sh plans.
 bash scripts/pr-workflow.test.sh
+# The Mac app's local signing, on stand-ins for macOS's tools.
+bash scripts/sign-app.test.sh
 
 cargo test -p anvil-core -p anvil-server
 

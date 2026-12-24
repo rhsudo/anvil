@@ -29,6 +29,13 @@ just app     # build and open the desktop app
 just run     # or build and start the server on http://127.0.0.1:7878
 ```
 
+To stop macOS asking its privacy questions again after every build, run `just signing-cert` once. It makes a certificate
+in your keychain that `just app` and `just update` sign Anvil with. It asks for your Mac password, and the first build
+after it asks to use the key: choose **Always Allow**. The first signed build is a new app to macOS, so it asks once more.
+
+Terminals run in a helper that outlives an app restart. One started before the first signed build keeps its old
+identity, so its sessions can still raise popups until you restart the Mac.
+
 Anvil runs in two ways, with the same Rust code behind both:
 
 - **Desktop app:** a Tauri window with the server inside it. Apple silicon Macs only.
