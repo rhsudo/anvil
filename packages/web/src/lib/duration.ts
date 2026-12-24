@@ -7,6 +7,13 @@ export function short(ms: number): string {
 	return `${s}s`;
 }
 
+/** When something happened (ISO-8601): its clock time, with the date when it isn't today, and its age: 9:47 PM · 12m ago. */
+export function clock(at: string, now: number): string {
+	const then = new Date(at);
+	const date = then.toDateString() === new Date(now).toDateString() ? {} : ({ month: 'short', day: 'numeric' } as const);
+	return `${then.toLocaleString(undefined, { ...date, hour: 'numeric', minute: '2-digit' })} · ${short(now - then.getTime())} ago`;
+}
+
 /** A state as words: `in_progress` → In progress, `group 1` → Group 1. */
 export const stateWord = (state: string) => (state[0]?.toUpperCase() ?? '') + state.slice(1).replaceAll('_', ' ');
 

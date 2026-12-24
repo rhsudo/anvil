@@ -1,12 +1,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compact, short } from './duration.ts';
+import { clock, compact, short } from './duration.ts';
 
 void test('a duration shows its largest whole unit', () => {
 	assert.deepEqual(
 		[0, 40_000, 12 * 60_000, 5 * 3_600_000 + 59 * 60_000, 2 * 86_400_000 + 3_600_000, -5].map(short),
 		['0s', '40s', '12m', '5h', '2d', '0s']
 	);
+});
+
+void test('a clock time has its age beside it, and its date when it is not today', () => {
+	const now = new Date(2026, 5, 15, 21, 59).getTime();
+	const shown = (...at: [number, number, number, number, number]) => clock(new Date(...at).toISOString(), now);
+	const today = shown(2026, 5, 15, 21, 47);
+	assert.match(today, /^\D*(9|21):47\D* · 12m ago$/);
+	// Yesterday, though less than 24 hours ago.
+	assert.match(shown(2026, 5, 14, 23, 30), /14.*(11|23):30.* · 22h ago$/);
+	assert.match(shown(2026, 5, 3, 9, 5), /3.*9:05.* · 12d ago$/);
 });
 
 void test('a compact line: the current state and its time, then lead and cycle time when set', () => {
