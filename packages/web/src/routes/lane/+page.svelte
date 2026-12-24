@@ -23,7 +23,7 @@
 	import { ciHref, goalPrHref, issuePrHref, prLabel } from '#lib/prLinks.ts';
 	import { STAGE_TONES, STAGE_WORDS } from '#lib/goalStages.ts';
 	import { prParams } from '#lib/links.ts';
-	import { runningGoals } from '#lib/board.ts';
+	import { goalWords, runningGoals } from '#lib/board.ts';
 	import PiModel from '#lib/PiModel.svelte';
 	import Stats from '#lib/Stats.svelte';
 	import { assistant } from '#lib/mode.svelte.ts';
@@ -207,7 +207,7 @@
 					<section class="mt-6 grid max-w-[720px] gap-2 rounded-[var(--ds-radius)] border border-border p-3" data-testid="lane-goal-panel">
 						<div class="flex flex-wrap items-center gap-2 font-sans text-[13px]">
 							<a class="font-medium text-foreground hover:underline" href="{resolve('/local/goal')}?id={encodeURIComponent(g.goal!.id)}">{g.goal!.title}</a>
-							<Badge tone="info">{g.goal!.progress.replaceAll('_', ' ')}</Badge>
+							<Badge tone="info">{goalWords(g.goal!.state)}</Badge>
 							{#if running}<span class="text-muted-foreground" data-testid="lane-goal-running">Group {running.n} running</span>{/if}
 						</div>
 						<ol class="m-0 grid list-none gap-1.5 p-0">
@@ -255,7 +255,7 @@
 							</div>
 							<div class="flex flex-wrap items-center gap-3 font-mono text-[11px] text-muted-foreground">
 								{#each assistant() ? runningGoals(live, i.id) : [] as g (g.id)}
-									<a class="text-[var(--ds-brand)] hover:underline" href="{resolve('/local/goal')}?id={encodeURIComponent(g.id)}" data-testid="lane-goal-link">Goal: {g.title || g.issueTitle} ({g.progress.replaceAll('_', ' ')})</a>
+									<a class="text-[var(--ds-brand)] hover:underline" href="{resolve('/local/goal')}?id={encodeURIComponent(g.id)}" data-testid="lane-goal-link">Goal: {g.title || g.issueTitle} ({goalWords(g.state)})</a>
 								{/each}
 								{#each li.links as l (l.url)}
 									<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- issuePrHref resolves the route -->

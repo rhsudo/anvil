@@ -17,6 +17,7 @@
 	import GroupSteps from '#lib/GroupSteps.svelte';
 	import PiModel from '#lib/PiModel.svelte';
 	import Stats from '#lib/Stats.svelte';
+	import { GOAL_TONES, goalWords } from '#lib/board.ts';
 	import { STAGE_TONES, STAGE_WORDS } from '#lib/goalStages.ts';
 	import { stallLabel } from '#lib/stall.ts';
 	import { finishingText } from '#lib/finishing.ts';
@@ -46,7 +47,6 @@
 	let replaces = $state('');
 	/** The Corrections form shows when asked for. */
 	let adding = $state(false);
-	const PROGRESS: Record<string, Tone> = { setup: 'info', setup_cancelled: 'warn', ready: 'ok', ended: 'muted', done: 'merged' };
 	const GROUP: Record<string, Tone> = { not_started: 'muted', running: 'info', closed: 'warn', done: 'ok', carried: 'muted' };
 	const propLabel = 'text-[13px] text-muted-foreground';
 	const propRow = 'grid min-h-8 grid-cols-[76px_minmax(0,1fr)] items-center gap-x-3 text-[13px]';
@@ -326,7 +326,7 @@
 				<aside aria-label="Properties" class="flex flex-col gap-6 border-y border-border px-5 py-5 @3xl:col-start-2 @3xl:row-span-2 @3xl:row-start-1 @3xl:border-y-0 @3xl:border-l">
 					<PanelSection title="Properties" id="goal.properties">
 						<div class="flex flex-col">
-							<div class={propRow}><span class={propLabel}>State</span><span><span data-testid="goal-state" class={pill(PROGRESS[g.progress])}>{g.progress.replaceAll('_', ' ')}</span></span></div>
+							<div class={propRow}><span class={propLabel}>State</span><span><span data-testid="goal-state" class={pill(GOAL_TONES[g.state])}>{goalWords(g.state)}</span></span></div>
 							<div class={propRow}>
 								<span class={propLabel}>Issue</span>
 								<a class="group/l flex min-w-0 items-baseline gap-1.5 py-1" href="{resolve('/local/issue')}?id={encodeURIComponent(g.issueId)}" aria-label="Issue: {g.issueTitle}"

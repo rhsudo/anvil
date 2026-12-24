@@ -133,7 +133,7 @@ export async function setUpGoal(page: Page, dir: string, sessions: string[]) {
 	// Approved, the goal is ready; its work session stays, waiting for group 1's plan.
 	await expect(screen(page)).toContainText('the goal is ready');
 	await page.getByRole('link', { name: 'Open the goal' }).click();
-	await expect(page.getByTestId('goal-state')).toHaveText('ready');
+	await expect(page.getByTestId('goal-state')).toHaveText('not started');
 }
 
 /** Start goal on the goal page: group 1 starts in the goal's work session (setUpGoal's, the last of `sessions`), typed

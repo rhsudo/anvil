@@ -1,13 +1,14 @@
 <!--
-	Every goal, as a list (itsaplan's list style): Active (setting up or ready), Finished (done or ended) and Cancelled
+	Every goal, as a list (itsaplan's list style): Active (being set up or built, until its PR merges), Finished (done or ended) and Cancelled
 	(its setup cancelled), each with its count, a search over titles and issue keys, newest first. A row opens the goal.
 	The board of issues is Issues.
 -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
-	import { EmptyState, pill, PRTabs, SearchField, toolbar, toolbarSpacer, type Tone } from '@anvil/design-system';
+	import { EmptyState, pill, PRTabs, SearchField, toolbar, toolbarSpacer } from '@anvil/design-system';
 	import { goal as goals, issue as issues } from '#lib/api.ts';
+	import { GOAL_TONES, goalWords } from '#lib/board.ts';
 	import { short } from '#lib/duration.ts';
 	import { assistant, mode } from '#lib/mode.svelte.ts';
 	import { Mode } from '../../client/anvil/v1/settings_pb.ts';
@@ -32,7 +33,6 @@
 	});
 
 	const TABS: Record<string, string[]> = { active: ['setup', 'ready'], finished: ['done', 'ended'], cancelled: ['setup_cancelled'] };
-	const TONES: Record<string, Tone> = { setup: 'info', setup_cancelled: 'warn', ready: 'ok', ended: 'muted', done: 'merged' };
 	const now = Date.now();
 	const matches = (g: Goal) => {
 		const q = query.trim().toLowerCase();
@@ -70,8 +70,8 @@
 				<ul class="m-0 flex list-none flex-col pl-0" aria-label="Goals list">
 					{#each shown as g (g.id)}
 						<li class="border-b border-border last:border-b-0">
-							<a class="group/r grid grid-cols-[110px_minmax(0,1fr)_auto] items-center gap-x-4 rounded-[var(--ds-radius)] px-3 py-3 hover:bg-accent" href="{resolve('/local/goal')}?id={encodeURIComponent(g.id)}" data-testid="goal-row">
-								<span><span class={pill(TONES[g.progress])}>{g.progress.replaceAll('_', ' ')}</span></span>
+							<a class="group/r grid grid-cols-[130px_minmax(0,1fr)_auto] items-center gap-x-4 rounded-[var(--ds-radius)] px-3 py-3 hover:bg-accent" href="{resolve('/local/goal')}?id={encodeURIComponent(g.id)}" data-testid="goal-row">
+								<span><span class={pill(GOAL_TONES[g.state])}>{goalWords(g.state)}</span></span>
 								<span class="flex min-w-0 flex-col gap-0.5">
 									<span class="truncate text-[14px] group-hover/r:underline">{g.title}</span>
 									<span class="flex min-w-0 items-center gap-2 text-[12px] text-muted-foreground">

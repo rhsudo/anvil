@@ -71,6 +71,10 @@ message Goal {
   string model = 18;
   // Set by GetGoal: the goal has no live work session, so StartGroup makes one, on a CLI and model of the reader's choice.
   bool starts_session = 19;
+  // Where it is, for the reader: setup | setup_failed | setup_cancelled | not_started | building | final_checks |
+  // waiting_on_ci | waiting_to_merge | done | ended. Worked out from `progress` ("ready" is the five in the middle), its
+  // groups, final gate and PR.
+  string state = 20;
 }
 
 message GoalStage {
