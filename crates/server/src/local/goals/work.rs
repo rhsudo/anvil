@@ -10,6 +10,7 @@ use serde_json::json;
 
 use super::{GoalsServer, goal, now_ms};
 use crate::actors::AppError;
+use crate::local::inbox::Settles;
 use crate::local::ledger::{self, Actor, Change, Subject};
 use crate::local::proposals::readers_alone;
 use crate::otp::{Ctx, HandleCall, Reply};
@@ -1017,6 +1018,39 @@ impl GoalsServer {
         })
     }
 
+    /// The queued items whose PR is the point of contact's to merge, as (issue, goal): "merges PRs" and Orchestrate are
+    /// on, its session runs, the reader didn't mark the item, and a closed group's PR isn't merged yet. The one rule for
+    /// waking the contact and for whether "Ready to merge" asks the reader.
+    pub(super) async fn merge_candidates(&self) -> Result<Vec<(String, String)>, AppError> {
+        let Some(contact) = crate::actors::contact(&self.pool)
+            .await?
+            .filter(|c| c.merges)
+        else {
+            return Ok(vec![]);
+        };
+        let rows: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT w.issue_id, w.goal_id, w.cwd FROM work_queue w WHERE w.issue_id IS NOT NULL AND w.goal_id != '' \
+             AND NOT w.reader_merges AND EXISTS \
+             (SELECT 1 FROM goal_groups gg WHERE gg.goal_id = w.goal_id AND gg.state = 'closed' AND gg.pr_number IS NOT NULL) \
+             AND NOT EXISTS (SELECT 1 FROM events e WHERE e.subject = 'goal' AND e.subject_id = w.goal_id \
+               AND e.action = 'pr_event' AND json_extract(e.to_json, '$.kind') = 'merged')",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let on: Vec<String> = sqlx::query_scalar("SELECT cwd FROM orchestration")
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .filter(|(_, _, cwd)| {
+                on.iter()
+                    .any(|o| crate::local::terminals::same_folder(o, cwd))
+                    && self.terminals.repo_session(cwd, contact.kind).is_some()
+            })
+            .map(|(issue, goal, _)| (issue, goal))
+            .collect())
+    }
+
     /// A queued item's goal PR and what this actor's records say of merging it.
     async fn merge_target(&self, issue_id: &str) -> Result<crate::local::merge::Target, AppError> {
         // Any state: the runner marks an item done once its goal's last group closed, which is when it merges.
@@ -1379,7 +1413,14 @@ impl GoalsServer {
                  Idea issue, or queue it as a one-shot if it is a bug: the work queue takes no goal the reader hasn't \
                  approved."
             );
-            self.post(&cwd, None, "A follow-up is saved", &body).await;
+            self.post(
+                &cwd,
+                Settles::Item(issue.clone()),
+                true,
+                "A follow-up is saved",
+                body,
+            )
+            .await;
             sqlx::query("DELETE FROM work_follow_ups WHERE session_id = ?")
                 .bind(&session)
                 .execute(&self.pool)
@@ -1502,16 +1543,8 @@ impl HandleCall<goal::MergeCandidates> for GoalsServer {
         _: goal::MergeCandidates,
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::MergeCandidates> {
-        let ids = sqlx::query_scalar(
-            "SELECT w.issue_id FROM work_queue w WHERE w.issue_id IS NOT NULL AND w.goal_id != '' \
-             AND NOT w.reader_merges AND EXISTS \
-             (SELECT 1 FROM goal_groups gg WHERE gg.goal_id = w.goal_id AND gg.state = 'closed' AND gg.pr_number IS NOT NULL) \
-             AND NOT EXISTS (SELECT 1 FROM events e WHERE e.subject = 'goal' AND e.subject_id = w.goal_id \
-               AND e.action = 'pr_event' AND json_extract(e.to_json, '$.kind') = 'merged')",
-        )
-        .fetch_all(&self.pool)
-        .await;
-        Reply::now(ids.map_err(AppError::from))
+        let all = self.merge_candidates().await;
+        Reply::now(all.map(|all| all.into_iter().map(|(issue, _)| issue).collect()))
     }
 }
 
@@ -1978,8 +2011,14 @@ impl GoalsServer {
                                 "{} left the work queue: its goal isn't ready (ended or set up again).",
                                 named_item(&item)
                             );
-                            self.post(&cwd, None, "A queued item couldn't start", &body)
-                                .await;
+                            self.post(
+                                &cwd,
+                                Settles::Item(subject_of(&item).1),
+                                true,
+                                "A queued item couldn't start",
+                                body,
+                            )
+                            .await;
                             self.finish_item(&item, "unstartable").await?;
                         }
                     }
@@ -2052,8 +2091,14 @@ impl GoalsServer {
                          takes it.",
                         pick.0.as_str()
                     );
-                    self.post(&cwd, None, "A picked agent was passed over", &body)
-                        .await;
+                    self.post(
+                        &cwd,
+                        Settles::Item(issue_id.clone()),
+                        false,
+                        "A picked agent was passed over",
+                        body,
+                    )
+                    .await;
                 }
             }
             if agents.is_empty() {
@@ -2150,8 +2195,14 @@ impl GoalsServer {
             Ok(()) => {}
             Err(AppError::Invalid(why) | AppError::Precondition(why)) => {
                 let body = format!("Issue {issue_id} left the work queue: {why}");
-                self.post(cwd, None, "A queued issue couldn't start", &body)
-                    .await;
+                self.post(
+                    cwd,
+                    Settles::Item(issue_id.to_owned()),
+                    true,
+                    "A queued issue couldn't start",
+                    body,
+                )
+                .await;
                 self.finish_item(&Owner::Issue(issue_id.to_owned()), "unstartable")
                     .await?;
                 return Ok(HeadStart::Left);
@@ -2573,9 +2624,10 @@ impl GoalsServer {
             let body = format!("{what} of queued goal \"{title}\" stopped: {why}. {todo}");
             self.post(
                 &r.cwd,
-                Some(&r.goal_id),
+                Settles::Work(r.goal_id.clone()),
+                true,
                 &format!("{what} of a queued goal stopped"),
-                &body,
+                body,
             )
             .await;
         }
@@ -2695,9 +2747,10 @@ impl GoalsServer {
                 );
                 self.post(
                     &cwd,
-                    Some(goal),
+                    Settles::Work(goal.to_owned()),
+                    true,
                     "A queued goal's group 1 didn't start",
-                    &body,
+                    body,
                 )
                 .await;
             }
@@ -2723,9 +2776,10 @@ impl GoalsServer {
         let name = kind_of(agent).as_str();
         self.post(
             cwd,
-            None,
+            Settles::Agent(i),
+            false,
             &format!("Agent {} skipped", i + 1),
-            &format!(
+            format!(
                 "Agent {} ({name}, {model}) was skipped: {why}. The next agent took its queued issue; it gets the \
                  next turn.",
                 i + 1
@@ -2734,16 +2788,13 @@ impl GoalsServer {
         .await;
     }
 
-    /// A thread from Anvil in the repository's inbox, about `goal` if it is about one.
-    async fn post(&self, cwd: &str, goal: Option<&str>, subject: &str, body: &str) {
-        let message = crate::local::inbox::Message {
-            actor: Actor::System("anvil"),
-            body: body.to_owned(),
-            tags: vec![],
-            questions: vec![],
-            info: false,
-        };
-        if let Err(e) = self.inbox.start_thread(cwd, goal, subject, message).await {
+    /// A notice from Anvil in the repository's inbox.
+    async fn post(&self, cwd: &str, settles: Settles, asks: bool, subject: &str, body: String) {
+        let sent = self
+            .inbox
+            .notice(cwd, settles, asks, subject, body, vec![])
+            .await;
+        if let Err(e) = sent {
             eprintln!("anvil: posting \"{subject}\" to the inbox failed: {e:?}");
         }
     }

@@ -366,14 +366,14 @@ export type InboxThread = Message<"anvil.v1.InboxThread"> & {
   messages: InboxMessage[];
 
   /**
-   * It waits for the reader: an agent wrote last, a question is open or a message is held.
+   * It waits for the reader: an agent or Anvil wrote last, a question is open or a message is held.
    *
    * @generated from field: bool waiting = 6;
    */
   waiting: boolean;
 
   /**
-   * The reader closed it, or its goal is done. A message written in it reopens it. Not in `waiting`.
+   * The reader closed it, its goal is done, or what its notice reports is settled. A message written in it reopens it. Not in `waiting`.
    *
    * @generated from field: bool closed = 7;
    */
@@ -404,21 +404,21 @@ export type InboxMessage = Message<"anvil.v1.InboxMessage"> & {
   at: string;
 
   /**
-   * reader | session
+   * reader | session | anvil (a notice)
    *
    * @generated from field: string author = 3;
    */
   author: string;
 
   /**
-   * The writing session's id; empty for the reader.
+   * The writing session's id; empty for the reader and Anvil.
    *
    * @generated from field: string session_id = 4;
    */
   sessionId: string;
 
   /**
-   * The session's name when it wrote; empty for the reader.
+   * The session's name when it wrote, or "Anvil"; empty for the reader.
    *
    * @generated from field: string author_name = 5;
    */

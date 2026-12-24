@@ -731,14 +731,9 @@ impl NotifyServer {
     }
 
     /// A queued item's PR that passes every merge gate (`merge::check`): one fixed line to the repository's point of
-    /// contact, once per head (kept in the ledger, so a restart doesn't repeat it), when "merges PRs" is on.
+    /// contact, once per head (kept in the ledger, so a restart doesn't repeat it). `merge_candidates` alone says when
+    /// the contact merges.
     async fn tell_mergeable(&mut self, me: &Ctx<Self>) -> Result<(), AppError> {
-        let Some(c) = crate::actors::contact(&self.pool)
-            .await?
-            .filter(|c| c.merges)
-        else {
-            return Ok(());
-        };
         for issue in self.goals.merge_candidates().await? {
             let ready = match crate::local::merge::check(
                 &self.pool,
@@ -754,7 +749,7 @@ impl NotifyServer {
                 Err(AppError::Precondition(_) | AppError::Invalid(_)) => continue,
                 Err(e) => return Err(e),
             };
-            let Some(contact) = self.terminals.repo_session(&ready.target.cwd, c.kind) else {
+            let (Some(contact), _) = self.terminals.contact(&ready.target.cwd).await? else {
                 continue;
             };
             let said: bool = sqlx::query_scalar(

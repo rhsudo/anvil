@@ -49,7 +49,8 @@ pub struct Choice {
     pub label: String,
 }
 
-/// A message to write: by the reader or a session (`Actor::Session`), in a thread or as a new one.
+/// A message to write: by the reader, a session (`Actor::Session`) or Anvil (`Actor::System`), in a thread or as a new
+/// one (Anvil's: `Inbox::notice`).
 pub struct Message {
     pub actor: Actor,
     pub body: String,
@@ -60,6 +61,113 @@ pub struct Message {
     /// reader's OK. Never with questions.
     pub info: bool,
 }
+
+/// Who wrote a message: `inbox_messages.author`, and the page's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Author {
+    Reader,
+    Session,
+    /// Anvil itself: a notice.
+    Anvil,
+}
+
+impl Author {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Author::Reader => "reader",
+            Author::Session => "session",
+            Author::Anvil => "anvil",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        [Author::Reader, Author::Session, Author::Anvil]
+            .into_iter()
+            .find(|a| a.as_str() == s)
+    }
+}
+
+/// What settles a notice Anvil posts: its thread closes then, unless the reader wrote in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Settles {
+    /// The goal is done or ended.
+    Goal(String),
+    /// The goal's work goes on: a session of it records something, or a group or review starts. Or it is done or ended.
+    Work(String),
+    /// The issue or lane (its id) is queued again, starts, or changes state.
+    Item(String),
+    /// The pool's agent, by its place from 0, runs an issue again.
+    Agent(i64),
+    /// The CI target (`<owner/name>:<branch>`) is green.
+    Branch(String),
+    /// A verify or run_tests reaches the repository's container.
+    Tests,
+    /// The repository's local checks reach Docker.
+    Checks,
+    /// Anvil can't tell: only the reader closes it.
+    Reader,
+}
+
+impl Settles {
+    /// `inbox_threads.settles`, `settles_on` and `goal_id`.
+    fn columns(&self) -> (&'static str, String, String) {
+        let none = String::new;
+        match self {
+            Settles::Goal(goal) => ("goal", none(), goal.clone()),
+            Settles::Work(goal) => ("work", none(), goal.clone()),
+            Settles::Item(id) => ("item", id.clone(), none()),
+            Settles::Agent(i) => ("agent", i.to_string(), none()),
+            Settles::Branch(id) => ("branch", id.clone(), none()),
+            Settles::Tests => ("tests", none(), none()),
+            Settles::Checks => ("checks", none(), none()),
+            Settles::Reader => ("reader", none(), none()),
+        }
+    }
+
+    fn parse(settles: &str, on: String, goal: String) -> Option<Self> {
+        Some(match settles {
+            "goal" => Settles::Goal(goal),
+            "work" => Settles::Work(goal),
+            "item" => Settles::Item(on),
+            "agent" => Settles::Agent(on.parse().ok()?),
+            "branch" => Settles::Branch(on),
+            "tests" => Settles::Tests,
+            "checks" => Settles::Checks,
+            "reader" => Settles::Reader,
+            _ => return None,
+        })
+    }
+
+    /// The ledger events that settle it (a condition on `events`, and what it binds); `None` when no event does.
+    fn events(&self) -> Option<(&'static str, String)> {
+        match self {
+            Settles::Work(goal) => Some((
+                "subject = 'goal' AND subject_id = ? AND (actor = 'session' OR action IN ('group', 'review_start'))",
+                goal.clone(),
+            )),
+            Settles::Item(id) => Some((
+                "subject IN ('issue', 'lane') AND subject_id = ? AND action IN ('queued', 'state', 'work_started')",
+                id.clone(),
+            )),
+            // The event counts agents from 1.
+            Settles::Agent(i) => Some((
+                "action = 'work_started' AND json_extract(to_json, '$.agent') = CAST(? AS INTEGER)",
+                (i + 1).to_string(),
+            )),
+            Settles::Branch(id) => Some((
+                "subject = 'ci' AND subject_id = ? AND ((action = 'base_ci' AND json_extract(to_json, '$.state') = 'passed') \
+                 OR (action = 'ci_card' AND json_extract(to_json, '$.result') = 'passed'))",
+                id.clone(),
+            )),
+            // The goal's end (`close_goal_threads`), a `Settled` message, or the reader.
+            Settles::Goal(_) | Settles::Tests | Settles::Checks | Settles::Reader => None,
+        }
+    }
+}
+
+/// An open notice's thread the reader never wrote in: one they did is a conversation, and only they close it.
+const UNANSWERED: &str = "closed_ms IS NULL AND NOT EXISTS \
+     (SELECT 1 FROM inbox_messages m WHERE m.thread_id = inbox_threads.id AND m.author = 'reader')";
 
 /// Where a message went.
 #[derive(Debug)]
@@ -125,23 +233,58 @@ impl Inbox {
         self.list.subscribe()
     }
 
-    /// Starts a thread in the repository holding `folder`. One about `goal` closes when that goal is done or ended;
-    /// with `None`, a session's thread is about the goal it works on.
+    /// Starts a thread in the repository holding `folder`, by the reader or a session: a session's is about the goal it
+    /// works on, and closes when that goal is done or ended.
     pub async fn start_thread(
         &self,
         folder: &str,
-        goal: Option<&str>,
         subject: &str,
         message: Message,
     ) -> Result<Sent, AppError> {
+        if matches!(message.actor, Actor::System(_)) {
+            return Err(AppError::Invalid(
+                "Anvil posts a notice, which names what settles it.".into(),
+            ));
+        }
         let repo = crate::local::main_checkout(folder).await?;
-        let m = msg::Start(
-            repo,
-            goal.map(str::to_owned),
-            subject.trim().to_owned(),
-            message,
-        );
+        let m = msg::Start(repo, None, subject.trim().to_owned(), message);
         self.server.send(m).await.map_err(down)?
+    }
+
+    /// Posts a notice from Anvil in the repository holding `folder`: a thread that closes once `settles` comes true.
+    /// One that `asks` waits for the reader until then; the others only report.
+    pub async fn notice(
+        &self,
+        folder: &str,
+        settles: Settles,
+        asks: bool,
+        subject: &str,
+        mut body: String,
+        tags: Vec<String>,
+    ) -> Result<Sent, AppError> {
+        if asks && settles == Settles::Reader {
+            body += "\n\nAnvil can't tell when this is settled: only you close this thread.";
+        }
+        let repo = crate::local::main_checkout(folder).await?;
+        let message = Message {
+            actor: Actor::System("anvil"),
+            body,
+            tags,
+            questions: vec![],
+            info: !asks,
+        };
+        let m = msg::Start(repo, Some(settles), subject.trim().to_owned(), message);
+        self.server.send(m).await.map_err(down)?
+    }
+
+    /// `settles` came true in the repository holding `folder`, and no ledger event says so (`Tests`, `Checks`): its
+    /// open notices close.
+    pub async fn settled(&self, folder: &str, settles: Settles) -> Result<(), AppError> {
+        let repo = crate::local::main_checkout(folder).await?;
+        self.server
+            .send(msg::Settled(repo, settles))
+            .await
+            .map_err(down)?
     }
 
     /// Writes in a thread.
@@ -208,7 +351,8 @@ impl Inbox {
 pub mod msg {
     use super::*;
 
-    pub struct Start(pub String, pub Option<String>, pub String, pub Message);
+    pub struct Start(pub String, pub Option<Settles>, pub String, pub Message);
+    pub struct Settled(pub String, pub Settles);
     pub struct Send(pub String, pub Message);
     pub struct Answer(pub String, pub Vec<(String, Vec<String>)>);
     pub struct Release(pub String);
@@ -222,6 +366,7 @@ pub mod msg {
         CiSince => Result<Vec<CiRun>, AppError>;
         Close => Result<(), AppError>;
         Start => Result<Sent, AppError>;
+        Settled => Result<(), AppError>;
         Send => Result<Sent, AppError>;
         Answer => Result<Sent, AppError>;
         Release => Result<(), AppError>;
@@ -432,7 +577,6 @@ impl GenServer for InboxServer {
         watch_ledger(ledger.watch(), ctx);
         let steps = asked_steps(&pool).await.map_err(|e| format!("{e:?}"))?;
         let ci = ci_cards(&pool).await.map_err(|e| format!("{e:?}"))?;
-        let closed = closed_threads(&pool).await.map_err(|e| format!("{e:?}"))?;
         // The tags a stopped Anvil hadn't told their sessions of.
         let untold: Vec<(String, String, String)> = sqlx::query_as(
             "SELECT g.session_id, g.message_id, t.subject FROM inbox_tags g JOIN inbox_messages m ON m.id = g.message_id \
@@ -449,7 +593,7 @@ impl GenServer for InboxServer {
         if !waking.is_empty() {
             ctx.send_after(FLUSH_EVERY, Info::Wake);
         }
-        let me = Self {
+        let mut me = Self {
             pool,
             forges,
             ledger,
@@ -458,8 +602,13 @@ impl GenServer for InboxServer {
             waking,
             steps,
             ci,
-            closed,
+            closed: String::new(),
         };
+        // What settled while Anvil was stopped.
+        me.settle().await.map_err(|e| format!("{e:?}"))?;
+        me.closed = closed_threads(&me.pool)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
         me.publish().await.map_err(|e| format!("{e:?}"))?;
         Ok(me)
     }
@@ -468,6 +617,9 @@ impl GenServer for InboxServer {
         match info {
             Info::Wake => self.wake(me).await,
             Info::Ledger(rx) => {
+                if let Err(e) = self.settle().await {
+                    eprintln!("anvil: closing the settled notices failed: {e:?}");
+                }
                 match tokio::try_join!(
                     asked_steps(&self.pool),
                     ci_cards(&self.pool),
@@ -511,17 +663,19 @@ async fn close_thread(
     Ok(())
 }
 
-/// The goal is done or ended: the open threads about it close, inside the goal's transaction.
+/// The goal is done or ended: the open threads about it close, inside the goal's transaction. A notice the reader wrote
+/// in stays.
 pub async fn close_goal_threads(
     tx: &mut Transaction<'_, Sqlite>,
     actor: &Actor,
     goal: &str,
 ) -> Result<(), AppError> {
-    let open: Vec<String> =
-        sqlx::query_scalar("SELECT id FROM inbox_threads WHERE goal_id = ? AND closed_ms IS NULL")
-            .bind(goal)
-            .fetch_all(&mut **tx)
-            .await?;
+    let open: Vec<String> = sqlx::query_scalar(&format!(
+        "SELECT id FROM inbox_threads WHERE goal_id = ? AND closed_ms IS NULL AND (settles = '' OR ({UNANSWERED}))"
+    ))
+    .bind(goal)
+    .fetch_all(&mut **tx)
+    .await?;
     for thread in open {
         close_thread(tx, actor, &thread).await?;
     }
@@ -837,16 +991,17 @@ impl InboxServer {
             ));
         }
         let (author, session, name) = match &m.actor {
-            Actor::Session(id) => ("session", id.clone(), self.name(id)),
-            _ => ("reader", String::new(), String::new()),
+            Actor::Session(id) => (Author::Session, id.clone(), self.name(id)),
+            Actor::System(_) => (Author::Anvil, String::new(), "Anvil".to_owned()),
+            Actor::Reader => (Author::Reader, String::new(), String::new()),
         };
         let (sender, goal) = match author {
-            "session" => sender(tx, &session, &name).await?,
-            _ => (String::new(), String::new()),
+            Author::Session => sender(tx, &session, &name).await?,
+            Author::Anvil | Author::Reader => (name.clone(), String::new()),
         };
         // The point of contact answers in the reader's place: its messages are never held and reset the count.
         let held = !m.info
-            && author == "session"
+            && author == Author::Session
             && contact != Some(session.as_str())
             && {
                 let since: i64 = sqlx::query_scalar(
@@ -870,7 +1025,7 @@ impl InboxServer {
         .bind(&id)
         .bind(thread)
         .bind(now)
-        .bind(author)
+        .bind(author.as_str())
         .bind(&session)
         .bind(&name)
         .bind(&sender)
@@ -898,7 +1053,7 @@ impl InboxServer {
             ledger::record(tx, &m.actor, event(thread, "reopen", to)).await?;
         }
         let mut released = vec![];
-        if !m.info && (author == "reader" || contact == Some(session.as_str())) {
+        if !m.info && (author == Author::Reader || contact == Some(session.as_str())) {
             // The reader (or the point of contact, in their place) wrote here: that is their OK for what waited on it.
             let waiting: Vec<String> = sqlx::query_scalar(
                 "SELECT id FROM inbox_messages WHERE thread_id = ? AND held = ?",
@@ -945,7 +1100,7 @@ impl InboxServer {
     async fn start(
         &self,
         repo: String,
-        goal: Option<String>,
+        settles: Option<Settles>,
         subject: String,
         m: Message,
     ) -> Result<Sent, AppError> {
@@ -968,14 +1123,15 @@ impl InboxServer {
         let (contact, missing) = self.contact(&repo, &m.actor, &mut tags).await?;
         let (thread, now) = (new_id()?, now_ms());
         let mut tx = crate::begin(&self.pool).await?;
-        // A thread a goal's session starts is the goal's too.
-        let goal = match (goal, &m.actor) {
-            (Some(goal), _) => goal,
-            (None, Actor::Session(id)) => sender(&mut tx, id, "").await?.1,
-            _ => String::new(),
+        let (settles, on, goal) = match (&settles, &m.actor) {
+            (Some(s), _) => s.columns(),
+            // A thread a goal's session starts is the goal's too.
+            (None, Actor::Session(id)) => ("", String::new(), sender(&mut tx, id, "").await?.1),
+            _ => ("", String::new(), String::new()),
         };
         sqlx::query(
-            "INSERT INTO inbox_threads (id, repo, subject, created_ms, updated_ms, goal_id) VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO inbox_threads (id, repo, subject, created_ms, updated_ms, goal_id, settles, settles_on) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&thread)
         .bind(&repo)
@@ -983,6 +1139,8 @@ impl InboxServer {
         .bind(now)
         .bind(now)
         .bind(&goal)
+        .bind(settles)
+        .bind(&on)
         .execute(&mut *tx)
         .await?;
         let to = json!({ "repo": repo, "subject": subject });
@@ -1132,6 +1290,46 @@ impl InboxServer {
         Ok(())
     }
 
+    /// Closes each open notice an event recorded after its own start settles.
+    async fn settle(&self) -> Result<(), AppError> {
+        let open: Vec<(String, String, String, String, i64)> = sqlx::query_as(&format!(
+            "SELECT id, settles, settles_on, goal_id, (SELECT MIN(e.id) FROM events e WHERE e.subject = 'thread' \
+             AND e.subject_id = inbox_threads.id AND e.action = 'start') FROM inbox_threads \
+             WHERE settles != '' AND {UNANSWERED}"
+        ))
+        .fetch_all(&self.pool)
+        .await?;
+        let mut settled = vec![];
+        for (thread, settles, on, goal, start) in open {
+            let Some((events, about)) = Settles::parse(&settles, on, goal).and_then(|s| s.events())
+            else {
+                continue;
+            };
+            let found: bool = sqlx::query_scalar(&format!(
+                "SELECT EXISTS (SELECT 1 FROM events WHERE {events} AND id > ?)"
+            ))
+            .bind(about)
+            .bind(start)
+            .fetch_one(&self.pool)
+            .await?;
+            if found {
+                settled.push(thread);
+            }
+        }
+        self.close_settled(settled).await
+    }
+
+    async fn close_settled(&self, threads: Vec<String>) -> Result<(), AppError> {
+        if threads.is_empty() {
+            return Ok(());
+        }
+        let mut tx = crate::begin(&self.pool).await?;
+        for thread in threads {
+            close_thread(&mut tx, &Actor::System("anvil"), &thread).await?;
+        }
+        self.ledger.commit(tx).await
+    }
+
     async fn release(&self, message: &str) -> Result<(), AppError> {
         let mut tx = crate::begin(&self.pool).await?;
         let thread: Option<String> =
@@ -1193,7 +1391,7 @@ impl InboxServer {
             .await?;
             let to = json!({ "message": message, "session": session });
             ledger::record(&mut tx, &actor, event(thread, "deliver", to)).await?;
-            let from = if author == "reader" {
+            let from = if Author::parse(author) == Some(Author::Reader) {
                 "The reader"
             } else {
                 name
@@ -1322,8 +1520,8 @@ impl InboxServer {
                 });
             }
             let ms = &thread.messages;
-            // The last message that isn't held or info (it asks nothing): an agent's waits for the reader, unless the
-            // reader released it.
+            // The last message that isn't held or info (it asks nothing): an agent's or Anvil's waits for the reader,
+            // unless the reader released it.
             let last = messages.iter().rfind(|m| m.1 == id && m.9 != HELD && !m.13);
             // Closed, it waits for no one until someone writes in it.
             thread.closed = closed;
@@ -1332,7 +1530,9 @@ impl InboxServer {
                     || ms
                         .iter()
                         .any(|m| m.questions.iter().any(|q| q.answer.is_empty()))
-                    || last.is_some_and(|m| m.3 == "session" && m.9 != RELEASED));
+                    || last.is_some_and(|m| {
+                        Author::parse(&m.3) != Some(Author::Reader) && m.9 != RELEASED
+                    }));
             out.waiting += i32::from(thread.waiting);
             out.threads.push(thread);
         }
@@ -1444,16 +1644,39 @@ impl InboxServer {
 impl HandleCall<msg::Start> for InboxServer {
     async fn handle_call(
         &mut self,
-        msg::Start(repo, goal, subject, m): msg::Start,
+        msg::Start(repo, settles, subject, m): msg::Start,
         me: &Ctx<Self>,
     ) -> Reply<Self, msg::Start> {
-        let r = self.start(repo, goal, subject, m).await;
+        let r = self.start(repo, settles, subject, m).await;
         if let Ok(sent) = &r {
             for message in std::iter::once(&sent.message_id).chain(&sent.released) {
                 self.queue_wake(message, me).await;
             }
         }
         Reply::now(self.done(r).await)
+    }
+}
+
+impl HandleCall<msg::Settled> for InboxServer {
+    async fn handle_call(
+        &mut self,
+        msg::Settled(repo, settles): msg::Settled,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, msg::Settled> {
+        let (settles, on, _) = settles.columns();
+        let open: Result<Vec<String>, sqlx::Error> = sqlx::query_scalar(&format!(
+            "SELECT id FROM inbox_threads WHERE repo = ? AND settles = ? AND settles_on = ? AND {UNANSWERED}"
+        ))
+        .bind(repo)
+        .bind(settles)
+        .bind(on)
+        .fetch_all(&self.pool)
+        .await;
+        // The commit wakes the inbox, which publishes what closed.
+        Reply::now(match open {
+            Ok(open) => self.close_settled(open).await,
+            Err(e) => Err(e.into()),
+        })
     }
 }
 

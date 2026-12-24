@@ -781,3 +781,24 @@ async fn leaving_running_clears_a_sessions_stall_state() {
     }
     assert!(cleared, "the cancelled session cleared its stall state");
 }
+
+/// A stalled session's notice closes once the session goes on: its next recorded step.
+#[tokio::test]
+async fn settled_when_a_stalled_session_goes_on() {
+    let (a, _at) = setup_at(NOW).await;
+    use_cli_script(&a).await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    wait_session_running(&a, &session).await;
+    claude_awaiting(&a, &session, STALE);
+    let stalled = |i: &Value, closed: bool| {
+        i["threads"].as_array().into_iter().flatten().any(|t| {
+            t["subject"] == format!("Session {session} stalled: retry 1 of 2")
+                && (t["closed"] == true) == closed
+        })
+    };
+    let inbox = inbox_until(&a, |i| stalled(i, false)).await;
+    assert!(inbox["waiting"].is_null(), "a report: {inbox}");
+    group_one_done(&a, &goal, &session, "a\n").await;
+    inbox_until(&a, |i| stalled(i, true)).await;
+}

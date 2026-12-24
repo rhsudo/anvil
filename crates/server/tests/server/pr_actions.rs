@@ -529,34 +529,6 @@ async fn the_contacts_merge_is_refused_until_every_gate_passes() {
     settle(&a).await;
 }
 
-/// The point of contact's merge candidates: a queued item's goal with a closed group's PR, until that PR merged; the
-/// watcher checks each against Forgejo every pass, so a merged one must leave the list.
-#[tokio::test]
-async fn a_queued_items_pr_leaves_the_merge_candidates_once_it_merged() {
-    let (a, _forge, _dir) = setup("ana").await;
-    let pool = &a.actors.pool;
-    for q in [
-        "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms) \
-         VALUES ('iss', '/r', 's', 'claude', 'T', 'B', 'saved', 0, 0)",
-        "INSERT INTO goals (id, issue_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
-         VALUES ('g', 'iss', 'g', 'G', '/r', 'claude', 'ready', 0, 0)",
-        "INSERT INTO goal_groups (goal_id, n, title, state, pr_url, pr_number) \
-         VALUES ('g', 1, 'One', 'closed', 'https://f/o/r/pulls/1', 1)",
-        "INSERT INTO work_queue (issue_id, cwd, position, state, goal_id, added_ms) VALUES ('iss', '/r', 0, 'done', 'g', 0)",
-    ] {
-        sqlx::query(q).execute(pool).await.unwrap();
-    }
-    assert_eq!(a.actors.goals.merge_candidates().await.unwrap(), ["iss"]);
-    sqlx::query(
-        "INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) \
-         VALUES (0, 'system', 'forgejo', 'goal', 'g', 'pr_event', 'null', '{\"kind\":\"merged\",\"group\":1}')",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
-    assert!(a.actors.goals.merge_candidates().await.unwrap().is_empty());
-}
-
 /// Migration 0050: a goal the verifier approved after its fix round pushed (past the last group's finished head) keeps
 /// passing the merge gate, which now reads `finished_head`: the last group takes the latest approved round's head. A
 /// goal with no approved round keeps its own.

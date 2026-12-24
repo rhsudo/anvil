@@ -38,7 +38,7 @@ impl InboxService for InboxSvc {
         };
         let sent = self
             .inbox
-            .start_thread(&r.repo, None, &r.subject, message)
+            .start_thread(&r.repo, &r.subject, message)
             .await
             .map_err(app_error)?;
         Response::ok(StartThreadResponse {

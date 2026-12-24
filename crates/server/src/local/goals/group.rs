@@ -2816,13 +2816,15 @@ async fn close(
 
 /// When no group of the goal is still to run and its PR is out of `WIP:` with its CI ended well (or no PR), each
 /// group's review session checked that group's facts, so an inbox thread tells the reader it is ready to merge. Anvil is the
-/// author: a notice, not a session's question, so the goal waits on the merge, not on an answer.
+/// author: a notice, not a session's question, so the goal waits on the merge, not on an answer. It asks the reader
+/// nothing when the point of contact merges it (`contact_merges`).
 pub(super) async fn ready_to_merge(
     pool: &SqlitePool,
     inbox: &crate::local::inbox::Inbox,
     goal: &str,
     missing: &str,
     ci: CiEnd,
+    contact_merges: bool,
 ) -> Result<(), AppError> {
     let left: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM goal_groups WHERE goal_id = ? AND state IN ('not_started', 'running'))",
@@ -2844,6 +2846,11 @@ pub(super) async fn ready_to_merge(
     .bind(goal)
     .fetch_optional(pool)
     .await?;
+    let local = url
+        .as_deref()
+        .is_some_and(|u| crate::forge::local::parse_pr_url(u).is_some());
+    // The contact's merge gate on a forge needs a passed CI run (`merge::check`): with none, the reader merges.
+    let asks = !(contact_merges && (local || ci == CiEnd::Passed));
     // A Local PR is named by its number: its url is a folder, not a page.
     let named = url.map(|url| match crate::forge::local::parse_pr_url(&url) {
         Some((_, n)) => format!("Local PR #{n}"),
@@ -2861,19 +2868,14 @@ pub(super) async fn ready_to_merge(
             "The final gate of **{title}** passed. The goal has no pull request: its branch is ready.{missing}"
         ),
     };
-    let message = crate::local::inbox::Message {
-        actor: Actor::System("anvil"),
-        body,
-        tags: vec![],
-        questions: vec![],
-        info: false,
-    };
     inbox
-        .start_thread(
+        .notice(
             &cwd,
-            Some(goal),
+            Settles::Goal(goal.to_owned()),
+            asks,
             &format!("Ready to merge: {title}"),
-            message,
+            body,
+            vec![],
         )
         .await
         .map(|_| ())
@@ -4109,6 +4111,13 @@ impl GoalsServer {
     fn container_ran(&mut self, cwd: &str, ran: Ran, output: &str) {
         if ran != Ran::NoContainer {
             self.no_container.remove(cwd);
+            // At every run: after a restart no outage is remembered, and its notice is still open.
+            let (inbox, cwd) = (self.inbox.clone(), cwd.to_owned());
+            tokio::spawn(async move {
+                if let Err(e) = inbox.settled(&cwd, Settles::Tests).await {
+                    eprintln!("anvil: closing the notice that tests can't run failed: {e:?}");
+                }
+            });
             return;
         }
         // The wrapper's last line is its cause. Without its digits: a full disk's free space changes with every run.
@@ -4118,21 +4127,18 @@ impl GoalsServer {
             return;
         }
         self.no_container.insert(cwd.to_owned(), cause);
-        let message = crate::local::inbox::Message {
-            actor: Actor::System("anvil"),
-            body: format!(
-                "A verify or run_tests in this repository could not start its container, so nothing ran (tests \
+        let body = format!(
+            "A verify or run_tests in this repository could not start its container, so nothing ran (tests \
                  never run on this Mac). They fail until its cause is fixed:\n\n```\n{}\n```",
-                output.trim()
-            ),
-            tags: vec![],
-            questions: vec![],
-            info: false,
-        };
+            output.trim()
+        );
         let (inbox, cwd) = (self.inbox.clone(), cwd.to_owned());
         tokio::spawn(async move {
             let subject = "Tests can't run: their container could not start";
-            if let Err(e) = inbox.start_thread(&cwd, None, subject, message).await {
+            if let Err(e) = inbox
+                .notice(&cwd, Settles::Tests, true, subject, body, vec![])
+                .await
+            {
                 eprintln!("anvil: posting \"{subject}\" to the inbox failed: {e:?}");
             }
         });

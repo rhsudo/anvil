@@ -3804,3 +3804,103 @@ async fn a_bug_is_never_set_up_or_queued_as_a_goal() {
     )
     .await;
 }
+
+/// The one notice with this subject, and whether it is closed.
+async fn notice_closed(a: &Anvil, subject: &str) -> bool {
+    let told = threads(a, subject).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    told[0]["closed"] == true
+}
+
+/// "Group 1 didn't start" closes once the reader starts it from the goal page.
+#[tokio::test]
+async fn settled_when_group_one_starts() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
+    let queued = issue(&a, true).await;
+    let (goal, session) = start_setup(&a, &queued).await;
+    through_plan_with(&a, &session, "DECISION_APPROVE", crate::goals::GROUPS).await;
+    // The setup's worktree is gone and its branch stays: group 1's worktree can't be made.
+    let wt = crate::goals::worktree(&a, &goal, 1);
+    let branch = crate::goals::git(&wt, &["branch", "--show-current"]);
+    crate::goals::git(
+        a.work.path(),
+        &["worktree", "remove", "--force", wt.to_str().unwrap()],
+    );
+    queue(&a, &queued).await;
+    item_until(&a, &queued, |i| i.0 == "running").await;
+    passes(&a, &queued).await;
+    let subject = "A queued goal's group 1 didn't start";
+    assert!(!notice_closed(&a, subject).await);
+
+    crate::goals::git(
+        a.work.path(),
+        &["worktree", "add", "-q", wt.to_str().unwrap(), &branch],
+    );
+    crate::goals::start_group_planning(&a, &goal, 1).await;
+    assert!(notice_closed(&a, subject).await);
+}
+
+/// "A follow-up is saved" closes once the follow-up is queued, and not on another change to it.
+#[tokio::test]
+async fn settled_when_a_follow_up_is_queued() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    let (goal, _) = start_setup(&a, &issue(&a, true).await).await;
+    let follow = issue_of(&a, "bug").await;
+    sqlx::query(
+        "INSERT INTO work_follow_ups (session_id, goal_id) SELECT session_id, ? FROM issues WHERE id = ?",
+    )
+    .bind(&goal)
+    .bind(&follow)
+    .execute(&a.pool().await)
+    .await
+    .unwrap();
+    passes(&a, &follow).await;
+    assert!(!notice_closed(&a, "A follow-up is saved").await);
+    add(&a, &follow).await;
+    assert!(notice_closed(&a, "A follow-up is saved").await);
+}
+
+/// "A queued issue couldn't start" closes once the issue is queued again; its leaving the queue settles nothing.
+#[tokio::test]
+async fn settled_when_the_item_is_queued_again() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    let bug = issue_of(&a, "bug").await;
+    add(&a, &bug).await;
+    let kind = async |to: &str| {
+        let m = json!({ "id": bug, "type": to });
+        a.ok("IssueService/SetIssueType", m).await;
+    };
+    kind("work").await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
+    control(&a, &bug, "WORK_CONTROL_STARTED").await;
+    item_until(&a, &bug, |i| i.0 == "done").await;
+    let subject = "A queued issue couldn't start";
+    assert!(!notice_closed(&a, subject).await);
+    kind("bug").await;
+    add(&a, &bug).await;
+    assert!(notice_closed(&a, subject).await);
+}
+
+/// "Agent 1 skipped" closes once that agent runs an issue; the other agent's run settles nothing.
+#[tokio::test]
+async fn settled_when_the_agent_runs_again() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    commands(&a, FAKE, "/nonexistent/pi").await;
+    agents(&a, &[("AGENT_KIND_PI", ""), ("AGENT_KIND_CLAUDE", "")]).await;
+    let first = issue_of(&a, "bug").await;
+    queue(&a, &first).await;
+    item_until(&a, &first, |i| i.2 == Some(1)).await;
+    assert!(!notice_closed(&a, "Agent 1 skipped").await);
+
+    commands(&a, FAKE, FAKE).await;
+    let elsewhere = tempfile::tempdir().unwrap();
+    let second = issue_in(&a, elsewhere.path()).await;
+    queue(&a, &second).await;
+    item_until(&a, &second, |i| i.2 == Some(0)).await;
+    assert!(notice_closed(&a, "Agent 1 skipped").await);
+}

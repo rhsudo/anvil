@@ -450,8 +450,8 @@
 						>
 						<div class="flex min-w-0 flex-1 flex-col gap-1.5">
 						<div class="flex flex-wrap items-baseline gap-x-2 text-[12.5px]">
-							{#if m.author === 'reader'}
-								<span class="font-medium">You</span>
+							{#if !m.sessionId}
+								<span class="font-medium">{author(m)}</span>
 							{:else}
 								<a class="font-medium underline-offset-2 hover:underline" href="{resolve('/local/terminal')}?id={encodeURIComponent(m.sessionId)}">{m.sender || m.authorName}</a>
 								{#if m.goalId && assistant()}

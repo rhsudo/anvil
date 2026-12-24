@@ -40,6 +40,8 @@ pub struct Anvil {
     pub notify: anvil_server::local::notify::Notify,
     /// The terminals handle, for tests of stall restarts and session state.
     pub terminals: anvil_server::local::terminals::Terminals,
+    /// The inbox, to post as Anvil does.
+    pub inbox: anvil_server::local::inbox::Inbox,
 }
 
 impl Anvil {
@@ -157,7 +159,7 @@ async fn setup_in(
         .collect(),
         timeout: Duration::from_secs(5),
     };
-    let (base, outbox, notify, terminals) =
+    let (base, outbox, notify, terminals, inbox) =
         serve_with_clock(&dir.path().join("anvil.db"), Some(config), now).await;
     let (status, _) = call(
         &base,
@@ -174,6 +176,7 @@ async fn setup_in(
         outbox,
         notify,
         terminals,
+        inbox,
     }
 }
 

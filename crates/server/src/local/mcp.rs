@@ -25,6 +25,7 @@ use crate::ai::review::AiReviews;
 use crate::forge::{Forge, Secret, forge_for};
 use crate::local::cli_dirs::CliDirs;
 use crate::local::goals::{Goals, OPEN_PR_LIMIT, OwnComment};
+use crate::local::inbox::Settles;
 use crate::local::issues::{Answer, Issues, NO_LANE, Resolved};
 use crate::local::ledger::Actor;
 use crate::local::terminals::{Terminals, same_folder};
@@ -3316,7 +3317,11 @@ impl Mcp {
             .map(|t| t.id.clone());
         let sent = match thread {
             Some(id) => self.inbox.send(&id, message).await,
-            None => self.inbox.start_thread(repo, None, SUBJECT, message).await,
+            None => {
+                self.inbox
+                    .notice(repo, Settles::Reader, false, SUBJECT, message.body, vec![])
+                    .await
+            }
         };
         if let Err(e) = sent {
             eprintln!("anvil: posting to the Orchestration thread failed: {e:?}");
@@ -3532,7 +3537,7 @@ impl Mcp {
                             info: false,
                         };
                         self.inbox
-                            .start_thread(&o.cwd, None, &format!("Groom \"{}\"", i.title), message)
+                            .start_thread(&o.cwd, &format!("Groom \"{}\"", i.title), message)
                             .await?;
                         format!("fix: {named}. I asked the reader in the inbox to groom it.")
                     }
@@ -3990,7 +3995,7 @@ impl Mcp {
                         r => r,
                     };
                     self.inbox
-                        .start_thread(&folder, None, &field("subject"), message)
+                        .start_thread(&folder, &field("subject"), message)
                         .await?
                 }
                 false => self.inbox.send(&thread, message).await?,
@@ -4021,6 +4026,8 @@ impl Mcp {
             for m in &t.messages {
                 let who = match m.author.as_str() {
                     "reader" => "the reader".to_owned(),
+                    // Anvil's: no session to name.
+                    _ if m.session_id.is_empty() => m.sender.clone(),
                     _ if m.session_id == session => "you".to_owned(),
                     _ if m.goal_title.is_empty() => format!("{} ({})", m.sender, m.session_id),
                     _ => format!(

@@ -809,6 +809,15 @@ async fn the_point_of_contact_is_told_once_per_head_when_a_queued_pr_may_merge()
                                           "contactMerges": true } } }),
     )
     .await;
+    // Orchestrate off in this repository: the reader merges.
+    t.check().await;
+    let off = read_for(&mut s, Duration::from_secs(4)).await;
+    assert!(!off.contains("merge gate"), "{off:?}");
+    sqlx::query("INSERT INTO orchestration (cwd, session_id, on_ms) VALUES (?, 's', 0)")
+        .bind(repo.to_str().unwrap())
+        .execute(pool)
+        .await
+        .unwrap();
     t.check().await;
     let out = told(&mut s, "merge gate").await;
     assert!(
@@ -824,6 +833,19 @@ async fn the_point_of_contact_is_told_once_per_head_when_a_queued_pr_may_merge()
     approve("headnext01xx").await;
     t.check().await;
     told(&mut s, "merge gate at headnext01").await;
+
+    // Merged, it leaves the list the watcher checks against the forge every pass.
+    let candidates = async || t.a.actors.goals.merge_candidates().await.unwrap();
+    assert_eq!(candidates().await, ["q"]);
+    sqlx::query(
+        "INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) \
+         VALUES (0, 'system', 'forgejo', 'goal', ?, 'pr_event', 'null', '{\"kind\":\"merged\",\"group\":1}')",
+    )
+    .bind(GOAL)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert!(candidates().await.is_empty());
 }
 
 /// ANVIL-365 fact 17: with a point of contact that answers everything, an unattended work session's pull request is the
@@ -894,7 +916,7 @@ async fn the_contact_reports_and_wakes_an_unattended_work_session() {
     let repo = t._dir.path().join("repo");
     let inbox = &t.a.actors.inbox;
     inbox
-        .start_thread(repo.to_str().unwrap(), None, "Red CI", message)
+        .start_thread(repo.to_str().unwrap(), "Red CI", message)
         .await
         .unwrap();
     awake().await;
