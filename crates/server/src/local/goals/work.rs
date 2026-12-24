@@ -1379,7 +1379,7 @@ impl GoalsServer {
                  Idea issue, or queue it as a one-shot if it is a bug: the work queue takes no goal the reader hasn't \
                  approved."
             );
-            self.post(&cwd, "A follow-up is saved", &body).await;
+            self.post(&cwd, None, "A follow-up is saved", &body).await;
             sqlx::query("DELETE FROM work_follow_ups WHERE session_id = ?")
                 .bind(&session)
                 .execute(&self.pool)
@@ -1713,6 +1713,7 @@ pub enum Info {
     /// A stalled session's retry `continue` line was typed (or the session went away while waiting for its prompt).
     Stalled {
         session: String,
+        goal: String,
         outcome: anvil_core::local::terminal::TypeOutcome,
         cwd: String,
         attempt: i64,
@@ -1977,7 +1978,8 @@ impl GoalsServer {
                                 "{} left the work queue: its goal isn't ready (ended or set up again).",
                                 named_item(&item)
                             );
-                            self.post(&cwd, "A queued item couldn't start", &body).await;
+                            self.post(&cwd, None, "A queued item couldn't start", &body)
+                                .await;
                             self.finish_item(&item, "unstartable").await?;
                         }
                     }
@@ -2050,7 +2052,7 @@ impl GoalsServer {
                          takes it.",
                         pick.0.as_str()
                     );
-                    self.post(&cwd, "A picked agent was passed over", &body)
+                    self.post(&cwd, None, "A picked agent was passed over", &body)
                         .await;
                 }
             }
@@ -2148,7 +2150,8 @@ impl GoalsServer {
             Ok(()) => {}
             Err(AppError::Invalid(why) | AppError::Precondition(why)) => {
                 let body = format!("Issue {issue_id} left the work queue: {why}");
-                self.post(cwd, "A queued issue couldn't start", &body).await;
+                self.post(cwd, None, "A queued issue couldn't start", &body)
+                    .await;
                 self.finish_item(&Owner::Issue(issue_id.to_owned()), "unstartable")
                     .await?;
                 return Ok(HeadStart::Left);
@@ -2568,8 +2571,13 @@ impl GoalsServer {
             let what = format!("Group {n}");
             let todo = "Resume its session from the dock, Start the group again from the goal page, or End the goal.";
             let body = format!("{what} of queued goal \"{title}\" stopped: {why}. {todo}");
-            self.post(&r.cwd, &format!("{what} of a queued goal stopped"), &body)
-                .await;
+            self.post(
+                &r.cwd,
+                Some(&r.goal_id),
+                &format!("{what} of a queued goal stopped"),
+                &body,
+            )
+            .await;
         }
         Ok(())
     }
@@ -2685,8 +2693,13 @@ impl GoalsServer {
                     "Group 1 of queued goal {goal} didn't start: {}. Start it from the goal page.",
                     reason(e)
                 );
-                self.post(&cwd, "A queued goal's group 1 didn't start", &body)
-                    .await;
+                self.post(
+                    &cwd,
+                    Some(goal),
+                    "A queued goal's group 1 didn't start",
+                    &body,
+                )
+                .await;
             }
             Ok(None) => {}
             Err(e) => eprintln!("anvil: reading goal {goal} failed: {e}"),
@@ -2710,6 +2723,7 @@ impl GoalsServer {
         let name = kind_of(agent).as_str();
         self.post(
             cwd,
+            None,
             &format!("Agent {} skipped", i + 1),
             &format!(
                 "Agent {} ({name}, {model}) was skipped: {why}. The next agent took its queued issue; it gets the \
@@ -2720,8 +2734,8 @@ impl GoalsServer {
         .await;
     }
 
-    /// A thread from Anvil in the repository's inbox.
-    async fn post(&self, cwd: &str, subject: &str, body: &str) {
+    /// A thread from Anvil in the repository's inbox, about `goal` if it is about one.
+    async fn post(&self, cwd: &str, goal: Option<&str>, subject: &str, body: &str) {
         let message = crate::local::inbox::Message {
             actor: Actor::System("anvil"),
             body: body.to_owned(),
@@ -2729,7 +2743,7 @@ impl GoalsServer {
             questions: vec![],
             info: false,
         };
-        if let Err(e) = self.inbox.start_thread(cwd, subject, message).await {
+        if let Err(e) = self.inbox.start_thread(cwd, goal, subject, message).await {
             eprintln!("anvil: posting \"{subject}\" to the inbox failed: {e:?}");
         }
     }

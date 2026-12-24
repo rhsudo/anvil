@@ -386,11 +386,12 @@ async fn all_closed(pool: &SqlitePool, goal: &str) -> Result<bool, sqlx::Error> 
     .await
 }
 
-/// An inbox notice from Anvil in the goal's repository.
+/// An inbox notice from Anvil in the goal's repository, closed with the goal `about` names.
 pub(super) async fn notice(
     pool: &SqlitePool,
     inbox: &crate::local::inbox::Inbox,
     goal: &str,
+    about: Option<&str>,
     subject: &str,
     body: String,
 ) -> Result<(), AppError> {
@@ -405,7 +406,10 @@ pub(super) async fn notice(
         questions: vec![],
         info: false,
     };
-    inbox.start_thread(&cwd, subject, message).await.map(|_| ())
+    inbox
+        .start_thread(&cwd, about, subject, message)
+        .await
+        .map(|_| ())
 }
 
 fn stopped() -> AppError {
@@ -829,6 +833,7 @@ pub(super) async fn waits(
         pool,
         inbox,
         goal,
+        Some(goal),
         &format!("The final gate waits: {title}"),
         body,
     )

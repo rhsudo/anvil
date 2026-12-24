@@ -3316,7 +3316,7 @@ impl Mcp {
             .map(|t| t.id.clone());
         let sent = match thread {
             Some(id) => self.inbox.send(&id, message).await,
-            None => self.inbox.start_thread(repo, SUBJECT, message).await,
+            None => self.inbox.start_thread(repo, None, SUBJECT, message).await,
         };
         if let Err(e) = sent {
             eprintln!("anvil: posting to the Orchestration thread failed: {e:?}");
@@ -3532,7 +3532,7 @@ impl Mcp {
                             info: false,
                         };
                         self.inbox
-                            .start_thread(&o.cwd, &format!("Groom \"{}\"", i.title), message)
+                            .start_thread(&o.cwd, None, &format!("Groom \"{}\"", i.title), message)
                             .await?;
                         format!("fix: {named}. I asked the reader in the inbox to groom it.")
                     }
@@ -3990,7 +3990,7 @@ impl Mcp {
                         r => r,
                     };
                     self.inbox
-                        .start_thread(&folder, &field("subject"), message)
+                        .start_thread(&folder, None, &field("subject"), message)
                         .await?
                 }
                 false => self.inbox.send(&thread, message).await?,

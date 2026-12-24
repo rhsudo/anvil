@@ -204,7 +204,7 @@ flowchart TD
   also after a fix round. Red CI posts nothing: it wakes the session. A goal with no pull request, or a commit with no
   workflow files, has no CI to wait for: it is posted at once. With workflow files but no run on the pull request, it is
   posted at the watcher's second look at that head. A Local PR's own checks gate decides for it, not its listed jobs. The PR watcher
-  reports CI's end; the goals actor decides and posts.
+  reports CI's end; the goals actor decides and posts. The thread closes when the goal is done, or at End goal.
 - **The merge** is the reader's, or the contact's through `merge_pr` when "merges PRs" is on and every gate passes.
 
 ## Flow, steered
