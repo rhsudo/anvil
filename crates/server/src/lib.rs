@@ -204,7 +204,9 @@ pub async fn start_actors_with_search(
     let mode = actors::mode(&pool).await.map_err(|e| format!("{e:?}"))?;
     let (mode_tx, mode_rx) = tokio::sync::watch::channel(mode);
     // rest_for_one, in dependency order: everything after the bus publishes on it, and the PR server asks the queue.
-    let terminals = local::terminals::Terminals::new(pool.clone())?.with_mode(mode_rx.clone());
+    let terminals = local::terminals::Terminals::new(pool.clone())?
+        .with_mode(mode_rx.clone())
+        .with_clock(now.clone());
     let board = local::proposals::Board::default();
     let session_tools = local::session_tools::SessionTools::default();
     let ledger = local::ledger::Ledger::default();

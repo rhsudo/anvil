@@ -51,5 +51,6 @@ mod structure;
 mod summary;
 mod sync;
 mod terminals;
+mod turns;
 mod viewed;
 mod work_queue;

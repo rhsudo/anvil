@@ -562,7 +562,7 @@
 					min={1}
 					max={8}
 					label="Calls at once per model"
-					help="Different models run side by side. Calls to the same model beyond this wait their turn: chats, reviews and guides go ahead of pictures and briefings."
+					help="Different models run side by side. Calls to the same model beyond this wait their turn: chats, reviews and guides go ahead of pictures and briefings. Goal groups' review sessions and plan councils take turns by the same number, in a line of their own."
 					bind:value={modelCalls}
 					disabled={!loaded}
 				/>

@@ -73,7 +73,8 @@ message TerminalSession {
   // repo, else empty.
   string purpose = 13;
   // A purpose session's state: running | paused | awaiting (a work session at rest until its pull request or a message
-  // needs it) | crashing (it kept exiting) | cancelled | closed. Empty for an
+  // needs it) | waiting (a review or plan council whose turn hasn't come: no CLI yet, `waits_for` says why) |
+  // crashing (it kept exiting) | cancelled | closed. Empty for an
   // ordinary session, which has Stop instead. A running one whose CLI exits is restarted in the same conversation.
   string state = 14;
   // Close is allowed now (New issue: the issue is approved). Decided by Anvil.
@@ -104,6 +105,8 @@ message TerminalSession {
   int32 group = 26;
   // Since when a line Anvil types into it has waited on its prompt's unsent text, epoch ms; 0 when none waits.
   int64 held_since_ms = 27;
+  // What a waiting review or plan council waits for: "a review in localdiff uses this model"; empty otherwise.
+  string waits_for = 28;
 }
 
 message WatchTerminalsRequest {}

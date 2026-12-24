@@ -65,7 +65,7 @@
 			<a class={btn('ghost')} href="{resolve('/local/review')}?path={encodeURIComponent(s.cwd)}" onclick={() => showInDock(s.id)} aria-label="Back to the review, the session in the dock">Collapse</a>
 		{/if}
 		{#if s?.state}
-			{#if s.state === 'crashing' || s.state === 'awaiting'}<span class="text-[length:var(--type-control)] {s.state === 'crashing' ? 'text-[var(--ds-warning)]' : 'text-muted-foreground'}" role="status">{stateLabel(s)}</span>{/if}
+			{#if s.state === 'crashing' || s.state === 'awaiting' || s.state === 'waiting'}<span class="text-[length:var(--type-control)] {s.state === 'crashing' ? 'text-[var(--ds-warning)]' : 'text-muted-foreground'}" role="status">{stateLabel(s)}</span>{/if}
 			{#if s.purpose === 'review' || s.purpose === 'council'}
 				{#if live}<button type="button" class={btn()} onclick={() => act(() => terminal.cancelSession({ id }))}>Stop</button>{/if}
 			{:else}
@@ -89,6 +89,8 @@
 				{#key id}<Terminal {id} flush />{/key}
 				<SessionPanels {id} {s} />
 			</div>
+		{:else if s.state === 'waiting'}
+			<p class="text-[length:var(--type-control)] text-muted-foreground" role="status">It starts at its turn.</p>
 		{:else}
 			<p class="text-[length:var(--type-control)] text-muted-foreground" role="status">{s.state === 'closed' ? 'Closed' : s.state === 'cancelled' ? 'Cancelled' : s.state === 'paused' ? 'Paused' : s.state === 'awaiting' ? 'At rest since' : 'Ended'} {new Date(s.endedAt).toLocaleString()}{s.exitCode ? ` (exit ${s.exitCode})` : ''}. Its last screen:</p>
 			<pre class="min-h-0 flex-1 overflow-auto rounded-md bg-black p-2 font-code text-[13px] text-white" data-testid="last-screen">{s.lastScreen}</pre>

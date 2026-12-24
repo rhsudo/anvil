@@ -50,6 +50,9 @@ export const sessionPlace = (s: { kind: string; cwd: string }) => `${kindLabel(s
 /** A session's name: what Anvil says it is for (its issue, goal or first prompt), else where it runs. */
 export const sessionName = (s: { title: string; kind: string; cwd: string }) => s.title || sessionPlace(s);
 
+/** What a goal's group review waits for, while it waits its turn on its model; '' otherwise. */
+export const reviewWaitsFor = (goalId: string) => sessions.list.find((s) => s.purpose === 'review' && s.goalId === goalId && s.waitsFor)?.waitsFor ?? '';
+
 let token: Promise<string> | undefined;
 /** The WebSocket's secret, asked once per page (it changes only when Anvil restarts; a refused socket asks again). */
 export function socketToken(fresh = false) {

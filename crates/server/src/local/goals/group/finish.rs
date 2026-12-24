@@ -5,7 +5,7 @@
 //! runs, or on Stop (the review stays in the background unless stopped). The session records its verdicts, fixes what
 //! they confirm and calls finish_group again: the touched tests on the fixes, no second review. The review runs because
 //! the reader started the group (invariant 6); the session page shows the phase and Stop ends it (`StopFinish`). The
-//! review deadline lives in the Goals actor's tick from `review_sessions.started_ms`.
+//! review deadline lives in the Goals actor's tick, from the review's start (its turn, when it waited for one).
 
 use crate::local::spans;
 use tokio::sync::watch;
@@ -291,6 +291,7 @@ they pass.";
 pub async fn finish_group(
     goals: &Goals,
     inbox: &Inbox,
+    terminals: &Terminals,
     session: &str,
     notes: &str,
 ) -> Result<String, AppError> {
@@ -298,7 +299,7 @@ pub async fn finish_group(
     let job = goals.finish_begin(session, notes).await?;
     let (pool, goal, n, started) = (job.pool.clone(), job.goal.clone(), job.n, spans::now_ms());
     let ending = Ending::new(goals, session, &job.goal, job.n);
-    let done = finish(goals, inbox, session, job, began).await;
+    let done = finish(goals, inbox, terminals, session, job, began).await;
     ending.end().await;
     let span = spans::Span::Finish {
         refused: done.is_err(),
@@ -381,6 +382,7 @@ async fn touched_tests(goals: &Goals, session: &str, job: &mut Job) -> Result<To
 async fn finish(
     goals: &Goals,
     inbox: &Inbox,
+    terminals: &Terminals,
     session: &str,
     mut job: Job,
     began: i64,
@@ -438,9 +440,13 @@ async fn finish(
             got = review_fut.as_mut() => break got,
             _ = tags.tick() => {
                 if inbox.pending_tags(session, began).await? {
+                    let review_is = match terminals.goal_waits_for(&job.goal) {
+                        Some(what) => format!("has not started (Waiting: {what})"),
+                        None => "still runs".to_owned(),
+                    };
                     return Ok(format!(
                         "finish_group returned early: an inbox message tagged this session. At {head}, {}; review \
-                         session {review} still runs. Read the message, then call finish_group again to collect its \
+                         session {review} {review_is}. Read the message, then call finish_group again to collect its \
                          result.",
                         touched.words()
                     ));
@@ -478,7 +484,7 @@ async fn finish(
 }
 
 /// The review session's findings once it records them ('' when it found nothing). The overall review deadline is
-/// enforced by the Goals actor's tick (from `review_sessions.started_ms` and Settings › AI's review time limit), so it
+/// enforced by the Goals actor's tick (from the review's start, or its turn, and Settings › AI's review time limit), so it
 /// also ends a review left running after an early return.
 async fn reviewed(goals: &Goals, session: &str) -> Result<String, AppError> {
     loop {

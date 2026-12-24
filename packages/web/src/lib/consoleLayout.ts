@@ -53,11 +53,12 @@ export function insert(node: Node, target: string, add: Node, side: Side): Node 
 	return { ...node, a: insert(node.a, target, add, side), b: insert(node.b, target, add, side) };
 }
 
-/** A purpose session that isn't over: paused, at rest, or crashing between restarts, it has no process. */
-export const isLive = (s: { state: string }) => ['running', 'paused', 'awaiting', 'crashing'].includes(s.state);
+/** A purpose session that isn't over: paused, at rest, waiting its turn, or crashing between restarts, it has no process. */
+export const isLive = (s: { state: string }) => ['running', 'paused', 'awaiting', 'waiting', 'crashing'].includes(s.state);
 
 /** A purpose session's state in words. */
-export function stateLabel(s: { state: string; waking: boolean }): string {
+export function stateLabel(s: { state: string; waking: boolean; waitsFor?: string }): string {
+	if (s.state === 'waiting') return `Waiting: ${s.waitsFor}`;
 	if (s.state === 'awaiting') return s.waking ? 'waiting to wake' : 'waiting on its pull request';
 	return s.state === 'crashing' ? 'keeps exiting' : s.state;
 }

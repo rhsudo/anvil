@@ -334,6 +334,49 @@ impl GoalsServer {
     }
 }
 
+impl GoalsServer {
+    /// The CLI and model a group review or plan council runs on, from Settings › AI. For pi, the model it would pick is
+    /// named, so that "pi's default" and that model by name take turns as one.
+    pub(super) async fn review_model(&self) -> Result<(Kind, String), AppError> {
+        let (kind, mut model) = crate::actors::review_session(self.pool()).await?;
+        if kind != Kind::Pi {
+            return Ok((kind, model));
+        }
+        if model.is_empty() {
+            model = crate::actors::ai(self.pool()).await?.model;
+        }
+        let dir = self.terminals.cli().dir(Kind::Pi);
+        let read = |name: &str| -> Value {
+            std::fs::read_to_string(dir.join(name))
+                .ok()
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default()
+        };
+        let model = pi_model(&model, &read("settings.json"), &read("models.json"));
+        Ok((kind, model))
+    }
+}
+
+/// `chosen` as pi's `provider/id`: the default of pi's `settings` when empty, and a bare id with its provider when
+/// `models` has it under exactly one. Empty when pi has no default: it picks one itself.
+fn pi_model(chosen: &str, settings: &Value, models: &Value) -> String {
+    let default = |key: &str| settings[key].as_str().unwrap_or_default().trim();
+    let model = match (chosen.trim(), default("defaultProvider")) {
+        ("", "") => default("defaultModel").to_owned(),
+        ("", _) if default("defaultModel").is_empty() => String::new(),
+        ("", provider) => format!("{provider}/{}", default("defaultModel")),
+        (chosen, _) => chosen.to_owned(),
+    };
+    let known = crate::ai::agent::models_in(models);
+    let mut named = known
+        .iter()
+        .filter(|m| m.id.split_once('/').is_some_and(|(_, id)| id == model));
+    match (named.next(), named.next()) {
+        (Some(only), None) if known.iter().all(|m| m.id != model) => only.id.clone(),
+        _ => model,
+    }
+}
+
 impl HandleCall<goal::StartReview> for GoalsServer {
     async fn handle_call(
         &mut self,
@@ -359,11 +402,12 @@ impl HandleCall<goal::StartReview> for GoalsServer {
                     return Ok(Err(session));
                 }
                 // The newest same-head row failed: start fresh. Stopped, not failed: reopen its CLI conversation
-                // (empty when the row has no conversation id). A live one is joined.
-                if !failed_ms && cause.is_none() {
-                    let state = self.terminals.purpose_session_state(&session).await?;
-                    let ended = !state.as_ref().is_some_and(|(_, state)| state.live());
-                    if !ended {
+                // (empty when the row has no conversation id). A live one is joined, but one that keeps exiting can't
+                // report: a fresh one replaces it.
+                let state = self.terminals.purpose_session_state(&session).await?;
+                let state = state.map(|(_, state)| state);
+                if !failed_ms && cause.is_none() && state != Some(SessionState::Crashing) {
+                    if state.is_some_and(SessionState::live) {
                         return Ok(Err(session));
                     }
                     resume = self
@@ -421,10 +465,7 @@ impl HandleCall<goal::StartReview> for GoalsServer {
                 plan: &plan,
                 deviations: &deviations,
             });
-            let (kind, mut model) = crate::actors::review_session(self.pool()).await?;
-            if model.is_empty() && kind == Kind::Pi {
-                model = crate::actors::ai(self.pool()).await?.model;
-            }
+            let (kind, model) = self.review_model().await?;
             let command = self.terminals.command(kind).await?;
             Ok::<_, AppError>(Ok(StartSession {
                 kind: kind.as_str().to_owned(),
@@ -510,39 +551,13 @@ impl HandleCall<goal::StartReview> for GoalsServer {
             return Reply::now(Err(e));
         }
         if resumed {
-            // `--resume` / `--session-id` opens the conversation without a prompt: wait off the actor loop until the
-            // resumed CLI has drawn its prompt (output seen, then quiet), then tell it why it is back.
-            let terminals = self.terminals.clone();
-            let session = session.clone();
-            tokio::spawn(async move {
-                let told = "The reader stopped this review; the head is unchanged. Continue the review and call \
-                            record_review.";
-                if !terminals
-                    .wait_ready(
-                        &session,
-                        std::time::Duration::from_millis(300),
-                        std::time::Duration::from_secs(15),
-                    )
-                    .await
-                {
-                    return;
-                }
-                loop {
-                    match terminals.type_line(&session, told).await {
-                        TypeOutcome::Typed => break,
-                        TypeOutcome::Gone => {
-                            eprintln!(
-                                "anvil: typing the resume line into review session {session} failed: the session is gone"
-                            );
-                            break;
-                        }
-                        // The reader's prompt has unsent text: retry off the actor loop until it is typed.
-                        TypeOutcome::Waiting => {
-                            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                        }
-                    }
-                }
-            });
+            // `--resume` / `--session-id` opens the conversation without a prompt: it is told why it is back once its
+            // CLI has started (it may wait its turn first) and drawn its prompt.
+            let told = "The reader stopped this review; the head is unchanged. Continue the review and call \
+                        record_review.";
+            if let Err(e) = self.terminals.wake(&session, told).await {
+                eprintln!("anvil: telling the resumed review {session} to go on failed: {e:?}");
+            }
         }
         Reply::now(Ok(session))
     }
@@ -639,12 +654,14 @@ impl HandleCall<goal::ReviewResult> for GoalsServer {
             }
             match self
                 .terminals
-                .purpose_state(&m.session)
+                .purpose_session_state(&m.session)
                 .await?
                 .map(|(_, s)| s)
             {
-                Some(s) if matches!(s.as_str(), "running" | "paused") => Ok(None),
-                Some(s) if s == "crashing" => Err(AppError::Precondition(
+                Some(SessionState::Running | SessionState::Waiting | SessionState::Paused) => {
+                    Ok(None)
+                }
+                Some(SessionState::Crashing) => Err(AppError::Precondition(
                     "The review session's CLI kept exiting, so it can't report. Call finish_group again to run a new \
                      one."
                         .into(),
@@ -753,5 +770,24 @@ mod tests {
             ),
             "{whole}"
         );
+    }
+
+    #[test]
+    fn pi_model_names_what_pi_runs() {
+        let models = json!({ "providers": {
+            "local": { "models": [{ "id": "fast" }, { "id": "both" }] },
+            "far": { "models": [{ "id": "both" }, { "id": "org/big" }] },
+        } });
+        let default = json!({ "defaultProvider": "local", "defaultModel": "fast" });
+        let of = |chosen: &str, settings: &Value| pi_model(chosen, settings, &models);
+        assert_eq!(of("", &default), "local/fast", "pi's default");
+        assert_eq!(of("local/fast", &default), "local/fast", "by name");
+        assert_eq!(of("fast", &default), "local/fast", "by its bare id");
+        assert_eq!(of("", &json!({ "defaultModel": "fast" })), "local/fast");
+        assert_eq!(of("org/big", &default), "far/org/big", "an id with a slash");
+        assert_eq!(of("both", &default), "both", "two providers have it");
+        assert_eq!(of("new/one", &default), "new/one", "not listed");
+        assert_eq!(of("", &json!({ "defaultProvider": "local" })), "");
+        assert_eq!(of("", &Value::Null), "", "pi picks");
     }
 }

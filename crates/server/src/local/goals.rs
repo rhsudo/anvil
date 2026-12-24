@@ -397,6 +397,10 @@ pub enum StopOutcome {
     GiveUp { owed: Owed },
 }
 
+/// How long a reported review or plan council may run on before the goals' tick ends it: longer than the 5 s
+/// `end_after_answer` gives it, which normally ends it first.
+const REPORTED_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
 pub struct GoalsServer {
     pool: SqlitePool,
     /// Resolves a repository to its forges: PRs are opened, read and written there.
@@ -414,6 +418,8 @@ pub struct GoalsServer {
     stops: HashMap<String, tokio::sync::watch::Sender<bool>>,
     /// Each session's two-nudge budget for what it currently owes: the owed item and its nudge count.
     nudges: HashMap<String, (Owed, u8)>,
+    /// The reviews and plan councils that run on after their report, since when a tick saw it (`end_reported`).
+    reported: HashMap<String, std::time::Instant>,
     /// Each setup session's last propose_plan call, alive while it is open.
     plan_calls: HashMap<String, std::sync::Weak<()>>,
     /// The clock stall detection uses (injected in tests).
@@ -1419,12 +1425,13 @@ impl GoalsServer {
     /// Checks each running goal-owned session's log tail for a stalled model, once every `work::STALL_TICK`: retries
     /// an awaiting model up to 2 times (reopening the session and typing continue), posts an inbox card per retry,
     /// then gives up once with a card (and fails a stalled review, or ends a stalled council, at once). Also enforces the overall review deadline
-    /// from `review_sessions.started_ms` + Settings › AI's review time limit, including reviews left in the background,
+    /// from the review's start (or its turn) + Settings › AI's review time limit, including reviews left in the background,
     /// and the plan councils' by the same limit.
     async fn stall_tick(&mut self, me: &Ctx<Self>) -> Result<(), AppError> {
         self.review_timeout_tick().await?;
         self.council_timeout_tick().await?;
         let candidates = self.terminals.stall_candidates().await?;
+        self.end_reported(&candidates).await?;
         if candidates.is_empty() {
             return Ok(());
         }
@@ -1446,6 +1453,38 @@ impl GoalsServer {
                 );
             }
         }
+        Ok(())
+    }
+
+    /// Ends each review and plan council that still runs `REPORTED_GRACE` after its report. The tool that took the
+    /// report ends it sooner (`end_after_answer`), but a restart of Anvil forgets that, and it would keep its model's turn.
+    async fn end_reported(&mut self, running: &[StallCandidate]) -> Result<(), AppError> {
+        let mut reported = HashMap::new();
+        for c in running {
+            let done = match c.purpose {
+                Purpose::Review => sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM review_sessions WHERE session_id = ? AND recorded_ms IS NOT NULL)",
+                )
+                .bind(&c.id)
+                .fetch_one(self.pool())
+                .await?,
+                Purpose::Council => self.council_reported(&c.id).await?,
+                _ => false,
+            };
+            if !done {
+                continue;
+            }
+            let since = self.reported.get(&c.id).copied();
+            let since = since.unwrap_or_else(std::time::Instant::now);
+            if since.elapsed() >= REPORTED_GRACE {
+                self.terminals
+                    .end(&c.id, SessionState::Closed.as_str())
+                    .await?;
+            } else {
+                reported.insert(c.id.clone(), since);
+            }
+        }
+        self.reported = reported;
         Ok(())
     }
 
@@ -1739,7 +1778,7 @@ impl GoalsServer {
         .await?)
     }
 
-    /// Ends every review past `started_ms` + the review time limit, even one left running after finish_group returned
+    /// Ends every review past its start (its turn, when it waited) + the review time limit, even one left running after finish_group returned
     /// early: marks it failed with [`ReviewFailure::Timeout`] (so a later finish_group starts fresh) and stops its
     /// terminal once through the Terminals handle.
     async fn review_timeout_tick(&mut self) -> Result<(), AppError> {
@@ -1755,11 +1794,11 @@ impl GoalsServer {
         }
         let limit_ms = i64::from(crate::actors::review_minutes(self.pool()).await?) * 60_000;
         for (session, goal, n, started_ms) in rows {
-            if now.saturating_sub(started_ms) < limit_ms {
+            // A stopped review stays stopped, not failed, and one that waits its turn spends no time.
+            let Some(from) = self.terminals.limit_from(&session, started_ms).await? else {
                 continue;
-            }
-            // A stopped review stays stopped, not failed: only a live review hits its deadline.
-            if !self.terminals.purpose_live(&session).await? {
+            };
+            if now.saturating_sub(from) < limit_ms {
                 continue;
             }
             if self
@@ -2298,6 +2337,7 @@ impl GenServer for GoalsServer {
             merges: HashMap::new(),
             adopts: HashMap::new(),
             continuing: HashSet::new(),
+            reported: HashMap::new(),
         };
         let mut server = server;
         server
@@ -5424,6 +5464,7 @@ mod tests {
             merges: HashMap::new(),
             adopts: HashMap::new(),
             continuing: HashSet::new(),
+            reported: HashMap::new(),
         }
     }
 

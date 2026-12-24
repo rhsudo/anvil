@@ -9,7 +9,7 @@
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import { localPr, prHref, prLabel } from '#lib/prLinks.ts';
-	import { kindLabel, openSession, sessions, showInDock } from '#lib/terminals.svelte.ts';
+	import { kindLabel, openSession, reviewWaitsFor, sessions, showInDock } from '#lib/terminals.svelte.ts';
 	import { inboxList } from '#lib/inbox.svelte.ts';
 	import { ConnectError } from '@connectrpc/connect';
 	import { fences } from '#lib/diagrams/fences.ts';
@@ -19,7 +19,7 @@
 	import Stats from '#lib/Stats.svelte';
 	import { STAGE_TONES, STAGE_WORDS } from '#lib/goalStages.ts';
 	import { stallLabel } from '#lib/stall.ts';
-	import { FINISHING, ranBy } from '#lib/finishing.ts';
+	import { finishingText } from '#lib/finishing.ts';
 	import { btn, Copyable, EmptyState, fieldLabel, IconButton, PanelSection, pill, PRTabs, SegmentedControl, SplitButton, tag, toneText, toolbar, toolbarSpacer, type Tone } from '@anvil/design-system';
 	import Editor from '#lib/Editor.svelte';
 	import { assistant, mode } from '#lib/mode.svelte.ts';
@@ -28,6 +28,7 @@
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
 	let got = $state<GetGoalResponse>();
+	const waitsFor = $derived(reviewWaitsFor(id));
 	/** The goal's states' tones and words for its Stats: setup, each group, waiting, done or ended. */
 	const statTones = $derived(
 		Object.fromEntries(
@@ -496,7 +497,9 @@
 												{#if x.finishing || x.reviewActive}
 													<div class="flex flex-wrap items-center gap-2" data-testid="finish-status">
 														{#if x.finishing}
-															<p class="m-0 text-[13px]" role="status">{ranBy(x.finishing)}: {FINISHING[x.finishing] ?? x.finishing}…</p>
+															<p class="m-0 text-[13px]" role="status">{finishingText(x.finishing, waitsFor)}</p>
+														{:else if waitsFor}
+															<p class="m-0 text-[13px]" role="status">Waiting: {waitsFor}</p>
 														{:else}
 															<p class="m-0 text-[13px]" role="status">review running in the background…</p>
 														{/if}

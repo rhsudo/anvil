@@ -86,7 +86,7 @@ stateDiagram-v2
      about the code, a fact no step proves, a test name that can't prove its fact). Its challenges are `propose_plan`'s
      answer, like a refusal; the session revises the plan and proposes it again with a resolution for each, and the
      plan reaches the reader with both. Design is where goals go wrong; this is its gate.
-   - **It never holds the plan.** A council that is stopped, keeps exiting, stays silent through two stall retries, passes the
+   - **It never holds the plan** once its turn on its model has come (below). A council that is stopped, keeps exiting, stays silent through two stall retries, passes the
      review time limit or can't start sends the plan on, marked "the council did not report". A plan revised after the reader's denial goes straight
      back to the reader: one council per goal.
 
@@ -108,6 +108,19 @@ stateDiagram-v2
 4. **Finish.** `finish_group` (below), until clean. Then the next group's plan, in the same session and worktree.
 5. **Final gate**, after the last group (below).
 6. **Ready, at rest, woken** (below). The PR waits on CI and the reader, and the session waits with it.
+
+### Reviews and councils take turns
+
+- **The limit:** group reviews and plan councils on one CLI and model take turns, over every repository: as many run at
+  once as Settings › AI's "Calls at once per model" says (1 by default). The others wait (`waiting`) in the order they
+  were asked for, with no CLI started. pi's default and the same model by name are one model.
+- **What shows:** "Waiting: a review in localdiff uses this model", on the goal page, beside the work session, in the
+  dock, and in `goal_status`. Stop ends the wait as it ends a review. `finish_group` or `propose_plan` stays open
+  meanwhile.
+- **The turn** is free when a session ends, however it ends; the next starts within about 2 seconds. The review time
+  limit counts from the turn. Anvil's restart keeps the line; Pair and Quiet mode start nothing.
+- **What takes no turn:** work sessions, the point of contact, the reader's own sessions and the AI calls of the model
+  queue. A session the reader resumes starts at once, over the limit if need be.
 
 ### At rest, and woken
 
