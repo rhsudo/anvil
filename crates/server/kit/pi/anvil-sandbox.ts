@@ -115,7 +115,7 @@ function spellings(path: string): string[] {
 }
 
 /** The denied path (a last `*` is any text) a file tool's `path` (relative to `cwd`, `~/…` or a file URL) falls in, or null: pi's read, grep, find
- * and ls run outside the sandbox, so they are held to its denyRead here. With `searched` (grep), also one inside `path`. */
+ * and ls run outside the sandbox, so they are held to its denyRead here. With `searched` (grep, find), also one inside `path`. */
 export function unreadablePath(path: string, cwd: string, denied: string[], searched = false): string | null {
 	let full = path === "~" || path.startsWith("~/") ? homedir() + path.slice(1) : path;
 	try {
@@ -166,11 +166,11 @@ export async function register(
 				};
 			if (broken !== null) return { block: true, reason: REFUSED + broken };
 		}
-		const grep = event.toolName === "grep";
-		const path = (event.input as { path?: unknown } | undefined)?.path ?? (grep ? "." : undefined);
-		const secret = typeof path === "string" ? unreadablePath(path, process.cwd(), denied, grep) : null;
+		const searches = event.toolName === "grep" || event.toolName === "find";
+		const path = (event.input as { path?: unknown } | undefined)?.path ?? (searches ? "." : undefined);
+		const secret = typeof path === "string" ? unreadablePath(path, process.cwd(), denied, searches) : null;
 		if (secret !== null)
-			return { block: true, reason: `Refused: ${secret} holds the reader's credentials, conversations or history, which no session reads. Anvil writes to Forgejo for you.` };
+			return { block: true, reason: `Refused: ${secret} holds the reader's own files (credentials, conversations, history, or a folder macOS guards with a popup), which no session reads. Search the repository, or a folder you were given. Anvil writes to Forgejo for you.` };
 		const reason = refusedTool(purpose, event.toolName);
 		if (reason !== null) return { block: true, reason };
 	});
