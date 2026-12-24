@@ -33,6 +33,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(done) = anvil_server::local::relay::subcommand(&args) {
         return Ok(done?);
     }
+    // SAFETY: no thread runs yet; Tauri starts below.
+    unsafe { startup::adopt_login_path() };
     tauri::Builder::default()
         // Not VISIBLE: a window hidden at quit would be saved hidden and never shown again; `setup` shows it.
         // Not DECORATIONS: the overlay title bar is fixed by the config.

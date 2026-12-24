@@ -410,8 +410,7 @@ fn spawn(
     let mut cmd = CommandBuilder::from_argv(argv.iter().map(Into::into).collect());
     cmd.cwd(cwd);
     // The reader's own environment (inherited from the Anvil that started this helper), so their PATH, HOME, skills and
-    // MCP servers load as in their terminal. shortcut: an Anvil started outside a login shell (launchd) passes a thin
-    // PATH; run the CLI through `$SHELL -l -c` then.
+    // MCP servers load as in their terminal. `env` brings the running Anvil's PATH (`TerminalsServer::spawn`).
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     for (k, v) in env {
