@@ -165,6 +165,28 @@ async fn brief_all_briefs_every_row_and_writes_no_daily_briefing() {
 }
 
 #[tokio::test]
+async fn a_briefing_never_sends_a_secret() {
+    let s = setup(None, &[]).await;
+    let key_ = ["AK", "IA", &"Q".repeat(16)].concat();
+    let diff = format!(
+        "{DIFF}diff --git a/.env b/.env\nnew file mode 100644\nindex 0000000..2222222\n--- /dev/null\n+++ b/.env\n\
+         @@ -0,0 +1,1 @@\n+PASSWORD=hunter2\n\
+         diff --git a/src/key.ts b/src/key.ts\nindex 1111111..2222222 100644\n--- a/src/key.ts\n+++ b/src/key.ts\n\
+         @@ -1,1 +1,1 @@\n-a\n+{key_}\n"
+    );
+    s.forge.lock().unwrap().diffs.insert(key("o/r", 1), diff);
+    s.briefings.brief_all().await.unwrap();
+    s.a.snapshot(|v| !running(v)).await;
+    let sent = std::fs::read_to_string(&s.prompts).unwrap();
+    assert!(sent.contains("return 3;"), "the code is sent: {sent}");
+    assert!(!sent.contains("hunter2") && !sent.contains(&key_), "{sent}");
+    assert!(
+        sent.contains("Secret-like file name (.env*)") && sent.contains("src/key.ts"),
+        "the model is told what it was not shown: {sent}"
+    );
+}
+
+#[tokio::test]
 async fn a_second_brief_all_briefs_nothing() {
     let s = setup(None, &[]).await;
     s.briefings.brief_all().await.unwrap();

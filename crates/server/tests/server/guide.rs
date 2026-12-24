@@ -701,3 +701,90 @@ async fn a_picture_stopped_by_a_restart_is_drawn_again_on_request() {
         "nothing left to draw"
     );
 }
+
+/// A secret-looking value, built at run time so no scanner flags this file.
+fn secret() -> String {
+    ["AK", "IA", &"Q".repeat(16)].concat()
+}
+
+/// The PR also adds a `.env` and puts a key in a source file.
+fn add_secrets(s: &Setup) {
+    s.forge
+        .lock()
+        .unwrap()
+        .diffs
+        .get_mut(&key("o/r", 1))
+        .unwrap()
+        .push_str(
+            &(file_diff(".env", "", "PASSWORD=hunter2\n").replacen(
+                "index",
+                "new file mode 100644\nindex",
+                1,
+            ) + &file_diff("src/key.ts", "a\n", &format!("{}\n", secret()))),
+        );
+}
+
+fn assert_no_secret(s: &Setup) {
+    let sent = std::fs::read_to_string(&s.prompts).unwrap();
+    assert!(sent.contains("src/main.ts"), "the code is sent: {sent}");
+    assert!(
+        !sent.contains("hunter2") && !sent.contains(&secret()),
+        "{sent}"
+    );
+}
+
+#[tokio::test]
+async fn a_forgejo_guide_never_sends_a_secret() {
+    let s = setup(&[good()], &[]).await;
+    add_secrets(&s);
+    s.guides.generate("o/r", 1, options()).await.unwrap();
+    let state = settled(&s.guides).await;
+    assert!(state.state.is_none(), "{:?}", state.state);
+    assert_no_secret(&s);
+    let g = state.guide.as_option().unwrap();
+    for (path, reason) in [
+        (".env", "Secret-like file name (.env*)"),
+        ("src/key.ts", "Has lines that look like an AWS access key"),
+    ] {
+        assert!(
+            g.unplaced
+                .iter()
+                .any(|u| u.path == path && u.reason == reason),
+            "{path}: {:?}",
+            g.unplaced
+        );
+    }
+}
+
+/// A guide stored before remote PRs were screened can place a secret file in a section: its picture leaves it out.
+#[tokio::test]
+async fn a_picture_drawn_again_never_sends_a_secret() {
+    let pic = marked(json!({"svgIllustration": sample_picture()}));
+    let ok = marked(json!({"verdict": "accept", "findings": []}));
+    let s = setup(&[planned(), pic.clone(), ok.clone(), pic, ok], &[]).await;
+    add_secrets(&s);
+    s.guides.generate("o/r", 1, with_pictures()).await.unwrap();
+    settled(&s.guides).await;
+    picture_of(&s.guides, 0).await;
+    let pool = &s.a.actors.pool;
+    let changed = sqlx::query(
+        r#"UPDATE guides SET guide = replace(guide, '"src/main.ts"', '"src/key.ts"') WHERE pr = 'o/r#1'"#,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    sqlx::query("DELETE FROM guide_pictures WHERE pr = 'o/r#1'")
+        .execute(pool)
+        .await
+        .unwrap();
+    // A restart: the stored guide is read afresh.
+    let (restarted, _tree) = Guides::start(pool.clone(), s.agent.clone(), s.a.actors.pr.clone())
+        .await
+        .unwrap();
+    restarted.draw_again("o/r", 1).await.unwrap();
+    picture_of(&restarted, 0).await;
+    let sent = std::fs::read_to_string(&s.prompts).unwrap();
+    assert!(sent.contains("diff --git a/src/key.ts"), "drawn: {sent}");
+    assert_no_secret(&s);
+}

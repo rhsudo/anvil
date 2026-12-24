@@ -488,6 +488,34 @@ async fn a_pr_without_a_checkout_sends_its_diff() {
 }
 
 #[tokio::test]
+async fn a_diff_only_review_never_sends_a_secret() {
+    let t = setup(&[]).await;
+    let key = ["AK", "IA", &"Q".repeat(16)].concat();
+    std::fs::write(t.repo.join(".env"), "PASSWORD=hunter2\n").unwrap();
+    std::fs::write(t.repo.join("b.txt"), format!("{key}\n")).unwrap();
+    git(&t.repo, &["add", "-f", "."]);
+    git(&t.repo, &["commit", "-qm", "secrets"]);
+    let head = git(&t.repo, &["rev-parse", "feature"]);
+    add_pr(&t, &head);
+    t.start(&forgejo(), "standard").await;
+    let s = t.settled(&forgejo()).await;
+    let prompt = t.last_prompt();
+    assert!(prompt.contains("+a2"), "the code is sent: {prompt}");
+    assert!(
+        !prompt.contains("hunter2") && !prompt.contains(&key),
+        "{prompt}"
+    );
+    let told = s["result"]["explanation"].as_str().unwrap();
+    for text in [prompt.as_str(), told] {
+        assert!(
+            text.contains(".env (Secret-like file name (.env*))")
+                && text.contains("b.txt (Has lines that look like an AWS access key)"),
+            "{text}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn cancel_ends_the_run_and_removes_its_worktree() {
     let t = setup(&[("FAKE_PI_DELAY_MS", "3000".into())]).await;
     let head = as_forgejo_checkout(&t);

@@ -60,18 +60,36 @@ fn the_key_moves_with_commits_title_and_description_but_not_the_base() {
 
 #[test]
 fn evidence_is_capped_and_says_when_files_were_left_out() {
-    let small: Value =
-        serde_json::from_str(&evidence("u", "t", &"d".repeat(5000), &[file("a", 3000)])).unwrap();
+    let small: Value = serde_json::from_str(&evidence(
+        "u",
+        "t",
+        &"d".repeat(5000),
+        &[file("a", 3000)],
+        &[],
+    ))
+    .unwrap();
     assert_eq!(small["description"].as_str().unwrap().len(), 4000);
     assert_eq!(small["files"][0]["patch"].as_str().unwrap().len(), 2000);
     assert_eq!(small["incomplete"], false);
 
     let many: Vec<ChangedFile> = (0..80).map(|i| file(&format!("f{i}"), 2000)).collect();
-    let big = evidence("u", "t", "d", &many);
+    let big = evidence("u", "t", "d", &many, &[]);
     assert!(big.len() <= 45_000);
     let big: Value = serde_json::from_str(&big).unwrap();
     assert!(big["files"].as_array().unwrap().len() < 60);
     assert_eq!(big["incomplete"], true);
+}
+
+#[test]
+fn evidence_stays_capped_when_the_withheld_paths_alone_pass_the_limit() {
+    let withheld: Vec<(String, String)> = (0..60)
+        .map(|i| (format!("{i}{}", "p".repeat(1000)), "why".into()))
+        .collect();
+    let e = evidence("u", "t", "d", &[file("a", 10)], &withheld);
+    assert!(e.len() <= 45_000, "{}", e.len());
+    let e: Value = serde_json::from_str(&e).unwrap();
+    assert!(!e["withheld"].as_array().unwrap().is_empty());
+    assert_eq!(e["incomplete"], true);
 }
 
 #[test]
