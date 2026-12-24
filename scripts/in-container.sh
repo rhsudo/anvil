@@ -49,23 +49,38 @@ free="$(free_gb)"
 
 cd "$(dirname "$0")/.."
 root="$(pwd -P)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/in-container.XXXXXX")"
+trap 'rm -rf "$tmp"' EXIT
+# A session can write the worktree and the build cache, and swap a file there for a link to one its sandbox hides, at
+# any moment. So each file is opened once, never through a link, and only the copy in $tmp is checked and used.
+# take <folder> <path in it>
+take() {
+  perl -MFcntl -MFile::Copy -e '
+    my ($path, $rel, $to) = @ARGV;
+    for (split m{/}, $rel) { $path .= "/$_"; -l $path and die "$path: it is a link\n" }
+    sysopen(my $in, $path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or die "$path: $!\n";
+    my @s = stat $in;
+    -f _ && $s[3] == 1 or die "$path: it is not a regular file with one name\n";
+    copy($in, $to) && chmod($s[2] & 0777, $to) or die "$path: could not copy it: $!\n";
+  ' "$1" "$2" "$tmp/${2##*/}" || { echo "$me: refused to copy $2 into the container" >&2; exit 1; }
+}
+take "$root" scripts/ci-setup.sh
+take "$root" package-lock.json
+take "$root" packages/workbench/server.json
 # Playwright's system deps for the lockfile's version are baked in (its browsers live in a volume). The base image's
 # empty ~/.ssh goes too: nothing in the container looks like a home with credentials.
-pw="$(grep -A1 '"node_modules/playwright": {' package-lock.json | sed -n 's/.*"version": "\(.*\)".*/\1/p')"
+pw="$(grep -A1 '"node_modules/playwright": {' "$tmp/package-lock.json" | sed -n 's/.*"version": "\(.*\)".*/\1/p')"
 [ -n "$pw" ] || { echo "$me: no playwright version in package-lock.json" >&2; exit 1; }
 dockerfile="FROM node:24-bookworm
 COPY ci-setup.sh /tmp/
 RUN /tmp/ci-setup.sh full && npx -y playwright@$pw install-deps chromium webkit && rm -rf /tmp/ci-setup.sh /root/.ssh /root/.npm
 ENV PATH=/root/.cargo/bin/zig-0.15.2:/root/.cargo/bin:\$PATH"
 # Tagged by the setup script and this Dockerfile: a change to either builds a new image.
-hash="$({ cat scripts/ci-setup.sh; echo "$dockerfile"; } | shasum -a 256 | cut -c1-12)"
+hash="$({ cat "$tmp/ci-setup.sh"; echo "$dockerfile"; } | shasum -a 256 | cut -c1-12)"
 image="anvil-ci:$hash"
-tmp="$(mktemp -d "${TMPDIR:-/tmp}/in-container.XXXXXX")"
-trap 'rm -rf "$tmp"' EXIT
 
 if ! docker image inspect "$image" >/dev/null 2>&1; then
   echo "in-container: building $image"
-  cp scripts/ci-setup.sh "$tmp/"
   echo "$dockerfile" | docker build -q -t "$image" -f - "$tmp" >/dev/null
 fi
 
@@ -90,16 +105,23 @@ for v in "${vols[@]}"; do
 done
 # A worktree's .git points into the main checkout's git dir: bound read-only so git works, with no home credentials.
 git_dir="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)"
+# The path is the session's to choose and goes into the workflow's YAML, where these characters could add a volume.
+case "$git_dir" in *[\"\\:\$$'\n']*) echo "$me: refused to bind the git dir: its path has a quote, \\, :, \$ or newline" >&2; exit 1 ;; esac
 case "$git_dir/" in "$root"/*) ;; *) vols+=("$git_dir:$git_dir:ro") ;; esac
 
 # The workbench server is a Forgejo package that needs a token: seed the cache volume from the Mac's pinned tarball
-# instead, through stdin (no host path mounted, no token passed).
-version="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' packages/workbench/server.json | head -1)"
+# instead, through stdin (no host path mounted, no token passed), once its copy matches the pinned checksum.
+version="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$tmp/server.json" | head -1)"
 reh="vscode-reh-linux-arm64-$version.tar.gz"
-cached="${ANVIL_BUILD_CACHE:-$HOME/.cache/anvil}/$reh"
-if [ "$(uname -m)" = arm64 ] && [ -f "$cached" ] &&
+cache="${ANVIL_BUILD_CACHE:-$HOME/.cache/anvil}"
+if [ "$(uname -m)" = arm64 ] && [ -f "$cache/$reh" ] &&
   ! docker run --rm -v anvil-ci-build-cache:/c "$image" test -f "/c/$reh"; then
-  docker run -i --rm -v anvil-ci-build-cache:/c "$image" sh -c "cat > /c/$reh.part && mv /c/$reh.part /c/$reh" <"$cached"
+  take "$cache" "$reh"
+  sum="$(sed -n 's/.*"linux-arm64": *"\([^"]*\)".*/\1/p' "$tmp/server.json" | head -1)"
+  # The checksum found is never printed: it would tell a session about a file it can't read.
+  [ "$(shasum -a 256 <"$tmp/${reh##*/}" | cut -d' ' -f1)" = "$sum" ] ||
+    { echo "$me: $cache/$reh doesn't match the checksum in packages/workbench/server.json: delete it" >&2; exit 1; }
+  docker run -i --rm -v anvil-ci-build-cache:/c "$image" sh -c "cat > /c/$reh.part && mv /c/$reh.part /c/$reh" <"$tmp/${reh##*/}"
 fi
 
 # Unique name: act removes any container named after the same workflow and job, so two runs would kill each other.
@@ -141,6 +163,8 @@ echo "in-container: $image, target in volume anvil-ci-$wt-target"
 perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' sh -c 'while kill -0 "$1" 2>/dev/null; do sleep 1; done
   docker ps -aq --filter "name=$2" | xargs docker rm -f >/dev/null 2>&1' watcher "$$" "in-container-$wt-$$-" \
   </dev/null >/dev/null 2>&1 &
+# act prints lines of the .actrc in the folder it starts from, through a link too: never start it in the worktree.
+cd "$tmp"
 act workflow_dispatch -C "$root" -W "$wf" --input command="$(printf '%q ' "$@")" \
   -P "self-hosted=$image" -b --pull=false --rm --container-daemon-socket - --container-options-policy allow \
   --no-cache-server -s GITHUB_TOKEN=unused \
