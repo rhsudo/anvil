@@ -63,8 +63,8 @@ just perf                                    # the perf spec, on request only
 ```
 
 Run only what a change touches, once (`scripts/test-changed.sh`): the Rust tests it touches and only the Playwright specs
-you wrote or changed. Never the whole Playwright suite: it runs on `main` after merge, and no PR waits on it
-(`docs/continuous-integration.md`, Playwright runs after merge).
+you wrote or changed. Never the whole Playwright suite: it runs on `main` every 4 hours, and no PR waits on it
+(`docs/continuous-integration.md`, Playwright runs on a schedule).
 
 ## Tests
 

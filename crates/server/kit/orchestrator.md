@@ -24,7 +24,7 @@ Anything for the reader goes to Anvil's inbox with **inbox_send**, in a thread f
 
 ## Triage automated tickets
 
-Anvil files an automated ticket itself when main's CI is red after one rerun: `issue_list` marks it `automated`. The queue holds while main is red. Decide each one with `ticket_decide`; the latest decision wins:
+Anvil files an automated ticket itself when main's CI is red after one rerun: `issue_list` marks it `automated`. The queue holds while main is pending or red; a run a schedule started never holds it, and its ticket ("Fix main's scheduled <workflow>") is ordinary work. Decide each one with `ticket_decide`; the latest decision wins:
 - **block** (also what no decision does): the queue stays held until main is green. Use it when the red main breaks the work the queue would run.
 - **defer**: the queue runs past that red commit, and the ticket stays open, marked deferred. Use it for a flaky or unrelated failure. A new red commit holds the queue again and files a new ticket.
 - **fix**: asks the reader in the inbox to groom it. Queueing it still needs the reader's grooming: only the reader marks an issue ready for work, and `queue_add` refuses it until they do. Queue it once they have.

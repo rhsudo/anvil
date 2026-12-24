@@ -1,6 +1,6 @@
 # Continuous integration
 
-Forgejo Actions runs `scripts/ci.sh`. The workflows in `.forgejo/workflows/` only set up the container (`node:24-bookworm`, then `scripts/ci-setup.sh`: apt packages, rustup and Zig; `rust-toolchain.toml` picks the Rust version) and call it. Test a workflow locally before pushing: `just act` runs the PR set, `just act push` the full set (needs Docker and `act`).
+Forgejo Actions runs `scripts/ci.sh`. The workflows in `.forgejo/workflows/` only set up the container (`node:24-bookworm`, the cache, then `scripts/ci-setup.sh`: apt packages, rustup and Zig, each only when the cache didn't bring it; `rust-toolchain.toml` picks the Rust version) and call it. `browser.yml` calls `scripts/ci-browser.sh` instead. Test a workflow locally before pushing: `just act` runs the PR set, `just act push` the full set, `just act schedule` the browser flows (needs Docker and `act`).
 
 | Check                                              | Ready PR (`pr.yml`, light)     | `main` or manual run (`main.yml`, full) |
 | -------------------------------------------------- | ------------------------------ | --------------------------------------- |
@@ -9,20 +9,30 @@ Forgejo Actions runs `scripts/ci.sh`. The workflows in `.forgejo/workflows/` onl
 | `clippy` on the Tauri app (`anvil-app`)            | No                             | Yes                                     |
 | `svelte-check`, eslint, UI build                   | Yes                            | Yes                                     |
 | `buf breaking` against the previous commit         | No                             | Yes                                     |
-| Playwright (quarantined specs skipped)             | No                             | Yes, blocking nothing                   |
+| Playwright (quarantined specs skipped)             | No                             | No: every 4 hours (`browser.yml`)       |
 
 A pull request is tested merged with its base branch as the base is at that moment, not as the branch alone (`pr.yml`'s merge step), so a branch made before other PRs merged is tested with them. Main can still go red after a green PR through `buf breaking`, which compares against the previous commit and so runs on `main`, or when another PR merges after this one's run. Fix a red `main`, or revert the change that broke it, before merging anything else.
 
-## Playwright runs after merge
+## Playwright runs on a schedule
 
 A ready pull request never waits on Playwright. Its checks (above) are fast and give the same answer every time; the browser
 flows, with their waits on real processes, ran 7 min and failed a green change now and then (run 760 on #132: one
 stuck session, three red specs). Decided 2026-12-12 (correction ffa16c74 of goal a3dacb4d):
-- **On `main`, after merge:** the whole suite runs on every push and blocks nothing. A red run is a bug fixed on
-  `main`, or a flake quarantined.
+- **On `main`, every 4 hours** (`browser.yml`, `scripts/ci-browser.sh`): the whole suite, on `main`'s head, skipped when
+  that commit already passed. A red run is a bug fixed on `main`, or a flake quarantined.
 - **Locally:** a session writes a spec with its feature and runs only the specs it changed, once (`scripts/test-changed.sh`
   plans no other). Never the whole suite.
 - **A release** runs `scripts/ci.sh release`: everything `full` runs, and it fails while any spec is quarantined.
+
+*Changed 2026-12-24:* the suite ran in `main`'s own job on every push, about 13 of its 29 minutes, and Anvil's work queue
+waited for all of it. The runner takes one job at a time, so a job of its own on every push would still hold up the next
+pull request's CI. On a schedule, a pull request waits only when it meets one of six runs a day. The price: a browser
+regression can show up about 4 hours after its merge, and one run can cover several merges.
+
+Anvil's work queue holds while `main`'s CI is pending or red, for any repository, but never for a run a schedule started
+(Forgejo's `trigger_event`; its `event` says `push` there). Each scheduled workflow is followed at the commit its newest
+run took, also once `main` has moved on: red, it is rerun once, shown in the inbox and ticketed, and it stays red until a
+later scheduled run passes, or its workflow file is gone. A run started by hand (`workflow_dispatch`) holds the queue as a push's does.
 
 ### Quarantine
 
@@ -67,7 +77,9 @@ the Rust cache keeps. The job installs `lsof` for the test's no-TCP-port check.
 - `rust-v2-<hash of rust-toolchain.toml and Cargo.lock>` (bump `v2` when build settings change, or the old entry keeps matching): `~/.rustup`, `~/.cargo/{bin,registry/index,registry/cache,git}` (not `registry/src`: cargo re-extracts it), `target/`
 - `node-<hash of the three package-lock.json files>` (the root's, `packages/web/`'s and `packages/design-system/`'s): `~/.npm`, `~/.cache/ms-playwright`
 
-Entries are zstd-compressed: `zstd` is installed before any cache step (in `pr.yml`, before the marker's lookup too), without which `actions/cache` falls back to single-core gzip (saving the 4.8 GB Rust entry took over 8 minutes). The compression is part of an entry's version, so a lookup without `zstd` never finds an entry saved with it.
+`browser.yml` restores the Rust entry and never saves it: it builds less than the checks do.
+
+Entries are zstd-compressed: `zstd` is installed before any cache step (in `pr.yml` and `browser.yml`, before the marker's lookup too), without which `actions/cache` falls back to single-core gzip (saving the 4.8 GB Rust entry took over 8 minutes). The compression is part of an entry's version, so a lookup without `zstd` never finds an entry saved with it.
 
 A changed lockfile misses its exact key, restores the newest older entry (`restore-keys`), and saves a new one after the run. `just act` uses act's own local cache, so the first local run is slow and later ones take seconds.
 
@@ -93,7 +105,7 @@ command's exit status.
 
 ## Zig
 
-Agent terminals link Ghostty's VT library, which builds from source with exactly Zig 0.15.2. `scripts/ci-setup.sh` downloads it (checksum pinned per architecture) into `~/.cargo/bin/zig-0.15.2`, which the Rust cache keeps, and `scripts/ci.sh` puts it on PATH unless `zig version` already says 0.15.2. Locally, put `zig@0.15` first on PATH (README). The first build after a cache miss also clones Ghostty and fetches its Zig packages into `target/` (docs/decisions.md, Agent terminals).
+Agent terminals link Ghostty's VT library, which builds from source with exactly Zig 0.15.2. `scripts/ci-setup.sh` downloads it (checksum pinned per architecture) into `~/.cargo/bin/zig-0.15.2`, which the Rust cache keeps, so the workflows run it after that cache is restored (before it, every run downloaded Zig, 2 to 11 minutes; `scripts/pr-workflow.test.sh` checks the order). `scripts/ci.sh` puts it on PATH unless `zig version` already says 0.15.2. Locally, put `zig@0.15` first on PATH (README). The first build after a cache miss also clones Ghostty and fetches its Zig packages into `target/` (docs/decisions.md, Agent terminals).
 
 ## Concurrent runs
 

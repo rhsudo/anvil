@@ -255,6 +255,17 @@ impl Forge for RepoForge {
         }
     }
 
+    async fn branch_runs(
+        &self,
+        repo: &str,
+        branch: &str,
+    ) -> Result<Vec<serde_json::Value>, ForgeError> {
+        match self {
+            Self::Forgejo(c) => host::branch_runs(c.api(), repo, branch).await.map_err(H),
+            Self::Local(l) => l.branch_runs(repo, branch).await,
+        }
+    }
+
     async fn run_jobs(
         &self,
         repo: &str,

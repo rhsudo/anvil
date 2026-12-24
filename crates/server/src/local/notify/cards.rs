@@ -1,17 +1,20 @@
 //! Red CI as inbox cards (goal anvil-does-the-upkeep-the-repository-ses, group 5). Each live goal's PR and each goal
 //! repository's default branch is a CI target. A finished run whose checks changed is one `ci_card` event (subject
 //! `ci`, id `<owner/name>:<target>`): red, with each failing test from its job's log, marked as touched by the change
-//! or as a known flake; or green, which clears the card. A target no longer watched (its PR merged or closed) is
-//! cleared too. The inbox shows each target's last event while it is red.
+//! or as a known flake; or green, which clears the card. Each workflow a schedule runs on that branch is a target of
+//! its own, at the commit its newest run took: the branch may have moved on since. A target no longer watched (its PR
+//! merged or closed) is cleared too. The inbox shows each target's last event while it is red.
 
 use std::path::Path;
 
 use anvil_core::ci::Failure;
 use anvil_core::host_access::HostFailure;
 use anvil_core::local::issue::State;
+use anvil_core::pr::checks::{SCHEDULE, latest_scheduled};
 
 use super::*;
 use crate::forge::ForgeError;
+use crate::proto::anvil::v1::PrCheck;
 use crate::review::pr::GetJobLog;
 
 /// One target's last run, as the card shows it.
@@ -20,15 +23,37 @@ struct Target {
     repo: String,
     /// The PR's number; 0 for the default branch.
     number: u64,
-    /// "#<n>" or the branch's name.
+    /// "#<n>", the branch's name, or "<branch> (<workflow>)" for a scheduled one.
     name: String,
     /// The PR's page; for the branch, its commit's page (with the head once read).
     url: String,
     /// The branch, for its head (empty for a PR).
     branch: String,
+    /// The branch's scheduled workflow this is, and the commit its newest run took.
+    scheduled: Option<(String, String)>,
 }
 
 impl Target {
+    /// What is red or green here, in a ticket's words: "main's CI", or "main's scheduled browser.yml".
+    fn what(&self) -> String {
+        match &self.scheduled {
+            Some((workflow, _)) => format!("{}'s scheduled {workflow}", self.branch),
+            None => format!("{}'s CI", self.branch),
+        }
+    }
+
+    /// Keeps of a branch's checks only this target's: the scheduled workflow's, or all that no schedule started.
+    fn narrow(&self, got: &mut GetChecksResponse) {
+        got.checks.retain(|c| match &self.scheduled {
+            Some((workflow, _)) => c.event == SCHEDULE && c.workflow == *workflow,
+            None => c.event != SCHEDULE,
+        });
+        let count = |group: &str| got.checks.iter().filter(|c| c.group == group).count() as u32;
+        (got.running, got.attention) = (count("running"), count("attention"));
+        let cancelled = |c: &&PrCheck| c.group == "attention" && c.label == "Cancelled";
+        got.cancelled = got.checks.iter().filter(cancelled).count() as u32;
+    }
+
     fn id(&self) -> String {
         format!("{}:{}", self.repo, self.name)
     }
@@ -79,7 +104,10 @@ impl NotifyServer {
             // A repository Forgejo didn't answer for this time keeps its card.
             // The name after the last ':' (a Local key has its own).
             let repo = id.rsplit_once(':').map_or(id.as_str(), |(r, _)| r);
-            if last["result"] == "failed" && !ids.contains(&id) && !unread.iter().any(|u| u == repo)
+            if last["result"] == "failed"
+                && !ids.contains(&id)
+                && !unread.iter().any(|u| u == repo)
+                && !self.still_scheduled(repo, &last).await
             {
                 let to = json!({ "result": "gone", "key": "", "target": last["target"] });
                 self.record_card(&id, to).await?;
@@ -121,6 +149,7 @@ impl NotifyServer {
                     name: format!("#{number}"),
                     url,
                     branch: String::new(),
+                    scheduled: None,
                 });
             }
         }
@@ -143,16 +172,53 @@ impl NotifyServer {
                     continue;
                 }
             };
+            let url = format!("{}/{repo}/commit/", base.trim_end_matches('/'));
+            let runs = forge.branch_runs(&repo, &branch).await.unwrap_or_else(|e| {
+                eprintln!("anvil: reading {repo}'s scheduled runs failed: {e:?}");
+                vec![]
+            });
+            for (workflow, sha) in latest_scheduled(&runs) {
+                out.push(Target {
+                    cwd: cwd.clone(),
+                    url: url.clone(),
+                    repo: repo.clone(),
+                    number: 0,
+                    name: format!("{branch} ({workflow})"),
+                    branch: branch.clone(),
+                    scheduled: Some((workflow, sha)),
+                });
+            }
             out.push(Target {
                 cwd,
-                url: format!("{}/{repo}/commit/", base.trim_end_matches('/')),
+                url,
                 repo,
                 number: 0,
                 name: branch.clone(),
                 branch,
+                scheduled: None,
             });
         }
         Ok((out, unread))
+    }
+
+    /// Whether a card is a scheduled workflow's that its branch still has: its run only left the newest ones, and it
+    /// stays red until a later one passes. Kept too when the forge can't say.
+    async fn still_scheduled(&self, repo: &str, card: &Value) -> bool {
+        let (Some(workflow), Some(branch)) = (card["workflow"].as_str(), card["branch"].as_str())
+        else {
+            return false;
+        };
+        let Ok(forge) = forge_for(&self.forges, repo).await else {
+            return true;
+        };
+        for dir in [".forgejo", ".gitea", ".github"] {
+            let path = format!("{dir}/workflows/{workflow}");
+            match forge.raw_file(repo, &path, branch).await {
+                Err(ForgeError::Host(HostFailure::NotFound)) => {}
+                _ => return true,
+            }
+        }
+        false
     }
 
     /// Each target's last card event: its id and JSON.
@@ -184,7 +250,9 @@ impl NotifyServer {
 
     /// The target's run, recorded if it finished and isn't recorded yet: whether it was.
     async fn card(&self, t: &Target) -> Result<bool, AppError> {
-        let sha = if t.branch.is_empty() {
+        let sha = if let Some((_, sha)) = &t.scheduled {
+            sha.clone()
+        } else if t.branch.is_empty() {
             String::new()
         } else {
             forge_for(&self.forges, &t.repo)
@@ -193,7 +261,7 @@ impl NotifyServer {
                 .await
                 .map_err(|e| AppError::Precondition(format!("{e:?}")))?
         };
-        let got = match self.read.get(&(t.repo.clone(), t.number)) {
+        let mut got = match self.read.get(&(t.repo.clone(), t.number)) {
             Some(got) if t.number > 0 => got.clone(),
             _ => self
                 .pr
@@ -205,6 +273,9 @@ impl NotifyServer {
                 .await
                 .map_err(|e| AppError::Precondition(format!("Anvil's PR server: {e:?}")))??,
         };
+        if t.number == 0 {
+            t.narrow(&mut got);
+        }
         if t.number == 0
             && self.queue_cwds().contains(&t.cwd)
             && let Err(e) = self.base(t, &got).await
@@ -233,6 +304,10 @@ impl NotifyServer {
         let mut to = json!({
             "repo": t.cwd, "target": t.name, "url": url, "sha": got.head_sha, "key": key, "number": t.number,
         });
+        if let Some((workflow, _)) = &t.scheduled {
+            to["workflow"] = json!(workflow);
+            to["branch"] = json!(t.branch);
+        }
         if got.attention == 0 {
             to["result"] = json!("passed");
             // A green first run is nothing to clear.
@@ -308,58 +383,23 @@ impl NotifyServer {
         self.ledger.commit(tx).await
     }
 
-    /// Main's CI as the work queue reads it: `base_ci` (pending, passed or failed at its head) when it changes; the
-    /// queue holds while it is pending or red. Red is rerun once (its failing Actions jobs); red again (or nothing to
-    /// rerun), an automated ticket is filed (`base_fix`), and the inbox asks the reader to mark it ready and queue it:
-    /// nothing is queued that the reader didn't mark ready. Queued, it runs despite the hold. A ticket is never filed
-    /// again at its commit; while it is open and not deferred, a new red commit comments on it instead of filing.
+    /// A branch target's CI, for the work queue: main's is recorded (`base_state`) and holds the queue while pending or
+    /// red; a scheduled workflow's never does. Either one red is rerun once (its failing Actions jobs); red again (or
+    /// nothing to rerun), an automated ticket is filed (`base_fix`), and the inbox asks the reader to mark it ready and
+    /// queue it: nothing is queued that the reader didn't mark ready. Queued, main's fix runs despite the hold. A
+    /// ticket is never filed again at its commit; while it is open and not deferred, a new red commit comments on it instead of filing.
     async fn base(&self, t: &Target, got: &GetChecksResponse) -> Result<(), AppError> {
         let id = t.id();
         let sha = got.head_sha.as_str();
-        let last = self.last_event(&id, "base_ci").await?;
-        // Passes in a row that found no run at this head.
-        let mut empty = 0;
-        let state = if got.running > 0 {
-            "pending"
-        } else if got.checks.is_empty() {
-            // No run yet at a new head, in a repository that has CI: it is on its way, for a few passes. A commit no
-            // workflow runs on (a path filter) has none: then it is `none`, which holds nothing.
-            let Some(last) = &last else {
-                return Ok(());
-            };
-            match last["state"].as_str().filter(|_| last["sha"] == sha) {
-                Some("none") => "none",
-                Some("pending") => {
-                    empty = last["empty"].as_i64().unwrap_or(0) + 1;
-                    if empty > EMPTY_PASSES {
-                        "none"
-                    } else {
-                        "pending"
-                    }
-                }
-                _ => {
-                    empty = 1;
-                    "pending"
-                }
-            }
-        } else if got.attention > 0 {
-            "failed"
-        } else {
-            "passed"
+        let red = match t.scheduled {
+            // Only cancelled: nothing failed.
+            Some(_) => got.running == 0 && got.attention > got.cancelled,
+            None => self.base_state(t, got).await? == "failed",
         };
-        if last.as_ref().is_none_or(|j| {
-            j["sha"] != sha || j["state"] != state || j["empty"].as_i64().unwrap_or(0) != empty
-        }) {
-            let mut to = json!({ "cwd": t.cwd, "sha": sha, "state": state, "url": format!("{}{sha}", t.url) });
-            if empty > 0 && state == "pending" {
-                to["empty"] = json!(empty);
-            }
-            self.record_ci(&id, "base_ci", Actor::System("forgejo"), to)
-                .await?;
-        }
-        if state != "failed" {
+        if !red {
             return Ok(());
         }
+        let scheduled = t.scheduled.is_some();
         let key = run_key(got);
         match self
             .last_event(&id, "ci_rerun")
@@ -441,20 +481,28 @@ impl NotifyServer {
                 == Some(crate::proto::anvil::v1::TicketDecision::TICKET_DECISION_DEFER);
             if live && !deferred {
                 let body = format!(
-                    "{}'s CI is red again at `{sha}` ({}{sha}). Failing:\n\n{}",
-                    t.branch,
+                    "{} is red again at `{sha}` ({}{sha}). Failing:\n\n{}",
+                    t.what(),
                     t.url,
                     failing.join("\n")
                 );
                 self.issues
                     .comment(Actor::System("anvil"), open, &body)
                     .await?;
-                let to = json!({ "cwd": t.cwd, "sha": sha, "issue": open, "comment": true });
+                let to = json!({ "cwd": t.cwd, "sha": sha, "issue": open, "comment": true, "scheduled": scheduled });
                 return self
                     .record_ci(&id, "base_fix", Actor::System("anvil"), to)
                     .await;
             }
         }
+        let what = t.what();
+        let (holds, until) = match scheduled {
+            true => ("It doesn't hold the work queue.", ".".to_owned()),
+            false => (
+                "The work queue holds until it is green.",
+                format!(": the queue holds until {} is green.", t.branch),
+            ),
+        };
         let issue = self
             .issues
             .create(crate::local::issues::NewIssue {
@@ -463,11 +511,9 @@ impl NotifyServer {
                 kind: String::new(),
                 cwd: t.cwd.clone(),
                 r#type: "bug".into(),
-                title: format!("Fix {}'s CI at {short}", t.branch),
+                title: format!("Fix {what} at {short}"),
                 body: format!(
-                    "{}'s CI is red at `{sha}` ({}{sha}), and again after one rerun. The work queue holds until it is \
-                     green. Failing:\n\n{}",
-                    t.branch,
+                    "{what} is red at `{sha}` ({}{sha}), and again after one rerun. {holds} Failing:\n\n{}",
                     t.url,
                     failing.join("\n")
                 ),
@@ -475,16 +521,13 @@ impl NotifyServer {
                 replaces: String::new(),
             })
             .await?;
-        let to = json!({ "cwd": t.cwd, "sha": sha, "issue": issue.id });
+        let to = json!({ "cwd": t.cwd, "sha": sha, "issue": issue.id, "scheduled": scheduled });
         self.record_ci(&id, "base_fix", Actor::System("anvil"), to)
             .await?;
-        let subject = format!("Fix {}'s CI", t.branch);
+        let subject = format!("Fix {what}");
         let body = format!(
-            "Anvil filed {} \"{}\". Mark it ready for work and queue it to fix {branch}'s CI: the queue holds until \
-                 {branch} is green.",
-            issue.id,
-            issue.title,
-            branch = t.branch
+            "Anvil filed {} \"{}\". Mark it ready for work and queue it to fix {what}{until}",
+            issue.id, issue.title
         );
         if let Err(e) = self
             .inbox
@@ -501,6 +544,59 @@ impl NotifyServer {
             eprintln!("anvil: posting \"{subject}\" to the inbox failed: {e:?}");
         }
         Ok(())
+    }
+
+    /// Main's CI as the work queue reads it: `base_ci` (pending, passed or failed at its head), recorded when it
+    /// changes.
+    async fn base_state(
+        &self,
+        t: &Target,
+        got: &GetChecksResponse,
+    ) -> Result<&'static str, AppError> {
+        let id = t.id();
+        let sha = got.head_sha.as_str();
+        let last = self.last_event(&id, "base_ci").await?;
+        // Passes in a row that found no run at this head.
+        let mut empty = 0;
+        let state = if got.running > 0 {
+            "pending"
+        } else if got.checks.is_empty() {
+            // No run yet at a new head, in a repository that has CI: it is on its way, for a few passes. A commit no
+            // workflow runs on (a path filter) has none: then it is `none`, which holds nothing.
+            let Some(last) = &last else {
+                return Ok("none");
+            };
+            match last["state"].as_str().filter(|_| last["sha"] == sha) {
+                Some("none") => "none",
+                Some("pending") => {
+                    empty = last["empty"].as_i64().unwrap_or(0) + 1;
+                    if empty > EMPTY_PASSES {
+                        "none"
+                    } else {
+                        "pending"
+                    }
+                }
+                _ => {
+                    empty = 1;
+                    "pending"
+                }
+            }
+        } else if got.attention > 0 {
+            "failed"
+        } else {
+            "passed"
+        };
+        if last.as_ref().is_none_or(|j| {
+            j["sha"] != sha || j["state"] != state || j["empty"].as_i64().unwrap_or(0) != empty
+        }) {
+            let mut to = json!({ "cwd": t.cwd, "sha": sha, "state": state, "url": format!("{}{sha}", t.url) });
+            if empty > 0 && state == "pending" {
+                to["empty"] = json!(empty);
+            }
+            self.record_ci(&id, "base_ci", Actor::System("forgejo"), to)
+                .await?;
+        }
+        Ok(state)
     }
 
     /// The failing tests a job's log names (none when it can't be read).

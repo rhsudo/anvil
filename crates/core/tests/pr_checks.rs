@@ -27,7 +27,8 @@
 
 use anvil_core::pr::checks::{
     CheckFilter, PrCheck, check_counts, check_duration, check_summary, check_tally, current_checks,
-    from_forgejo_job, from_forgejo_status, has_superseded_runs, ordered_checks, strip_ansi,
+    from_forgejo_job, from_forgejo_status, has_superseded_runs, latest_scheduled, ordered_checks,
+    strip_ansi,
 };
 use serde_json::{Value, json};
 
@@ -348,5 +349,46 @@ fn actions_statuses_are_left_to_the_jobs_list() {
             .as_deref(),
         Some("success"),
         "as the queue counts it (host::checks)"
+    );
+}
+
+/// Forgejo's `event` is `push` on a scheduled run too: only `trigger_event` tells it from the push at its commit.
+#[test]
+fn a_scheduled_run_is_told_from_the_push_at_its_commit() {
+    let at = |id: i64, workflow: &str, trigger: &str, sha: &str| {
+        let mut r = run(id, workflow, "push");
+        r["trigger_event"] = json!(trigger);
+        r["commit_sha"] = json!(sha);
+        r
+    };
+    let push = at(300, "main.yml", "push", "a");
+    let cron = at(301, "main.yml", "schedule", "a");
+    assert!(!has_superseded_runs(&[push.clone(), cron.clone()]));
+    let (current, superseded) = current_checks(vec![
+        check(1, "test", "success", &push),
+        check(2, "test", "running", &cron),
+    ]);
+    assert_eq!(ids(&current), ["job:1", "job:2"]);
+    assert!(superseded.is_empty());
+    let events: Vec<&str> = current
+        .iter()
+        .map(|c| c.run.as_ref().unwrap().event.as_str())
+        .collect();
+    assert_eq!(events, ["push", "schedule"]);
+
+    // The newest scheduled run of each workflow, in any order; pushes don't count.
+    let runs = [
+        push,
+        at(303, "browser.yml", "schedule", "c"),
+        cron,
+        at(302, "browser.yml", "schedule", "b"),
+        at(304, "browser.yml", "push", "d"),
+    ];
+    assert_eq!(
+        latest_scheduled(&runs),
+        [
+            ("browser.yml".to_owned(), "c".to_owned()),
+            ("main.yml".to_owned(), "a".to_owned())
+        ]
     );
 }

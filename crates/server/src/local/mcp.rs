@@ -586,7 +586,8 @@ fn repo_tools() -> Vec<Tool> {
             "ticket_decide",
             "For the orchestrator: decide an automated ticket of this repository (one Anvil made, as for a red main; \
              issue_list marks it `automated`). block: the queue stays held until main is green (also what no decision \
-             does). defer: the queue runs past that red commit, and the ticket stays open. fix: asks the reader in the \
+             does). defer: the queue runs past that red commit, and the ticket stays open. A scheduled run's ticket \
+             never holds the queue, whatever the decision. fix: asks the reader in the \
              inbox to groom it (only the reader makes an issue ready for work). The latest decision wins.",
             json!({
                 "type": "object",
@@ -3524,10 +3525,13 @@ impl Mcp {
                 let named = named(&i.id, &i.key);
                 Ok(match decision {
                     TicketDecision::Block => {
-                        format!("blocked: {named}. The queue holds until main is green.")
+                        format!(
+                            "blocked: {named}. The queue holds while main is red; a scheduled run's ticket never holds it."
+                        )
                     }
                     TicketDecision::Defer => format!(
-                        "deferred: {named}. The queue runs past its red commit; the ticket stays open."
+                        "deferred: {named}. A red main at its commit no longer holds the queue (a scheduled run's never \
+                         does); the ticket stays open."
                     ),
                     TicketDecision::Fix => {
                         let message = crate::local::inbox::Message {

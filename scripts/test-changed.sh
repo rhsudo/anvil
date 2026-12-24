@@ -2,7 +2,7 @@
 # Runs the tests a change touches: the files changed since the merge base with main (or the ref given), committed or
 # not. Picks tests by path (a module's test of the same name); shared files (proto, migrations, manifests, the server's
 # wiring) run every Rust test. Playwright runs only the specs that changed, never the whole suite: that runs on main
-# after merge (docs/continuous-integration.md). It can miss a test broken indirectly: main's run catches it.
+# on a schedule (docs/continuous-integration.md). It can miss a test broken indirectly: main's run catches it.
 #
 #   scripts/test-changed.sh          plan and run
 #   scripts/test-changed.sh -n       plan only
@@ -115,7 +115,7 @@ if [ -n "$e2e" ] && [[ "$specs" == *perf.spec.ts* ]]; then
 fi
 if [ -n "$e2e" ] && [ -n "${specs// /}" ]; then
   # In the container (scripts/in-container.sh) the browsers live in a volume: install them, a no-op once there. CI's
-  # ci.sh installs them itself.
+  # ci-browser.sh installs them itself.
   [ -n "${ANVIL_IN_CONTAINER:-}" ] && run+=("npx playwright install chromium webkit")
   run+=("${perf}npx playwright test $(uniq_words "$specs")"); fi
 

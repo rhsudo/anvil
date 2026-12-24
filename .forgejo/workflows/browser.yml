@@ -1,0 +1,64 @@
+# The browser flows (Playwright) on main, on a schedule: the runner takes one job at a time, so a run per merge would
+# hold up the next PR's CI. See docs/continuous-integration.md, Playwright runs on a schedule.
+name: Browser
+on:
+  schedule:
+    - cron: '17 */4 * * *'
+  workflow_dispatch:
+
+jobs:
+  browser:
+    runs-on: self-hosted
+    container:
+      image: node:24-bookworm
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+      # Before the cache steps, the marker's lookup too: an entry matches only with the compression it was saved with.
+      - run: apt-get update && apt-get install -y --no-install-recommends zstd
+      # A commit that passed is not run again; a red one is.
+      - id: passed
+        uses: actions/cache/restore@v4
+        with:
+          path: .ci-passed
+          key: ci-passed-browser-${{ github.sha }}
+          lookup-only: true
+      # The checks' own entry, restored only: saved from here it would lack what the checks build.
+      - if: steps.passed.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.rustup
+            ~/.cargo/bin
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git
+            target
+          key: rust-v2-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: rust-v2-
+      # After the Rust cache, which holds rustup and Zig.
+      - if: steps.passed.outputs.cache-hit != 'true'
+        run: scripts/ci-setup.sh
+      - if: steps.passed.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.npm
+            ~/.cache/ms-playwright
+          key: node-${{ hashFiles('package-lock.json', 'packages/web/package-lock.json', 'packages/design-system/package-lock.json') }}
+          restore-keys: node-
+      # The workbench's server is a Forgejo package that needs a token to read (packages: read).
+      - if: steps.passed.outputs.cache-hit != 'true'
+        env:
+          FORGEJO_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          scripts/ci-browser.sh
+      - if: steps.passed.outputs.cache-hit != 'true'
+        run: touch .ci-passed
+      - if: steps.passed.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .ci-passed
+          key: ci-passed-browser-${{ github.sha }}
