@@ -139,9 +139,18 @@ pub fn markdown(failures: &[Failure]) -> String {
     let mut md = format!("## Failing tests ({})\n", failures.len());
     for f in failures {
         md += &format!(
-            "\n### {}\n\n`{}`\n\n```\n{}\n```\n",
-            f.test, f.location, f.error
+            "\n### {}\n\n`{}`\n\n{}\n",
+            f.test,
+            f.location,
+            fence(&f.error)
         );
     }
     md
+}
+
+/// `text` in a code fence longer than any backtick run in it, so nothing in it (a CI log is untrusted) can close it.
+pub fn fence(text: &str) -> String {
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let ticks = "`".repeat(longest.max(2) + 1);
+    format!("{ticks}\n{text}\n{ticks}")
 }

@@ -308,6 +308,11 @@ comes from Anvil, so any agent (Claude Code or pi) gets the same.
   `sha`: the session's branch head (`git rev-parse HEAD` in its folder) or, with `pr`, that PR's head. The repository
   is origin's on the configured Forgejo (`Issues::repo`); a job not on that head is refused, as on the Checks tab.
   Answers are text built from the checks' fields and the stored log, so the token can't be in them (invariant 7).
+- **Log text reaches an agent only quoted.** A PR's author decides what its CI prints, and the agent has Bash. So
+  `job_log` says the log is untrusted and puts it in a fence longer than any backtick run in it (`ci::fence`), which the
+  log can't close; a flaky test's comment fences its name, location and error the same way. There is no raw option. It
+  lowers the chance that an agent obeys a log; it is no barrier. Stored logs have a default limit too: 30 days and
+  500 MB.
 - **PR links** (`issue_links`). A group's Close links its PR to the goal's issue; the reader links any PR on the
   issue's page (`LinkIssuePr`, a PR page on the configured Forgejo only, rebuilt from its repository and number), and an
   agent with `issue_link_pr` (the same check, recorded as the session). An issue has any number of links.

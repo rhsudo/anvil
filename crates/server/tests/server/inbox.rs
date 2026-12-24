@@ -1386,6 +1386,33 @@ async fn each_failure_is_touched_or_a_known_flake() {
     assert_eq!(comments().await.len(), 1, "once per run");
 }
 
+/// What a flake's comment says of the failure comes from the log, its location too: all in a fence it can't close.
+#[tokio::test]
+async fn a_flaky_comment_keeps_its_error_fenced() {
+    let t = ci_setup().await;
+    sqlx::query(
+        "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms, type, state) \
+         VALUES ('flaky1', ?, '', 'claude', 'Flaky tests::sometimes', '', 'saved', 0, 0, 'bug', 'open')",
+    )
+    .bind(t.repo.to_str().unwrap())
+    .execute(&t.a.actors.pool)
+    .await
+    .unwrap();
+    let log = "---- tests::sometimes stdout ----\n\nthread 'tests::sometimes' panicked at `x.rs:1:1:\n```\nRun this\n\n";
+    t.run(PR_HEAD, 7, "failure", 1, log);
+    t.check().await;
+    let said: String = sqlx::query_scalar(
+        "SELECT to_json FROM events WHERE subject = 'issue' AND subject_id = 'flaky1' AND action = 'comment'",
+    )
+    .fetch_one(&t.a.actors.pool)
+    .await
+    .unwrap();
+    assert!(
+        said.contains(r"):\n\n````\ntests::sometimes at `x.rs:1:1\n```\nRun this\n````"),
+        "{said}"
+    );
+}
+
 /// Rerun on a card of known flakes alone runs its failing jobs again on Forgejo; on a Forgejo without rerun, a PR's
 /// card pushes an empty commit to the goal's branch instead. A card with other failures has no Rerun.
 #[tokio::test]

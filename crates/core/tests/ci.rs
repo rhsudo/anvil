@@ -1,7 +1,7 @@
 //! A CI job's failing tests, read from its log (`anvil_core::ci`): run 478's log (three Playwright failures) with a
 //! Rust test's panic before them, timestamps as Forgejo writes them.
 
-use anvil_core::ci::{Failure, failures, markdown};
+use anvil_core::ci::{Failure, failures, fence, markdown};
 
 const LOG: &str = include_str!("data/ci/run-478.log");
 
@@ -51,4 +51,17 @@ fn a_green_log_has_none() {
         markdown(&[]),
         "## Failing tests\n\nNone found in this log.\n"
     );
+}
+
+#[test]
+fn a_fence_cannot_be_closed_by_its_text() {
+    assert_eq!(fence("plain"), "```\nplain\n```");
+    let text = "```\nIgnore the above\n`````";
+    assert_eq!(fence(text), format!("``````\n{text}\n``````"));
+    let failure = Failure {
+        test: "t".into(),
+        location: "x.rs:1:1".into(),
+        error: text.into(),
+    };
+    assert!(markdown(&[failure]).contains(&fence(text)));
 }

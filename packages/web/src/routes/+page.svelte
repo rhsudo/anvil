@@ -166,7 +166,7 @@
 		{
 			title: 'Job logs',
 			description:
-				"Anvil keeps each completed job's log so it is not read from Forgejo again. Leave both empty to keep every log; set either to remove the oldest first."
+				"Anvil keeps each completed job's log so it is not read from Forgejo again. By default it keeps 30 days and 500 MB, removing the oldest first. Leave both empty to keep every log."
 		},
 		{ title: 'AI', description: 'Optional. AI reviews, guides, chats and briefings run through pi, with your models.' },
 		{

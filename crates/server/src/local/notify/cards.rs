@@ -666,8 +666,9 @@ impl NotifyServer {
             f["mark"] = json!("flake");
             f["issue_id"] = json!(issue);
             let body = format!(
-                "Failed again on {} at `{sha}` ({url}): `{name}` at `{}`.\n\n```\n{}\n```",
-                t.name, location, error
+                "Failed again on {} at `{sha}` ({url}):\n\n{}",
+                t.name,
+                anvil_core::ci::fence(&format!("{name} at {location}\n{error}"))
             );
             if let Err(e) = self.issues.comment(Actor::System("ci"), issue, &body).await {
                 eprintln!("anvil: commenting flaky issue {issue} failed: {e:?}");
