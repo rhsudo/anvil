@@ -651,3 +651,39 @@ async fn a_local_guide_sends_the_code_but_never_a_secret() {
     );
     assert!(!sent.contains(".env"), "nor the withheld file's name");
 }
+
+/// Plain values that no content rule knows: only the files' names give them away.
+#[tokio::test]
+async fn a_tracked_env_file_never_reaches_pi() {
+    let l = setup().await;
+    write(&l.repo, ".env", "PORT=1\n");
+    let staging = "HOST=a\nPORT=1\nNAME=b\nPASSWORD=staging-pw\n";
+    write(&l.repo, ".env.staging", staging);
+    write(&l.repo, ".env.local", "PASSWORD=local-pw\n");
+    git(&l.repo, &["add", "."]);
+    git(&l.repo, &["commit", "-qm", "track the env files"]);
+    write(&l.repo, ".env", "PORT=1\nPASSWORD=added-pw\n");
+    git(&l.repo, &["mv", ".env.staging", "settings.txt"]);
+    write(&l.repo, "settings.txt", &format!("{staging}MORE=c\n"));
+    git(&l.repo, &["rm", "-q", ".env.local"]);
+    write(&l.repo, "a.txt", "a4\n");
+
+    l.ok(
+        "GuideService/Generate",
+        json!({"pr": l.pr("uncommitted", ""), "options": {"model": "local/fast", "thinking": "low"}}),
+    )
+    .await;
+    let mut prompts = vec![];
+    for _ in 0..50 {
+        prompts = lines(&l.prompts);
+        if !prompts.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let sent = prompts[0]["prompt"].as_str().unwrap();
+    assert!(sent.contains("+a4"), "the included code is sent: {sent}");
+    for value in ["added-pw", "local-pw", "staging-pw"] {
+        assert!(!sent.contains(value), "{value} was sent: {sent}");
+    }
+}

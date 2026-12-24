@@ -39,7 +39,7 @@ use anvil_core::local::changes::{
     LOCAL_FILE_LIMIT, MODES, Mode, Rev, diff_args, local_subject, sides, takes_untracked,
     untracked_diff, valid_ref_name, valid_sha,
 };
-use anvil_core::local::secrets::{Status, privacy_reason};
+use anvil_core::local::secrets::{Status, privacy_reason, secret_name_reason};
 use anvil_core::local::work::{
     BaseCount, LocalWorktree, RECENT_WORKTREES, last_activity, list_worktrees, parse_left_right,
     parse_status, parse_worktree_list, status_paths, uncommitted_count, worktree_folder_label,
@@ -786,6 +786,8 @@ fn secret_reason(f: &ChangedFile) -> Option<String> {
         f.patch.as_deref(),
         empty,
     )
+    // A rename's patch still holds lines of the file it was.
+    .or_else(|| secret_name_reason(f.previous_filename.as_deref()?))
 }
 
 /// The files of a review that may be sent to pi, and the ones left out with why.
