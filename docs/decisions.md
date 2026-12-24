@@ -1330,3 +1330,30 @@ And what this group decided:
 - **Migration 0082 ends the goals begun the old way** (in setup, or with a group not finished), as End goal does, with
   one inbox note each; Continue as new goal takes them on. Why not carry them over: their sessions, briefs and gates
   are of stages that no longer exist. A goal that only waits for its merge is left alone: the merge works as before.
+
+## A commit doesn't wait for the disk (ANVIL-374, decided 2026-12-24)
+
+Anvil's database runs in WAL mode with `synchronous = NORMAL` (`open_db`, `crates/server/src/lib.rs`), not SQLite's
+default, FULL.
+
+- *Why.* FULL syncs the disk in every commit, with the one write lock held. On a loaded machine a sync was measured at
+  5.9 s: past the 5 s that other writes ("database is locked") and actor calls ("the server did not reply in time") wait.
+  A longer wait or a retry would only have hidden it. `scripts/db-lock-holds.sh` measures it again.
+- *What it costs.* An Anvil crash loses nothing, and the database is never corrupted. A power cut or a system crash can
+  undo the last commits (https://www.sqlite.org/pragma.html#pragma_synchronous). On macOS FULL doesn't promise them
+  either: SQLite leaves `fullfsync` off there, so the drive's own cache isn't flushed.
+- *What still syncs.* A checkpoint, and the first write after the WAL file restarts: that one still holds the write lock.
+  In the full server suite with the CPU and disk loaded on purpose, holds of 1 s or more went from 882 to 30, and the
+  longest from 6.0 s to 4.2 s. A disk stalled for 5 s at that moment can still fail a write.
+- *After a power cut that lost the last commits,* the world outside the database may be ahead of it. At its next start
+  Anvil:
+  - **notices a PR merged on Forgejo**, when signed in: the PR watcher looks once at start (`NotifyServer::init`), marks
+    the closed group done, and `check_open_links` closes an issue whose linked PRs have all merged.
+  - **notices a removed worktree whose group's end was lost too:** the merge is read again, and a folder already gone is
+    only pruned from git and recorded (`remove_worktree_files`).
+  - **says so when a session's folder is gone:** its CLI isn't started there, and a session that was running is shown as
+    crashing.
+  - **doesn't notice a Local PR's merge:** the PR stays open, though its squash is on the base; merging it again adds an
+    empty commit (ANVIL-398).
+  - **doesn't notice a worktree path left on a group already done,** nor a merged PR of a group whose Close was lost:
+    that group stays running until `group_adopt` (ANVIL-399).
