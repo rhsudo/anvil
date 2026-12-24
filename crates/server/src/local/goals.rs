@@ -2893,7 +2893,7 @@ async fn row_by_id(pool: &SqlitePool, id: &str) -> Result<Row, AppError> {
         .ok_or_else(|| AppError::Invalid("No such goal.".into()))
 }
 
-/// A goal's proto from its row: its issue's title and the goal that continues it.
+/// A goal's proto from its row: its issue's title, the goal that continues it and where it is.
 async fn goal_of_row(pool: &SqlitePool, r: Row) -> Result<Goal, AppError> {
     let issue_title: Option<String> = sqlx::query_scalar("SELECT title FROM issues WHERE id = ?")
         .bind(r.owner.issue())
@@ -2906,7 +2906,12 @@ async fn goal_of_row(pool: &SqlitePool, r: Row) -> Result<Goal, AppError> {
     .bind(&r.id)
     .fetch_optional(pool)
     .await?;
+    let state = match Progress::parse(&r.progress) {
+        Some(p) => gate::state_of(pool, &r.id, p).await?.as_str(),
+        None => "",
+    };
     Ok(Goal {
+        state: state.into(),
         id: r.id,
         issue_id: r.owner.issue().unwrap_or_default().to_owned(),
         lane_id: r.owner.lane().unwrap_or_default(),
@@ -2925,6 +2930,22 @@ async fn goal_of_row(pool: &SqlitePool, r: Row) -> Result<Goal, AppError> {
         updated_ms: r.updated_ms,
         ..Default::default()
     })
+}
+
+/// A goal's latest stage of a kind: its number and JSON.
+async fn latest(
+    pool: &SqlitePool,
+    goal: &str,
+    stage: &str,
+) -> Result<Option<(i64, Value)>, AppError> {
+    let row: Option<(i64, String)> = sqlx::query_as(
+        "SELECT n, json FROM goal_stages WHERE goal_id = ? AND stage = ? ORDER BY n DESC LIMIT 1",
+    )
+    .bind(goal)
+    .bind(stage)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|(n, j)| (n, serde_json::from_str(&j).unwrap_or_default())))
 }
 
 async fn goal_by_id(pool: &SqlitePool, id: &str) -> Result<Goal, AppError> {
@@ -3816,14 +3837,7 @@ impl GoalsServer {
 
     /// The latest stage of a kind: its number and JSON.
     async fn latest(&self, goal: &str, stage: &str) -> Result<Option<(i64, Value)>, AppError> {
-        let row: Option<(i64, String)> = sqlx::query_as(
-            "SELECT n, json FROM goal_stages WHERE goal_id = ? AND stage = ? ORDER BY n DESC LIMIT 1",
-        )
-        .bind(goal)
-        .bind(stage)
-        .fetch_optional(self.pool())
-        .await?;
-        Ok(row.map(|(n, j)| (n, serde_json::from_str(&j).unwrap_or_default())))
+        latest(self.pool(), goal, stage).await
     }
 
     /// The goal's corrections: its correction issues (each revised by its comments, the reader's later words), and

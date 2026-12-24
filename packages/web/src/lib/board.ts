@@ -1,6 +1,8 @@
 // The Goals page's board: where an issue sits on the way from inbox to done, decided from what Anvil recorded (its
 // state, the goal set up from it, that goal's groups). Nothing is dragged: a card moves when its work does.
 
+import type { Tone } from '@anvil/design-system';
+
 export type Lane = 'inbox' | 'shaping' | 'building' | 'review' | 'done' | 'parked';
 
 type IssueLike = { id: string; type: string; state: string };
@@ -31,6 +33,22 @@ export const laneLine = (goal: string) =>
 		.split('\n')
 		.map((l) => l.replace(/^\s*#+\s*/, '').trim())
 		.find((l) => l) ?? '';
+
+/** A goal's state (Rust's `GoalState`), as its pill's colour. */
+export const GOAL_TONES: Record<string, Tone> = {
+	setup: 'info',
+	setup_cancelled: 'warn',
+	not_started: 'muted',
+	building: 'info',
+	final_checks: 'info',
+	waiting_on_ci: 'warn',
+	waiting_to_merge: 'ok',
+	ended: 'muted',
+	done: 'merged'
+};
+
+/** A goal's state in words: "waiting on CI", as goal_status says it. */
+export const goalWords = (state: string) => state.replaceAll('_', ' ').replace(/\bci\b/, 'CI');
 
 /** A goal still running (being set up or built), as Anvil's progress names it. */
 const RUNNING = ['setup', 'ready'];

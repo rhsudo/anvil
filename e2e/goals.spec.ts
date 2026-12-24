@@ -118,7 +118,7 @@ test('a saved issue is set up as a goal: interview, facts and plan beside the te
 		await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeHidden();
 		await page.getByRole('link', { name: 'Open the goal' }).click();
 		await expect(page.getByRole('heading', { name: 'Speed up reviews', level: 1 })).toBeVisible();
-		await expect(page.getByTestId('goal-state')).toHaveText('ready');
+		await expect(page.getByTestId('goal-state')).toHaveText('not started');
 		await expect(page.getByTestId('group-row')).toHaveCount(2);
 		await expect(page.getByTestId('group')).toContainText('Render only the visible rows');
 		// Decisions holds the record a kind at a time: interview, facts ×2, plan, groups.
@@ -403,6 +403,12 @@ test('the goal page shows the final gate', async ({ page }) => {
 		await expect(status.getByRole('button', { name: 'Stop' })).toBeVisible();
 		await expect(status).toHaveCount(0, { timeout: 30_000 });
 		await expect(page.getByTestId('goal-ready')).toContainText('goes through the final gate next');
+		// Built, it says what it waits for, here and in the Goals list: never "ready".
+		await expect(page.getByTestId('goal-state')).toHaveText('final checks');
+		const url = page.url();
+		await page.goto('/goals');
+		await expect(page.locator(`[data-testid="goal-row"][href*="${new URL(url).searchParams.get('id')}"]`)).toContainText('final checks');
+		await page.goto(url);
 
 		// What it found, then the verdicts: with nothing to fix, the next call passes.
 		await page.getByRole('tab', { name: /^Decisions/ }).click();

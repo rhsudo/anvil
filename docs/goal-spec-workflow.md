@@ -109,6 +109,18 @@ stateDiagram-v2
 5. **Final gate**, after the last group (below).
 6. **Ready, at rest, woken** (below). The PR waits on CI and the reader, and the session waits with it.
 
+### What a goal says it is
+
+The Goals list, the goal, lane and issue pages and `goal_status` show one state (`GoalState`), worked out in Rust. The
+stored `progress` stays "ready" from the plan's approval to the merge; the state tells that stretch apart:
+
+- **not started:** no group has started.
+- **building:** a group is being planned or built, or the next one is still to start.
+- **final checks:** every group is closed; the final gate hasn't passed, or the PR's description isn't written.
+- **waiting on CI:** the PR's CI hasn't passed at the commit the final gate passed at, red CI included. A later fix
+  waits again.
+- **waiting to merge:** its CI passed there, or there is none to wait for.
+
 ### Reviews and councils take turns
 
 - **The limit:** group reviews and plan councils on one CLI and model take turns, over every repository: as many run at

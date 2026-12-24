@@ -18,6 +18,7 @@ use crate::local::LocalRef;
 use crate::local::issues::{PrHome, StoredPr};
 use crate::proto::anvil::v1::watch_ai_review_response::State as ReviewState;
 use anvil_core::local::changes::Mode;
+use anvil_core::local::goal::{GoalState, Progress};
 use anvil_core::local::proof::{self, AtBase, AtHead};
 use std::path::{Path, PathBuf};
 use tokio::sync::watch;
@@ -54,6 +55,9 @@ pub(super) struct Gate {
     /// "Ready to merge" waits for the PR's CI at `passed` (`ci_ended`).
     #[serde(default)]
     awaits_ci: bool,
+    /// The commit whose CI ended well, or that has none to wait for.
+    #[serde(default)]
+    ci_at: Option<String>,
 }
 
 /// How the final review ended. One that didn't run never holds the goal.
@@ -375,6 +379,60 @@ fn title_refusal(title: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// Where the goal is, as the reader sees it.
+pub(super) async fn state_of(
+    pool: &SqlitePool,
+    goal: &str,
+    progress: Progress,
+) -> Result<GoalState, AppError> {
+    match progress {
+        Progress::Setup => return Ok(GoalState::Setup),
+        Progress::SetupFailed => return Ok(GoalState::SetupFailed),
+        Progress::SetupCancelled => return Ok(GoalState::SetupCancelled),
+        Progress::Done => return Ok(GoalState::Done),
+        Progress::Ended => return Ok(GoalState::Ended),
+        Progress::Ready => {}
+    }
+    let started: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM goal_groups WHERE goal_id = ? AND state != 'not_started')",
+    )
+    .bind(goal)
+    .fetch_one(pool)
+    .await?;
+    if !started {
+        return Ok(GoalState::NotStarted);
+    }
+    if !all_closed(pool, goal).await? {
+        return Ok(GoalState::Building);
+    }
+    // Read by field, not as a `Gate`: one goal's gate stored wrongly must not fail every goal's list.
+    let gate = super::latest(pool, goal, "final").await?;
+    let gate = gate.map(|(_, json)| json).unwrap_or_default();
+    if !gate["passed"].is_string() {
+        return Ok(GoalState::FinalChecks);
+    }
+    Ok(if pr_of(pool, goal).await?.is_none() {
+        GoalState::WaitingToMerge
+    } else if !gate["described"].is_string() {
+        GoalState::FinalChecks
+    } else if gate["ci_at"] == gate["passed"] {
+        GoalState::WaitingToMerge
+    } else {
+        GoalState::WaitingOnCi
+    })
+}
+
+/// The url of the goal's PR, from its latest group that has one.
+async fn pr_of(pool: &SqlitePool, goal: &str) -> Result<Option<String>, AppError> {
+    Ok(sqlx::query_scalar(
+        "SELECT pr_url FROM goal_groups WHERE goal_id = ? AND pr_number IS NOT NULL AND pr_url != '' \
+         ORDER BY n DESC LIMIT 1",
+    )
+    .bind(goal)
+    .fetch_optional(pool)
+    .await?)
 }
 
 /// No group of the goal is still to run.
@@ -945,15 +1003,8 @@ impl GoalsServer {
         })
     }
 
-    /// The url of the goal's PR, from its latest group that has one.
     async fn goal_pr(&self, goal: &str) -> Result<Option<String>, AppError> {
-        Ok(sqlx::query_scalar(
-            "SELECT pr_url FROM goal_groups WHERE goal_id = ? AND pr_number IS NOT NULL AND pr_url != '' \
-             ORDER BY n DESC LIMIT 1",
-        )
-        .bind(goal)
-        .fetch_optional(self.pool())
-        .await?)
+        pr_of(self.pool(), goal).await
     }
 
     /// The last closed group of the goal `session` built, once no group of it is left to run: what the final gate's
@@ -1108,22 +1159,29 @@ impl GoalsServer {
         ready_to_merge(self.pool(), &self.inbox, goal, &missing, ci, contact).await
     }
 
-    /// The PR's CI ended well at `head`, said at every look while it stays so: the reader hears once that the goal is
-    /// ready to merge, and only of the commit the gate passed at.
+    /// The PR's CI ended well at `head`, said at every look while it stays so: kept once per commit the gate passed at.
+    /// The reader hears once that the goal is ready to merge, not again after a later fix.
     async fn ci_ended(&self, m: goal::CiEnded) -> Result<(), AppError> {
-        // A final gate that runs holds a copy of the gate, and would write `awaits_ci` back.
+        // A final gate that runs holds a copy of the gate, and would write `awaits_ci` and `ci_at` back.
         if self.stops.contains_key(&m.goal) {
             return Ok(());
         }
         let gate = self.gate(&m.goal).await?;
-        let Some(mut gate) = gate.filter(|g| g.awaits_ci && g.passed.as_ref() == Some(&m.head))
+        let Some(mut gate) = gate
+            .filter(|g| g.passed.as_ref() == Some(&m.head) && (g.awaits_ci || g.ci_at != g.passed))
         else {
             return Ok(());
         };
-        // Posted first: a crash in between repeats the thread rather than losing it.
-        self.tell_ready(&m.goal, &gate, m.ci).await?;
+        let action = if gate.awaits_ci {
+            // Posted first: a crash in between repeats the thread rather than losing it.
+            self.tell_ready(&m.goal, &gate, m.ci).await?;
+            "ready_to_merge"
+        } else {
+            "ci_ended"
+        };
         gate.awaits_ci = false;
-        self.keep_gate(&m.goal, &gate, "ready_to_merge", &Actor::System("anvil"))
+        gate.ci_at = Some(m.head);
+        self.keep_gate(&m.goal, &gate, action, &Actor::System("anvil"))
             .await
     }
 
@@ -1182,6 +1240,9 @@ impl GoalsServer {
         let has_ci = crate::local::checks::workflows_at(&r.worktree, &head)
             .await
             .is_some();
+        if !has_ci {
+            gate.ci_at = Some(head.clone());
+        }
         gate.described = Some(head);
         gate.awaits_ci |= first && has_ci;
         self.keep_gate(&r.goal, &gate, "pr_described", &Actor::Session(m.session))
@@ -1299,6 +1360,7 @@ impl GoalsServer {
             passed: None,
             described: None,
             awaits_ci: false,
+            ci_at: None,
         })
     }
 }

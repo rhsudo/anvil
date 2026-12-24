@@ -2730,7 +2730,9 @@ fn live(g: &crate::proto::anvil::v1::Goal) -> bool {
 }
 
 fn goal_line(g: &crate::proto::anvil::v1::Goal) -> String {
-    format!("goal {} ({}): {}: {}\n", g.id, g.slug, g.progress, g.title)
+    let state =
+        anvil_core::local::goal::GoalState::parse(&g.state).map_or("unknown", |s| s.words());
+    format!("goal {} ({}): {state}: {}\n", g.id, g.slug, g.title)
 }
 
 /// A goal for the agent: its line and issue, a line per group, then the one thing it waits on.
@@ -3547,6 +3549,7 @@ mod goal_status_tests {
                 slug: "s".into(),
                 title: "T".into(),
                 progress: "ready".into(),
+                state: "waiting_on_ci".into(),
                 issue_id: "i1".into(),
                 issue_title: "Issue".into(),
                 ..Default::default()
@@ -3596,7 +3599,7 @@ mod goal_status_tests {
             &Default::default(),
         );
         assert!(
-            out.starts_with("goal g1 (s): ready: T\nissue i1: Issue\n"),
+            out.starts_with("goal g1 (s): waiting on CI: T\nissue i1: Issue\n"),
             "{out}"
         );
         assert!(

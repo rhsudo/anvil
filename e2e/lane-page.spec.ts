@@ -126,6 +126,7 @@ test("a lane's Progress tab shows its burnup, states and people", async ({ page 
 // (its stage and a bar per group), and Issues marks the issue its plan names as covered and the other as added after.
 test("a lane's goal shows on its page and marks its issues", async ({ page }) => {
 	const dir = repo();
+	let session = '';
 	try {
 		await setCommands(page, fake);
 		const added = await json(page, 'LocalService/AddRepo', { path: dir });
@@ -157,13 +158,22 @@ test("a lane's goal shows on its page and marks its issues", async ({ page }) =>
 
 		await page.goto(`/lane?id=${delta}`);
 		const panel = page.getByTestId('lane-goal-panel');
-		await expect(panel).toContainText('ready');
+		await expect(panel).toContainText('not started');
 		await expect(panel.getByTestId('lane-goal-group')).toHaveCount(2);
 		await page.getByRole('tablist', { name: 'Lane sections' }).getByRole('tab', { name: /Issues/ }).click();
 		const row = (title: string) => page.getByTestId('lane-issue').filter({ hasText: title });
 		await expect(row('Draw the goal panel').getByTestId('lane-mark')).toHaveText('Covered · group 1');
 		await expect(row('Mark the issues').getByTestId('lane-mark')).toHaveText('Added after');
+
+		// An issue's own goal, on its row: where it is, never "ready".
+		const shot = await api(page, 'GoalService/OneShot', { issueId: ids[1], kind: 'claude', openPr: false });
+		expect(shot.ok(), await shot.text()).toBe(true);
+		session = (await shot.json()).sessionId;
+		await page.reload();
+		await page.getByRole('tablist', { name: 'Lane sections' }).getByRole('tab', { name: /Issues/ }).click();
+		await expect(row('Mark the issues').getByTestId('lane-goal-link')).toHaveText('Goal: Mark the issues (building)');
 	} finally {
+		if (session) await api(page, 'TerminalService/CancelSession', { id: session });
 		await api(page, 'LocalService/RemoveRepo', { path: dir });
 	}
 });

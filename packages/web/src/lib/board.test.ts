@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { NO_LANE, goalOf, laneLine, laneOf, laneOrder, matches, priorityRank, runningGoals } from './board.ts';
+import { NO_LANE, goalOf, goalWords, laneLine, laneOf, laneOrder, matches, priorityRank, runningGoals } from './board.ts';
 
 const issue = (over: Partial<{ id: string; type: string; state: string }> = {}) => ({ id: 'i1', type: 'bug', state: 'open', ...over });
 const goal = (progress: string, over: Partial<{ issueId: string; continuedById: string }> = {}) => ({ issueId: 'i1', progress, continuedById: '', ...over });
+
+void test("a goal's state in words, as goal_status says it", () => {
+	assert.equal(goalWords('waiting_on_ci'), 'waiting on CI');
+	assert.equal(goalWords('waiting_to_merge'), 'waiting to merge');
+	assert.equal(goalWords('building'), 'building');
+});
 
 void test('an issue without a goal waits in the inbox, an idea too; a parked one in parked', () => {
 	assert.equal(laneOf(issue(), undefined, []), 'inbox');

@@ -21,6 +21,7 @@
 	import IssueState from '#lib/IssueState.svelte';
 	import PiModel from '#lib/PiModel.svelte';
 	import Stats from '#lib/Stats.svelte';
+	import { goalWords } from '#lib/board.ts';
 	import { compact, short } from '#lib/duration.ts';
 	import { btn, Checkbox, Copyable, Icon, IconButton, input, PanelSection, PRTabs, SelectField, SplitButton, tag, toneText, toolbar, toolbarSpacer, type IconName, type Tone } from '@anvil/design-system';
 	import Editor from '#lib/Editor.svelte';
@@ -460,7 +461,7 @@
 								{#each goals as g (g.id)}
 									<a class="group/l -mx-2 flex min-w-0 flex-col gap-0.5 rounded-[var(--ds-radius)] px-2 py-1.5 hover:bg-accent" href="{resolve('/local/goal')}?id={encodeURIComponent(g.id)}" aria-label="Goal: {g.title}">
 										<span class="line-clamp-2 text-[13px] group-hover/l:underline">{g.title}</span>
-										<span class={caption}>{g.progress.replaceAll('_', ' ')}{#if compact(g.stats, Date.now())}&nbsp;·&nbsp;<span data-testid="stats-line">{compact(g.stats, Date.now())}</span>{/if}</span>
+										<span class={caption}>{goalWords(g.state)}{#if compact(g.stats, Date.now())}&nbsp;·&nbsp;<span data-testid="stats-line">{compact(g.stats, Date.now())}</span>{/if}</span>
 									</a>
 								{/each}
 								{#if startable}

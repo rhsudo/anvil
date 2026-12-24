@@ -4533,7 +4533,7 @@ async fn goal_status_shows_a_one_shot_goal_its_group_and_what_it_waits_on() {
     assert_eq!(tool(json!({ "issue": &issue[..8] })).await, by_goal);
     let list = tool(json!({})).await;
     assert!(
-        list.contains(&format!("goal {goal} (")) && list.contains(": ready: "),
+        list.contains(&format!("goal {goal} (")) && list.contains(": building: "),
         "{list}"
     );
     let nope = tool(json!({ "issue": "nope" })).await;
@@ -6403,6 +6403,69 @@ async fn ready_to_merge_waits_for_ci() {
         "{}",
         posted[0]
     );
+}
+
+/// Once its last group is closed a goal says what it waits for, in the list, on its page and in goal_status: never
+/// "ready". A fix pushed after "Ready to merge" was posted waits on its own CI again, and posts no second thread.
+#[tokio::test]
+async fn a_built_goal_says_what_it_waits_for() {
+    let a = setup().await;
+    let (goal, shared, wt, session) = last_close_on_forgejo(&a).await;
+    shared.lock().unwrap().green = false;
+    let says = async |state: &str, words: &str| {
+        let list = a.ok("GoalService/ListGoals", json!({})).await;
+        let listed = list["goals"].as_array().unwrap();
+        let listed = listed.iter().find(|g| g["id"] == goal.as_str()).unwrap();
+        assert_eq!(listed["state"], state, "{listed}");
+        let got = get_goal(&a, &goal).await;
+        assert_eq!(got["goal"]["state"], state, "{}", got["goal"]);
+        let status = mcp_call(&a, &session, "goal_status", json!({ "goal": goal })).await;
+        let line = status.lines().next().unwrap();
+        assert!(line.contains(&format!("): {words}: ")), "{status}");
+    };
+    let look = async |status: &str| {
+        ci_at(&shared, &git(&wt, &["rev-parse", "HEAD"]), status);
+        a.notify.check().await.unwrap();
+        a.notify.check().await.unwrap();
+    };
+    let commit = |path: &str, text: &str| {
+        std::fs::create_dir_all(wt.join(path).parent().unwrap()).unwrap();
+        std::fs::write(wt.join(path), text).unwrap();
+        git(&wt, &["add", path]);
+        git(&wt, &["commit", "-q", "-m", "Change a file"]);
+    };
+    commit(".forgejo/workflows/ci.yml", "on: pull_request\n");
+    says("final_checks", "final checks").await;
+    pass_gate(&a, &session).await;
+    says("final_checks", "final checks").await;
+
+    write_description(&a, &session).await;
+    for status in ["running", "failure"] {
+        look(status).await;
+        says("waiting_on_ci", "waiting on CI").await;
+    }
+    look("success").await;
+    says("waiting_to_merge", "waiting to merge").await;
+
+    commit("fix.txt", "fix\n");
+    pass_gate(&a, &session).await;
+    look("running").await;
+    says("waiting_on_ci", "waiting on CI").await;
+    look("success").await;
+    says("waiting_to_merge", "waiting to merge").await;
+    let posted = crate::work_queue::threads(&a, "Ready to merge: Speed up reviews").await;
+    assert_eq!(posted.len(), 1, "{posted:?}");
+
+    // A gate stored wrongly fails no list: the state reads only what it needs.
+    sqlx::query("UPDATE goal_stages SET json = json_remove(json, '$.facts') WHERE stage = 'final'")
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    says("waiting_to_merge", "waiting to merge").await;
+
+    merge_at(&shared, &git(&wt, &["rev-parse", "HEAD"]));
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(got["goal"]["state"], "done", "{}", got["goal"]);
 }
 
 /// The goal's merge closes the "Ready to merge" thread Anvil started: nothing is left for the reader to do there.

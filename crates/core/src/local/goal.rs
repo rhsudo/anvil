@@ -56,6 +56,68 @@ impl Progress {
     }
 }
 
+/// Where a goal is, as the reader sees it: its progress, with a ready goal's told apart by its groups, final gate and PR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GoalState {
+    Setup,
+    SetupFailed,
+    SetupCancelled,
+    NotStarted,
+    Building,
+    FinalChecks,
+    WaitingOnCi,
+    WaitingToMerge,
+    Done,
+    Ended,
+}
+
+impl GoalState {
+    pub const ALL: [GoalState; 10] = [
+        GoalState::Setup,
+        GoalState::SetupFailed,
+        GoalState::SetupCancelled,
+        GoalState::NotStarted,
+        GoalState::Building,
+        GoalState::FinalChecks,
+        GoalState::WaitingOnCi,
+        GoalState::WaitingToMerge,
+        GoalState::Done,
+        GoalState::Ended,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GoalState::Setup => "setup",
+            GoalState::SetupFailed => "setup_failed",
+            GoalState::SetupCancelled => "setup_cancelled",
+            GoalState::NotStarted => "not_started",
+            GoalState::Building => "building",
+            GoalState::FinalChecks => "final_checks",
+            GoalState::WaitingOnCi => "waiting_on_ci",
+            GoalState::WaitingToMerge => "waiting_to_merge",
+            GoalState::Done => "done",
+            GoalState::Ended => "ended",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<GoalState> {
+        GoalState::ALL.into_iter().find(|g| g.as_str() == s)
+    }
+
+    /// The words for a message: "waiting on CI", not "waiting_on_ci".
+    pub fn words(self) -> &'static str {
+        match self {
+            GoalState::SetupFailed => "setup failed",
+            GoalState::SetupCancelled => "setup cancelled",
+            GoalState::NotStarted => "not started",
+            GoalState::FinalChecks => "final checks",
+            GoalState::WaitingOnCi => "waiting on CI",
+            GoalState::WaitingToMerge => "waiting to merge",
+            g => g.as_str(),
+        }
+    }
+}
+
 /// Whose goal it is: one issue's, or a lane's (its issues, group by group). The goals table keeps exactly one of
 /// `issue_id` and `lane_id`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -133,5 +195,14 @@ mod tests {
         }
         assert_eq!(Progress::SetupFailed.words(), "setup failed");
         assert_eq!(Progress::parse("shaping"), None);
+    }
+
+    #[test]
+    fn each_goal_state_has_its_own_words() {
+        for g in GoalState::ALL {
+            assert_eq!(GoalState::parse(g.as_str()), Some(g));
+            assert_eq!(g.words().to_lowercase(), g.as_str().replace('_', " "));
+        }
+        assert_eq!(GoalState::WaitingOnCi.words(), "waiting on CI");
     }
 }
