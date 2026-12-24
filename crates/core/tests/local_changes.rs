@@ -242,16 +242,6 @@ fn new_files_are_checked_by_name_and_content_changed_files_by_the_lines_they_add
         "Secret-like file name (.env*)"
     );
     assert_eq!(
-        p(".env", Status::Modified, Some("+A=1")),
-        None,
-        "a tracked .env is checked by content only"
-    );
-    assert_eq!(
-        p(".env", Status::Deleted, None),
-        None,
-        "nothing of it is sent"
-    );
-    assert_eq!(
         p(
             "config/old.ts",
             Status::Deleted,
@@ -261,6 +251,47 @@ fn new_files_are_checked_by_name_and_content_changed_files_by_the_lines_they_add
         "Has lines that look like a Stripe live key",
         "a deleted file's patch is its old content"
     );
+}
+
+#[test]
+fn a_secret_named_file_is_withheld_whatever_its_status() {
+    let p = |path: &str, s: Status, patch: Option<&str>| privacy_reason(path, s, patch, false);
+    for (status, patch) in [
+        (Status::Added, "+PASSWORD=hunter2"),
+        (Status::Modified, "+PASSWORD=hunter2"),
+        (Status::Renamed, "+PASSWORD=hunter2"),
+        (Status::Deleted, "-PASSWORD=hunter2"),
+    ] {
+        assert_eq!(
+            p("app/.env", status, Some(patch)).as_deref(),
+            Some("Secret-like file name (.env*)"),
+            "{status:?}"
+        );
+    }
+    assert_eq!(
+        p(".env", Status::Deleted, None),
+        None,
+        "nothing of it is sent"
+    );
+    let token = fake(&["gh", "p_", &"a1B2".repeat(9)]);
+    for name in [
+        ".env.example",
+        "app/.env.production.sample",
+        ".env.template",
+        ".env.DIST",
+    ] {
+        assert_eq!(
+            p(name, Status::Modified, Some("+PASSWORD=")),
+            None,
+            "{name}: a template is meant to be read"
+        );
+        assert_eq!(
+            p(name, Status::Modified, Some(&format!("+TOKEN={token}"))).unwrap(),
+            "Has lines that look like an access token",
+            "{name}: its content still counts"
+        );
+    }
+    assert!(secret_name_reason(".env.example.local").is_some());
 }
 
 #[test]

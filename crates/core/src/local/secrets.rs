@@ -26,6 +26,11 @@ static SECRET_NAMES: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
     .collect()
 });
 
+/// `.env` templates, committed to be read: only their content is checked.
+static ENV_TEMPLATE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\.env(\..+)?\.(example|sample|template|dist)$").expect("a name rule")
+});
+
 /// Secret-scanner rules: patterns that are almost never anything but a live credential.
 static SECRET_CONTENT: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
     [
@@ -58,6 +63,9 @@ fn base_name(path: &str) -> &str {
 /// Why a file name looks like a secret.
 pub fn secret_name_reason(path: &str) -> Option<String> {
     let name = base_name(path);
+    if ENV_TEMPLATE.is_match(name) {
+        return None;
+    }
     SECRET_NAMES
         .iter()
         .find(|(r, _)| r.is_match(name))
@@ -87,25 +95,21 @@ pub enum Status {
     Renamed,
 }
 
-/// Why this file stays out of what pi is sent; `None` to send it. A new file is checked by name and content (one
-/// without a text patch is left out unchecked, unless known empty); a renamed one by its new name; a changed or
-/// deleted one by every line of its patch, since pi reads removed and context lines too (the donor checked only added
-/// lines, and skipped deleted files).
+/// Why this file stays out of what pi is sent; `None` to send it. Every file is checked by name (a renamed one by its
+/// new name: the caller checks the old one) and by every line of its patch, since pi reads removed and context lines
+/// too (the donor checked the names of new and renamed files only, and only added lines). One without a text patch is
+/// left out unchecked, unless known empty or deleted.
 pub fn privacy_reason(
     path: &str,
     status: Status,
     patch: Option<&str>,
     empty: bool,
 ) -> Option<String> {
-    if status == Status::Deleted {
-        // No patch: nothing of the file is sent.
-        return patch
-            .and_then(content_hit)
-            .map(|l| format!("Has lines that look like {l}"));
+    if status == Status::Deleted && patch.is_none() {
+        // Nothing of the file is sent.
+        return None;
     }
-    if matches!(status, Status::Added | Status::Renamed)
-        && let Some(r) = secret_name_reason(path)
-    {
+    if let Some(r) = secret_name_reason(path) {
         return Some(r);
     }
     if status == Status::Added {
