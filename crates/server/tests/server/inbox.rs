@@ -1711,13 +1711,14 @@ async fn a_message_names_its_sender_shortly_with_its_goal() {
         .await;
     let thread = r["threadId"].as_str().unwrap().to_owned();
     for s in [&setup_s, &group_s, &review_s, &repo_s] {
-        tool(
+        let sent = tool(
             &a,
             s,
             "inbox_send",
             json!({ "thread": thread, "body": "here" }),
         )
         .await;
+        assert_eq!(thread_of(&sent), thread, "{sent}");
     }
     let inbox = inbox_until(&a, |i| messages(i, &thread).len() == 5).await;
     let got: Vec<(Value, Value, Value)> = messages(&inbox, &thread)

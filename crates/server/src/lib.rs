@@ -32,7 +32,7 @@ use axum::{
 use rust_embed::RustEmbed;
 use sqlx::{
     Connection, SqlitePool,
-    sqlite::{SqliteConnectOptions, SqliteConnection, SqliteJournalMode},
+    sqlite::{SqliteConnectOptions, SqliteConnection, SqliteJournalMode, SqliteSynchronous},
 };
 
 use actors::{AuthActor, EventBus, SettingsActor};
@@ -66,7 +66,10 @@ pub async fn open_db(path: &Path) -> Result<SqlitePool, sqlx::Error> {
         .create_if_missing(true)
         // WAL: a reader never blocks a writer. In the default rollback journal a read held open by one actor made
         // another's write fail "database is locked" (filed_on_itsaplan on CI, 2026-12-10).
-        .journal_mode(SqliteJournalMode::Wal);
+        .journal_mode(SqliteJournalMode::Wal)
+        // On every connection these options open, so the whole pool: a commit doesn't wait for the disk with the write
+        // lock held, where a slow sync failed every other write (docs/decisions.md, "A commit doesn't wait for the disk").
+        .synchronous(SqliteSynchronous::Normal);
     // Migrations run with foreign keys off: a migration that rebuilds a parent table (0065 rebuilds `goals`) drops
     // it, and with them on `DROP TABLE` deletes every row first, cascading to its children
     // (https://www.sqlite.org/lang_droptable.html). sqlx-sqlite runs each migration in a transaction, where
@@ -748,6 +751,23 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(mode, "wal");
+    }
+
+    /// Synchronous FULL (2) syncs the disk in every commit, with the write lock held: on a busy disk every other write
+    /// failed "database is locked".
+    #[tokio::test]
+    async fn a_commit_does_not_wait_for_the_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = super::open_db(&dir.path().join("anvil.db")).await.unwrap();
+        // Two at once, so not only the pool's first connection is asked.
+        let (mut a, mut b) = (pool.acquire().await.unwrap(), pool.acquire().await.unwrap());
+        for conn in [&mut *a, &mut *b] {
+            let synchronous: i64 = sqlx::query_scalar("PRAGMA synchronous")
+                .fetch_one(conn)
+                .await
+                .unwrap();
+            assert_eq!(synchronous, 1, "NORMAL");
+        }
     }
 }
 
