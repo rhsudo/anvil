@@ -435,6 +435,9 @@ changed twice since: "A group's review is a review session" and "finish_group ru
   (`Goal.starts_session`, Anvil's answer); pi and its model, picked there, become the goal's `kind` and `model`, and the picker
   opens on the goal's own. While the work session is live, one button goes on in it, and a `StartGroup` naming a model is refused:
   a running session's model doesn't change. A start naming none (the queue, `group_start`) uses the goal's.
+  Which group can start is Anvil's answer (`GoalStart`, by the rule `StartGroup` refuses with), pushed with the sessions
+  list. The goal page and the goal's live work session (its page and the console) read that one list: the session's
+  header names the goal's state with a link, and offers the start and Add to queue, or the queue's link once queued.
 - *The PR's title* is main's squash-commit subject: an imperative line of at most 72 characters, no `WIP:`. Anvil
   refuses another and writes nothing, so the session can call `write_pr_description` again (The final gate, below).
 - *"Ready to merge"* reaches the inbox once the PR's CI has passed at the gated head, or when the commit has no CI
@@ -480,6 +483,8 @@ recorded as before; only "an agent per step" goes. Anvil issue `ae34ec31`, plan 
   reader's own directories.
 - **Close and Cancel** on a repository session: it drives nothing, so Cancel ends it and Close is refused. On a work
   session they act on its group (else its setup); Cancel ends the session only with the worktree it runs in.
+  With no group running and one that can start, Cancel asks first: the session ends; the goal, its plan and its queue
+  place stay; a later start makes a new session unless the reader resumes this one.
 - **Two reader gates** (the reader's rule, 2026-12-08): the reader approves the plan and approves the pull request;
   the goal's work session does everything between. The interview, facts and goal plan are the reader's decisions on the
   goal page, and every button (Close, tick, Group done) stays theirs too. With Orchestrate on, the point of contact

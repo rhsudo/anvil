@@ -219,6 +219,25 @@ message WatchWorkResponse {
   repeated Orchestration orchestrations = 2;
   // The status of a repository the list doesn't carry (nothing queued).
   WorkStatus idle = 3;
+  // The ready goals with a group that can start now, by goal id.
+  repeated GoalStart starts = 4;
+}
+
+// A ready goal's next group, startable now (StartGroup takes it). Decided by Anvil; a goal with a group running, or
+// with none left to start, has none.
+message GoalStart {
+  string goal_id = 1;
+  // The goal's work session; empty when it has none.
+  string session_id = 2;
+  // What AddWork takes: its issue, or its lane.
+  string issue_id = 3;
+  int64 lane_id = 4;
+  // The group.
+  int32 n = 5;
+  // Where the goal is (Goal.state): not_started, or building once a group has run (this start resumes it).
+  string state = 6;
+  // Its issue or lane is in the work queue, which starts the group at its turn.
+  bool queued = 7;
 }
 
 // A repository whose session keeps its queue filled.

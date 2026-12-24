@@ -44,10 +44,10 @@ only:
 A 2-group goal opens 4 terminals: 1 work session, the plan council and 2 group reviews. A one-shot starts its work
 session at the group plan: there is no setup, and no council.
 
-Starting a group (the goal page, `group_start` from a repository session, the queue, or `finish_group` for the next
-group) only puts the goal's work session on that group: it is resumed when paused or at rest, or started in the worktree
-when it has gone. No other session plans or builds a group. Only a start that makes a session takes a CLI and a pi model
-from the reader, and the goal keeps that model; a live session keeps its own.
+Starting a group (the goal page, the work session's own header, `group_start` from a repository session, the queue, or
+`finish_group` for the next group) only puts the goal's work session on that group: it is resumed when paused or at
+rest, or started in the worktree when it has gone. No other session plans or builds a group. Only a start that makes a
+session takes a CLI and a pi model from the reader, and the goal keeps that model; a live session keeps its own.
 
 ## Phases of the work session
 

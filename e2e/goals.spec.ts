@@ -839,6 +839,70 @@ test('Restart keeps a running group, and Cancel group asks first', async ({ page
 	}
 });
 
+// ANVIL-390: a goal's setup leaves its session with the next step: its header says the goal is ready and starts it here.
+test("a ready goal's session offers Start goal", async ({ page }) => {
+	test.setTimeout(150_000);
+	await setCommands(page, fake);
+	const dir = repo(GROUPS);
+	const sessions: string[] = [];
+	try {
+		await setUpGoal(page, dir, sessions);
+		const goal = new URL(page.url()).searchParams.get('id')!;
+		const id = sessions.at(-1)!;
+		const group = async () => (await (await api(page, 'GoalService/GetGoal', { id: goal })).json()).groups[0];
+		const { issueId } = (await (await api(page, 'GoalService/GetGoal', { id: goal })).json()).goal;
+
+		// The console, on a page of its own: the goal's state, linked, and both ways on.
+		await page.goto('/local');
+		const dock = page.getByTestId('repo-side-panel');
+		const opener = page.getByRole('button', { name: 'Open the console' });
+		await expect(dock.filter({ visible: true }).or(opener)).toBeVisible();
+		if (await opener.isVisible()) await opener.click();
+		const link = new RegExp(`/local/goal\\?id=${goal}`);
+		await expect(dock.getByRole('link', { name: 'Goal ready · not started' })).toHaveAttribute('href', link);
+		const start = { name: 'Start goal', exact: true };
+		await expect(dock.getByRole('button', start)).toBeVisible();
+		await expect(dock.getByRole('button', { name: 'Add to queue' })).toBeVisible();
+		// Cancel says what ends and what stays, and asks.
+		const sheet = page.getByRole('dialog', { name: 'Cancel this session?' });
+		await dock.getByRole('button', { name: 'Cancel', exact: true }).click();
+		await expect(sheet).toContainText("This session ends. Its goal, the goal's plan and its place in the work queue stay.");
+		await expect(sheet).toContainText('makes a new session, without this conversation, unless you Resume this one first');
+		await sheet.getByRole('button', { name: 'Keep session' }).click();
+		await expect(sheet).toBeHidden();
+		// Queued, the queue starts it: neither button is offered.
+		expect((await api(page, 'IssueService/SetIssueReady', { id: issueId, ready: true })).ok()).toBe(true);
+		await dock.getByRole('button', { name: 'Add to queue' }).click();
+		await expect(dock.getByRole('link', { name: 'In the work queue' })).toHaveAttribute('href', /\/work$/);
+		await expect(dock.getByRole('button', start)).toHaveCount(0);
+		await expect(dock.getByRole('button', { name: 'Add to queue' })).toHaveCount(0);
+		await dock.getByRole('button', { name: 'Collapse Console' }).click();
+
+		// The session's page says the same, and starts group 1 in this session once it is out of the queue.
+		await page.goto(`/local/terminal?id=${encodeURIComponent(id)}`);
+		await expect(page.getByRole('link', { name: 'In the work queue' })).toBeVisible();
+		await expect(page.getByRole('button', start)).toHaveCount(0);
+		expect((await api(page, 'WorkService/RemoveWork', { issueId })).ok()).toBe(true);
+		await expect(page.getByRole('link', { name: 'Goal ready · not started' })).toHaveAttribute('href', link);
+		await expect(page.getByRole('button', { name: 'Add to queue' })).toBeVisible();
+		await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+		await expect(sheet).toContainText('This session ends.');
+		await sheet.getByRole('button', { name: 'Keep session' }).click();
+		expect((await group()).state).toBe('not_started');
+		await page.getByRole('button', start).click();
+		await expect(screen(page)).toContainText(/\[Anvil\] Group 1 of \S+ started/);
+		expect(await group()).toMatchObject({ state: 'running', sessionId: id });
+		await expect(page.getByRole('button', { name: 'Cancel group 1' })).toBeVisible();
+		await expect(page.getByRole('button', start)).toHaveCount(0);
+		await expect(page.getByRole('link', { name: 'Goal ready · not started' })).toHaveCount(0);
+	} finally {
+		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });
+		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+		await setCommands(page, '');
+	}
+});
+
 test('a repository session\'s PR updates (history typed into it) can be turned off and stay off', async ({ page }) => {
 	await setCommands(page, fake);
 	const dir = repo();

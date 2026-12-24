@@ -52,24 +52,29 @@ impl TerminalService for TerminalSvc {
             self.issues.watch(),
             self.inbox.watch(),
             self.terminals.mode(),
-            true,
+            self.goals.watch_work(),
+            None::<Vec<GoalStart>>,
         );
         let lists = futures::stream::unfold(
             state,
-            |(mut rx, mut px, mut ix, mut mx, first)| async move {
-                if !first {
+            |(mut rx, mut px, mut ix, mut mx, mut wx, sent)| async move {
+                if let Some(sent) = sent {
                     tokio::select! {
                         r = rx.changed() => r.ok()?,
                         r = px.changed() => r.ok()?,
                         r = ix.changed() => r.ok()?,
                         r = mx.changed() => r.ok()?,
+                        // The queue's list is sent again at every pass (every 2 s): only other starts are news here.
+                        r = async { wx.wait_for(|w| w.starts != sent).await.map(|_| ()) } => r.ok()?,
                     }
                 }
                 let mut r = rx.borrow_and_update().clone();
                 r.proposals = px.borrow_and_update().proposals.clone();
                 r.inbox = Some(ix.borrow_and_update().clone()).into();
                 r.mode = mx.borrow_and_update().wire().into();
-                Some((Ok(r), (rx, px, ix, mx, false)))
+                r.starts = wx.borrow_and_update().starts.clone();
+                let sent = Some(r.starts.clone());
+                Some((Ok(r), (rx, px, ix, mx, wx, sent)))
             },
         );
         Response::stream_ok(lists)
