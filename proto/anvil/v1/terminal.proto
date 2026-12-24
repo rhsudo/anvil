@@ -102,6 +102,8 @@ message TerminalSession {
   bool waking = 25;
   // The running group a work session builds, which CancelSession would drop; 0 when none.
   int32 group = 26;
+  // Since when a line Anvil types into it has waited on its prompt's unsent text, epoch ms; 0 when none waits.
+  int64 held_since_ms = 27;
 }
 
 message WatchTerminalsRequest {}

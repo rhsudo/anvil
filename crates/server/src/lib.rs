@@ -340,6 +340,7 @@ pub async fn start_actors_with_search(
                 issues.clone(),
                 inbox.clone(),
                 sync_every,
+                local::notify::UNSENT_LIMIT,
             ),
             // Every 5 s in the app (a twelfth of the sync interval), so a waiting write goes soon after itsaplan is back.
             outbox.child_spec(

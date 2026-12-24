@@ -63,6 +63,7 @@
 						{/if}
 					</div>
 					{#if waiting(s.id)}<span class="font-sans text-[12px] font-medium text-[var(--ds-warning)]">waiting for you</span>{/if}
+					{#if s.heldSinceMs}<span class="font-sans text-[12px] font-medium text-[var(--ds-warning)]">Anvil's messages wait: the prompt holds unsent text</span>{/if}
 					{#if s.prompt && !s.title}<span class="truncate font-sans text-[12px] text-muted-foreground" title={s.prompt}>{s.prompt}</span>{/if}
 					<span class="font-sans text-[12px] text-muted-foreground">
 						{#if s.title}<span title={s.prompt || undefined}>{sessionPlace(s)} · </span>{/if}

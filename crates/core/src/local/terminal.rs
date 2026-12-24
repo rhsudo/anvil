@@ -134,9 +134,10 @@ impl TypeOutcome {
 
 /// The reader's prompt draft, guessed from the keys they typed into the PTY.
 ///
-/// Conservative: any typed text or bracketed paste makes it unsent; only a bare Enter or Ctrl-C clears it. Unknown
-/// escape and control sequences leave the flag unchanged, and nothing proves the prompt is empty. Backspace never
-/// decrements: if the reader deletes everything the prompt stays unsent until they submit or clear it.
+/// Conservative: any typed text, bracketed paste or key that can put text in the prompt (Up recalls a message, Tab
+/// accepts a suggestion) makes it unsent; only a bare Enter or Ctrl-C clears it. Other escape and control sequences
+/// leave the flag unchanged, and nothing proves the prompt is empty. Backspace never decrements: if the reader deletes
+/// everything the prompt stays unsent until they submit or clear it.
 #[derive(Clone, Debug, Default)]
 pub struct Draft {
     unsent: bool,
@@ -147,6 +148,8 @@ pub struct Draft {
 enum DraftState {
     #[default]
     Normal,
+    /// A backslash was typed: Enter right after it is a new line in Claude Code's prompt.
+    Backslash,
     /// An ESC was seen; the next byte decides what sequence it is.
     Escape,
     /// A CSI sequence after `ESC [` is being collected.
@@ -165,6 +168,12 @@ const CSI_MAX: usize = 32;
 /// A string reply longer than this was never one: what follows counts as typed again.
 const STR_MAX: usize = 4096;
 
+/// Whether an arrow key's last byte is one that can put text in the prompt: Up recalls a message or takes a queued one
+/// back, Right accepts a suggestion.
+fn fills_prompt(arrow: u8) -> bool {
+    matches!(arrow, b'A' | b'C')
+}
+
 impl Draft {
     /// Whether the prompt holds unsent reader text.
     pub fn unsent(&self) -> bool {
@@ -179,10 +188,15 @@ impl Draft {
 
     /// Feeds the bytes of reader input (keys or paste), as the PTY receives them.
     pub fn feed(&mut self, bytes: &[u8]) {
+        // A view sends a key or a terminal's reply whole: text in the write after a lone ESC was typed after the Esc key.
+        if matches!(self.state, DraftState::Escape) && matches!(bytes.first(), Some(0x20..=0x7e)) {
+            self.state = DraftState::Normal;
+        }
         for &byte in bytes {
             let state = std::mem::take(&mut self.state);
             self.state = match state {
-                DraftState::Normal => self.feed_normal(byte),
+                DraftState::Backslash if byte == b'\r' => DraftState::Normal,
+                DraftState::Normal | DraftState::Backslash => self.feed_normal(byte),
                 DraftState::Escape => self.feed_escape(byte),
                 DraftState::Csi(mut params) => {
                     if byte == 0x03 {
@@ -193,6 +207,7 @@ impl Draft {
                             self.unsent = true;
                             DraftState::Paste(0)
                         } else {
+                            self.unsent |= params.is_empty() && fills_prompt(byte);
                             DraftState::Normal
                         }
                     } else if (0x20..=0x3f).contains(&byte) && params.len() < CSI_MAX {
@@ -207,6 +222,7 @@ impl Draft {
                     if byte == 0x1b {
                         DraftState::Escape
                     } else {
+                        self.unsent |= fills_prompt(byte);
                         DraftState::Normal
                     }
                 }
@@ -244,6 +260,16 @@ impl Draft {
                 DraftState::Normal
             }
             0x1b => DraftState::Escape,
+            b'\\' => {
+                self.unsent = true;
+                DraftState::Backslash
+            }
+            // Ctrl+G (the editor), Tab (a suggestion), Ctrl+P and R (history), S (a stash), V (an image), Y (what was
+            // deleted) and _ (undo) can put text in the prompt.
+            0x07 | b'\t' | 0x10 | 0x12 | 0x13 | 0x16 | 0x19 | 0x1f => {
+                self.unsent = true;
+                DraftState::Normal
+            }
             0x20..=0x7e => {
                 self.unsent = true;
                 DraftState::Normal
@@ -252,7 +278,7 @@ impl Draft {
                 self.unsent = true;
                 DraftState::Normal
             }
-            // Other control bytes (Ctrl-U, Backspace, Tab, ...) are ignored; they never prove the prompt is empty.
+            // Other control bytes (Ctrl-U, Backspace, Ctrl-L, ...) are ignored; they never prove the prompt is empty.
             _ => DraftState::Normal,
         }
     }

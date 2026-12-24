@@ -187,6 +187,44 @@ fn unknown_escape_and_control_sequences_keep_an_unsent_draft_unsent() {
     assert!(!draft.unsent());
 }
 
+/// ANVIL-387: `just update[Anvil] …`. A key can put text in the prompt that was never typed.
+#[test]
+fn a_key_that_fills_the_prompt_makes_it_unsent() {
+    let filled = |writes: &[&[u8]]| {
+        let mut draft = Draft::default();
+        writes.iter().for_each(|w| draft.feed(w));
+        draft.unsent()
+    };
+    // Up and Right, plain and in application mode; Tab; Ctrl+G, P, R, S, V, Y and _.
+    for key in [
+        "\x1b[A", "\x1b[C", "\x1bOA", "\x1bOC", "\t", "\x07", "\x10", "\x12", "\x13", "\x16",
+        "\x19", "\x1f",
+    ] {
+        assert!(filled(&[key.as_bytes()]), "{key:?}");
+        assert!(!filled(&[key.as_bytes(), b"\r"]), "{key:?}, then sent");
+    }
+    // Ctrl+L (the view sends it), Shift+Tab, Shift+Up, Down, a mouse report, focus in and out.
+    for key in [
+        "\x0c",
+        "\x1b[Z",
+        "\x1b[1;2A",
+        "\x1b[B",
+        "\x1b[<64;10;5M",
+        "\x1b[I",
+        "\x1b[O",
+    ] {
+        assert!(!filled(&[key.as_bytes()]), "{key:?}");
+    }
+    assert!(
+        filled(&[b"one\\", b"\r"]),
+        "a backslash, then Enter, is a new line"
+    );
+    assert!(!filled(&[b"one\\", b"\r", b"two", b"\r"]));
+    // The Esc key, then typing: not a terminal's reply, which comes in one write.
+    assert!(filled(&[b"\x1b", b"Please"]));
+    assert!(!filled(&[b"\x1b", b"Please", b"\r"]));
+}
+
 #[test]
 fn type_outcome_is_serialized_by_name() {
     for (outcome, name) in [

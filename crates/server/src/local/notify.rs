@@ -6,6 +6,7 @@
 //! fixed text: nothing from the event (a log, a review, a comment, a check's name) is ever typed.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::time::Duration;
 
 use anvil_core::local::pr::GateKind;
@@ -17,7 +18,7 @@ use sqlx::SqlitePool;
 use crate::actors::AppError;
 use crate::forge::{Forge, Forges, forge_for};
 use crate::local::goals::{CiEnd, Goals, OPEN_PR_LIMIT};
-use crate::local::inbox::Inbox;
+use crate::local::inbox::{Inbox, Settles};
 use crate::local::issues::Issues;
 use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
 use crate::local::terminals::{Driver, Purpose, Terminals};
@@ -39,6 +40,8 @@ pub(crate) const PEEK: Duration = Duration::from_millis(300);
 /// How often the point of contact and the orchestrators are looked at: a waiting plan reaches them within this, not
 /// within the pull requests' minute.
 pub(crate) const CONTACT_EVERY: Duration = Duration::from_secs(5);
+/// How long the reader's unsent text may hold a line for the point of contact before the inbox asks about it.
+pub const UNSENT_LIMIT: Duration = Duration::from_secs(3 * 60);
 
 #[derive(Clone)]
 pub struct Notify {
@@ -59,12 +62,18 @@ impl Default for Notify {
     }
 }
 
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
 fn down(e: CallError) -> AppError {
     AppError::Precondition(format!("Anvil's PR watcher is unavailable: {e}"))
 }
 
 impl Notify {
-    /// Looks at every group's pull request every `every`.
+    /// Looks at every group's pull request every `every`; unsent text may hold a contact's line for `unsent_limit`.
     #[allow(clippy::too_many_arguments)]
     pub fn child_spec(
         &self,
@@ -76,6 +85,7 @@ impl Notify {
         issues: Issues,
         inbox: Inbox,
         every: Duration,
+        unsent_limit: Duration,
     ) -> ChildSpec {
         ChildSpec::worker(
             "notify",
@@ -89,6 +99,7 @@ impl Notify {
                 issues,
                 inbox,
                 every,
+                unsent_limit,
                 self.forges.clone(),
                 self.local_prs.clone(),
             ),
@@ -181,6 +192,9 @@ pub struct NotifyServer {
     /// Where a red main's fix ticket is announced, for the reader to mark ready and queue.
     inbox: Inbox,
     every: Duration,
+    unsent_limit: Duration,
+    /// The points of contact whose held lines the inbox asks about, with their folder.
+    asked: HashMap<String, String>,
     /// What each session is still to be told, waiting for it to be idle.
     pending: HashMap<String, Vec<String>>,
     /// Points of contact told of a waiting proposal: told whatever their own toggle says.
@@ -208,6 +222,7 @@ impl GenServer for NotifyServer {
         Issues,
         Inbox,
         Duration,
+        Duration,
         Handle<Forges>,
         Handle<crate::local::prs::LocalPrs>,
     );
@@ -216,7 +231,7 @@ impl GenServer for NotifyServer {
     type Info = Info;
 
     async fn init(
-        (pool, ledger, pr, terminals, goals, issues, inbox, every, forges, local_prs): Self::Args,
+        (pool, ledger, pr, terminals, goals, issues, inbox, every, unsent_limit, forges, local_prs): Self::Args,
         me: &Ctx<Self>,
     ) -> Result<Self, String> {
         // Once now: what changed while Anvil was stopped.
@@ -245,6 +260,8 @@ impl GenServer for NotifyServer {
             issues,
             inbox,
             every,
+            unsent_limit,
+            asked: HashMap::new(),
             pending: HashMap::new(),
             contacts: HashSet::new(),
             told_proposals: HashSet::new(),
@@ -271,6 +288,7 @@ impl GenServer for NotifyServer {
                 if let Err(e) = self.tell_orchestrators(me).await {
                     eprintln!("anvil: telling the orchestrators failed: {e:?}");
                 }
+                self.ask_about_unsent().await;
                 me.send_after(CONTACT_EVERY, Info::Contact);
             }
         }
@@ -730,6 +748,68 @@ impl NotifyServer {
         Ok(())
     }
 
+    /// A point of contact whose unsent text has held a line for `unsent_limit`: one notice asks the reader to send or
+    /// clear it, closed once no line waits. One that fails is tried again at the next look and holds up no other.
+    async fn ask_about_unsent(&mut self) {
+        let mut held = self.terminals.watch().borrow().sessions.clone();
+        held.retain(|s| s.held_since_ms != 0);
+        let over: Vec<(String, String)> = self
+            .asked
+            .iter()
+            .filter(|(id, _)| !held.iter().any(|s| s.id == **id))
+            .map(|(id, folder)| (id.clone(), folder.clone()))
+            .collect();
+        for (id, folder) in over {
+            let settles = Settles::Prompt(id.clone());
+            let closed = self.inbox.settled(&folder, settles).await;
+            if let Err(e) = &closed {
+                eprintln!("anvil: closing the notice about unsent text in {folder} failed: {e:?}");
+            }
+            // Its folder gone, no later try helps: the notice closes at Anvil's next start.
+            if closed.is_ok() || !Path::new(&folder).is_dir() {
+                self.asked.remove(&id);
+            }
+        }
+        for s in held {
+            if self.asked.contains_key(&s.id)
+                || s.folder_gone
+                || now_ms() - s.held_since_ms < self.unsent_limit.as_millis() as i64
+            {
+                continue;
+            }
+            match self.terminals.contact(&s.cwd).await {
+                Ok((Some(contact), _)) if contact == s.id => {}
+                Ok(_) => continue,
+                Err(e) => {
+                    eprintln!("anvil: reading the point of contact failed: {e:?}");
+                    continue;
+                }
+            }
+            let body = "Anvil's messages to the repository session wait: its prompt holds text you haven't sent. Send \
+                        it or clear it (Ctrl-C). It can look empty: text you deleted counts until then.";
+            let posted = self
+                .inbox
+                .notice(
+                    &s.cwd,
+                    Settles::Prompt(s.id.clone()),
+                    true,
+                    "Anvil's messages wait",
+                    body.to_owned(),
+                    vec![],
+                )
+                .await;
+            match posted {
+                Ok(_) => {
+                    self.asked.insert(s.id, s.cwd);
+                }
+                Err(e) => eprintln!(
+                    "anvil: asking about the unsent text in {} failed: {e:?}",
+                    s.cwd
+                ),
+            }
+        }
+    }
+
     /// A queued item's PR that passes every merge gate (`merge::check`): one fixed line to the repository's point of
     /// contact, once per head (kept in the ledger, so a restart doesn't repeat it). `merge_candidates` alone says when
     /// the contact merges.
@@ -1167,9 +1247,7 @@ impl NotifyServer {
 
     /// Types each waiting session's line once it is idle; a session that ended is told nothing.
     async fn flush(&mut self, me: &Ctx<Self>) {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as i64);
+        let now = now_ms();
         // Each session's own lines, then the hand-offs it is told as a point of contact, which stay stored until typed.
         let mut waiting: HashMap<String, (Vec<String>, Lines)> = std::mem::take(&mut self.pending)
             .into_iter()

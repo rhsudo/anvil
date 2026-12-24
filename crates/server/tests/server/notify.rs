@@ -145,6 +145,10 @@ impl T {
     }
 
     async fn view(&self) -> Socket {
+        self.view_of(&self.session).await
+    }
+
+    async fn view_of(&self, session: &str) -> Socket {
         let token = self
             .a
             .call("TerminalService/GetTerminalToken", json!({}))
@@ -153,9 +157,8 @@ impl T {
             .unwrap()
             .to_owned();
         let mut req = format!(
-            "{}/terminal/{}",
+            "{}/terminal/{session}",
             self.a.base.replace("http://", "ws://"),
-            self.session
         )
         .into_client_request()
         .unwrap();
@@ -312,6 +315,232 @@ async fn unsent_prompt_cleared_by_ctrl_c_releases_the_notice() {
         "{out:?}"
     );
     assert_eq!(out.matches("[Anvil]").count(), 1, "{out:?}");
+}
+
+impl T {
+    /// Since when a line for the session has waited on its unsent text; 0 when none waits.
+    fn held(&self) -> i64 {
+        let list = self.a.actors.terminals.watch();
+        let list = list.borrow();
+        let mut mine = list.sessions.iter().filter(|s| s.id == self.session);
+        mine.next().unwrap().held_since_ms
+    }
+
+    /// An inbox message for the session, about `subject`.
+    async fn message(&self, subject: &str) {
+        self.a
+            .call(
+                "InboxService/StartThread",
+                json!({ "repo": self._dir.path().join("repo"), "subject": subject, "body": "x", "tags": [self.session] }),
+            )
+            .await;
+    }
+}
+
+impl T {
+    /// A second watcher that asks about unsent text after `limit`: Anvil's own waits minutes.
+    async fn asks_after(&self, limit: Duration) -> anvil_server::otp::Root {
+        let actors = &self.a.actors;
+        anvil_server::otp::Root::start(
+            anvil_server::ROOT_FLAGS,
+            vec![anvil_server::local::notify::Notify::default().child_spec(
+                actors.pool.clone(),
+                Default::default(),
+                actors.pr.clone(),
+                actors.terminals.clone(),
+                actors.goals.clone(),
+                actors.issues.clone(),
+                actors.inbox.clone(),
+                Duration::from_secs(3600),
+                limit,
+            )],
+        )
+        .await
+        .unwrap()
+    }
+
+    /// Each notice about unsent text, newest first: whether it is closed, and whether it waits for the reader.
+    fn notices(&self) -> Vec<(bool, bool)> {
+        let inbox = self.a.actors.inbox.watch();
+        let inbox = inbox.borrow();
+        let ours = inbox
+            .threads
+            .iter()
+            .filter(|n| n.subject == "Anvil's messages wait");
+        ours.map(|n| (n.closed, n.waiting)).collect()
+    }
+}
+
+/// Polls `done` for up to 20 s.
+async fn until(what: &str, mut done: impl FnMut() -> bool) {
+    for _ in 0..200 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("never: {what}");
+}
+
+/// ANVIL-387: any line Anvil types, here the inbox's, shows on its session while the reader's unsent text holds it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_held_by_unsent_text_marks_its_session() {
+    let t = setup(false).await;
+    let mut s = t.view().await;
+    read_until(&mut s, "ready").await;
+    // An empty prompt holds nothing: the line is typed, and the session never marked.
+    let mut list = t.a.actors.terminals.watch();
+    let session = t.session.clone();
+    let marked = tokio::spawn(async move {
+        let mine = |s: &anvil_server::proto::anvil::v1::TerminalSession| {
+            s.id == session && s.held_since_ms != 0
+        };
+        list.wait_for(|l| l.sessions.iter().any(mine)).await.is_ok()
+    });
+    t.message("First").await;
+    told(&mut s, "thread First").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!marked.is_finished(), "marked with an empty prompt");
+    marked.abort();
+
+    s.send(Message::Binary(b"half a message".to_vec().into()))
+        .await
+        .unwrap();
+    t.message("Second").await;
+    until("marked", || t.held() > 0).await;
+    let since = t.held();
+    let quiet = read_for(&mut s, Duration::from_secs(4)).await;
+    assert!(!quiet.contains("Anvil's inbox"), "{quiet:?}");
+    assert_eq!(t.held(), since, "the same wait");
+
+    s.send(Message::Binary(b"\r".to_vec().into()))
+        .await
+        .unwrap();
+    told(&mut s, "thread Second").await;
+    until("unmarked", || t.held() == 0).await;
+}
+
+/// ANVIL-387: a line for the point of contact that waits on the reader's unsent text asks them once in the inbox, until
+/// it is typed.
+#[tokio::test(flavor = "multi_thread")]
+async fn unsent_text_that_holds_the_contact_posts_one_notice_until_the_line_is_typed() {
+    let t = setup(false).await;
+    t.contact_decides().await;
+    let actors = &t.a.actors;
+    let limit = Duration::from_secs(3);
+    let _root = t.asks_after(limit).await;
+    let notices = || t.notices();
+    let mut s = t.view().await;
+    read_until(&mut s, "ready").await;
+
+    // An empty prompt: the line is typed, and nothing asks, past the limit and the next look (5 s).
+    t.message("First").await;
+    told(&mut s, "thread First").await;
+    tokio::time::sleep(limit + Duration::from_secs(6)).await;
+    assert_eq!(notices(), []);
+
+    s.send(Message::Binary(b"half a message".to_vec().into()))
+        .await
+        .unwrap();
+    t.message("Second").await;
+    until("a notice", || notices() == [(false, true)]).await;
+    let quiet = read_for(&mut s, Duration::from_secs(7)).await;
+    assert!(!quiet.contains("Anvil's inbox"), "{quiet:?}");
+    assert_eq!(notices(), [(false, true)], "one notice for the wait");
+
+    s.send(Message::Binary(b"\r".to_vec().into()))
+        .await
+        .unwrap();
+    told(&mut s, "thread Second").await;
+    until("the notice closes", || notices() == [(true, false)]).await;
+
+    // Anvil restarts during a wait, which is then counted anew: the notice before it closes.
+    s.send(Message::Binary(b"another".to_vec().into()))
+        .await
+        .unwrap();
+    t.message("Third").await;
+    until("a second notice", || notices().contains(&(false, true))).await;
+    let restarted = anvil_server::local::inbox::Inbox::default();
+    let _inbox = anvil_server::otp::Root::start(
+        anvil_server::ROOT_FLAGS,
+        vec![restarted.child_spec(
+            actors.pool.clone(),
+            Default::default(),
+            actors.terminals.clone(),
+        )],
+    )
+    .await
+    .unwrap();
+    let after = restarted.watch().borrow().clone();
+    assert!(
+        after
+            .threads
+            .iter()
+            .filter(|n| n.subject == "Anvil's messages wait")
+            .all(|n| n.closed),
+        "{after:?}"
+    );
+}
+
+/// A contact whose folder is gone can't be asked about any more; the other repositories' still are.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contact_whose_folder_is_gone_keeps_no_other_from_being_asked_about() {
+    let t = setup(false).await;
+    t.contact_decides().await;
+    let _root = t.asks_after(Duration::from_secs(1)).await;
+    let gone = t._dir.path().join("gone");
+    std::fs::create_dir_all(&gone).unwrap();
+    git(&gone, &["init", "-q"]);
+    let r =
+        t.a.call(
+            "TerminalService/StartTerminal",
+            json!({ "kind": "claude", "cwd": gone, "purpose": "repo", "cols": 200, "rows": 30 }),
+        )
+        .await;
+    let other = r["session"]["id"].as_str().unwrap();
+    let mut o = t.view_of(other).await;
+    read_until(&mut o, "ready").await;
+    o.send(Message::Binary(b"half".to_vec().into()))
+        .await
+        .unwrap();
+    t.a.call(
+        "InboxService/StartThread",
+        json!({ "repo": gone, "subject": "Other", "body": "x", "tags": [other] }),
+    )
+    .await;
+    until("its notice", || t.notices().len() == 1).await;
+    std::fs::remove_dir_all(&gone).unwrap();
+    o.send(Message::Binary(b"\r".to_vec().into()))
+        .await
+        .unwrap();
+    told(&mut o, "thread Other").await;
+
+    let mut s = t.view().await;
+    read_until(&mut s, "ready").await;
+    s.send(Message::Binary(b"half a message".to_vec().into()))
+        .await
+        .unwrap();
+    t.message("Mine").await;
+    until("the other repository's notice", || t.notices().len() == 2).await;
+}
+
+/// A hook hands a held line over while the text stays unsent: nothing waits on it any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_line_a_hook_hands_over_marks_its_session_no_longer() {
+    let t = setup(false).await;
+    let socket = t._dir.path().join("anvil.sock");
+    anvil_server::local::mcp::serve(&socket, &t.a.actors).unwrap();
+    let mut s = t.view().await;
+    read_until(&mut s, "ready").await;
+    s.send(Message::Binary(b"half a message".to_vec().into()))
+        .await
+        .unwrap();
+    t.message("Held").await;
+    until("marked", || t.held() > 0).await;
+    assert_ne!(hook(&t, &socket, "Stop").await, json!({}), "handed over");
+    // Not tried for 30 s, and the next list.
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    until("unmarked", || t.held() == 0).await;
 }
 
 #[tokio::test]
@@ -741,6 +970,7 @@ async fn a_restart_does_not_repeat_the_orchestrators_line() {
             actors.issues.clone(),
             actors.inbox.clone(),
             Duration::from_secs(3600),
+            Duration::from_secs(3600),
         )],
     )
     .await
@@ -1037,6 +1267,7 @@ async fn what_waits_for_the_contact_outlives_the_contact_and_a_restart() {
             actors.goals.clone(),
             actors.issues.clone(),
             actors.inbox.clone(),
+            Duration::from_secs(3600),
             Duration::from_secs(3600),
         )],
     )

@@ -459,6 +459,63 @@ test("New session with pi runs the picked model", async ({ page }) => {
   }
 });
 
+test("a tab says that Anvil's messages wait on unsent text", async ({
+  page,
+}) => {
+  await setCommands(page, fake);
+  try {
+    const dir = repo();
+    await page.goto("/local");
+    await page.getByRole("button", { name: "+ Repository" }).click();
+    await page.getByLabel("Repository folder").fill(dir);
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    await page
+      .getByRole("region", { name: basename(dir), exact: true })
+      .getByRole("button", { name: "New session in main" })
+      .click();
+    await page
+      .getByRole("form", { name: "New session" })
+      .getByRole("button", { name: "Start" })
+      .click();
+    await expect(screen(page)).toContainText("argv:");
+    const dock = page.getByTestId("repo-side-panel");
+    const href = await dock
+      .getByRole("link", { name: "Session page" })
+      .getAttribute("href");
+    const id = new URL(href!, page.url()).searchParams.get("id")!;
+
+    await page.getByTestId("terminal").click();
+    await page.keyboard.type("half a message");
+    const sent = await api(page, "InboxService/StartThread", {
+      repo: dir,
+      subject: "Held",
+      body: "x",
+      tags: [id],
+    });
+    expect(sent.ok()).toBe(true);
+    // Words, not a tooltip: the desktop app shows none.
+    const tab = dock.getByRole("tab").first();
+    await expect(tab).toContainText("messages wait", { timeout: 20_000 });
+    await dock.getByRole("button", { name: "Switch session" }).click();
+    await page.getByRole("menuitem", { name: "All sessions" }).click();
+    const row = dock.getByTestId("terminal-session");
+    await expect(row).toContainText(
+      "Anvil's messages wait: the prompt holds unsent text",
+    );
+    await tab.click();
+
+    await page.getByTestId("terminal").click();
+    await page.keyboard.press("Enter");
+    await expect(screen(page)).toContainText("thread Held", {
+      timeout: 20_000,
+    });
+    await expect(tab).not.toContainText("messages wait");
+    await stopAndDismiss(page);
+  } finally {
+    await setCommands(page, "");
+  }
+});
+
 /** The `anvil pty` helper's PID, asked over its socket beside this run's database (playwright.config.ts). */
 function helperPid(): Promise<number> {
   return new Promise((resolve, reject) => {
