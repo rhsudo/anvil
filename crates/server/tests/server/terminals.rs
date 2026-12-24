@@ -1919,3 +1919,196 @@ async fn stored_plan_and_group_sessions_are_work_sessions_after_the_migration() 
         );
     }
 }
+
+/// What Anvil's pi extension sends when pi is in another conversation (`/new`, `/resume`), and Anvil's answer.
+async fn report(dir: &std::path::Path, session: &str, id: &str, file: &std::path::Path) -> Value {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let key = std::fs::read_to_string(dir.join("cli/mcp-key")).unwrap();
+    let token = anvil_server::local::cli_dirs::session_token(&key, session);
+    let mut s = tokio::net::UnixStream::connect(dir.join("anvil.sock"))
+        .await
+        .unwrap();
+    let hello = json!({ "kind": "conversation", "token": token, "session": session,
+                        "input": { "id": id, "file": file } });
+    s.write_all(format!("{hello}\n").as_bytes()).await.unwrap();
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).await.unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
+/// Pauses and resumes a session; the arguments its CLI was started again with.
+async fn relaunched(base: &str, pool: &sqlx::SqlitePool, id: &str) -> Vec<String> {
+    let (status, r) = call(base, "TerminalService/PauseSession", json!({ "id": id })).await;
+    assert_eq!(status, 200, "{r}");
+    session_until(base, id, |s| s["endedAt"].is_string()).await;
+    let (status, r) = call(base, "TerminalService/ResumeSession", json!({ "id": id })).await;
+    assert_eq!(status, 200, "{r}");
+    argv_of(pool, id).await
+}
+
+async fn argv_of(pool: &sqlx::SqlitePool, id: &str) -> Vec<String> {
+    let argv: String = sqlx::query_scalar("SELECT argv FROM terminals WHERE id = ?")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    serde_json::from_str(&argv).unwrap()
+}
+
+/// pi's `--session-id` finds only a session of the same folder and directory, and `/new` or `/resume` leaves the one
+/// Anvil started: Resume opens the file pi reported, as a chat's does.
+#[tokio::test]
+async fn a_pi_session_resumes_the_conversation_it_was_last_in() {
+    pty_or_skip!();
+    let (dir, base) = setup().await;
+    let git = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(dir.path())
+        .status();
+    assert!(git.unwrap().success());
+    let pool = anvil_server::open_db(&dir.path().join("anvil.db"))
+        .await
+        .unwrap();
+    let begin = |kind: &'static str, purpose: &'static str| {
+        let (base, cwd) = (base.clone(), dir.path().to_owned());
+        async move {
+            let (status, r) = call(
+                &base,
+                "TerminalService/StartTerminal",
+                json!({ "kind": kind, "cwd": cwd, "purpose": purpose, "prompt": "x" }),
+            )
+            .await;
+            assert_eq!(status, 200, "{r}");
+            r["session"]["id"].as_str().unwrap().to_owned()
+        }
+    };
+    let file = dir.path().join("elsewhere_conv-2.jsonl");
+    let path = file.to_str().unwrap();
+    let header = "{\"type\":\"session\",\"version\":3,\"id\":\"conv-2\"}\n";
+    let pi = begin("pi", "repo").await;
+
+    // Refused: not an id, not an absolute path.
+    for (id, file) in [("-x y", file.as_path()), ("conv-2", "a.jsonl".as_ref())] {
+        let r = report(dir.path(), &pi, id, file).await;
+        assert!(r["error"].is_string(), "{r}");
+    }
+    let argv = relaunched(&base, &pool, &pi).await;
+    assert!(
+        argv.ends_with(&["--session-id".into(), pi.clone()]),
+        "{argv:?}"
+    );
+
+    // Reported, and not written yet (pi writes it at the first message): by its id.
+    assert_eq!(report(dir.path(), &pi, "conv-2", &file).await, json!({}));
+    let argv = relaunched(&base, &pool, &pi).await;
+    assert!(
+        argv.ends_with(&["--session-id".into(), "conv-2".into()]),
+        "{argv:?}"
+    );
+
+    // Something else is there when it is used: by its id too.
+    let other = dir.path().join("conv-2.txt");
+    std::fs::write(&other, header).unwrap();
+    let link = dir.path().join("link_conv-2.jsonl");
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    let folder = dir.path().join("folder_conv-2.jsonl");
+    std::fs::create_dir(&folder).unwrap();
+    // pi exits on a file without its header: another program's, or one cut mid-write.
+    let foreign = dir.path().join("foreign_conv-2.jsonl");
+    std::fs::write(&foreign, format!("{{\"type\":\"message\"}}\n{header}")).unwrap();
+    let cut = dir.path().join("cut_conv-2.jsonl");
+    std::fs::write(&cut, &header[..20]).unwrap();
+    for bad in [&other, &link, &folder, &foreign, &cut] {
+        assert_eq!(report(dir.path(), &pi, "conv-2", bad).await, json!({}));
+        let argv = relaunched(&base, &pool, &pi).await;
+        assert!(
+            argv.ends_with(&["--session-id".into(), "conv-2".into()]),
+            "{bad:?}: {argv:?}"
+        );
+    }
+    assert_eq!(report(dir.path(), &pi, "conv-2", &file).await, json!({}));
+
+    // Written: by its file, after what Anvil adds for the launch.
+    std::fs::write(&file, header).unwrap();
+    let argv = relaunched(&base, &pool, &pi).await;
+    assert!(
+        argv.ends_with(&["--session".into(), path.to_owned()]),
+        "{argv:?}"
+    );
+    assert!(argv.iter().any(|a| a == "-e"), "{argv:?}");
+    assert!(!argv.contains(&"--session-id".to_owned()), "{argv:?}");
+    // The reader's Restart too.
+    sqlx::query("UPDATE terminals SET argv = '[]' WHERE id = ?")
+        .bind(&pi)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, r) = call(&base, "TerminalService/RestartSession", json!({ "id": pi })).await;
+    assert_eq!(status, 200, "{r}");
+    let argv = argv_of(&pool, &pi).await;
+    assert!(
+        argv.ends_with(&["--session".into(), path.to_owned()]),
+        "{argv:?}"
+    );
+
+    // Ended, then started: a new session is a new conversation.
+    let (status, r) = call(&base, "TerminalService/CancelSession", json!({ "id": pi })).await;
+    assert_eq!(status, 200, "{r}");
+    let next = begin("pi", "repo").await;
+    assert_ne!(next, pi);
+    let argv = argv_of(&pool, &next).await;
+    assert!(argv.contains(&"--session-id".to_owned()), "{argv:?}");
+    assert!(!argv.contains(&path.to_owned()), "{argv:?}");
+
+    // An ordinary session's Resume too.
+    let id = begin("pi", "").await;
+    assert_eq!(report(dir.path(), &id, "conv-2", &file).await, json!({}));
+    let (status, r) = call(&base, "TerminalService/StopTerminal", json!({ "id": id })).await;
+    assert_eq!(status, 200, "{r}");
+    session_until(&base, &id, |s| s["endedAt"].is_string()).await;
+    let (status, r) = call(&base, "TerminalService/ResumeTerminal", json!({ "id": id })).await;
+    assert_eq!(status, 200, "{r}");
+    let argv = argv_of(&pool, &id).await;
+    assert!(
+        argv.ends_with(&["--session".into(), path.to_owned()]),
+        "{argv:?}"
+    );
+
+    // A sandboxed session can't name a file for its next launch, and Claude Code keeps its id.
+    for (kind, purpose) in [("pi", "issue"), ("claude", "repo")] {
+        let id = begin(kind, purpose).await;
+        report(dir.path(), &id, "conv-2", &file).await;
+        let argv = relaunched(&base, &pool, &id).await;
+        assert_eq!(argv.last(), Some(&id), "{kind} {purpose}: {argv:?}");
+    }
+
+    // The next Anvil, its helper gone (a restarted app or machine), reopens it too.
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("anvil.db");
+    let pool = anvil_server::open_db(&db).await.unwrap();
+    sqlx::query("INSERT INTO settings (key, value) VALUES ('terminals', ?)")
+        .bind(json!({ "claude": FAKE, "pi": FAKE }).to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO terminals (id, kind, cwd, argv, agent_session_id, agent_session_file, started_ms, purpose, state) \
+         VALUES ('run', 'pi', ?, '[]', 'conv-2', ?, 1, 'repo', 'running')",
+    )
+    .bind(dir.path().to_str().unwrap())
+    .bind(path)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let base = serve(&db).await;
+    list_until(&base, |l| {
+        l.iter()
+            .any(|s| s["startedAt"] != "1970-01-01T00:00:00.001Z" && s["running"] == true)
+    })
+    .await;
+    let argv = argv_of(&pool, "run").await;
+    assert!(
+        argv.ends_with(&["--session".into(), path.to_owned()]),
+        "{argv:?}"
+    );
+}

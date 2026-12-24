@@ -79,16 +79,19 @@ pub fn argv(
 }
 
 /// The argv that reopens an agent CLI's conversation after its process died (a helper crash, a reboot): Claude Code
-/// `--resume <id>`, pi `--session-id <id>` (which opens the folder's session with that id). A shell has none.
+/// `--resume <id>`, pi `--session <file>`, its saved conversation. Without a `file` (none saved, or none reported) pi gets
+/// `--session-id <id>`, which finds only a session of the same folder and session directory. A shell has none.
 pub fn resume_argv(
     kind: Kind,
     command: &str,
     model: &str,
     session_id: &str,
+    file: &str,
 ) -> Result<Vec<String>, String> {
-    let flag = match kind {
-        Kind::Claude => "--resume",
-        Kind::Pi => "--session-id",
+    let (flag, conversation) = match kind {
+        Kind::Claude => ("--resume", session_id),
+        Kind::Pi if !file.is_empty() => ("--session", file),
+        Kind::Pi => ("--session-id", session_id),
         Kind::Shell => return Err("A shell session cannot be resumed.".to_owned()),
     };
     if session_id.is_empty() {
@@ -96,7 +99,7 @@ pub fn resume_argv(
     }
     let mut argv = argv(kind, command, model, "", session_id, "")?;
     argv.truncate(argv.len() - 2);
-    argv.extend([flag.to_owned(), session_id.to_owned()]);
+    argv.extend([flag.to_owned(), conversation.to_owned()]);
     Ok(argv)
 }
 
@@ -382,11 +385,11 @@ mod tests {
             ]
         );
         assert_eq!(
-            resume_argv(Kind::Claude, "", "opus", "id-2").unwrap(),
+            resume_argv(Kind::Claude, "", "opus", "id-2", "").unwrap(),
             ["claude", "--model", "opus", "--resume", "id-2"]
         );
         assert_eq!(
-            resume_argv(Kind::Pi, "", "rhcr/deepseek", "id-3").unwrap(),
+            resume_argv(Kind::Pi, "", "rhcr/deepseek", "id-3", "").unwrap(),
             ["pi", "--model", "rhcr/deepseek", "--session-id", "id-3"]
         );
     }

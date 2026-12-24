@@ -91,11 +91,19 @@ const NOT_RUNNING: &str = "Anvil refused the call: this session isn't running. I
 #[derive(Serialize, Deserialize)]
 pub struct Hello {
     /// `mcp`: the rest of the connection is an MCP session. `stop`: `input` is the Stop hook's input.
+    /// `conversation`: `input` is a `Reported`.
     pub kind: String,
     pub token: String,
     pub session: String,
     #[serde(default)]
     pub input: serde_json::Value,
+}
+
+/// The conversation pi is in, as Anvil's extension reports it.
+#[derive(Deserialize)]
+struct Reported {
+    id: String,
+    file: String,
 }
 
 /// The socket: beside the database, so a test or demo database gets its own, and a session that outlives an Anvil
@@ -235,6 +243,23 @@ async fn connection(stream: UnixStream, mut mcp: Mcp) {
             if write.write_all(reply(answer).as_bytes()).await.is_ok() {
                 given(&mcp, &mcp.session, said);
             }
+        }
+        "conversation" => {
+            let answer = match serde_json::from_value::<Reported>(hello.input) {
+                Ok(r) => match mcp
+                    .terminals
+                    .set_conversation(&mcp.session, &r.id, &r.file)
+                    .await
+                {
+                    Ok(()) => json!({}),
+                    Err(e) => json!({ "error": format!("{e:?}") }),
+                },
+                Err(e) => json!({ "error": format!("Anvil refused the call: {e}") }),
+            };
+            write
+                .write_all(reply(answer).as_bytes())
+                .await
+                .unwrap_or_default();
         }
         "plan" => {
             let answer = plan(&mcp, &mcp.session).await;

@@ -538,6 +538,78 @@ fn pi_extension_delivers_inbox_messages() {
     }
 }
 
+/// The same extension tells Anvil which conversation pi is in, at its start and at each turn; a subagent's and an
+/// unsaved one are not told, and pi goes on without Anvil.
+#[test]
+fn pi_extension_reports_its_conversation() {
+    home();
+    use std::io::{BufRead, BufReader, Write};
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("a.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let served = std::thread::spawn(move || {
+        let mut hellos = vec![];
+        // `end` closes the list, so one too many shows.
+        for stream in listener.incoming() {
+            let stream = stream.unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            if line == "end\n" {
+                break;
+            }
+            hellos.push(serde_json::from_str::<Value>(&line).unwrap());
+            writeln!(&stream, "{{}}").unwrap();
+        }
+        hellos
+    });
+    let install = |name: &str, socket: &std::path::Path| {
+        let extension = dir.path().join(name);
+        let kit = include_str!("../kit/pi/anvil-inbox.ts");
+        std::fs::write(
+            &extension,
+            kit.replace("\"__ANVIL_SOCKET__\"", &json!(socket).to_string()),
+        )
+        .unwrap();
+        extension
+    };
+    let here = install("here.ts", &socket);
+    let away = install("away.ts", &dir.path().join("none.sock"));
+    let script = r#"
+        const ctx = (mode, id, file) => ({ mode, sessionManager: { getSessionId: () => id, getSessionFile: () => file } });
+        for (const path of process.argv.slice(1)) {
+            const { default: install } = await import(path);
+            const on = {};
+            install({ on: (event, handler) => (on[event] = handler) });
+            on.session_start({ reason: "startup" }, ctx("tui", "c1", "/s/c1.jsonl"));
+            on.session_start({ reason: "startup" }, ctx("print", "sub", "/s/sub.jsonl"));
+            on.session_start({ reason: "startup" }, ctx("tui", "unsaved", undefined));
+            await new Promise((r) => setTimeout(r, 200));
+            on.agent_start({}, ctx("tui", "c2", "/s/c2.jsonl"));
+        }
+    "#;
+    let out = std::process::Command::new("node")
+        .args(["--input-type=module", "-e", script])
+        .args([&here, &away])
+        .env("ANVIL_MCP_TOKEN", "t0ken")
+        .env("ANVIL_SESSION", "s1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    std::os::unix::net::UnixStream::connect(&socket)
+        .unwrap()
+        .write_all(b"end\n")
+        .unwrap();
+    let want = |id: &str| {
+        json!({ "kind": "conversation", "token": "t0ken", "session": "s1",
+                "input": { "id": id, "file": format!("/s/{id}.jsonl") } })
+    };
+    assert_eq!(served.join().unwrap(), [want("c1"), want("c2")]);
+}
+
 /// Agents are sent to Anvil's inbox for anything that needs the reader: by the MCP server's instructions every session
 /// gets when it connects, and by the group and setup skills.
 #[test]
