@@ -667,7 +667,8 @@ fn research_servers(kind: Kind) -> Option<Value> {
 fn denied(cwd: &Path, setup: bool, sandboxed: bool) -> Vec<String> {
     let mut deny = disk_wide_searches();
     // The file tools too: the sandbox holds only shell commands. `//` is an absolute path in a rule.
-    for p in private_paths().into_iter().chain(beside_memory(cwd)) {
+    let unread = private_paths().into_iter().chain(guarded_folders(cwd));
+    for p in unread.chain(beside_memory(cwd)) {
         let p = p.to_string_lossy();
         deny.extend([format!("Read(/{p})"), format!("Read(/{p}/**)")]);
     }
@@ -722,6 +723,35 @@ pub(crate) fn private_paths() -> Vec<PathBuf> {
     paths
 }
 
+/// The folders macOS guards with a popup: a command that reads one stops until the reader answers, hours when they are
+/// away (2026-12-24, a review's `find`). Refused by the sandbox, the command fails at once and macOS never asks. The
+/// one holding `cwd` or its repository stays readable.
+fn guarded_folders(cwd: &Path) -> Vec<PathBuf> {
+    let home = dirs::home_dir().unwrap_or_default();
+    let root = repo_root(cwd);
+    [
+        "Desktop",
+        "Documents",
+        "Downloads",
+        "Movies",
+        "Music",
+        "Pictures",
+        ".Trash",
+        "Library/Application Support/AddressBook",
+        "Library/Calendars",
+        "Library/CloudStorage",
+        "Library/Containers",
+        "Library/Group Containers",
+        "Library/Mobile Documents",
+        "Library/Reminders",
+    ]
+    .map(|p| home.join(p))
+    .into_iter()
+    .chain([PathBuf::from("/Volumes")])
+    .filter(|p| !cwd.starts_with(p) && !root.starts_with(p))
+    .collect()
+}
+
 /// A folder's entries; none when it can't be read.
 fn entries(dir: &Path) -> impl Iterator<Item = PathBuf> + use<> {
     std::fs::read_dir(dir)
@@ -768,12 +798,16 @@ fn disk_wide_searches() -> Vec<String> {
 }
 
 /// The command patterns (`*` any text) of searches over the whole disk or home folder (find, ls -R, du, fd over / or
-/// ~), wherever the root sits among the arguments: Claude Code's deny rules, and pi's `anvil-sandbox.ts` refusals
-/// (`ANVIL_DENY_BASH`). shortcut: a spelled-out home path (/Users/me) passes, add one if sessions use it.
+/// ~, the home folder's own path too), wherever the root sits among the arguments: Claude Code's deny rules, and pi's
+/// `anvil-sandbox.ts` refusals (`ANVIL_DENY_BASH`). In a sandbox, what gets past
+/// them still raises no popup (`guarded_folders`).
 pub(crate) fn disk_wide_search_patterns() -> Vec<String> {
+    let home = dirs::home_dir().unwrap_or_default();
+    let home = home.to_string_lossy();
+    let slashed = format!("{home}/");
     let mut patterns = vec![];
     for cmd in ["find", "ls -R", "du", "fd"] {
-        for root in ["/", "~", "~/", "$HOME"] {
+        for root in ["/", "~", "~/", "$HOME", &home, &slashed] {
             for at in ["{c} {r}", "{c} {r} *", "{c} * {r}", "{c} * {r} *"] {
                 patterns.push(at.replace("{c}", cmd).replace("{r}", root));
             }
@@ -836,7 +870,8 @@ pub struct Sandbox {
     temp: Vec<String>,
     writable: Vec<PathBuf>,
     denied: Vec<PathBuf>,
-    /// Never read by commands, nor by pi's file tools: `private_paths` and the reader's Claude Code folder.
+    /// Never read by commands, nor by pi's file tools: `private_paths`, `guarded_folders` and the reader's Claude Code
+    /// folder.
     unreadable: Vec<PathBuf>,
     /// Readable inside those: where each CLI may keep its own program.
     programs: Vec<PathBuf>,
@@ -879,6 +914,7 @@ impl Sandbox {
             format!("/private/tmp/claude-{uid}"),
         ];
         let mut unreadable = private_paths();
+        unreadable.extend(guarded_folders(cwd));
         let mut programs = vec![home.join(".pi/agent/bin")];
         if let Some(config) = reader_config() {
             programs.push(config.join("local"));

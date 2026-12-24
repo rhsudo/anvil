@@ -231,6 +231,7 @@ test('a denied path is refused through a symlink, a file URL or a grep of its pa
 	assert.ok(!(await refused('read', join(root, 'config'))), 'beside a pattern');
 	assert.ok(await refused('read', 'file://%zz'), 'a file URL that names no path');
 	assert.ok(await refused('grep', root), 'a grep of its parent');
+	assert.ok(await refused('find', root), 'a find over its parent: it walks into it');
 	assert.ok(!(await refused('ls', root)), 'a listing of its parent');
 	assert.ok(!(await refused('grep', allowed)), 'a grep beside it');
 	assert.ok(!(await refused('read', join(allowed, 'none', 'x'))), "a file that isn't there");

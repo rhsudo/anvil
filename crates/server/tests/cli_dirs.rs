@@ -586,7 +586,8 @@ fn a_pi_purpose_session_gets_its_sandbox_with_the_checkout_denied_only_where_it_
         let sandbox: Value = serde_json::from_str(&var("ANVIL_SANDBOX")).unwrap();
         // Searches over the whole disk are refused, as Claude Code's deny rules refuse them.
         let deny: Value = serde_json::from_str(&var("ANVIL_DENY_BASH")).unwrap();
-        for p in ["find /", "find * / *", "ls -R ~", "du * $HOME"] {
+        let spelled = format!("find {} *", home().display());
+        for p in ["find /", "find * / *", "ls -R ~", "du * $HOME", &spelled] {
             assert!(
                 deny.as_array().unwrap().contains(&json!(p)),
                 "{purpose:?}: {deny}"
@@ -883,6 +884,34 @@ fn no_purpose_session_reads_the_readers_shell_history_or_pi_folder() {
         (".pi/agent/bin/pi", [false, true, true]),
         ("repo/src/main.rs", [true; 3]),
     ]);
+}
+
+/// No purpose session reads a folder macOS guards with a popup: its command would wait for the reader's answer, all
+/// night when they are away. A repository kept in one is still read.
+#[test]
+fn no_purpose_session_can_raise_a_macos_popup() {
+    const NONE: [bool; 3] = [false; 3];
+    check_reads(&[
+        ("Desktop/a.txt", NONE),
+        ("Documents/a.txt", NONE),
+        ("Downloads/a.txt", NONE),
+        ("Movies/TV/a", NONE),
+        ("Music/Music/a", NONE),
+        ("Pictures/Photos Library.photoslibrary/a", NONE),
+        ("Library/Containers/app/a", NONE),
+        ("Library/Mobile Documents/a", NONE),
+        ("/Volumes/Disk/a", NONE),
+        (".cargo/registry/src/a.rs", [true; 3]),
+        ("Library/Caches/a", [true; 3]),
+    ]);
+    let data = tempfile::tempdir().unwrap();
+    let cli = CliDirs::open(data.path()).unwrap();
+    let repo = home().join("Documents/repo");
+    let env = cli.env(Kind::Pi, Purpose::Work, Driver::Unattended, &repo, "s1");
+    let raw = &env.iter().find(|(k, _)| k == "ANVIL_SANDBOX").unwrap().1;
+    let pi: Value = serde_json::from_str(raw).unwrap();
+    assert!(commands_read(&pi, &repo.join("a.rs")));
+    assert!(!commands_read(&pi, &home().join("Desktop/a.txt")));
 }
 
 /// No purpose session reads the reader's Claude Code folder (their conversations, memories, pasted text) or its config

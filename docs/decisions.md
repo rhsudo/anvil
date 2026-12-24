@@ -801,7 +801,7 @@ council session the extension also refuses pi's write and edit, as Claude Code's
   never runs unconfined. A domain outside the list is denied (pi has no prompt for it), not asked.
 - **Out of scope:** pi's `!` commands (the reader's own), as Claude Code's `!` commands.
 - **No disk-wide searches, in pi too:** `cli_dirs.rs` `disk_wide_search_patterns` is one list (find, ls -R, du and fd
-  over /, ~ or $HOME). Claude Code gets it as deny rules; pi's purpose sessions get it as `ANVIL_DENY_BASH`, which
+  over /, ~, $HOME or the home folder's path). Claude Code gets it as deny rules; pi's purpose sessions get it as `ANVIL_DENY_BASH`, which
   `anvil-sandbox.ts` refuses. The AI review's pi stays unsandboxed, but it loads the same extension (`-e`, written into
   Anvil's AI pi directory at each spawn) with the same list. A review's `find /` read every mounted disk and set off
   macOS's prompts (ANVI-9).
@@ -817,6 +817,11 @@ council session the extension also refuses pi's write and edit, as Claude Code's
   (`may_open_pty`); in CI, or on any other openpty failure, they fail, so a skip never hides a broken PTY.
   With no OS sandbox (Linux without bwrap) no purpose session starts, Claude Code's included (`purpose_ready`): it
   would get no `sandbox` setting and its shell would run unconfined.
+- **No session can raise a macOS popup** (2026-12-24): Desktop, Documents, Downloads, Photos, other apps' data, `/Volumes`
+  and the like (`guarded_folders`) are in the same two fences. The list of searches above matches a command's text, and a
+  review's `find /Users/<name>` got past it: macOS asked the reader, who slept, and the review waited 1 h 43 min. Refused by
+  the sandbox, the read fails at once and macOS is never asked. A folder holding the session's repository stays readable.
+  Ordinary and repository sessions, and the AI review's own pi, have no sandbox, so they can still raise one.
 - **No session reads the reader's conversations, memories or shell history** (ANVIL-137, 2026-12-23), by the same two
   fences: all of `~/.claude` and `~/.pi`, `~/.claude.json` and its backups (MCP servers' keys), and the histories of
   shells, REPLs and database clients (`private_paths`). Whole folders, as a list of names misses some (pasted text,
