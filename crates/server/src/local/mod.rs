@@ -754,8 +754,8 @@ fn privacy_status(s: FileStatus) -> Status {
     }
 }
 
-/// Why a local file must not be sent to pi (it looks like a secret, or could not be checked), or none.
-pub(crate) fn secret_reason(f: &ChangedFile) -> Option<String> {
+/// Why a file must not be sent to pi (it looks like a secret, or could not be checked), or none.
+fn secret_reason(f: &ChangedFile) -> Option<String> {
     let empty = f.patch.is_none() && !f.binary && f.additions == 0;
     privacy_reason(
         &f.filename,

@@ -40,8 +40,20 @@ pub fn key(m: &ReviewMember) -> String {
 }
 
 /// The PR as the model reads it: description to 4000 characters, 60 files with 2000 characters of patch each, and
-/// at most `EVIDENCE_LIMIT` in all (files dropped from the end, marked incomplete).
-pub fn evidence(url: &str, title: &str, description: &str, files: &[ChangedFile]) -> String {
+/// at most `EVIDENCE_LIMIT` in all (files dropped from the end, marked incomplete). `withheld`: files not to be sent,
+/// with why; the first 60 are named, fewer when their paths alone pass the limit.
+pub fn evidence(
+    url: &str,
+    title: &str,
+    description: &str,
+    files: &[ChangedFile],
+    withheld: &[(String, String)],
+) -> String {
+    let mut withheld: Vec<Value> = withheld
+        .iter()
+        .take(60)
+        .map(|(path, why)| json!({"path": path, "why": why}))
+        .collect();
     let mut files: Vec<Value> = files
         .iter()
         .take(60)
@@ -50,13 +62,15 @@ pub fn evidence(url: &str, title: &str, description: &str, files: &[ChangedFile]
     let mut incomplete = false;
     loop {
         let e = json!({"pr": url, "title": title, "description": cut(description, 4000), "files": files,
-            "incomplete": incomplete})
+            "withheld": withheld, "incomplete": incomplete})
         .to_string();
-        if e.len() <= EVIDENCE_LIMIT || files.is_empty() {
+        if e.len() <= EVIDENCE_LIMIT || (files.is_empty() && withheld.is_empty()) {
             return e;
         }
         incomplete = true;
-        files.pop();
+        if files.pop().is_none() {
+            withheld.pop();
+        }
     }
 }
 

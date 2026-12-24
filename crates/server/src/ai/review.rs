@@ -301,6 +301,19 @@ fn diff_text(s: &GuideSource) -> String {
         .collect()
 }
 
+/// The files a review with no checkout was not shown, with why; empty when it was shown them all.
+fn not_shown(s: &GuideSource) -> String {
+    if s.withheld.is_empty() {
+        return String::new();
+    }
+    let files: Vec<String> = s
+        .withheld
+        .iter()
+        .map(|(path, why)| format!("{path} ({why})"))
+        .collect();
+    format!("\n\nNot shown to the reviewer: {}.", files.join(", "))
+}
+
 fn result_proto(
     head: &str,
     model: &str,
@@ -482,7 +495,7 @@ impl Work {
                     (
                         Some(c),
                         dir,
-                        inline_message(&source.url, &diff_text(&source)),
+                        inline_message(&source.url, &diff_text(&source)) + &not_shown(&source),
                     )
                 }
             },
@@ -545,7 +558,10 @@ impl Work {
             });
         })
         .await?;
-        let out = ai_review::parse(answer, &nonce)?;
+        let mut out = ai_review::parse(answer, &nonce)?;
+        if inline {
+            out.summary.explanation += &not_shown(&source);
+        }
         let mut result = self
             .save(
                 &source,

@@ -1052,7 +1052,10 @@ pub struct GuideSource {
     pub base_branch: String,
     pub head_sha: String,
     pub links: Links,
+    /// The files that may be sent to pi (`local::sendable`), whatever the source.
     pub files: Vec<ChangedFile>,
+    /// The files that may not (they look like secrets, or could not be checked), with why.
+    pub withheld: Vec<(String, String)>,
     pub noise: HashMap<String, Arc<Vec<NoiseBlock>>>,
 }
 
@@ -2363,6 +2366,7 @@ impl HandleCall<GetGuideSource> for PrActor {
                         noise.insert(path, blocks);
                     }
                 }
+                let (files, withheld) = local::sendable(&loaded.files);
                 Ok(GuideSource {
                     url: loaded.member.url.clone(),
                     title: loaded.member.title.clone(),
@@ -2375,7 +2379,8 @@ impl HandleCall<GetGuideSource> for PrActor {
                         repo: msg_repo.clone(),
                         head,
                     },
-                    files: loaded.files.clone(),
+                    files: files.into_iter().cloned().collect(),
+                    withheld,
                     noise,
                 })
             }

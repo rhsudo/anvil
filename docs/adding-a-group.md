@@ -136,9 +136,10 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
 
 15. **What pi is sent** about local work goes through `local::review_context` (a `ReviewContext`: comparison, files
    with patches, `left_out` with reasons, `trimmed`, a `key` that moves with the review). Secret filtering lives
-   there and in `local::secret_reason` (the Guide's local source uses it), never in a prompt builder, so every client
-   gets it. The worktree's chat (`local_chats`) formats the context into pi's system prompt; Update sends it as a
-   message. **Terminals** (agent terminals) are not a pi session: Claude Code, pi or a shell run interactively in a
+   in `local::sendable`, never in a prompt builder, so every client gets it. `GuideSource` (`review/pr.rs`), which the
+   Guide, its pictures, briefings and the diff-only AI review read for any PR, goes through it too: `files` may be sent,
+   `withheld` names the rest with why. The worktree's chat (`local_chats`) formats the context into pi's system prompt;
+   Update sends it as a message. **Terminals** (agent terminals) are not a pi session: Claude Code, pi or a shell run interactively in a
    PTY owned by the `anvil pty` helper (`local/pty.rs`); `local/terminals.rs` is Anvil's side (rows, list, WebSocket proxy),
    outside `agent/` and its model queue (`docs/decisions.md`, Agent terminals). Server tests start the built binary as
    the helper (`terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"))`); its socket sits beside each test's database.

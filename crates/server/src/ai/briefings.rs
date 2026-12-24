@@ -794,7 +794,13 @@ impl Work {
             ..m.clone()
         });
         let nonce = nonce();
-        let evidence = evidence(&m.url, &source.title, &source.description, &source.files);
+        let evidence = evidence(
+            &m.url,
+            &source.title,
+            &source.description,
+            &source.files,
+            &source.withheld,
+        );
         let answer = self
             .agent
             .quick(
