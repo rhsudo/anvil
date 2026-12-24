@@ -351,7 +351,7 @@ async fn touched_tests(goals: &Goals, session: &str, job: &mut Job) -> Result<To
     let command = format!("{TOUCHED} {base}");
     // Dropping the run on Stop kills everything it started.
     let (ran, output) = tokio::select! {
-        ran = run_verify(&job.worktree, &command, VERIFY_LIMIT) => ran,
+        ran = run_verify(&job.cwd, &job.worktree, &command, VERIFY_LIMIT) => ran,
         _ = job.stop.wait_for(|s| *s) => return Err(stopped()),
     };
     let said = output.trim().to_owned();
