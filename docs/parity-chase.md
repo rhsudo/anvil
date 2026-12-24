@@ -27,7 +27,8 @@ Chase is MIT-licensed (THIRD_PARTY_NOTICES.md). Each ported file opens with a "P
 | WASM extensions (`json-tools`, `toml-lsp`, `secret-scan`) | `crates/chase-wasm`, `extensions/` | drop | — | Open VSX extensions cover these needs; a second extension system is not worth it. |
 | Integrated terminal (Rust PTY) | `crates/chase-pty` | have | — | Anvil has its own terminals (`crates/server/src/local/pty.rs`). The workbench's terminal runs in the server (G3). |
 | File and text search | `crates/chase-search`, `chase-fs` | drop | — | Runs in the server (`vscode-remote` workspace) (G3). |
-| SSH folders, notebooks, test discovery, debug welcome | workbench | drop | — | Not asked for. Extensions can add them. |
+| Test discovery | workbench | port | ANVIL-176 | VS Code's Test Explorer; an extension finds the tests. |
+| SSH folders, notebooks, debug welcome | workbench | drop | — | Not asked for. The debugger is ANVIL-341. |
 | UI language (14 locales) | `crates/chase-i18n`, `packages/i18n` | drop | — | Anvil is English only. |
 | Keyring | `crates/chase-keyring` | have | — | Anvil keeps its own secrets; the workbench gets none (fact 6). |
 

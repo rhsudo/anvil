@@ -1,30 +1,13 @@
 import { expect, test } from './anvil.ts';
 import { webkit, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { deflateSync, crc32 } from 'node:zlib';
 import { basename, join } from 'node:path';
-import { scratch } from './scratch.ts';
+import { command, installExtension, openWorkbench, repo, review, uninstallExtension } from './workbench.ts';
 
 // Goal port-chase, group 2: the Workbench sub-tab of a Local changes tab, VS Code's workbench on the tab's folder.
 
-function repo(): string {
-	const dir = scratch('workbench-');
-	const git = (...args: string[]) =>
-		execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'init.defaultBranch=main', ...args], { cwd: dir });
-	git('init', '-q');
-	git('config', 'core.excludesFile', '/dev/null');
-	// The workbench's own commit (VS Code's git extension) reads the repository's config: CI has no global identity.
-	git('config', 'user.name', 'T');
-	git('config', 'user.email', 't@example.com');
-	writeFileSync(join(dir, 'README.md'), '# Hello from the workbench\n');
-	git('add', '.');
-	git('commit', '-qm', 'base');
-	return dir;
-}
-
-// The Workbench tab by default here: Changes is the page's own default (the first test).
-const review = (dir: string, query = '&tab=workbench') => `/local/review?path=${encodeURIComponent(dir)}${query}`;
 const subTabs = (page: Page) => page.getByRole('navigation', { name: 'Local review' }).getByRole('link');
 
 test('sub-tab: Changes is leftmost and the default; Commits, Guide, Review, Checks and the Workbench follow', async ({ page }) => {
@@ -121,26 +104,6 @@ test('stalled: a workbench page that never answers gives up after 2 minutes, wit
 });
 
 // Goal port-chase, group 3: a day of editing through the server.
-
-/** The workbench on `dir`, started and showing its explorer. */
-async function openWorkbench(page: Page, dir: string) {
-	await page.goto(review(dir));
-	const pane = page.getByTestId('workbench');
-	await expect(pane.getByTestId('workbench-skeleton')).toBeHidden({ timeout: 90_000 });
-	const wb = page.frameLocator('iframe[title="Workbench"]');
-	await expect(wb.getByRole('treeitem', { name: 'README.md' })).toBeVisible({ timeout: 30_000 });
-	return wb;
-}
-
-/** Runs a workbench command from its command palette. */
-async function command(page: Page, wb: ReturnType<Page['frameLocator']>, name: string) {
-	await wb.locator('.monaco-workbench').click({ position: { x: 5, y: 200 } });
-	await page.keyboard.press('F1');
-	const input = wb.locator('.quick-input-widget input');
-	await expect(input).toBeVisible();
-	await input.fill(`>${name}`);
-	await wb.locator('.quick-input-list .monaco-list-row', { hasText: name }).first().click();
-}
 
 // The browser's half of ANVIL-173: the app's window also has to leave drags to the page (packages/workbench/src/shell/window.test.ts).
 test('drag a tab to the right half: the drop overlay shows there, the drop splits the editor and no window opens', async ({ page }) => {
@@ -364,77 +327,26 @@ function png(): Buffer {
 	return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
 }
 
-/** A zip of `files` (name → bytes), stored uncompressed: a VSIX, without a `zip` command (CI has none). */
-function zip(files: Record<string, Buffer>): Buffer {
-	const local: Buffer[] = [];
-	const central: Buffer[] = [];
-	let offset = 0;
-	for (const [name, data] of Object.entries(files)) {
-		const header = (sig: number, size: number) => {
-			const b = Buffer.alloc(size);
-			b.writeUInt32LE(sig, 0);
-			return b;
-		};
-		const fields = (b: Buffer, at: number) => {
-			b.writeUInt16LE(20, at); // version needed
-			b.writeUInt32LE(crc32(data), at + 10);
-			b.writeUInt32LE(data.length, at + 14);
-			b.writeUInt32LE(data.length, at + 18);
-			b.writeUInt16LE(Buffer.byteLength(name), at + 22);
-		};
-		const l = header(0x04034b50, 30);
-		fields(l, 4);
-		const c = header(0x02014b50, 46);
-		fields(c, 6);
-		c.writeUInt32LE(offset, 42);
-		local.push(l, Buffer.from(name), data);
-		central.push(c, Buffer.from(name));
-		offset += 30 + Buffer.byteLength(name) + data.length;
-	}
-	const dir = Buffer.concat(central);
-	const end = Buffer.alloc(22);
-	end.writeUInt32LE(0x06054b50, 0);
-	end.writeUInt16LE(Object.keys(files).length, 8);
-	end.writeUInt16LE(Object.keys(files).length, 10);
-	end.writeUInt32LE(dir.length, 12);
-	end.writeUInt32LE(offset, 16);
-	return Buffer.concat([...local, dir, end]);
-}
-
 const THEME = 'anvil-test.e2e-theme';
 
 /** Installs a theme extension with an icon on the workbench's server, as its own command line does. */
 function installTheme(): void {
-	const dir = scratch('theme-');
-	const vsix = join(dir, 'e2e.vsix');
-	writeFileSync(
-		vsix,
-		zip({
-			'extension/package.json': Buffer.from(
-				JSON.stringify({
-					name: 'e2e-theme',
-					publisher: 'anvil-test',
-					version: '1.0.0',
-					displayName: 'Anvil E2E Theme',
-					icon: 'icon.png',
-					engines: { vscode: '^1.80.0' },
-					categories: ['Themes'],
-					contributes: { themes: [{ label: 'Anvil E2E Theme', uiTheme: 'vs-dark', path: './themes/e2e.json' }] }
-				})
-			),
-			'extension/themes/e2e.json': Buffer.from(JSON.stringify({ name: 'Anvil E2E Theme', type: 'dark', colors: { 'editor.background': '#123456' } })),
-			'extension/icon.png': png(),
-			'extension/README.md': Buffer.from('# About the E2E theme\n\nA theme for the tests.\n')
-		})
-	);
-	execFileSync(server, ['--server-data-dir', serverData(), '--install-extension', vsix]);
+	installExtension({
+		'package.json': JSON.stringify({
+			name: 'e2e-theme',
+			publisher: 'anvil-test',
+			version: '1.0.0',
+			displayName: 'Anvil E2E Theme',
+			icon: 'icon.png',
+			engines: { vscode: '^1.80.0' },
+			categories: ['Themes'],
+			contributes: { themes: [{ label: 'Anvil E2E Theme', uiTheme: 'vs-dark', path: './themes/e2e.json' }] }
+		}),
+		'themes/e2e.json': JSON.stringify({ name: 'Anvil E2E Theme', type: 'dark', colors: { 'editor.background': '#123456' } }),
+		'icon.png': png(),
+		'README.md': '# About the E2E theme\n\nA theme for the tests.\n'
+	});
 }
-
-/** The workbench server's data, in this file's Anvil data folder (e2e/anvil.ts), set once its server has started. */
-const serverData = () => join(process.env.ANVIL_E2E_DATA ?? '', 'workbench');
-const pin = JSON.parse(readFileSync(join(import.meta.dirname, '../packages/workbench/server.json'), 'utf8')) as { vscode: { version: string } };
-/** The server the e2e Anvil runs (playwright.config.ts), whose command line installs extensions. */
-const server = join(import.meta.dirname, '../target/workbench-server', pin.vscode.version, 'bin/code-server-oss');
 
 test('extensions: a theme installed on the server applies its colours, and its icon shows', async ({ page }) => {
 	test.setTimeout(180_000);
@@ -459,7 +371,7 @@ test('extensions: a theme installed on the server applies its colours, and its i
 		await expect.poll(() => item.locator('img.icon').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth), { timeout: 30_000 }).toBe(8);
 	} finally {
 		await api(page, 'WriteUserData', { ...settingsFile, content: before.content });
-		execFileSync(server, ['--server-data-dir', serverData(), '--uninstall-extension', THEME]);
+		uninstallExtension(THEME);
 	}
 });
 
@@ -540,6 +452,6 @@ test("webviews in the app: they render with WebKit's tauri:// service-worker fau
 		const details = page.frameLocator('iframe.webview').last().frameLocator('iframe#active-frame');
 		await expect(details.getByRole('heading', { name: 'About the E2E theme' })).toBeVisible({ timeout: 30_000 });
 	} finally {
-		execFileSync(server, ['--server-data-dir', serverData(), '--uninstall-extension', THEME]);
+		uninstallExtension(THEME);
 	}
 });
