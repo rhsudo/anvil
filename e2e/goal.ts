@@ -109,7 +109,7 @@ export async function acceptedFacts(page: Page, dir: string, sessions: string[])
 	await page.getByRole('region', { name: 'Proposed issue' }).getByRole('button', { name: 'Approve', exact: true }).click();
 	const approved = page.getByRole('complementary', { name: 'Approved issue' });
 	await approved.getByRole('button', { name: 'Save' }).click();
-	await expect(approved.getByTestId('issue-progress')).toHaveText('Saved in Anvil, not filed.');
+	await expect(approved.getByTestId('issue-progress')).toHaveText('Saved in Anvil.');
 	await approved.getByRole('link', { name: 'Open the issue' }).click();
 	await page.getByRole('button', { name: 'Set up goal with Claude Code' }).click();
 	await toSessionPage(page);

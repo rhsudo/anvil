@@ -232,49 +232,6 @@ pub fn transition(
     }
 }
 
-/// The issue keys a commit or PR title names in parentheses: `(ANVI-130)`, `(ANVI-130, ANVI-136)`. A key outside
-/// parentheses, or a group holding anything else (`(#121)`, `(see ANVI-1)`), names none. A revert names none: it undoes
-/// the work it quotes.
-pub fn title_keys(title: &str) -> Vec<String> {
-    if title.starts_with("Revert ") {
-        return vec![];
-    }
-    let key = |s: &str| {
-        let (project, n) = s.split_once('-').unwrap_or_default();
-        project.starts_with(|c: char| c.is_ascii_uppercase())
-            && project
-                .chars()
-                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
-            && !n.is_empty()
-            && n.chars().all(|c| c.is_ascii_digit())
-    };
-    let mut keys: Vec<String> = vec![];
-    for group in title
-        .split('(')
-        .skip(1)
-        .filter_map(|g| g.split_once(')').map(|(g, _)| g))
-    {
-        let parts: Vec<&str> = group.split(',').map(str::trim).collect();
-        if parts.iter().all(|p| key(p)) {
-            for p in parts {
-                if !keys.iter().any(|k| k == p) {
-                    keys.push(p.to_owned());
-                }
-            }
-        }
-    }
-    keys
-}
-
-/// The PR a squash merge's title names last, `(#121)`.
-pub fn title_pr(title: &str) -> Option<u64> {
-    title
-        .split("(#")
-        .skip(1)
-        .filter_map(|g| g.split_once(')')?.0.parse().ok())
-        .last()
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Grooming, TicketDecision};

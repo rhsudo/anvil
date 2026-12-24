@@ -1,5 +1,5 @@
 <!--
-	One issue (goals/new-issue, goals/workflow-in-app): the issue, its type and state, Save or File on Forgejo while it
+	One issue (goals/new-issue, goals/workflow-in-app): the issue, its type and state, Save while it
 	can be, and one timeline: each proposal with your decision and feedback, the conversation read from the session's
 	transcript, every recorded change with who made it, and the comments. It follows the issue live (WatchIssue).
 	Close needs evidence, Park a reason; Archive hides it from the lists and keeps it. Copy as Markdown copies the

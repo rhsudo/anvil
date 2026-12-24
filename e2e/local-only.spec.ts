@@ -1,4 +1,4 @@
-// Invariant 10's guard (issue ea8ea532, part 7): with no forge, no itsaplan and no model set up (the fake CLI and fake
+// Invariant 10's guard (issue ea8ea532, part 7): with no forge and no model set up (the fake CLI and fake
 // pi only), an issue goes from New issue through a one-shot on the Work queue to a Local PR whose own workflow runs
 // as local checks, merged locally. A change that quietly needs a remote service fails here.
 import { expect, test } from './anvil.ts';
@@ -26,7 +26,6 @@ test('an issue runs as a one-shot to a Local PR with local checks, merged locall
 	// Nothing is set up.
 	await page.goto('/');
 	await expect(page.getByTestId('adapter-forgejo')).toContainText('Not set up');
-	await expect(page.getByTestId('adapter-itsaplan')).toContainText('Not set up');
 
 	await setCommands(page, fake);
 	expect((await agents([{ kind: 'AGENT_KIND_CLAUDE', model: '' }])).ok()).toBe(true);
@@ -39,7 +38,7 @@ test('an issue runs as a one-shot to a Local PR with local checks, merged locall
 	git('commit', '-qm', 'CI');
 	const sessions: string[] = [];
 	try {
-		// Recorded through New issue: saved in Anvil, filed nowhere.
+		// Recorded through New issue: saved in Anvil.
 		await page.goto('/local');
 		await page.getByRole('button', { name: '+ Repository' }).click();
 		await page.getByLabel('Repository folder').fill(dir);
@@ -57,7 +56,7 @@ test('an issue runs as a one-shot to a Local PR with local checks, merged locall
 		await page.getByRole('region', { name: 'Proposed issue' }).getByRole('button', { name: 'Approve', exact: true }).click();
 		const approved = page.getByRole('complementary', { name: 'Approved issue' });
 		await approved.getByRole('button', { name: 'Save' }).click();
-		await expect(approved.getByTestId('issue-progress')).toHaveText('Saved in Anvil, not filed.');
+		await expect(approved.getByTestId('issue-progress')).toHaveText('Saved in Anvil.');
 		await approved.getByRole('link', { name: 'Open the issue' }).click();
 		await expect(page).toHaveURL(/\/local\/issue\?id=/);
 		const issueId = new URL(page.url()).searchParams.get('id')!;

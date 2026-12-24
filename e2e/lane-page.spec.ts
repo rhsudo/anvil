@@ -9,7 +9,7 @@ import { api, fake, PLAN, repo, say, screen, setCommands } from './goal.ts';
 
 // A lane's page (initiatives are first-class, group 2): reached from its board row; its header, its goal edited on
 // Overview, issues added and moved on Issues through SetIssueLane, the changes on Activity, and its issues' PRs and CI
-// one click away. No itsaplan; Forgejo only as an address for the linked PR.
+// one click away. Forgejo only as an address for the linked PR.
 
 const json = async (page: Page, method: string, body: object) => (await api(page, method, body)).json();
 

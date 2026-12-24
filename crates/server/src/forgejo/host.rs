@@ -14,9 +14,8 @@ use forgejo_api::structs::{
     IssueGetCommentsAndTimelineQuery, IssueGetCommentsQuery, IssueSearchIssuesQuery,
     IssueSearchIssuesQueryState, IssueSearchIssuesQueryType, ListActionRunsQuery, PullRequest,
     PullReview, PullReviewComment, RepoDownloadPullDiffOrPatchQuery, RepoGetActionJobLogsQuery,
-    RepoGetAllCommitsQuery, RepoGetPullRequestCommitsQuery, RepoGetRawFileQuery,
-    RepoGetSingleCommitQuery, RepoListPullRequestsQuery, RepoListPullRequestsQueryState,
-    RepoListStatusesQuery, StateType,
+    RepoGetPullRequestCommitsQuery, RepoGetRawFileQuery, RepoGetSingleCommitQuery,
+    RepoListPullRequestsQuery, RepoListPullRequestsQueryState, RepoListStatusesQuery, StateType,
 };
 use forgejo_api::{ApiErrorKind, Auth, Forgejo, ForgejoError};
 use time::OffsetDateTime;
@@ -24,7 +23,7 @@ use time::format_description::well_known::Rfc3339;
 use url::Url;
 
 pub use crate::forge::types::{
-    ActionSources, BaseRules, BranchCommit, Candidates, Found, PrWrite, SummarySources,
+    ActionSources, BaseRules, Candidates, Found, PrWrite, SummarySources,
 };
 use crate::forge::types::{ForgeError, MergeMethod, PrEdit, UpdateStyle};
 pub use crate::forge::types::{Secret, base_url};
@@ -760,40 +759,6 @@ pub async fn default_branch(forgejo: &Forgejo, repo: &str) -> Result<String, Hos
     Ok(r.default_branch.unwrap_or_else(|| "main".into()))
 }
 
-/// `branch`'s commits, newest first: those `since` can't reach, or the latest page when it is `None`.
-// shortcut: one page (Forgejo's default size); more pushes than that between two reads lose the oldest. Page if it shows.
-pub async fn branch_commits(
-    forgejo: &Forgejo,
-    repo: &str,
-    branch: &str,
-    since: Option<&str>,
-) -> Result<Vec<BranchCommit>, HostFailure> {
-    let (owner, name) = split(repo);
-    let query = RepoGetAllCommitsQuery {
-        sha: Some(branch.to_owned()),
-        stat: Some(false),
-        verification: Some(false),
-        files: Some(false),
-        not: since.map(str::to_owned),
-        ..Default::default()
-    };
-    let (_, commits) = forgejo
-        .repo_get_all_commits(owner, name, query)
-        .await
-        .map_err(classify)?;
-    Ok(commits
-        .into_iter()
-        .filter_map(|c| {
-            let message = c.commit.and_then(|r| r.message).unwrap_or_default();
-            Some(BranchCommit {
-                sha: c.sha?,
-                title: message.lines().next().unwrap_or_default().to_owned(),
-                url: c.html_url.map(String::from).unwrap_or_default(),
-            })
-        })
-        .collect())
-}
-
 /// A branch's head commit.
 pub async fn branch_head(
     forgejo: &Forgejo,
@@ -1212,33 +1177,6 @@ pub async fn branch_exists(
         Err(HostFailure::NotFound) => Ok(false),
         Err(e) => Err(e),
     }
-}
-
-/// Creates an issue on `repo` (goals/new-issue), sent once: its page on Forgejo, or Forgejo's words.
-#[allow(deprecated)] // `assignee`, a field of the struct
-pub async fn create_issue(
-    forgejo: &Forgejo,
-    repo: &str,
-    title: &str,
-    body: &str,
-) -> Result<String, String> {
-    let (owner, name) = split(repo);
-    let option = forgejo_api::structs::CreateIssueOption {
-        assignee: None,
-        assignees: None,
-        body: Some(body.to_owned()),
-        closed: None,
-        due_date: None,
-        labels: None,
-        milestone: None,
-        r#ref: None,
-        title: title.to_owned(),
-    };
-    let issue = forgejo
-        .issue_create_issue(owner, name, option)
-        .await
-        .map_err(|e| refused(e, repo))?;
-    Ok(issue.html_url.map(|u| u.to_string()).unwrap_or_default())
 }
 
 /// Opens a PR from `head` into `base` (group sessions' Close): its number and page.

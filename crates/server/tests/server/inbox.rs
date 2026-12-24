@@ -2041,8 +2041,7 @@ async fn inbox_read_lists_every_kind_of_item_of_its_repository() {
     }
 }
 
-/// inbox_read shows what the Inbox page shows and nothing more: no Forgejo token, MCP token, terminal token or
-/// itsaplan key, even with an itsaplan write waiting for the reader.
+/// inbox_read shows what the Inbox page shows and nothing more: no Forgejo token, MCP token or terminal token.
 #[tokio::test]
 async fn inbox_read_never_shows_a_token_or_a_key() {
     let a = setup().await;
@@ -2054,25 +2053,23 @@ async fn inbox_read_never_shows_a_token_or_a_key() {
     .await;
     a.ok("AuthService/SetToken", json!({ "token": support::TOKEN }))
         .await;
-    let itsaplan = support::itsaplan::fake().await;
-    support::goals::tracked_issue(&a, &itsaplan).await;
+    let init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(a.work.path())
+        .status()
+        .unwrap();
+    assert!(init.success());
     let repo = a.work.path().canonicalize().unwrap().display().to_string();
     let s = session(&a, &repo).await;
     let terminal = a.ok("TerminalService/GetTerminalToken", json!({})).await["token"]
         .as_str()
         .unwrap()
         .to_owned();
-    let asked = a.tool(
-        &s,
-        "propose_itsaplan",
-        json!({ "action": "comment", "issue": "ANV-12", "body": "Shipped." }),
-    );
-    support::goals::proposals_until(&a.base, |p| p.iter().any(|p| p["kind"] == "itsaplan")).await;
     let sent = tool(
         &a,
         &s,
         "inbox_send",
-        json!({ "subject": "Status", "body": "Waiting on the write." }),
+        json!({ "subject": "Status", "body": "Waiting on you." }),
     )
     .await;
     let thread = thread_of(&sent);
@@ -2085,10 +2082,9 @@ async fn inbox_read_never_shows_a_token_or_a_key() {
             anvil_server::local::cli_dirs::session_token(&a.token(), &s),
         ),
         ("the terminal token", terminal),
-        ("the itsaplan key", support::itsaplan::key()),
     ];
     let list = tool(&a, &s, "inbox_read", json!({})).await;
-    assert!(list.contains("- itsaplan write · itsaplan · "), "{list}");
+    assert!(list.contains(&thread), "{list}");
     for read in [
         list,
         tool(&a, &s, "inbox_read", json!({ "repository": repo })).await,
@@ -2099,7 +2095,6 @@ async fn inbox_read_never_shows_a_token_or_a_key() {
             assert!(!read.contains(secret.as_str()), "{what} is in:\n{read}");
         }
     }
-    asked.abort();
 }
 
 /// End goal closes the threads the goal's sessions started, as done does; the reader's own stay open.

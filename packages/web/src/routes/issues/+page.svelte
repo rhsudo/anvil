@@ -1,11 +1,10 @@
 <!--
 	The Issues page, as a list by lane (tabs: Open, Ready for work, In progress, Done, Parked) or as a board, the reader's
 	pick, remembered; each lane (or a lane's column) shows three cards, then three more or all. The board: every issue on its way from inbox to done (issue → goal → groups → pull requests), placed
-	by what Anvil recorded (lib/board.ts), never dragged. A card says where its work is and what waits on the reader; a
-	local issue is dashed and can be filed on Forgejo, a filed one links there. Its corrections are a count on it. Done
+	by what Anvil recorded (lib/board.ts), never dragged. A card says where its work is and what waits on the reader; an
+	issue filed on Forgejo before Anvil stopped filing links there. Its corrections are a count on it. Done
 	shows the last 14 days unless asked for all; an open idea is in the first column, parked issues wait in a folded row. A card opens its goal,
-	else its issue. An itsaplan issue (filed there, or assigned to the reader in a linked project) is solid and carries
-	itsaplan's mark, its key and its column there; one Anvil has no issue for opens on itsaplan's page.
+	else its issue.
 	Each repository folds, and in it each lane (Anvil's own, in the reader's order, empty ones too, no lane last); folds are
 	remembered. A lane's row shows its goal's first line, done of total, its age and its lead time; its menu renames it,
 	edits its goal or archives it, and it moves by drag or Alt+Up/Down. Archived lanes wait in a fold with Restore. In a
@@ -19,14 +18,13 @@
 	import { Banner, EmptyState, Icon, Menu, PRTabs, ProgressBar, SearchField, SegmentedControl, Toolbar, btn, input, paneTitle, pill, textarea, type Tone } from '@anvil/design-system';
 	import { issue as issues, work } from '#lib/api.ts';
 	import type { Orchestration } from '../../client/anvil/v1/work_pb.ts';
-	import { laneLine, laneOrder, matches, mayFile, priorityRank, type Lane } from '#lib/board.ts';
+	import { laneLine, laneOrder, matches, priorityRank, type Lane } from '#lib/board.ts';
 	import { board, boardCards, cardHref, loadBoard, type Card } from '#lib/boardCards.svelte.ts';
 	import { folderName } from '#lib/terminals.svelte.ts';
-	import { itsaplan } from '#lib/itsaplan.svelte.ts';
 	import { compact, short } from '#lib/duration.ts';
 	import { localPr, prHref } from '#lib/prLinks.ts';
 	import { assistant } from '#lib/mode.svelte.ts';
-	import type { Issue, Lane as RepoLane } from '../../client/anvil/v1/issue_pb.ts';
+	import type { Lane as RepoLane } from '../../client/anvil/v1/issue_pb.ts';
 
 	onMount(() => void loadBoard());
 	// Orchestrate (issue b8edd650): the repositories whose session keeps the work queue filled, live.
@@ -75,7 +73,7 @@
 	// A card in an archived lane is hidden with its lane.
 	const archivedLane = (c: Card) => lanesOf(c.repo).some((l) => l.archived && l.name === c.initiative);
 	const shown = $derived(
-		cards.filter((c) => !archivedLane(c) && matches([c.title, c.issue?.key ?? '', c.itsaplan?.key ?? '', c.key, c.initiative, c.issue?.type ?? '', c.issue?.state ?? '', c.priority], query))
+		cards.filter((c) => !archivedLane(c) && matches([c.title, c.issue?.key ?? '', c.key, c.initiative, c.issue?.type ?? '', c.issue?.state ?? '', c.priority], query))
 	);
 	// What waits on the reader first, then by priority, then the newest.
 	const inLane = (lane: Lane, repo?: string, initiative?: string) =>
@@ -152,7 +150,7 @@
 		save();
 	}
 
-	// Lane actions: each calls Anvil, then reads the board again; a refusal (a taken name, open issues, itsaplan's words)
+	// Lane actions: each calls Anvil, then reads the board again; a refusal (a taken name, open issues)
 	// shows in the banner.
 	let laneBusy = $state(false);
 	async function laneCall(call: () => Promise<unknown>) {
@@ -211,7 +209,7 @@
 
 	const STATE: Record<string, Tone> = { open: 'open', in_progress: 'info', closed: 'closed', parked: 'draft' };
 
-	// Two views of the same cards (itsaplan's): a list by lane, filtered by a tab, or the board's columns. Remembered.
+	// Two views of the same cards of a list by lane, filtered by a tab, or the board's columns. Remembered.
 	const VIEW = 'anvil.issues.view';
 	let view = $state<'list' | 'board'>('list');
 	onMount(() => {
@@ -248,54 +246,8 @@
 	let openParked = $state<string[]>([]);
 	let limits = $state<Record<string, number>>({});
 	const limitOf = (key: string) => (query.trim() ? Infinity : (limits[key] ?? FIRST));
-	const href = (c: Card) => cardHref({ goal: resolve('/local/goal'), issue: resolve('/local/issue'), itsaplan: resolve('/itsaplan/issue') }, c);
+	const href = (c: Card) => cardHref({ goal: resolve('/local/goal'), issue: resolve('/local/issue') }, c);
 
-	let filing = $state('');
-	async function file(i: Issue) {
-		filing = i.id;
-		board.error = '';
-		try {
-			const r = await issues.fileIssue({ id: i.id });
-			const got = r.issue;
-			if (got) board.issues = board.issues.map((x) => (x.id === i.id ? got : x));
-		} catch (e) {
-			board.error = ConnectError.from(e).rawMessage;
-		} finally {
-			filing = '';
-		}
-	}
-
-	// Filing on itsaplan needs it signed in: linked but signed out, an issue is only kept in Anvil.
-	const signedIn = $derived(mayFile(itsaplan.status));
-	/** A repository's issues that File on itsaplan would file: kept in Anvil, not filed anywhere, not done. */
-	const fileable = (repo: string): Issue[] =>
-		cards.flatMap((c) =>
-			signedIn &&
-			c.repo === repo && c.lane !== 'done' && !c.itsaplan && c.issue && !c.issue.forgejoUrl && c.issue.itsaplanProject && (c.issue.progress === 'saved' || c.issue.progress === 'approved') ? [c.issue] : []
-		);
-	// File all: one confirmation for the count, then each issue in turn through the same File; stoppable between issues,
-	// and an issue that fails is reported without stopping the rest.
-	let asking = $state('');
-	const bulk = $state({ repo: '', done: 0, total: 0, stop: false });
-	async function fileAll(repo: string) {
-		asking = '';
-		const list = fileable(repo);
-		Object.assign(bulk, { repo, done: 0, total: list.length, stop: false });
-		board.error = '';
-		const failed: string[] = [];
-		for (const i of list) {
-			if (bulk.stop) break;
-			try {
-				const got = (await issues.fileIssue({ id: i.id })).issue;
-				if (got) board.issues = board.issues.map((x) => (x.id === i.id ? got : x));
-			} catch (e) {
-				failed.push(`${i.title}: ${ConnectError.from(e).rawMessage}`);
-			}
-			bulk.done++;
-		}
-		if (failed.length) board.error = `${failed.length} of ${bulk.total} not filed. ${failed.join(' · ')}`;
-		bulk.repo = '';
-	}
 </script>
 
 <svelte:head><title>Issues · Anvil</title></svelte:head>
@@ -312,10 +264,6 @@
 		{/if}
 		{#if c.issue?.automated}<span class="text-[var(--ds-warning)]" data-testid="issue-automated" title="Anvil made this issue; only you groom it for work">automated</span>{/if}
 		{#if c.issue?.ready}<span class="text-[var(--ds-success)]" title="Marked ready for work: it can be queued">ready</span>{/if}
-		{#if c.itsaplan}
-			<a class="inline-flex items-center gap-1 hover:underline" href="{resolve('/itsaplan/issue')}?id={c.itsaplan.id}" data-testid="itsaplan-mark"><Icon name="panel" size={11} />itsaplan · {c.itsaplan.key}</a>
-			{#if c.itsaplan.column}<span>{c.itsaplan.column}</span>{/if}
-		{/if}
 		{#if c.corrections}<span>{c.corrections} {c.corrections === 1 ? 'correction' : 'corrections'}</span>{/if}
 		{#if c.live}<span class="flex items-center gap-1"><i class="block size-[7px] rounded-full bg-[var(--ds-success)]"></i>session</span>{/if}
 		{#if compact(c.goal?.stats ?? c.issue?.stats, now)}<span class="font-mono text-[11px]" data-testid="stats-line" title="Time in its current state, lead and cycle time">{compact(c.goal?.stats ?? c.issue?.stats, now)}</span>{/if}
@@ -329,27 +277,15 @@
 		{#if localPr(g.prUrl)}<a class="truncate text-[12px] text-muted-foreground underline" href={prHref(g.prUrl, resolve('/local/pr'))}>PR · group {g.n}: {g.title}</a>{:else}<a class="truncate text-[12px] text-muted-foreground underline" href={g.prUrl} target="_blank" rel="noreferrer">PR · group {g.n}: {g.title}</a>{/if}
 	{/each}
 	{#if c.needs && assistant()}<p class="m-0 text-[12px] text-primary">{c.needs}</p>{/if}
-	{#if c.issue}
-		{@const i = c.issue}
-		{@const filed = !!i.forgejoUrl || !!c.itsaplan}
-		{#if i.forgejoUrl}
-			<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- Forgejo's page, outside Anvil -->
-			<a class="text-[12px] text-muted-foreground underline" href={i.forgejoUrl} target="_blank" rel="noreferrer">On Forgejo ↗</a>
-		{:else if !filed && (i.forgejoRepo || (i.itsaplanProject && signedIn)) && (i.progress === 'saved' || i.progress === 'approved') && c.lane !== 'done'}
-			<div class="flex items-center gap-2">
-				<span class="text-[12px] whitespace-nowrap text-muted-foreground">local</span>
-				<button type="button" class="{btn('ghost')} ml-auto whitespace-nowrap" disabled={!!filing || !!bulk.repo} onclick={() => file(i)}
-					>{filing === i.id ? 'Filing…' : i.itsaplanProject ? 'File on itsaplan' : 'File on Forgejo'}</button
-				>
-			</div>
-		{/if}
+	{#if c.issue?.forgejoUrl}
+		<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- Forgejo's page, outside Anvil -->
+		<a class="text-[12px] text-muted-foreground underline" href={c.issue.forgejoUrl} target="_blank" rel="noreferrer">On Forgejo ↗</a>
 	{/if}
 {/snippet}
 
 {#snippet card(c: Card)}
-	{@const filed = !!c.issue?.forgejoUrl || !!c.itsaplan}
 	<li
-		class="grid min-w-0 gap-1.5 rounded-[var(--ds-radius)] border bg-card p-2.5 [overflow-wrap:anywhere] {filed || !c.issue ? 'border-border' : 'border-dashed border-border'} {c.needs ? 'shadow-[inset_2px_0_0_var(--primary)]' : ''} {c.lane === 'done' ? 'opacity-70' : ''}"
+		class="grid min-w-0 gap-1.5 rounded-[var(--ds-radius)] border border-border bg-card p-2.5 [overflow-wrap:anywhere] {c.needs ? 'shadow-[inset_2px_0_0_var(--primary)]' : ''} {c.lane === 'done' ? 'opacity-70' : ''}"
 		data-testid="board-card"
 	>
 		<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- href() resolves the route; only the query differs -->
@@ -447,7 +383,6 @@
 					</div>
 				{/if}
 				{#each repos as repo (repo)}
-					{@const n = fileable(repo).length}
 					<!-- The raw path: the router decodes a link's #fragment before it looks the id up. -->
 					<details
 						open={isOpen(repo)}
@@ -464,16 +399,6 @@
 								<button type="button" class={btn('ghost')} data-testid="new-lane" onclick={() => (editing = { repo, what: 'new', value: '' })}>New lane</button>
 								{#if orchestrating(repo) && assistant()}
 									<a class="font-mono text-[12px] text-muted-foreground hover:underline" data-testid="orchestrating" href="{resolve('/work')}#{encodeURIComponent(repo)}">Orchestrating</a>
-								{/if}
-								{#if bulk.repo === repo}
-									<span class="font-mono text-[12px] text-muted-foreground" data-testid="file-all-progress">Filing {bulk.done} of {bulk.total} on itsaplan</span>
-									<button type="button" class={btn('ghost')} disabled={bulk.stop} onclick={() => (bulk.stop = true)}>{bulk.stop ? 'Stopping…' : 'Stop'}</button>
-								{:else if asking === repo}
-									<span class="font-sans text-[12px] text-foreground">File {n} {n === 1 ? 'issue' : 'issues'} on itsaplan, with their comments?</span>
-									<button type="button" class={btn()} onclick={() => void fileAll(repo)}>File {n}</button>
-									<button type="button" class={btn('ghost')} onclick={() => (asking = '')}>Cancel</button>
-								{:else if n > 1}
-									<button type="button" class={btn('ghost')} disabled={!!bulk.repo || !!filing} onclick={() => (asking = repo)}>File all on itsaplan ({n})</button>
 								{/if}
 							</span>
 							<!-- Down while open, right while folded: the row says it folds. -->

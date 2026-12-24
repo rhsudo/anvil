@@ -1,4 +1,4 @@
-// The "nothing set up" guard's by-hand twin (goal "AI off", group 4): with no forge, no itsaplan and no model, Quiet
+// The "nothing set up" guard's by-hand twin (goal "AI off", group 4): with no forge and no model, Quiet
 // mode on, an issue goes the whole way by hand. New issue saved, Start work (a shell), an edit in the workbench, a
 // commit in the shell, a Local PR whose own workflow passes as local checks, a review comment, the merge. The issue
 // is then closed (Done) and off the queue, and no page on the way shows AI.
@@ -66,10 +66,9 @@ test('in Quiet mode with nothing set up, an issue goes by hand from New issue to
 	const dir = repo();
 	let shell = '';
 	try {
-		// Nothing is set up: no forge, no itsaplan, no model.
+		// Nothing is set up: no forge, no model.
 		await page.goto('/');
 		await expect(page.getByTestId('adapter-forgejo')).toContainText('Not set up');
-		await expect(page.getByTestId('adapter-itsaplan')).toContainText('Not set up');
 		await expect(page.getByTestId('adapter-models')).toContainText('Off');
 		// Quiet mode, from the status bar.
 		const toggle = page.getByTestId('mode-toggle');

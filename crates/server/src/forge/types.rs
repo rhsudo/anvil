@@ -144,14 +144,6 @@ pub struct Found {
 /// read.
 pub type Discovered = (Vec<Found>, Vec<ReviewMember>, Vec<String>);
 
-/// A commit on a branch: its sha, title (the message's first line) and page.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BranchCommit {
-    pub sha: String,
-    pub title: String,
-    pub url: String,
-}
-
 /// What the base branch's protection asks of a merge, as any reader of the repository sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BaseRules {

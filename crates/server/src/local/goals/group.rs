@@ -1126,18 +1126,16 @@ pub(super) struct Pr {
 }
 
 /// The goal's issue as its PR and branch name it: its body, its reference on the PR's forge when it was filed there,
-/// and its Anvil and itsaplan keys.
+/// and its Anvil key.
 #[derive(Default)]
 pub(super) struct GoalIssue {
     pub(super) body: String,
     pub(super) forge: Option<String>,
     pub(super) key: String,
-    pub(super) itsaplan_key: String,
 }
 
 impl GoalIssue {
-    /// The PR's line naming the Anvil key, or "". Never the itsaplan key: after a closing word itsaplan would close
-    /// its issue at the merge without the reader, and `issue` is no word itsaplan reads.
+    /// The PR's line naming the Anvil key, or "".
     pub(super) fn line(&self) -> String {
         match self.key.as_str() {
             "" => String::new(),
@@ -1148,7 +1146,7 @@ impl GoalIssue {
 
 /// The PR's text: the goal's title and its approved goal plan (`plan`; empty for a one-shot, whose issue's first line
 /// stands for it), the forge's own issue reference (`issue.forge`): `Closes` for a one-group goal, `Part of`
-/// otherwise, so no group's merge closes a goal half built; and the Anvil key, never the itsaplan key.
+/// otherwise, so no group's merge closes a goal half built; and the Anvil key.
 fn pr_text(got: &GetGoalResponse, plan: &str, issue: &GoalIssue) -> Pr {
     let goal = got.goal.as_option().cloned().unwrap_or_default();
     let mut body = format!("**{}**\n", goal.title);
@@ -1517,7 +1515,6 @@ impl GoalsServer {
             forge: issue_ref(&issue.forgejo_url, &repo),
             body: issue.body,
             key: issue.key,
-            itsaplan_key: issue.itsaplan_key,
         })
     }
 
@@ -1691,7 +1688,7 @@ impl GoalsServer {
                 pr: number.filter(|_| done_by != "merge").map(|n| (n, url)),
             });
         let keys = self.goal_issue(&goal).await?;
-        let prefix = crate::itsaplan::mirror::branch_prefix(&keys.key, &keys.itsaplan_key);
+        let prefix = crate::local::issues::branch_prefix(&keys.key);
         Ok(StartJob {
             prefix,
             goal: m.goal_id.clone(),
@@ -2239,7 +2236,6 @@ impl GoalsServer {
         .bind(step)
         .execute(&mut *tx)
         .await?;
-        crate::itsaplan::mirror::enqueue(&mut tx, goal, "tick", json!({ "step": step })).await?;
         let change = group_change(
             goal,
             n,
@@ -2324,7 +2320,6 @@ impl GoalsServer {
         .bind(step)
         .execute(&mut *tx)
         .await?;
-        crate::itsaplan::mirror::enqueue(&mut tx, goal, "tick", json!({ "step": step })).await?;
         let change = group_change(
             goal,
             n,
@@ -2624,16 +2619,6 @@ async fn close_one(
         to: json!({ "state": "closed", "goal": goal, "evidence": { "kind": kind, "text": shown } }),
     };
     ledger::record(tx, actor, change).await?;
-    // The goal's own issue moves on itsaplan with the goal (`goal_done`); a covered one moves on its own.
-    let own: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM goals WHERE id = ? AND issue_id = ?)")
-            .bind(goal)
-            .bind(issue)
-            .fetch_one(&mut **tx)
-            .await?;
-    if !own {
-        crate::itsaplan::mirror::enqueue_issue(tx, issue).await?;
-    }
     Ok(())
 }
 
@@ -4080,10 +4065,6 @@ impl GoalsServer {
             .bind(&id)
             .execute(&mut *tx)
             .await?;
-            if passed {
-                crate::itsaplan::mirror::enqueue(&mut tx, &r.goal, "tick", json!({ "step": id }))
-                    .await?;
-            }
             let change = group_change(
                 &r.goal,
                 r.n,
@@ -4606,11 +4587,6 @@ mod tests {
         let forge = |f: Option<&str>, key: &str| GoalIssue {
             forge: f.map(str::to_owned),
             key: key.into(),
-            itsaplan_key: if key.is_empty() {
-                String::new()
-            } else {
-                "ANV-99".into()
-            },
             ..Default::default()
         };
         let one = pr_text(
@@ -4647,17 +4623,13 @@ mod tests {
             pr_text(&single, "", &bare).body,
             "**Speed up reviews**\n\nReviews are slow.\n"
         );
-        // A keyed issue: the Anvil key, after the forge line; never its itsaplan key, in the body or the title.
+        // A keyed issue: the Anvil key, after the forge line, never in the title.
         let keyed = pr_text(&single, "", &forge(Some("#7"), "ANVIL-12"));
         assert_eq!(
             keyed.body,
             "**Speed up reviews**\n\nCloses #7\n\nAnvil issue ANVIL-12\n"
         );
-        assert!(
-            !keyed.body.contains("ANV-99") && !keyed.title.contains("ANVIL"),
-            "{}",
-            keyed.body
-        );
+        assert!(!keyed.title.contains("ANVIL"), "{}", keyed.body);
     }
 
     #[test]

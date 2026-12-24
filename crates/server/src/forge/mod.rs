@@ -125,12 +125,6 @@ pub trait Forge {
         repo: &str,
         branch: &str,
     ) -> impl Future<Output = Result<bool, ForgeError>> + Send;
-    fn branch_commits(
-        &self,
-        repo: &str,
-        branch: &str,
-        since: Option<&str>,
-    ) -> impl Future<Output = Result<Vec<BranchCommit>, ForgeError>> + Send;
     fn default_branch(&self, repo: &str)
     -> impl Future<Output = Result<String, ForgeError>> + Send;
     /// Force-pushes `to` onto the forge's `branch` in the checkout at `cwd`, with a lease on `theirs`.
@@ -257,15 +251,4 @@ pub async fn identify(
 ) -> Result<crate::forgejo::host::Identity, anvil_core::host_access::HostFailure> {
     let client = crate::forgejo::Client::new(base, token)?;
     crate::forgejo::host::whoami(client.api()).await
-}
-
-/// Where issues are filed. Forgejo is one; itsaplan and Jira can stand beside it.
-pub trait Tracker {
-    /// Files an issue on `repo`, sent once: its page.
-    fn file_issue(
-        &self,
-        repo: &str,
-        title: &str,
-        body: &str,
-    ) -> impl Future<Output = Result<String, ForgeError>> + Send;
 }

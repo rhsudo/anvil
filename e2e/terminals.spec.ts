@@ -903,7 +903,7 @@ test("a split pane with a long title keeps its buttons in the pane", async ({ pa
     const approved = page.getByRole("complementary", { name: "Approved issue" });
     await approved.getByRole("button", { name: "Save" }).click();
     await expect(approved.getByTestId("issue-progress")).toHaveText(
-      "Saved in Anvil, not filed.",
+      "Saved in Anvil.",
     );
     // Back to Local with a second, short-named session: split right, the long one becomes a pane in a group.
     await page.goto("/local");

@@ -1348,7 +1348,6 @@ mod tests {
         let forge = |f: Option<&str>, key: &str| GoalIssue {
             forge: f.map(str::to_owned),
             key: key.into(),
-            itsaplan_key: "ANV-99".into(),
             ..Default::default()
         };
         assert_eq!(
@@ -1356,7 +1355,6 @@ mod tests {
             "Text.\n\nCloses #7\n"
         );
         assert_eq!(body("Text.", &forge(None, "")), "Text.\n");
-        // The Anvil key, never itsaplan's.
         assert_eq!(
             body("Text.", &forge(Some("#7"), "ANVIL-12")),
             "Text.\n\nCloses #7\n\nAnvil issue ANVIL-12\n"

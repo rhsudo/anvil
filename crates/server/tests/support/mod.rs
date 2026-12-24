@@ -4,7 +4,6 @@
 
 pub mod container;
 pub mod goals;
-pub mod itsaplan;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -78,13 +77,6 @@ pub struct Forge {
     pub moves_head: HashMap<String, (String, u64)>,
     /// `METHOD path` in `refuse` that is still carried out, as Forgejo would, before the refusal is answered.
     pub done_anyway: std::collections::HashSet<String>,
-    /// A branch's commits (`Commit` JSON, newest first) by `owner/name:branch`; `/commits?sha=&not=` answers those
-    /// before `not`.
-    pub branch_commits: HashMap<String, Vec<Value>>,
-    /// How long an issue create takes to answer, in milliseconds (New issue: two Files at once).
-    pub slow_issue_ms: u64,
-    /// How long a branch's commit list takes to answer, in milliseconds (a Forgejo that hangs).
-    pub slow_commits_ms: u64,
     /// How long a PR's read (`/pulls/{n}`) takes to answer, in milliseconds (a Forgejo that hangs).
     pub slow_pull_ms: u64,
 }
@@ -445,25 +437,7 @@ pub async fn start() -> (String, Shared) {
         .route("/api/v1/repos/{owner}/{name}/pulls/{n}/merge", post(write).delete(write))
         .route("/api/v1/repos/{owner}/{name}/pulls/{n}/update", post(write))
         .route("/api/v1/repos/{owner}/{name}/pulls/{n}/requested_reviewers", post(write).delete(write))
-        .route(
-            "/api/v1/repos/{owner}/{name}/issues",
-            post(|State(forge): State<Shared>, Path((owner, name)): Path<(String, String)>, Json(body): Json<Value>| async move {
-                // New issue (goals/new-issue): recorded in `writes`; refused as `refuse` says.
-                let call = format!("POST /api/v1/repos/{owner}/{name}/issues");
-                let (refusal, n, slow) = {
-                    let mut f = forge.lock().unwrap();
-                    f.writes.push((call.clone(), body));
-                    let n = f.writes.iter().filter(|(c, _)| *c == call).count();
-                    (f.refuse.get(&call).cloned(), n, f.slow_issue_ms)
-                };
-                tokio::time::sleep(std::time::Duration::from_millis(slow)).await;
-                if let Some((status, message)) = refusal {
-                    return (StatusCode::from_u16(status).unwrap(), Json(json!({"message": message}))).into_response();
-                }
-                (StatusCode::CREATED, Json(json!({"number": n, "html_url": format!("http://forge.test/{owner}/{name}/issues/{n}")})))
-                    .into_response()
-            }),
-        )
+        .route("/api/v1/repos/{owner}/{name}/issues", post(write))
         .route("/api/v1/repos/{owner}/{name}/issues/{n}/labels", post(write))
         .route("/api/v1/repos/{owner}/{name}/issues/{n}/labels/{id}", delete(write))
         .route(
@@ -529,23 +503,6 @@ pub async fn start() -> (String, Shared) {
             "/api/v1/repos/{owner}/{name}/issues/{n}/timeline",
             get(|State(forge): State<Shared>, Path((o, r, n)): Path<(String, String, u64)>| async move {
                 list(forge.lock().unwrap().timeline.get(&key(&format!("{o}/{r}"), n)).cloned().unwrap_or_default())
-            }),
-        )
-        .route(
-            "/api/v1/repos/{owner}/{name}/commits",
-            get(|State(forge): State<Shared>, Path((o, r)): Path<(String, String)>, Query(q): Query<HashMap<String, String>>| async move {
-                let branch = q.get("sha").cloned().unwrap_or_else(|| "main".into());
-                let slow = forge.lock().unwrap().slow_commits_ms;
-                tokio::time::sleep(std::time::Duration::from_millis(slow)).await;
-                let all = forge.lock().unwrap().branch_commits.get(&format!("{o}/{r}:{branch}")).cloned().unwrap_or_default();
-                let sha = |c: &Value| c["sha"].as_str().unwrap_or_default().to_owned();
-                match q.get("not") {
-                    // A `not` Forgejo can't resolve: 404.
-                    Some(n) if !all.iter().any(|c| &sha(c) == n) => {
-                        (StatusCode::NOT_FOUND, Json(json!({"message": "object does not exist"}))).into_response()
-                    }
-                    not => list(all.into_iter().take_while(|c| Some(&sha(c)) != not).collect()),
-                }
             }),
         )
         .route(
@@ -724,14 +681,12 @@ pub async fn serve(db: &std::path::Path) -> String {
     serve_with(db, None).await.0
 }
 
-/// `serve`, with pi run from `config` (the fake pi in tests that need an AI review); and the itsaplan outbox, which a
-/// test sends at once instead of waiting for its timer.
+/// `serve`, with pi run from `config` (the fake pi in tests that need an AI review).
 pub async fn serve_with(
     db: &std::path::Path,
     config: Option<anvil_server::ai::agent::PiConfig>,
 ) -> (
     String,
-    anvil_server::itsaplan::mirror::Outbox,
     anvil_server::local::notify::Notify,
     anvil_server::local::terminals::Terminals,
     anvil_server::local::inbox::Inbox,
@@ -746,7 +701,6 @@ pub async fn serve_with_clock(
     now: anvil_server::review::queue::Clock,
 ) -> (
     String,
-    anvil_server::itsaplan::mirror::Outbox,
     anvil_server::local::notify::Notify,
     anvil_server::local::terminals::Terminals,
     anvil_server::local::inbox::Inbox,
@@ -770,8 +724,7 @@ pub async fn serve_with_clock(
     actors.terminals.cli().write(&socket).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let (outbox, notify, terminals, inbox) = (
-        actors.outbox.clone(),
+    let (notify, terminals, inbox) = (
         actors.notify.clone(),
         actors.terminals.clone(),
         actors.inbox.clone(),
@@ -781,7 +734,7 @@ pub async fn serve_with_clock(
             .await
             .unwrap()
     });
-    (base, outbox, notify, terminals, inbox)
+    (base, notify, terminals, inbox)
 }
 
 pub async fn call(base: &str, method: &str, body: Value) -> (u16, Value) {

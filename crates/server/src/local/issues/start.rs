@@ -18,10 +18,10 @@ pub struct Started {
     pub worktree: String,
 }
 
-/// The branch Start work makes for an issue: its keys' prefix and its title's slug, or `issue-<id8>-<slug>` with no key.
+/// The branch Start work makes for an issue: its key and its title's slug, or `issue-<id8>-<slug>` with no key.
 pub fn branch_name(i: &Issue) -> String {
     let slug = crate::local::goals::slugify(&i.title);
-    match crate::itsaplan::mirror::branch_prefix(&i.key, &i.itsaplan_key) {
+    match super::branch_prefix(&i.key) {
         p if p.is_empty() => format!("issue-{}-{slug}", &i.id[..i.id.len().min(8)]),
         p => format!("{p}{slug}"),
     }
@@ -121,26 +121,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_branch_is_named_from_the_issues_keys_else_its_id() {
-        let issue = |key: &str, itsaplan_key: &str| Issue {
+    fn a_branch_is_named_from_the_issues_key_else_its_id() {
+        let issue = |key: &str| Issue {
             id: "0123456789abcdef".into(),
             title: "Fix the slow Queue!".into(),
             key: key.into(),
-            itsaplan_key: itsaplan_key.into(),
             ..Default::default()
         };
-        assert_eq!(
-            branch_name(&issue("ANVI-3", "")),
-            "ANVI-3-fix-the-slow-queue"
-        );
-        assert_eq!(branch_name(&issue("", "AP-9")), "AP-9-fix-the-slow-queue");
-        assert_eq!(
-            branch_name(&issue("ANVI-3", "AP-9")),
-            "ANVI-3/AP-9-fix-the-slow-queue"
-        );
-        assert_eq!(
-            branch_name(&issue("", "")),
-            "issue-01234567-fix-the-slow-queue"
-        );
+        assert_eq!(branch_name(&issue("ANVI-3")), "ANVI-3-fix-the-slow-queue");
+        assert_eq!(branch_name(&issue("")), "issue-01234567-fix-the-slow-queue");
     }
 }

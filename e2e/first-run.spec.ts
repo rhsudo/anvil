@@ -1,4 +1,4 @@
-// A first run with nothing configured (invariant 10): no Forgejo, no GitHub, no itsaplan. Each service is an optional
+// A first run with nothing configured (invariant 10): no Forgejo, no GitHub. Each service is an optional
 // adapter, and no screen shows an error because one is missing.
 import { expect, test } from './anvil.ts';
 import { execFileSync } from 'node:child_process';
@@ -54,10 +54,6 @@ test('Settings opens on the optional adapters', async ({ page }) => {
 	await expect(github).toContainText('Not available yet');
 	await expect(github.getByRole('link')).toHaveCount(0);
 	await expect(github.getByRole('button')).toHaveCount(0);
-
-	const itsaplan = page.getByTestId('adapter-itsaplan');
-	await expect(itsaplan).toContainText('Not set up');
-	await expect(itsaplan.getByRole('link', { name: 'Set up' })).toHaveAttribute('href', /\?section=itsaplan$/);
 
 	// The fake pi's models.json lists models.
 	const models = page.getByTestId('adapter-models');

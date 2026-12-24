@@ -458,11 +458,11 @@ test('proposals: a waiting proposal is an inbox row, decided there or beside its
 		expect(panels.width).toBeGreaterThan((await pane.boundingBox())!.width - 40);
 		await review.getByRole('button', { name: 'Approve', exact: true }).click();
 		await expect(rows).toHaveCount(0);
-		// The approved issue stays here for Save or File, as beside its terminal.
+		// The approved issue stays here for Save, as beside its terminal.
 		await expect(page.getByTestId('proposal-decided')).toBeVisible();
 		const approved = page.getByRole('complementary', { name: 'Approved issue' });
 		await approved.getByRole('button', { name: 'Save' }).click();
-		await expect(approved.getByTestId('issue-progress')).toHaveText('Saved in Anvil, not filed.');
+		await expect(approved.getByTestId('issue-progress')).toHaveText('Saved in Anvil.');
 		await page.goto(`/local/terminal?id=${encodeURIComponent(sessions[0])}`);
 		await expect(page.getByTestId('terminal').locator('.xterm-rows')).toContainText('answer: approved');
 

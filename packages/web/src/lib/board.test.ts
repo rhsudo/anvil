@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { NO_LANE, goalOf, laneLine, laneOf, laneOrder, matches, mayFile, priorityRank, runningGoals } from './board.ts';
+import { NO_LANE, goalOf, laneLine, laneOf, laneOrder, matches, priorityRank, runningGoals } from './board.ts';
 
 const issue = (over: Partial<{ id: string; type: string; state: string }> = {}) => ({ id: 'i1', type: 'bug', state: 'open', ...over });
 const goal = (progress: string, over: Partial<{ issueId: string; continuedById: string }> = {}) => ({ issueId: 'i1', progress, continuedById: '', ...over });
@@ -43,12 +43,6 @@ void test("a lane's goal shows as its first line with words, a heading's #s off"
 	assert.equal(laneLine('\n\n## Ship lanes\n\nMore.'), 'Ship lanes');
 	assert.equal(laneLine('Plain first line\nsecond'), 'Plain first line');
 	assert.equal(laneLine('  \n'), '');
-});
-
-void test("filing on itsaplan is hidden only once its status says signed out", () => {
-	assert.equal(mayFile(undefined), true);
-	assert.equal(mayFile({ signedIn: true }), true);
-	assert.equal(mayFile({ signedIn: false }), false);
 });
 
 void test('priority ranks urgent first and none after low', () => {

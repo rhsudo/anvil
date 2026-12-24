@@ -5656,148 +5656,6 @@ async fn a_tool_call_that_waits_says_it_is_still_working_when_the_client_asks() 
 }
 
 #[tokio::test]
-async fn a_goal_from_an_itsaplan_issue() {
-    let a = setup().await;
-    let itsaplan = support::itsaplan::fake().await;
-    a.ok(
-        "ItsaplanService/SignIn",
-        json!({ "url": itsaplan.url, "key": support::itsaplan::key() }),
-    )
-    .await;
-    // No repository linked to the issue's project yet: nothing to work in.
-    let r = a
-        .refused("ItsaplanService/TrackItsaplanIssue", json!({ "id": 12 }))
-        .await;
-    assert!(r.contains("Link itsaplan"), "{r}");
-
-    git(a.work.path(), &["init", "-q", "-b", "main"]);
-    let added = a
-        .ok("LocalService/AddRepo", json!({ "path": a.work.path() }))
-        .await;
-    let path = added["path"].as_str().unwrap();
-    a.ok(
-        "ItsaplanService/LinkRepository",
-        json!({ "path": path, "project": "core.ANV" }),
-    )
-    .await;
-
-    // The itsaplan issue becomes one Anvil issue there, filed already, whichever click made it.
-    let first = a
-        .ok("ItsaplanService/TrackItsaplanIssue", json!({ "id": 12 }))
-        .await;
-    let again = a
-        .ok("ItsaplanService/TrackItsaplanIssue", json!({ "id": 12 }))
-        .await;
-    let issue = &first["issue"];
-    assert_eq!(issue["id"], again["issue"]["id"], "made once");
-    assert_eq!(
-        (
-            &issue["title"],
-            &issue["body"],
-            &issue["cwd"],
-            &issue["progress"],
-            &issue["state"]
-        ),
-        (
-            &json!("Sign in with an API key"),
-            &json!("Use **x-api-key**."),
-            &json!(path),
-            &json!("filed"),
-            &json!("open")
-        ),
-        "{issue}"
-    );
-    assert_eq!(
-        (&issue["itsaplanKey"], &issue["itsaplanId"]),
-        (&json!("ANV-12"), &json!("12"))
-    );
-    assert!(
-        itsaplan.writes.lock().unwrap().is_empty(),
-        "nothing written to itsaplan"
-    );
-
-    // A goal is set up from it as from any issue.
-    committed(&a, issue["id"].as_str().unwrap()).await;
-    let (goal, _) = start_setup(&a, issue["id"].as_str().unwrap()).await;
-    let g = a.ok("GoalService/GetGoal", json!({ "id": goal })).await;
-    assert_eq!(g["goal"]["issueId"], issue["id"], "{g}");
-}
-
-#[tokio::test]
-async fn itsaplan_keys_in_branch_and_pr() {
-    let a = setup().await;
-    let (forge, shared) = support::start().await;
-    a.ok(
-        "SettingsService/UpdateSettings",
-        json!({ "settings": { "forgejoBaseUrl": forge } }),
-    )
-    .await;
-    a.ok("AuthService/SetToken", json!({ "token": support::TOKEN }))
-        .await;
-    repository(&a);
-    let itsaplan = support::itsaplan::fake().await;
-    let (goal, session, _) = tracked_goal(&a, &itsaplan).await;
-    let bare = a.dir.path().join("origin.git");
-    let url = format!("{forge}/rh/anvil.git");
-    git(a.work.path(), &["remote", "set-url", "origin", &url]);
-    git(
-        a.work.path(),
-        &["config", &format!("url.{}.insteadOf", bare.display()), &url],
-    );
-    through_plan_with(&a, &session, "DECISION_APPROVE", GROUPS).await;
-    // Approved, the work session stays: no Close.
-    set_aside(&a, &session).await;
-    a.outbox.check().await.unwrap();
-
-    // The branch starts with the issue's key, so itsaplan links it to ANV-12.
-    let session = start_group(&a, &goal, 1).await;
-    let got = get_goal(&a, &goal).await;
-    let slug = got["goal"]["slug"].as_str().unwrap();
-    assert_eq!(
-        group(&got, 1)["branch"],
-        format!("ANV-12-{slug}-1"),
-        "{got}"
-    );
-
-    // itsaplan down: the steps complete all the same, and their ticks wait.
-    *itsaplan.down.lock().unwrap() = Some((503, None));
-    group_one_done(&a, &goal, &session, "a\n").await;
-    a.outbox.check().await.unwrap();
-    let got = get_goal(&a, &goal).await;
-    assert!(group(&got, 1)["steps"][1]["doneMs"].is_string(), "{got}");
-    assert_eq!(got["itsaplan"]["waiting"], 2, "{got}");
-    // Back: both items of group 1's checklist are ticked.
-    *itsaplan.down.lock().unwrap() = None;
-    a.outbox.check().await.unwrap();
-    let ticks: Vec<String> = support::goals::wrote(&itsaplan)
-        .into_iter()
-        .filter(|w| w.starts_with("PATCH /checklists/items/"))
-        .collect();
-    assert_eq!(
-        ticks,
-        [
-            r#"PATCH /checklists/items/10000 {"done":true}"#,
-            r#"PATCH /checklists/items/10001 {"done":true}"#
-        ]
-    );
-
-    // The PR's description names no itsaplan key: the branch links it.
-    finished(&a, &session).await;
-    let body = pr_written(&shared);
-    let text = body["body"].as_str().unwrap();
-    assert!(!text.contains("ANV-12"), "{text}");
-    let (_, opened) = shared
-        .lock()
-        .unwrap()
-        .writes
-        .iter()
-        .find(|(c, _)| c.ends_with("/pulls"))
-        .cloned()
-        .unwrap();
-    assert_eq!(opened["head"], format!("ANV-12-{slug}-1"), "{opened}");
-}
-
-#[tokio::test]
 async fn a_pr_closed_without_a_merge_removes_its_worktree_and_keeps_its_branch() {
     let a = setup().await;
     let (goal, slug, shared) = ready_groups_on_forgejo(&a).await;
@@ -8584,12 +8442,6 @@ async fn covered_issues_close_on_merge() {
         .execute(&a.pool().await)
         .await
         .unwrap();
-    // It is on itsaplan too: it moves there when it closes.
-    sqlx::query("INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key) VALUES (?, 99, 'ANV-99')")
-        .bind(&also)
-        .execute(&a.pool().await)
-        .await
-        .unwrap();
     shared.lock().unwrap().prs[0]["merged"] = json!(true);
     assert_eq!(get_goal(&a, &goal).await["goal"]["progress"], "done");
     for id in [&own, &also] {
@@ -8600,14 +8452,6 @@ async fn covered_issues_close_on_merge() {
             "http://forge.test/rh/anvil/pulls/1"
         );
     }
-    let moved: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM itsaplan_outbox WHERE issue_id = ? AND kind = 'issue_done'",
-    )
-    .bind(&also)
-    .fetch_one(&a.pool().await)
-    .await
-    .unwrap();
-    assert_eq!(moved, 1, "the covered issue moves on itsaplan");
 }
 
 /// ANVI-388: `contact_status` reads Settings › Agents' switches now, for the calling session.

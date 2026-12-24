@@ -7,7 +7,7 @@
 // plan read from <file> in its folder). In a group session, `status`, `step <id>`, `deviation <text>`, `finish <notes>`
 // and `verdicts <report>` call group_status, complete_step, record_deviation, finish_group and record_verdicts; `gate`
 // calls final_gate.
-// `itsaplan <json>` calls propose_itsaplan with those arguments, in any session; `tool <name> <json>` calls any tool; `make
+// `tool <name> <json>` calls any tool; `make
 // <file>` writes a file and
 // `commit <message>` commits everything, as the agent's work. `exitplan <plan>` leaves plan mode as Claude Code does:
 // it runs the PreToolUse hook Anvil installed for ExitPlanMode and prints its decision. `exit` exits. Started as a
@@ -220,12 +220,6 @@ process.stdin.on('data', (chunk) => {
 			const rest = line.slice(5);
 			const space = rest.indexOf(' ');
 			void call(rest.slice(0, space), JSON.parse(rest.slice(space + 1))).then(
-				(a) => process.stdout.write(`answer: ${a.replaceAll('\n', '\r\n')}\r\n`),
-				(e) => process.stdout.write(`answer error: ${e}\r\n`)
-			);
-		} else if (line.startsWith('itsaplan ')) {
-			process.stdout.write('asked, waiting\r\n');
-			void call('propose_itsaplan', JSON.parse(line.slice(9))).then(
 				(a) => process.stdout.write(`answer: ${a.replaceAll('\n', '\r\n')}\r\n`),
 				(e) => process.stdout.write(`answer error: ${e}\r\n`)
 			);

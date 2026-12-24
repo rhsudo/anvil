@@ -25,19 +25,16 @@ pub enum ProposalKind {
     Draft,
     /// A corrected verify command for a group's next step (`correct_verify`).
     Verify,
-    /// A write to itsaplan.
-    Itsaplan,
 }
 
 impl ProposalKind {
-    pub const ALL: [ProposalKind; 7] = [
+    pub const ALL: [ProposalKind; 6] = [
         ProposalKind::Issue,
         ProposalKind::Interview,
         ProposalKind::Facts,
         ProposalKind::Plan,
         ProposalKind::Draft,
         ProposalKind::Verify,
-        ProposalKind::Itsaplan,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -48,7 +45,6 @@ impl ProposalKind {
             ProposalKind::Plan => "plan",
             ProposalKind::Draft => "draft",
             ProposalKind::Verify => "verify",
-            ProposalKind::Itsaplan => "itsaplan",
         }
     }
 
@@ -68,7 +64,7 @@ pub(crate) fn departure(p: &Proposal) -> Option<anvil_core::local::plan::Departu
     anvil_core::local::plan::Departure::parse(json["departure"].as_str()?)
 }
 
-/// The proposals the reader alone decides: a goal's setup (its interview, facts and plan), an itsaplan write, and a
+/// The proposals the reader alone decides: a goal's setup (its interview, facts and plan), and a
 /// group plan that changes its facts. Everything else the point of contact may decide in the reader's place when it
 /// answers everything (Settings › Agents): `tell_contact`, the contact's `decide` and the work queue's rule for
 /// moving past a waiting goal all read this one line.
@@ -78,7 +74,7 @@ pub(crate) fn readers_alone(p: &Proposal) -> bool {
     match ProposalKind::of(p) {
         Some(Issue | Verify) => false,
         Some(Draft) => departure(p) == Some(Departure::Facts),
-        Some(Itsaplan | Interview | Facts | Plan) | None => true,
+        Some(Interview | Facts | Plan) | None => true,
     }
 }
 

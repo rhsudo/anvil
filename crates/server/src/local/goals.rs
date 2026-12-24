@@ -3005,7 +3005,7 @@ impl GoalsServer {
                 return Err(e);
             }
         };
-        let prefix = crate::itsaplan::mirror::branch_prefix(&keys.key, &keys.itsaplan_key);
+        let prefix = crate::local::issues::branch_prefix(&keys.key);
         let job = group::WorkJob {
             goal: id.clone(),
             cwd: cwd.to_owned(),
@@ -3462,7 +3462,7 @@ impl GoalsServer {
     ) -> Result<crate::proto::anvil::v1::GetIssueResponse, AppError> {
         let got = self.issues.get(issue_id).await?;
         let issue = got.issue.as_option().cloned().unwrap_or_default();
-        if !matches!(issue.progress.as_str(), "saved" | "filed") {
+        if issue.progress != "saved" {
             return Err(AppError::Precondition(
                 "Save the issue before setting up a goal.".into(),
             ));
@@ -4231,12 +4231,12 @@ impl GoalsServer {
         by: &Actor,
     ) -> Result<Option<String>, AppError> {
         let w = word(decision).ok_or_else(|| AppError::Invalid("Choose a decision.".into()))?;
-        let Some(p) = self.board.get(session).await?.filter(|p| {
-            !matches!(
-                ProposalKind::of(p),
-                None | Some(ProposalKind::Issue | ProposalKind::Itsaplan)
-            )
-        }) else {
+        let Some(p) = self
+            .board
+            .get(session)
+            .await?
+            .filter(|p| !matches!(ProposalKind::of(p), None | Some(ProposalKind::Issue)))
+        else {
             return Err(AppError::Precondition(
                 "No goal proposal is waiting in that session.".into(),
             ));
@@ -4447,7 +4447,6 @@ impl GoalsServer {
         .bind(now_ms())
         .execute(&mut *tx)
         .await?;
-        self.mirror_plan(&mut tx, &goal, &record, &parsed).await?;
         let change = Change {
             subject: Subject::Goal,
             id: &goal,
@@ -4458,53 +4457,6 @@ impl GoalsServer {
         ledger::record(&mut tx, &Actor::Reader, change).await?;
         self.ledger.commit(tx).await?;
         Ok(goal)
-    }
-
-    /// A goal on an itsaplan issue publishes its approved plan there: the facts and plan as one doc linked to the
-    /// issue, the issue moved to the project's first started column, and a subtask per group with its steps as a
-    /// checklist. Queued only; the outbox sends them.
-    async fn mirror_plan(
-        &self,
-        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-        goal: &str,
-        record: &Value,
-        plan: &Plan,
-    ) -> Result<(), AppError> {
-        let title: String = sqlx::query_scalar("SELECT title FROM goals WHERE id = ?")
-            .bind(goal)
-            .fetch_one(&mut **tx)
-            .await?;
-        let facts: String = self
-            .accepted_facts(goal)
-            .await?
-            .iter()
-            .map(|f| format!("- {}\n", f["text"].as_str().unwrap_or_default()))
-            .collect();
-        let base = format!(
-            "## Facts\n\n{facts}\n{}",
-            record["proposal"]["markdown"].as_str().unwrap_or_default()
-        );
-        let mirror = crate::itsaplan::mirror::enqueue;
-        mirror(
-            tx,
-            goal,
-            "doc",
-            json!({ "title": format!("Goal: {title}"), "base": base }),
-        )
-        .await?;
-        mirror(tx, goal, "move_started", json!({})).await?;
-        for g in &plan.groups {
-            let steps: Vec<Value> = g
-                .steps
-                .iter()
-                .map(|s| json!({ "id": s.id, "text": s.text }))
-                .collect();
-            let group =
-                json!({ "n": g.n, "title": format!("{}: {}", g.n, g.title), "summary": g.summary });
-            mirror(tx, goal, "subtask", group).await?;
-            mirror(tx, goal, "checklist", json!({ "n": g.n, "steps": steps })).await?;
-        }
-        Ok(())
     }
 
     /// Cancel on a setup session: the goal stays, "setup cancelled"; its issue can be set up again. An issue this setup
@@ -4525,7 +4477,7 @@ impl GoalsServer {
     }
 
     /// Ends every unfinished goal whose issue was closed: a goal never outlives its issue's close. Nothing is carried
-    /// forward and no goal itsaplan writes are queued (the close already owns the itsaplan move). A goal waiting only
+    /// forward. A goal waiting only
     /// on its closed groups' merges has them checked off the loop first: merged, it is done, not ended.
     async fn end_closed_issue_goals(&mut self, me: &Ctx<Self>) -> Result<(), AppError> {
         let rows: Vec<(String, String)> = sqlx::query_as(
@@ -5088,9 +5040,6 @@ impl GoalsServer {
             corrections,
             deviations,
             history,
-            itsaplan: crate::itsaplan::mirror::state(self.pool(), id)
-                .await?
-                .into(),
             covers: sqlx::query_as::<_, (String, String, Option<String>)>(
                 "SELECT i.id, i.title, i.state FROM goal_covers c JOIN issues i ON i.id = c.issue_id \
                  WHERE c.goal_id = ? ORDER BY i.title",
@@ -5473,10 +5422,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pool = crate::open_db(&dir.path().join("anvil.db")).await.unwrap();
         for q in [
-            // cancel_setup reopened the issue; it is filed on itsaplan.
+            // cancel_setup reopened the issue.
             "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, state, created_ms, updated_ms) \
              VALUES ('i', '/w', 'n', 'claude', 'T', 'B', 'saved', 'open', 0, 0)",
-            "INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key) VALUES ('i', 7, 'P-7')",
             "INSERT INTO goals (id, issue_id, session_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
              VALUES ('g', 'i', 's', 't', 'T', '/w', 'claude', 'setup_cancelled', 0, 0)",
         ] {
@@ -5507,11 +5455,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(state, "open", "the issue stays as cancel_setup left it");
-        let outbox: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM itsaplan_outbox")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(outbox, 0, "nothing completes the itsaplan issue");
         let from: String = sqlx::query_scalar(
             "SELECT from_json FROM events WHERE subject = 'goal' AND subject_id = 'g'",
         )

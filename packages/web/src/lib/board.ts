@@ -38,10 +38,6 @@ const RUNNING = ['setup', 'ready'];
 /** The issue's running goals, from every goal listed. */
 export const runningGoals = <G extends GoalLike>(goals: G[], issueId: string) => goals.filter((g) => g.issueId === issueId && RUNNING.includes(g.progress));
 
-/** Whether a repository linked to itsaplan offers filing there: unless itsaplan's status is known and signed out (not
- * read yet, or unreadable, filing is offered and says why it fails). */
-export const mayFile = (status: { signedIn: boolean } | undefined) => !status || status.signedIn;
-
 export const PRIORITIES = ['urgent', 'high', 'medium', 'low'];
 /** Urgent first; no priority after low. */
 export const priorityRank = (p: string) => {

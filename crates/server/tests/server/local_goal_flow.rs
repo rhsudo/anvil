@@ -1018,9 +1018,8 @@ async fn a_local_start_with_no_local_default_branch_refuses_naming_it() {
     assert!(refused.contains("create `main`"), "{refused}");
 }
 
-/// `a.work` linked to project ANVIL, then a ready goal on a new issue there (filed on itsaplan as ANV-99 when
-/// `itsaplan`): its id, slug and the issue's Anvil key.
-async fn keyed(a: &Anvil, itsaplan: bool) -> (String, String, String) {
+/// `a.work` linked to project ANVIL, then a ready goal on a new issue there: its id, slug and the issue's key.
+async fn keyed(a: &Anvil) -> (String, String, String) {
     let p = a
         .ok(
             "IssueService/CreateProject",
@@ -1033,15 +1032,6 @@ async fn keyed(a: &Anvil, itsaplan: bool) -> (String, String, String) {
     )
     .await;
     let issue = issue(a, true).await;
-    if itsaplan {
-        sqlx::query(
-            "INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key) VALUES (?, 99, 'ANV-99')",
-        )
-        .bind(&issue)
-        .execute(&a.pool().await)
-        .await
-        .unwrap();
-    }
     let key = a.ok("IssueService/GetIssue", json!({ "id": issue })).await["issue"]["key"]
         .as_str()
         .unwrap()
@@ -1058,9 +1048,9 @@ async fn keyed(a: &Anvil, itsaplan: bool) -> (String, String, String) {
 }
 
 /// Group 1 finished on Local: the goal's slug, its issue's key, and its Local PR's head and body.
-async fn finished_keyed(a: &Anvil, itsaplan: bool) -> (String, String, String, String) {
+async fn finished_keyed(a: &Anvil) -> (String, String, String, String) {
     bare_repository(a);
-    let (goal, slug, key) = keyed(a, itsaplan).await;
+    let (goal, slug, key) = keyed(a).await;
     let session = start_group(a, &goal, 1).await;
     group_one_done(a, &goal, &session, "a\n").await;
     let r = finish(a, &session, "Adds a.txt.").await;
@@ -1078,31 +1068,15 @@ async fn finished_keyed(a: &Anvil, itsaplan: bool) -> (String, String, String, S
 #[tokio::test]
 async fn branch_key_starts_a_keyed_goals_branch() {
     let a = setup().await;
-    let (slug, key, head, _) = finished_keyed(&a, false).await;
+    let (slug, key, head, _) = finished_keyed(&a).await;
     assert_eq!(head, format!("{key}-{slug}-1"));
-}
-
-#[tokio::test]
-async fn branch_key_follows_with_the_itsaplan_key() {
-    let a = setup().await;
-    let (slug, key, head, _) = finished_keyed(&a, true).await;
-    // itsaplan links a key right after a `/`.
-    assert_eq!(head, format!("{key}/ANV-99-{slug}-1"));
 }
 
 #[tokio::test]
 async fn pr_key_names_the_anvil_key() {
     let a = setup().await;
-    let (_, key, _, body) = finished_keyed(&a, false).await;
+    let (_, key, _, body) = finished_keyed(&a).await;
     assert!(body.contains(&format!("Anvil issue {key}")), "{body}");
-}
-
-#[tokio::test]
-async fn pr_key_names_no_itsaplan_key() {
-    let a = setup().await;
-    let (_, key, _, body) = finished_keyed(&a, true).await;
-    assert!(body.contains(&format!("Anvil issue {key}")), "{body}");
-    assert!(!body.contains("ANV-99"), "{body}");
 }
 
 /// A lane goal's group merged on Local closes the lane issues it names, with its Local PR as evidence; the next

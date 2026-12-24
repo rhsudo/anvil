@@ -113,7 +113,7 @@ test("Follow-up on a goal page: the saved issue doesn't join the queue, and the 
 	await page.getByRole('region', { name: 'Proposed issue' }).getByRole('button', { name: 'Approve', exact: true }).click();
 	const approved = page.getByRole('complementary', { name: 'Approved issue' });
 	await approved.getByRole('button', { name: 'Save' }).click();
-	await expect(approved.getByTestId('issue-progress')).toHaveText('Saved in Anvil, not filed.');
+	await expect(approved.getByTestId('issue-progress')).toHaveText('Saved in Anvil.');
 
 	await page.goto('/inbox');
 	await expect(page.getByText('A follow-up is saved').first()).toBeVisible();

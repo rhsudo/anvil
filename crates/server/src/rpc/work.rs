@@ -51,7 +51,7 @@ impl WorkService for WorkSvc {
                     rx.changed().await.ok()?;
                 }
                 let mut r = rx.borrow_and_update().clone();
-                // The issues actor's Anvil key (ANVIL-12) wins over the itsaplan key the queue row carries.
+                // Each issue's key (ANVIL-12), from the issues actor.
                 let keys = issues.keys().await.unwrap_or_else(|e| {
                     eprintln!("anvil: reading issue keys for the work queue failed: {e:?}");
                     Default::default()

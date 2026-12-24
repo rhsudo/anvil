@@ -12,10 +12,10 @@ Plans and progress notes for each goal are local and not in this repository (`/g
 4. Fixtures in `tests/fixtures/` are frozen copies from the donor; never regenerate them, so a mismatch is a bug.
 5. The UI is styled with Tailwind v4 on the donor's design tokens (`packages/web/src/tokens.css`). Use utility classes; no component `<style>` blocks. The desktop design system lives in `packages/design-system` (Tailwind v4 only): its `src/classes.ts` is the class layer (`btn`, `input`, `toneText`, …). The app imports its components; `just design` serves its storybook on its own port (5174), apart from Anvil.
 6. AI runs only when the user asks, and every run can be seen and stopped: no hidden background model work.
-7. Never log, print or return the Forgejo token, the itsaplan API key or the MCP token. The itsaplan key never reaches a session (`docs/decisions.md`, itsaplan). The terminal WebSocket's token is the one returned, by `GetTerminalToken` only, and is never logged or printed (`docs/decisions.md`, Agent terminals). The MCP token reaches only the terminal agents Anvil starts (Claude Code or pi, any purpose; never a shell or a scripted agent), through their environment (`docs/decisions.md`, "Terminal agents get Anvil's tools").
+7. Never log, print or return the Forgejo token or the MCP token. The terminal WebSocket's token is the one returned, by `GetTerminalToken` only, and is never logged or printed (`docs/decisions.md`, Agent terminals). The MCP token reaches only the terminal agents Anvil starts (Claude Code or pi, any purpose; never a shell or a scripted agent), through their environment (`docs/decisions.md`, "Terminal agents get Anvil's tools").
 8. Every server component with state is an OTP `gen_server` (`docs/decisions.md`, OTP actors). Its tables are read and written only through its messages: never by another component's query, an MCP tool's query or a free function no actor owns.
 9. States, kinds and outcomes are enums in Rust, never strings. Parse text once where it enters (the database, the wire, a host's JSON) and keep the names in the enum's own `as_str`/`name`.
-10. Anvil needs no remote service and no AI. With none set up (no forge, no itsaplan, no tracker, no model) it works the same way: issues, PRs (a branch merged locally, behind Anvil's own gates), checks and review state live in Anvil's database, and the editor works without AI. Forgejo, itsaplan and any later service are adapters; none is the default and none is required. A new feature works on Local PRs and local checks as it does on Forgejo's. A forge's metadata is never committed to the repository.
+10. Anvil needs no remote service and no AI. With none set up (no forge, no model) it works the same way: issues, PRs (a branch merged locally, behind Anvil's own gates), checks and review state live in Anvil's database, and the editor works without AI. Issues live only there: Anvil files none anywhere. Forgejo and any later service are adapters; none is the default and none is required. A new feature works on Local PRs and local checks as it does on Forgejo's. A forge's metadata is never committed to the repository.
 
 ## What you may do without asking
 
@@ -47,8 +47,8 @@ The reader reads what you ran, so keep it where they can (issue 4a8599e4 is the 
   place, as you would a doc, instead of writing a new one. When it needs Anvil's data, record the missing tool
   (`issue_create`) instead. A tool that fails you gets fixed or recorded, never worked around.
 
-Still the reader's: approving a plan and a PR (with Orchestrate on, the point of contact that answers everything decides every other proposal, group plans included, and never hands one back: crates/server/kit/orchestrator.md; a goal's interview, facts and goal plan, and a group's plan that changes an accepted fact, are always the reader's), merging (never yours: only the point of contact, with "merges PRs" on in Settings › Agents, merges a queued item's PR through `merge_pr`), writes to the reader's services (itsaplan through
-`propose_itsaplan`; anything on the reader's own server), and deleting anything you didn't create.
+Still the reader's: approving a plan and a PR (with Orchestrate on, the point of contact that answers everything decides every other proposal, group plans included, and never hands one back: crates/server/kit/orchestrator.md; a goal's interview, facts and goal plan, and a group's plan that changes an accepted fact, are always the reader's), merging (never yours: only the point of contact, with "merges PRs" on in Settings › Agents, merges a queued item's PR through `merge_pr`), writes to the reader's services (anything on
+the reader's own server), and deleting anything you didn't create.
 
 ## Commands
 
@@ -125,7 +125,7 @@ The repo is on Forgejo (`origin` = `git.example.com/rh/anvil`). You may commit, 
 proto/anvil/v1/            ConnectRPC schema
 crates/core/               domain logic, no I/O: queue/, pr/, diff/, code/, ai/, local/
 crates/server/             axum + SQLite: rpc/ (a ConnectRPC controller per service), forge/ (the forge trait and Local PRs),
-                           forgejo/, review/, ai/ (pi), local/ (issues, goals, the queue, inbox, terminals, MCP), search/, itsaplan/, otp/
+                           forgejo/, review/, ai/ (pi), local/ (issues, goals, the queue, inbox, terminals, MCP), search/, otp/
 crates/desktop/            the Tauri app (`anvil-app`): the server in-process, the window loads packages/web/
 packages/web/              SvelteKit (static adapter), XState
 packages/web/src/client/   generated ConnectRPC client, never edited

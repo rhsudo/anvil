@@ -40,8 +40,6 @@ use std::collections::HashMap;
 #[derive(Clone)]
 pub struct Mcp {
     issues: Issues,
-    /// Checks what an agent asks to write to itsaplan; the key stays in Anvil.
-    itsaplan: crate::itsaplan::Itsaplan,
     goals: Goals,
     terminals: Terminals,
     /// The PR page's checks and job logs, read for the CI tools with the reader's token (never shown to the agent).
@@ -77,8 +75,7 @@ const HELLO_MAX: u64 = 64 * 1024;
 const PROGRESS_EVERY: Duration = Duration::from_secs(30);
 const HELLO_WAIT: Duration = Duration::from_secs(10);
 /// How an issue tool's `id` may name an issue (`Mcp::resolve_issue`).
-const ID_DOC: &str =
-    "Its Anvil key (ANVI-12, any case), its id, a prefix of it, or its itsaplan key (ANV-12).";
+const ID_DOC: &str = "Its key (ANVI-12, any case), its id, or a prefix of it.";
 
 /// The refusal of a token that isn't the named session's: one revoked since its CLI started, say.
 const WRONG_TOKEN: &str = "Anvil refused the call: wrong or missing MCP token. This session's access to Anvil no \
@@ -125,7 +122,6 @@ pub fn serve(path: &Path, actors: &crate::Actors) -> std::io::Result<()> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     let mcp = Mcp {
         issues: actors.issues.clone(),
-        itsaplan: crate::itsaplan::Itsaplan::new(actors.pool.clone()),
         goals: actors.goals.clone(),
         terminals: actors.terminals.clone(),
         pr: actors.pr.clone(),
@@ -471,9 +467,8 @@ fn setup_tools() -> Vec<Tool> {
 /// The group session tools (goals/group-sessions), for group sessions only.
 /// A repository session's own tools: it sets goals up and works on their groups itself, the reader deciding on the
 /// goal page.
-/// The tools a session of `purpose` sees; `propose_itsaplan` only when its repository is linked to itsaplan and
-/// itsaplan is signed in.
-fn tools_for(purpose: crate::local::terminals::Purpose, itsaplan: bool) -> Vec<Tool> {
+/// The tools a session of `purpose` sees.
+fn tools_for(purpose: crate::local::terminals::Purpose) -> Vec<Tool> {
     use crate::local::terminals::Purpose;
     let mut tools = vec![];
     match purpose {
@@ -512,59 +507,12 @@ fn tools_for(purpose: crate::local::terminals::Purpose, itsaplan: bool) -> Vec<T
         Purpose::Ordinary => {}
     }
     tools.extend(ledger_tools());
-    if itsaplan {
-        tools.push(propose_itsaplan());
-    }
     tools
-}
-
-fn propose_itsaplan() -> Tool {
-    tool(
-        "propose_itsaplan",
-        "Ask the reader to let Anvil write to itsaplan, their project tracker: create an issue, comment on one,          move one to another column, or (bulk) set an initiative or a priority on several issues at once. One request          waits at a time: a new one withdraws the one before. Anvil checks the request with itsaplan, shows it to the reader and waits for          their decision: approved (Anvil makes it and says what it made), denied with feedback (nothing is written),          or cancelled. You never get itsaplan's key.",
-        json!({
-            "type": "object",
-            "properties": {
-                "action": { "type": "string", "enum": ["create", "comment", "move", "bulk"] },
-                "issues": { "type": "array", "items": { "type": "string" }, "description": "bulk: the issues' keys, all in one project." },
-                "initiative": { "type": "string", "description": "bulk: the initiative's name; made in the project if it has none by that name." },
-                "priority": { "type": "string", "enum": ["urgent", "high", "medium", "low"], "description": "bulk: the priority to set." },
-                "issue": { "type": "string", "description": "comment, move: the issue's key, like ANV-12." },
-                "project": { "type": "string", "description": "create: the project's key (ANV) or ref (core.ANV)." },
-                "title": { "type": "string", "description": "create: the new issue's title." },
-                "body": { "type": "string", "description": "create: the description; comment: the comment. Markdown." },
-                "column": { "type": "string", "description": "move: the column's name, like Done." }
-            },
-            "required": ["action"]
-        }),
-    )
-}
-
-/// `propose_itsaplan`'s answer to the agent.
-fn itsaplan_reply(answer: &Answer) -> String {
-    match answer {
-        Answer::Decided {
-            decision: Decision::DECISION_DENY,
-            feedback,
-            ..
-        } => format!(
-            "denied: the reader denied this write; nothing was written to itsaplan. Do not ask again unless their              feedback says to.\n\n# Feedback\n\n{feedback}"
-        ),
-        Answer::Decided { feedback, json, .. } if feedback.is_empty() => {
-            format!("approved: {json}")
-        }
-        Answer::Decided { feedback, json, .. } => {
-            format!("approved: {json}\n\n# Feedback\n\n{feedback}")
-        }
-        Answer::Cancelled => {
-            "cancelled: the request was withdrawn without a decision; nothing was written.".into()
-        }
-    }
 }
 
 /// The names of the tools a repository session sees: what its commands may name.
 pub fn repo_tool_names() -> Vec<String> {
-    tools_for(crate::local::terminals::Purpose::Repo, true)
+    tools_for(crate::local::terminals::Purpose::Repo)
         .into_iter()
         .map(|t| t.name.into_owned())
         .collect()
@@ -632,8 +580,7 @@ fn repo_tools() -> Vec<Tool> {
              them. Read it, decide as the reader would, and say why in \
              `feedback`: the reader reads every decision in the goal's history. A condition the builder must meet on \
              an approved group plan goes in `conditions`: each becomes a step the builder works and checks like a \
-             step, while reasons and comments stay in `feedback`. Merging and itsaplan writes stay the \
-             reader's. Stop for the reader only when something needs a person to fix it (a credential, a host down), \
+             step, while reasons and comments stay in `feedback`. Merging stays the reader's. Stop for the reader only when something needs a person to fix it (a credential, a host down), \
              never to pick an option. A correction that rewords a goal's fact is the reader's to accept, on the goal page.",
             json!({
                 "type": "object",
@@ -986,7 +933,7 @@ fn ledger_tools() -> Vec<Tool> {
             "Read Anvil's inbox: everything waiting for the reader, and the threads where the reader and Anvil's \
              agent sessions write to each other. Without `thread`: this session's repository's inbox (or \
              `repository`'s), oldest first: its open threads, the proposals waiting for the reader's decision (issue, \
-             interview, facts, plan, itsaplan write), the manual steps groups asked the reader to tick and red CI \
+             interview, facts, plan), the manual steps groups asked the reader to tick and red CI \
              cards, each with its kind, its issue, PR or goal, when it arrived and what it waits on; then the threads \
              elsewhere that tag you, the running sessions you can tag, and a last line counting what waits in other \
              repositories. With `thread`: its messages, oldest first. With `proposal`: that session's waiting \
@@ -1080,8 +1027,7 @@ fn ledger_tools() -> Vec<Tool> {
         ),
         tool(
             "issue_set_lane",
-            "Set an Anvil issue's lane (one of this repository's lanes, by name) and priority. In a repository linked \
-             to itsaplan, a filed issue's are set on itsaplan at once, and an issue not filed yet files with them. A \
+            "Set an Anvil issue's lane (one of this repository's lanes, by name) and priority. A \
              field left out keeps its value; an empty lane (or \"No lane\") clears it, an empty priority too.",
             json!({
                 "type": "object",
@@ -1133,8 +1079,8 @@ fn ledger_tools() -> Vec<Tool> {
         tool(
             "issue_history",
             "An Anvil issue's whole record as markdown: the issue, its type and state, evidence, each proposal and \
-             decision, the conversation it came from, and every change and comment with who made it. `id` is its Anvil \
-             key (ANVI-12), its id, a prefix of it, or its itsaplan key (ANV-12).",
+             decision, the conversation it came from, and every change and comment with who made it. `id` is its \
+             key (ANVI-12), its id, or a prefix of it.",
             json!({ "type": "object", "properties": { "id": { "type": "string", "description": ID_DOC } }, "required": ["id"] }),
         ),
         tool(
@@ -1148,7 +1094,7 @@ fn ledger_tools() -> Vec<Tool> {
              build, review, ci; started_ms, ended_ms) and counts (plan_denials, failed_verifies by step, \
              verify_corrections, findings by severity), and its sessions (id, purpose, started_ms, ended_ms). A \
              final state (closed, done, ended) is a point: its stretch ends where it starts. Times are 0 while not \
-             reached. `id` is its Anvil key (ANVI-12), its id, a prefix of it, or its itsaplan key (ANV-12).",
+             reached. `id` is its key (ANVI-12), its id, or a prefix of it.",
             json!({ "type": "object", "properties": { "id": { "type": "string", "description": ID_DOC } }, "required": ["id"] }),
         ),
         tool(
@@ -1168,23 +1114,22 @@ fn ledger_tools() -> Vec<Tool> {
         ),
         tool(
             "issue_find",
-            "Find Anvil issues by id prefix, itsaplan key (ANV-12) or title words (all of them, any order): each \
+            "Find Anvil issues by key (ANVI-12), id prefix or title words (all of them, any order): each \
              with its id, title, type, state, whether it is ready for work (only the reader marks it; only a ready \
-             issue can be queued) and lane, and its priority and itsaplan key when set.",
+             issue can be queued) and lane, and its priority when set.",
             json!({ "type": "object", "properties": { "query": { "type": "string" } }, "required": ["query"] }),
         ),
         tool(
             "issue_list",
             "This repository's Anvil issues, newest first, from Anvil's records: each with its id, title, type, \
              state, whether it is ready for work (only the reader marks it; only a ready issue can be queued) and \
-             lane, and its priority and itsaplan key when set. Every filter is optional; given ones must all match.",
+             lane, and its priority when set. Every filter is optional; given ones must all match.",
             json!({
                 "type": "object",
                 "properties": {
                     "lane": { "type": "string", "description": "The lane's name (any case); Inbox for issues with none." },
                     "state": { "type": "string", "description": "open | in_progress | closed | parked" },
                     "type": { "type": "string", "description": "bug | work | idea | correction" },
-                    "filed": { "type": "boolean", "description": "Filed (on Forgejo or itsaplan), or only saved in Anvil." },
                     "goal": { "type": "string", "description": "The goal's id, or a prefix of it, the issue was recorded in." }
                 }
             }),
@@ -1239,7 +1184,7 @@ fn ledger_tools() -> Vec<Tool> {
                 "type": "object",
                 "properties": {
                     "goal": { "type": "string", "description": "A goal id." },
-                    "issue": { "type": "string", "description": "An issue (its Anvil key, its id, a prefix of it, or its itsaplan key): its live goal, else its latest." }
+                    "issue": { "type": "string", "description": "An issue (its key, its id, or a prefix of it): its live goal, else its latest." }
                 }
             }),
         ),
@@ -1310,19 +1255,11 @@ impl ServerHandler for Mcp {
     ) -> Result<ListToolsResult, McpError> {
         // The shared tools, plus proposals, setup and groups only for a session Anvil knows has a purpose: an ordinary
         // terminal session, or one it cannot confirm yet, lists only what it could call.
-        let (purpose, cwd) = self.terminals.agent_session(&self.session).await.map_or(
-            (crate::local::terminals::Purpose::Ordinary, String::new()),
-            |(purpose, _, cwd)| (purpose, cwd),
+        let purpose = self.terminals.agent_session(&self.session).await.map_or(
+            crate::local::terminals::Purpose::Ordinary,
+            |(purpose, _, _)| purpose,
         );
-        // Read when the session connects: linking or signing in later shows it after the session reconnects.
-        let itsaplan = !cwd.is_empty()
-            && self.itsaplan.ready().await.is_ok()
-            && !crate::itsaplan::linked_project(&self.pool, &cwd)
-                .await
-                .is_empty();
-        Ok(ListToolsResult::with_all_items(tools_for(
-            purpose, itsaplan,
-        )))
+        Ok(ListToolsResult::with_all_items(tools_for(purpose)))
     }
 
     /// Every call, and while it works, a progress notification at once and then every `PROGRESS_EVERY`, when the client
@@ -1519,56 +1456,6 @@ impl Mcp {
                 Err(e) => Err(McpError::internal_error(format!("{e:?}"), None)),
             };
         }
-        if name == "propose_itsaplan" {
-            let args = request.arguments.unwrap_or_default();
-            let field = |k: &str| {
-                args.get(k)
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_owned()
-            };
-            if self.terminals.agent_session(&session).await.is_none() {
-                return Err(McpError::invalid_request(
-                    "propose_itsaplan works only in a running session started by Anvil.",
-                    None,
-                ));
-            }
-            let ask = crate::itsaplan::Ask {
-                action: field("action"),
-                issue: field("issue"),
-                project: field("project"),
-                title: field("title"),
-                body: field("body"),
-                column: field("column"),
-                issues: args
-                    .get("issues")
-                    .and_then(|v| v.as_array())
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|k| k.as_str().map(str::to_owned))
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                initiative: field("initiative"),
-                priority: field("priority"),
-            };
-            let write = match self.itsaplan.ask(ask).await {
-                Ok(w) => w,
-                // What the agent must fix is its tool result, not a protocol error.
-                Err(AppError::Invalid(m) | AppError::Precondition(m) | AppError::Host(m, _)) => {
-                    return Ok(CallToolResult::error(vec![ContentBlock::text(m)]).into());
-                }
-                Err(e) => return Err(McpError::internal_error(format!("{e:?}"), None)),
-            };
-            let answer = self
-                .wait(
-                    &session,
-                    self.issues.put(write.proposal(&session)),
-                    &context,
-                )
-                .await;
-            return text(itsaplan_reply(&answer));
-        }
         if name != "propose_issue" {
             return self.call_setup_tool(&name, request, context, session).await;
         }
@@ -1702,7 +1589,7 @@ impl Mcp {
             ProposalKind::Interview | ProposalKind::Facts | ProposalKind::Plan => {
                 (&[Purpose::Work], "goal work")
             }
-            ProposalKind::Issue | ProposalKind::Itsaplan => {
+            ProposalKind::Issue => {
                 return Err(McpError::invalid_params(
                     format!("No tool named {name}"),
                     None,
@@ -1748,9 +1635,7 @@ impl Mcp {
                     Err(e) => Err(e),
                 }
             }
-            ProposalKind::Issue | ProposalKind::Itsaplan => {
-                Err(AppError::Invalid(format!("No tool named {name}")))
-            }
+            ProposalKind::Issue => Err(AppError::Invalid(format!("No tool named {name}"))),
         };
         let proposal = match proposed {
             Ok(p) => p,
@@ -2227,33 +2112,14 @@ impl Mcp {
         } else {
             &set.priority
         };
-        Ok(if !set.itsaplan_key.is_empty() {
-            format!(
-                "Lane {lane}, priority {priority}: set on {}.",
-                set.itsaplan_key
-            )
-        } else if !set.itsaplan_project.is_empty() {
-            format!("Lane {lane}, priority {priority}: kept for its filing.")
-        } else {
-            format!("Lane {lane}, priority {priority}.")
-        })
+        Ok(format!("Lane {lane}, priority {priority}."))
     }
 
-    /// The repository's lane named `name`, case aside; an unknown name is refused with the lanes it has. In a
-    /// repository linked to itsaplan, a name not kept yet is looked for once more after reading its initiatives.
+    /// The repository's lane named `name`, case aside; an unknown name is refused with the lanes it has.
     async fn lane_named(&self, cwd: &str, name: &str) -> Result<Lane, AppError> {
-        let find = |lanes: &[Lane]| {
-            lanes
-                .iter()
-                .find(|l| l.name.eq_ignore_ascii_case(name))
-                .cloned()
-        };
-        if let Some(l) = find(&self.issues.lanes(cwd, false, false).await?) {
-            return Ok(l);
-        }
-        let lanes = self.issues.refresh_lanes(cwd).await?;
-        if let Some(l) = find(&lanes) {
-            return Ok(l);
+        let lanes = self.issues.lanes(cwd, false, false).await?;
+        if let Some(l) = lanes.iter().find(|l| l.name.eq_ignore_ascii_case(name)) {
+            return Ok(l.clone());
         }
         Err(AppError::Invalid(format!(
             "No lane {name:?} in this repository: {}.",
@@ -2424,52 +2290,7 @@ impl Mcp {
                     .issues
                     .set_state(actor, &id, &to, &field("reason"), evidence)
                     .await?;
-                let done = format!("{}: issue {}.", i.state, named(&i.id, &i.key));
-                if i.state != "closed" || i.itsaplan_key.is_empty() {
-                    return Ok(done);
-                }
-                // An agent's close moves nothing in itsaplan by itself: the reader approves the move, as any
-                // propose_itsaplan write. The tool doesn't wait for them.
-                let ask = async {
-                    let column = self.itsaplan.completed_column(i.itsaplan_id).await?;
-                    self.itsaplan
-                        .ask(crate::itsaplan::Ask {
-                            action: "move".into(),
-                            issue: i.itsaplan_key.clone(),
-                            column,
-                            ..Default::default()
-                        })
-                        .await
-                };
-                Ok(match ask.await {
-                    Ok(write) => {
-                        let (title, _) = write.shown();
-                        let (issues, proposal) = (self.issues.clone(), write.proposal(session));
-                        let (id, note) = (
-                            i.id.clone(),
-                            format!(
-                                "Not moved in itsaplan: \"{title}\" was withdrawn or replaced before you decided. \
-                                 Move it there by hand, or reopen and close the issue here."
-                            ),
-                        );
-                        tokio::spawn(async move {
-                            // The session's one proposal slot can be taken by a later write: say so on the issue.
-                            if let Answer::Cancelled = issues.put(proposal).await
-                                && let Err(e) =
-                                    issues.comment(Actor::System("itsaplan"), &id, &note).await
-                            {
-                                eprintln!("anvil: noting a withdrawn itsaplan move failed: {e:?}");
-                            }
-                        });
-                        format!("{done} \"{title}\" in itsaplan waits for the reader's approval.")
-                    }
-                    Err(
-                        AppError::Invalid(m) | AppError::Precondition(m) | AppError::Host(m, _),
-                    ) => {
-                        format!("{done} Its move in itsaplan couldn't be proposed: {m}")
-                    }
-                    Err(e) => return Err(e),
-                })
+                Ok(format!("{}: issue {}.", i.state, named(&i.id, &i.key)))
             }
             "pr_comment" => {
                 let body = field("body");
@@ -2575,7 +2396,6 @@ impl Mcp {
                 let mut repos = std::collections::HashMap::<String, String>::new();
                 let (lane, state, kind, goal) =
                     (field("lane"), field("state"), field("type"), field("goal"));
-                let filed = args["filed"].as_bool();
                 // A wrong value is refused, not answered with "no issue": the agent would take that as the answer.
                 if !state.is_empty() && anvil_core::local::issue::State::parse(&state).is_none() {
                     return Err(AppError::Invalid(format!(
@@ -2599,7 +2419,6 @@ impl Mcp {
                         || (i.lane.is_empty() && lane.eq_ignore_ascii_case(NO_LANE)))
                         && (state.is_empty() || i.state == state)
                         && (kind.is_empty() || i.r#type == kind)
-                        && filed.is_none_or(|f| f == (i.progress == "filed"))
                         && (goal.is_empty()
                             || (!i.goal_id.is_empty() && i.goal_id.starts_with(&goal)));
                     if !matches {
@@ -3415,13 +3234,10 @@ impl Mcp {
                     .into(),
             ));
         }
-        // What the reader alone decides is the one shared line (`readers_alone`): an itsaplan write, a goal's setup,
+        // What the reader alone decides is the one shared line (`readers_alone`): a goal's setup
         // and a group plan that changes its facts. The contact decides the rest in the reader's place.
         if readers_alone(&p) {
             return Err(match kind {
-                ProposalKind::Itsaplan => AppError::Invalid(
-                    "Writes to itsaplan stay the reader's.".into(),
-                ),
                 ProposalKind::Draft => AppError::Precondition(
                     "A group plan that changes its facts is the reader's to decide, on the goal page: Anvil leaves it \
                      waiting for them."
@@ -3617,7 +3433,7 @@ impl Mcp {
         ))
     }
 
-    /// An issue's id from its Anvil key, its id, a prefix of it, or its itsaplan key; a name several issues match
+    /// An issue's id from its key, its id, or a prefix of it; a name several issues match
     /// is refused, with each named.
     async fn resolve_issue(&self, named: &str) -> Result<String, AppError> {
         match self.issues.resolve(named).await? {
@@ -3645,25 +3461,22 @@ fn keyed(id: &str, keys: &HashMap<String, String>) -> String {
     named(id, keys.get(id).map_or("", String::as_str))
 }
 
-/// The issues `query` names: its Anvil key, its id prefix, its itsaplan key, or every word of it in the title (any
+/// The issues `query` names: its key, its id prefix, or every word of it in the title (any
 /// case).
 fn find_issues<'a>(all: &'a [Issue], query: &str) -> Vec<&'a Issue> {
     let q = query.trim().to_lowercase();
     let words: Vec<&str> = q.split_whitespace().collect();
     all.iter()
         .filter(|i| {
-            i.id.starts_with(&q)
-                || (!i.key.is_empty() && i.key.eq_ignore_ascii_case(&q))
-                || (!i.itsaplan_key.is_empty() && i.itsaplan_key.eq_ignore_ascii_case(&q))
-                || {
-                    let title = i.title.to_lowercase();
-                    words.iter().all(|w| title.contains(w))
-                }
+            i.id.starts_with(&q) || (!i.key.is_empty() && i.key.eq_ignore_ascii_case(&q)) || {
+                let title = i.title.to_lowercase();
+                words.iter().all(|w| title.contains(w))
+            }
         })
         .collect()
 }
 
-/// One found issue: its key and id, title, type, state, its lane (or "no lane"), and its itsaplan key and priority when set.
+/// One found issue: its key and id, title, type, state, its lane (or "no lane"), and its priority when set.
 fn issue_line(i: &Issue) -> String {
     let state = if i.state.is_empty() { "none" } else { &i.state };
     let lane = if i.lane.is_empty() {
@@ -3697,9 +3510,6 @@ fn issue_line(i: &Issue) -> String {
     );
     if !i.priority.is_empty() {
         line += &format!(", priority {}", i.priority);
-    }
-    if !i.itsaplan_key.is_empty() {
-        line += &format!(", itsaplan {}", i.itsaplan_key);
     }
     line
 }
@@ -4009,13 +3819,6 @@ impl Mcp {
         if name == "inbox_read" && !proposal.is_empty() {
             // Reading is open to any session of the repository (to advise the reader); only `decide` is the contact's.
             let p = self.contact_proposal(session, cwd, &proposal).await?;
-            if crate::local::proposals::ProposalKind::of(&p)
-                == Some(crate::local::proposals::ProposalKind::Itsaplan)
-            {
-                return Err(AppError::Invalid(
-                    "Writes to itsaplan stay the reader's: the Inbox page shows them.".into(),
-                ));
-            }
             return Ok(proposal_text(&p));
         }
         if name == "inbox_send" {
@@ -4256,13 +4059,7 @@ fn proposal_text(p: &crate::proto::anvil::v1::Proposal) -> String {
             }
         }
         // Their body is the whole proposal.
-        Some(
-            ProposalKind::Issue
-            | ProposalKind::Draft
-            | ProposalKind::Verify
-            | ProposalKind::Itsaplan,
-        )
-        | None => {}
+        Some(ProposalKind::Issue | ProposalKind::Draft | ProposalKind::Verify) | None => {}
     }
     out
 }
@@ -4340,7 +4137,6 @@ pub(crate) fn inbox_items(
             Some(ProposalKind::Facts) => ("facts proposal", goal()),
             Some(ProposalKind::Plan | ProposalKind::Draft) => ("plan proposal", goal()),
             Some(ProposalKind::Verify) => ("verify correction", goal()),
-            Some(ProposalKind::Itsaplan) => ("itsaplan write", "itsaplan".to_owned()),
             None => ("proposal", format!("issue {}", keyed(&p.issue_id, keys))),
         };
         let from = match s.title.is_empty() {

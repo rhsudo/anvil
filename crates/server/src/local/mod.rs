@@ -969,14 +969,10 @@ pub(crate) async fn add_repo(pool: &SqlitePool, path: &str) -> Result<String, Ap
 }
 
 pub(crate) async fn remove_repo(pool: &SqlitePool, path: &str) -> Result<(), AppError> {
-    let mut tx = crate::begin(pool).await?;
-    for table in ["local_repos", "itsaplan_links"] {
-        sqlx::query(&format!("DELETE FROM {table} WHERE path = ?"))
-            .bind(path)
-            .execute(&mut *tx)
-            .await?;
-    }
-    tx.commit().await?;
+    sqlx::query("DELETE FROM local_repos WHERE path = ?")
+        .bind(path)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 

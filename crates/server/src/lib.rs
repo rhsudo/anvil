@@ -6,7 +6,6 @@ pub mod ai;
 pub mod forge;
 pub mod forgejo;
 pub mod ipc;
-pub mod itsaplan;
 pub mod local;
 pub mod otp;
 pub mod review;
@@ -39,9 +38,9 @@ use actors::{AuthActor, EventBus, SettingsActor};
 use otp::{ChildSpec, Flags, Handle, Root, Strategy, Supervisor};
 use proto::anvil::v1::{
     AgentServiceExt, AiReviewServiceExt, AuthServiceExt, GoalServiceExt, GuideServiceExt,
-    HealthServiceExt, InboxServiceExt, IssueServiceExt, ItsaplanServiceExt, LocalServiceExt,
-    OverviewServiceExt, PairServiceExt, PrServiceExt, QueueServiceExt, SearchServiceExt,
-    SettingsServiceExt, TerminalServiceExt, WorkServiceExt, WorkbenchServiceExt,
+    HealthServiceExt, InboxServiceExt, IssueServiceExt, LocalServiceExt, OverviewServiceExt,
+    PairServiceExt, PrServiceExt, QueueServiceExt, SearchServiceExt, SettingsServiceExt,
+    TerminalServiceExt, WorkServiceExt, WorkbenchServiceExt,
 };
 use review::pr::PrActor;
 use review::queue::QueueActor;
@@ -121,7 +120,6 @@ pub struct Actors {
     pub notify: local::notify::Notify,
     /// The Overview dashboard's numbers, asked of each owner.
     pub stats: local::stats::Stats,
-    pub outbox: itsaplan::mirror::Outbox,
     /// The repositories' code indexes, for the agents' code_search.
     pub code_index: local::code_index::CodeIndex,
     /// The workbench's server, beside the database; started on first use and stopped with Anvil.
@@ -221,7 +219,6 @@ pub async fn start_actors_with_search(
         .with_forges(forges.clone())
         .with_local_prs(local_prs.clone());
     let inbox = local::inbox::Inbox::default().with_forges(forges.clone());
-    let outbox = itsaplan::mirror::Outbox::default();
     let code_index = local::code_index::CodeIndex::default();
     let stats = local::stats::Stats::default();
     // Beside the database, as the workbench's data is.
@@ -347,12 +344,6 @@ pub async fn start_actors_with_search(
                 sync_every,
                 local::notify::UNSENT_LIMIT,
             ),
-            // Every 5 s in the app (a twelfth of the sync interval), so a waiting write goes soon after itsaplan is back.
-            outbox.child_spec(
-                itsaplan::Itsaplan::new(pool.clone()),
-                issues.clone(),
-                sync_every / 12,
-            ),
             code_index.child_spec(data_dir.join("code-index")),
             // Last: it asks the owners above.
             stats.child_spec(local::stats::Owners {
@@ -393,7 +384,6 @@ pub async fn start_actors_with_search(
         session_tools,
         notify,
         stats,
-        outbox,
         auth,
         ai_reviews,
         guides,
@@ -499,12 +489,6 @@ pub fn app(actors: &Actors) -> Router {
         inbox: actors.inbox.clone(),
         notify: actors.notify.clone(),
         terminals: actors.terminals.clone(),
-    })
-    .register(connect);
-    let connect = Arc::new(rpc::ItsaplanSvc {
-        itsaplan: itsaplan::Itsaplan::new(actors.pool.clone()),
-        issues: actors.issues.clone(),
-        deciding: Default::default(),
     })
     .register(connect);
     let connect = Arc::new(rpc::InboxSvc {

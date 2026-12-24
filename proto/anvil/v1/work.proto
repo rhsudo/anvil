@@ -116,7 +116,7 @@ enum WorkState {
 message WorkItem {
   string issue_id = 1;
   string title = 2;
-  // Its Anvil key (ANVIL-12) when its repository is in a project, else its itsaplan key (ANVI-40) when filed there.
+  // Its Anvil key (ANVIL-12) when its repository is in a project.
   string key = 3;
   WorkState state = 4;
   // The goal working on it, once the runner started one.

@@ -193,12 +193,10 @@ fn files_containing(dir: &Path, needle: &str, found: &mut Vec<String>) {
 #[tokio::test]
 async fn no_token_reaches_the_server() {
     let _one = ONE_AT_A_TIME.lock().await;
-    // Anvil's MCP token (what its sessions get), a Forgejo token and an itsaplan key, as Anvil's environment might
-    // hold them.
+    // Anvil's MCP token (what its sessions get) and a Forgejo token, as Anvil's environment might hold them.
     let tokens = [
         ("ANVIL_MCP_TOKEN", "mcp-3f9c1e7a0b"),
         ("FORGEJO_TOKEN", "forgejo-8d2b6c4e1f"),
-        ("ITSAPLAN_KEY", "itsaplan-5a7e9d3c2b"),
     ];
     for (k, v) in tokens {
         // SAFETY: ONE_AT_A_TIME keeps every other test in this binary from running meanwhile.

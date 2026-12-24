@@ -9,8 +9,8 @@ use anvil_core::queue::signals::{Checks, ChecksState, HeadActors, Readiness, Sig
 use anvil_core::workbench::{ReviewMember, Role};
 
 use super::{
-    ActionSources, BaseRules, BranchCommit, Cached, Candidates, Discovered, Forge, ForgeError,
-    Found, PrWrite, Prefs, SummarySources, Tracker,
+    ActionSources, BaseRules, Cached, Candidates, Discovered, Forge, ForgeError, Found, PrWrite,
+    Prefs, SummarySources,
 };
 use crate::actors::AppError;
 use crate::forgejo::{Client, host, sync};
@@ -206,20 +206,6 @@ impl Forge for RepoForge {
         match self {
             Self::Forgejo(c) => host::branch_exists(c.api(), repo, branch).await.map_err(H),
             Self::Local(l) => l.branch_exists(repo, branch).await,
-        }
-    }
-
-    async fn branch_commits(
-        &self,
-        repo: &str,
-        branch: &str,
-        since: Option<&str>,
-    ) -> Result<Vec<BranchCommit>, ForgeError> {
-        match self {
-            Self::Forgejo(c) => host::branch_commits(c.api(), repo, branch, since)
-                .await
-                .map_err(H),
-            Self::Local(l) => l.branch_commits(repo, branch, since).await,
         }
     }
 
@@ -431,20 +417,6 @@ impl Forge for RepoForge {
                 .await
                 .map_err(ForgeError::Refused),
             Self::Local(l) => l.create_review(repo, number, plan, head_sha).await,
-        }
-    }
-}
-
-impl Tracker for RepoForge {
-    async fn file_issue(&self, repo: &str, title: &str, body: &str) -> Result<String, ForgeError> {
-        match self {
-            Self::Forgejo(c) => host::create_issue(c.api(), repo, title, body)
-                .await
-                .map_err(ForgeError::Refused),
-            // Anvil keeps its own issues; Local files none elsewhere.
-            Self::Local(_) => Err(ForgeError::Refused(
-                "A local repository has no issue tracker to file on.".into(),
-            )),
         }
     }
 }

@@ -365,7 +365,7 @@ impl TerminalService for TerminalSvc {
                     "Approve the issue before closing.".into(),
                 )));
             };
-            if !matches!(progress.as_str(), "approved" | "saved" | "filed") {
+            if !matches!(progress.as_str(), "approved" | "saved") {
                 return Err(app_error(AppError::Precondition(
                     "Approve the issue before closing.".into(),
                 )));

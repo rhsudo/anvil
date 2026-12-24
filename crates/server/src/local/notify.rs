@@ -712,7 +712,7 @@ impl NotifyServer {
         };
         let waiting: HashSet<String> = proposals.iter().map(key).collect();
         self.told_proposals.retain(|k| waiting.contains(k));
-        // What the reader alone decides (itsaplan writes, a goal's setup, a plan that changes its facts) is not the
+        // What the reader alone decides (a goal's setup, a plan that changes its facts) is not the
         // contact's: `readers_alone` is the one line, shared with the contact's `decide` and the work queue.
         for p in proposals.iter().filter(|p| !readers_alone(p)) {
             let key = key(p);
@@ -731,7 +731,6 @@ impl NotifyServer {
                 Some(ProposalKind::Verify) => "a step's verify correction",
                 Some(
                     ProposalKind::Issue
-                    | ProposalKind::Itsaplan
                     | ProposalKind::Interview
                     | ProposalKind::Facts
                     | ProposalKind::Plan,

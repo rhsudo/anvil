@@ -53,7 +53,7 @@ The desktop redesign (`.ai/Anvil-desktop-UI-redesign`, local) is built as a pack
 - **Sidebar:** Settings is pinned to the bottom. No address is shown anywhere: the app's loopback port is the workbench's only, and in a browser the address is the tab's own.
 - **The app's shell** (`packages/web/src/routes/+layout.svelte`, redesign group 1): the sidebar's items are links (`NavItemData.href`), so the router, middle-click and `getByRole('link')` work; a menu item with `href` is a link for the same reason, which also lets a destination carry a query (`?id=`) without silencing the router lint. Every page is a tab, kept in `localStorage` (`packages/web/src/lib/tabs.ts` holds the rules): a reload and a restart of the app keep them. A visit changes the tab showing, unless that tab is pinned or a review runs in it: then the page opens in a new tab beside it. A PR tab returns to the sub-tab it was left on. Each tab's dot says what goes on there: AI work running or waiting (from the model queue), a session in its folder wanting you, or work that finished while another tab showed. ⌘1–8 pick a tab by place, ⌘9 the last, ⌘⇧[ and ⌘⇧] the one before and after (in the app; a browser keeps these keys). Closing the tab showing goes to its neighbour, the last one to the Overview. The status bar keeps the test ids the header had (`model-queue`, `terminal-count`), and `attention` names its dot. A local review is one tab per folder, keyed by its path and returning to the address it was last left at; it is named `branch · folder` only from that folder's own detail. Every screen fills the pane with its own toolbar (the old `max-w-5xl` column went with the last port). In the app, the menu bar sends ⌘W (close the tab showing) and ⌘, (Settings) to the page as a `menu` event (`+layout.svelte`, `menu()`), so they work without focus; a browser tab keeps its own ⌘W.
 - **The window:** an overlay title bar (`titleBarStyle: "Overlay"`, `hiddenTitle`). The title bar spans the window: a corner, then the tab strip; the sidebar starts under it. The corner is as wide as the open sidebar, and keeps that width when the sidebar collapses to its 48px rail: in the app it leaves room for the traffic lights. The corner and the tab strip are `data-tauri-drag-region`s (`core:window:allow-start-dragging`). Minimum 980×620.
-- **Reopening:** the window's place, size, display, maximized and full screen come back through `tauri-plugin-window-state` (every flag but VISIBLE, so a window hidden at quit never reopens invisible, and DECORATIONS, fixed by the config). The window starts hidden (`"visible": false`) and `setup` shows it after the plugin has restored it, so it never jumps; a saved place off every display is left to the OS (the main display). The screen is the last route and query, kept in localStorage as `anvil.screen` on every navigation (`packages/web/src/lib/screen.ts`); only the app, and only when it opens on `/`, goes back to it, after its page's own RPC answers. A gone goal or issue falls back to Goals, an itsaplan page to its list, a PR or local review to the tab closing it would show (else the Overview), an unknown route to the Overview. A browser tab keeps its own URL.
+- **Reopening:** the window's place, size, display, maximized and full screen come back through `tauri-plugin-window-state` (every flag but VISIBLE, so a window hidden at quit never reopens invisible, and DECORATIONS, fixed by the config). The window starts hidden (`"visible": false`) and `setup` shows it after the plugin has restored it, so it never jumps; a saved place off every display is left to the OS (the main display). The screen is the last route and query, kept in localStorage as `anvil.screen` on every navigation (`packages/web/src/lib/screen.ts`); only the app, and only when it opens on `/`, goes back to it, after its page's own RPC answers. A gone goal or issue falls back to its list, a PR or local review to the tab closing it would show (else the Overview), an unknown route to the Overview. A browser tab keeps its own URL.
 - **The model queue's links:** each queued call carries where its work shows (`QueueCall`: kind, PR or local review, chat id), filled by the server where it names the call; the status bar's model menu links each to a PR's or local review's Guide or Review tab, a chat, or the queue (a briefing: a PR's in its row, the daily one in the briefing bar). The UI never reads the labels. `WatchModelQueueResponse.running`/`waiting` stay as the labels, for compatibility.
 - **Class layers:** `classes.ts` is the class layer going forward; `packages/web/src/lib/ui.ts` was retired screen by screen and deleted in the redesign's cleanup.
 - **CI:** both CI modes install the package's own dependencies (the UI's `svelte-check` reads its sources) and run its check, lint, tests and storybook build. The Svelte Vite plugin already resolves `svelte` once, so the app bundles one runtime.
@@ -224,7 +224,7 @@ client sent a `progressToken` gets a `notifications/progress` at once and then e
 - *The record.* Every proposal and decision is a row in `goal_stages` (markdown and JSON, as issues' stages). Approving the plan writes `goal_groups` and `goal_steps` and sets the goal `ready`; the work session stays and builds the groups (see "Setup in the goal's worktree" below); Cancel leaves it `setup_cancelled`, and the issue offers setup again.
 - *The setup prompt* is the issue's id, title, body, approval feedback and comments (oldest first, with date and author: decisions made after the issue was written), not its conversation: argv is stored and shows in `ps`, and the issue already distills the conversation. `issue_history` reads the rest.
 - *The interview's contract* (2026-12-13). Every question carries `recommended`, naming its options, so the reader can accept it as is; three questions is the limit, and each later one carries a `reason` (why the code can't answer it), shown with the question. `propose_interview` refuses a question missing either, naming it, so it never reaches the reader.
-- *Ending and continuing.* End goal here ends any unfinished goal, or one whose setup was cancelled. It stops running tests or a review and cancels the running group; it is refused only while a group is starting, closing or verifying a step. Groups not done become `carried`. Ending a cancelled setup leaves its itsaplan issue alone (no `goal_done`): the cancel reopened the issue. Continue as new goal (from an ended or done goal) starts setup with a prompt holding the issue, the finished and carried groups, deviations, corrections, the reason and the old facts with their ids; the facts panel marks each fact new, changed or kept against the old goal's, and kept ones arrive accepted. Corrections are the reader's alone, dated, with the wording they replace. A correction that adds work carries steps for a group not started or running (`issue_create`'s `group` and `steps`): they join the group's steps after its own (`N.M`, numbered on), so its finish refuses until they pass; a group already closed or done takes none, and the correction is kept anyway. Without them a group closed without a correction's work (group 5 of goal a3dacb4d).
+- *Ending and continuing.* End goal here ends any unfinished goal, or one whose setup was cancelled. It stops running tests or a review and cancels the running group; it is refused only while a group is starting, closing or verifying a step. Groups not done become `carried`. Continue as new goal (from an ended or done goal) starts setup with a prompt holding the issue, the finished and carried groups, deviations, corrections, the reason and the old facts with their ids; the facts panel marks each fact new, changed or kept against the old goal's, and kept ones arrive accepted. Corrections are the reader's alone, dated, with the wording they replace. A correction that adds work carries steps for a group not started or running (`issue_create`'s `group` and `steps`): they join the group's steps after its own (`N.M`, numbered on), so its finish refuses until they pass; a group already closed or done takes none, and the correction is kept anyway. Without them a group closed without a correction's work (group 5 of goal a3dacb4d).
 
 **Plan validation** (`anvil_core::local::plan`). The plan is parsed by line regexes outside code fences (openspec's rule: a fence opens on three or more backticks or tildes and closes on the same character, at least as long). It recognizes `## Group N: title`, `Facts: 1, 2` and `- [ ] text — verify: \`cmd\`` (or `verify: evidence`; `verify: manual` is refused since 2026-12-12: no step waits on the reader); another `##` heading ends a group, so `## Risks` is free prose. A plan is refused whole, with every issue and its line, written as the fix with the template line, when it has no groups, a numbering gap, a group without steps, an unclear group heading or step line, a step or Facts line outside a group, an unknown fact, an accepted fact in no group, or (2026-12-13, `missing_paths`, checked against the goal's folder) a step whose text cites a repository path that doesn't exist, unless it says "new" or "create". A cited path is a backticked token with a `/` or an extension (one with a `/` and no extension only when its first folder exists, so `origin/main` is not one), or a bare one with both. Errors only, no warnings. A refused plan never reaches the reader: the agent gets the issues as its tool result. Step ids are `N.M`.
 
@@ -244,12 +244,12 @@ client sent a `progressToken` gets a `notifications/progress` at once and then e
 
 **Annotating a proposal.** The proposal's body is markdown rendered on the server (`Proposal.body_html`, `anvil_core::markdown`, as chat and the Guide). Commented text is marked with the CSS Custom Highlight API (`::highlight(anvil-annotation)` in `app.css`), found again by its text near its offset, so the `{@html}` DOM is never changed and no highlighter library is needed (Plannotator uses web-highlighter, which wraps the selection in `<mark>`s). The comment composer captures the key that opens it, so the terminal beside it never gets that key.
 
-**The conversation comes from the CLI's transcript (PR C).** At each Save or File, Anvil reads the session's file in its own CLI directory: Claude Code's `cli/claude/projects/<cwd>/<session>.jsonl` or pi's `cli/pi/sessions/--<cwd>--/<ts>_<session>.jsonl`. It keeps only the words of each turn (`anvil_core::local::transcript`): no thinking, tool calls or results, meta or side-chain entries. The record is what was said, never the agent's own account. The file is found by session id in any project folder, so a symlinked or canonicalised cwd doesn't matter. Filing saves first and sends the create once: a second File while one runs is refused (the `issues` server's set of issues being filed), and a refusal leaves the issue saved so File can be tried again. A create whose answer was lost can't be known without asking Forgejo, so a retry then may duplicate it.
+**The conversation comes from the CLI's transcript (PR C).** At each Save, Anvil reads the session's file in its own CLI directory: Claude Code's `cli/claude/projects/<cwd>/<session>.jsonl` or pi's `cli/pi/sessions/--<cwd>--/<ts>_<session>.jsonl`. It keeps only the words of each turn (`anvil_core::local::transcript`): no thinking, tool calls or results, meta or side-chain entries. The record is what was said, never the agent's own account. The file is found by session id in any project folder, so a symlinked or canonicalised cwd doesn't matter.
 
 ## The issue ledger (goals/workflow-in-app)
 
 An issue is Anvil's durable record of a piece of work, Anvil-only: Git and Forgejo never depend on it, and nothing
-mentions it outside Anvil unless the reader files it.
+mentions it outside Anvil but a PR naming its key.
 
 - **Fixed values, display names elsewhere.** `issues.type` is `bug | idea | correction | work` (not `kind`, which is the
   agent). `issues.state` is `open | in_progress | closed | parked`, NULL while `progress` is still a proposal (drafted,
@@ -504,66 +504,18 @@ recorded as before; only "an agent per step" goes. Anvil issue `ae34ec31`, plan 
   - **History.** GetGoal's `history` renders those events, one sentence each with the failing check's name, under
     each group on the goal page, whether or not the toggle is on.
 
-## itsaplan (decided 2026-12-09; goal "itsaplan integration")
+## Issues live in Anvil only (decided 2026-12-24; ANVIL-307)
 
-itsaplan is the reader's project tracker with docs (a Linear and Notion in one). Anvil reaches it through its REST API
-from the server, like Forgejo: rendering what itsaplan holds is a fixed step, so code does it, never an AI session.
+Anvil files an issue nowhere: not on Forgejo, not in another tracker. Issues, lanes, priorities and their history are in
+Anvil's database and work the same whatever forge a repository is on; a forge is for pull requests, reviews and CI.
 
-- **Who owns what.** itsaplan owns the issues and docs it tracks; Anvil owns its own workflow (goals, groups, steps,
-  the ledger) and keeps its own records and UI, so the reader never needs itsaplan's web app. Teammates reading
-  itsaplan see as much as the reader sees in Anvil; the reader acts in Anvil, and Anvil's code writes to itsaplan
-  (groups 2 and 3). Local and Forgejo issues work as before.
-- **Lane and priority** are Anvil's own ("Lanes are Anvil's own", below). A filing that picks none (File all on the Goals
-  board) files with the issue's, so the reader can leave sorting to an agent and file everything in one go.
-- **The key.** Settings → itsaplan takes its URL and an API key (`x-api-key`). `SignIn` asks `GET /me` first and stores
-  both (`itsaplan_url`, `itsaplan_key` in `settings`) only if itsaplan accepts the key. itsaplan serves its API under
-  `/api`, so when `{url}/me` does not answer as the API (a redirect, or a page) `SignIn` tries `{url}/api/me` and stores
-  the base that answered. itsaplan calls never follow redirects: a redirect is "not itsaplan", and the key never goes
-  to a redirect target. Like the Forgejo token: no
-  response carries it, it lives in `Secret` (no `Display`, redacted `Debug`), it is never logged, and it never reaches
-  a session's environment (`tests/server/itsaplan.rs`, `the_key_never_leaves`, runs the real binary and reads its output).
-  Sign out forgets the key and keeps the URL.
-- **The link.** A repository on Local is linked to one itsaplan project (`itsaplan_links`, by the project's id and
-  `ref`, `<team>.<KEY>`, which itsaplan's routes take). itsaplan has no lookup from a repository URL, so `SuggestLink`
-  lists the projects and their connected repositories and puts first the one whose `baseUrl` + `fullName` is the
-  repository's origin (parsed as `forgejo_repo` does); the reader confirms. Removing the repository removes its link.
-  A linked repository's issues and goals tie into itsaplan; an unlinked one is untouched.
-- **Markers, polled.** itsaplan has no push: `GET /sync/rev?scopes=…` answers an opaque marker per scope (`board:<id>`,
-  `documents:<id>`, `issue:<id>`, at most 20). `WatchItsaplan` polls it every 3 s for the scopes a page shows and sends
-  the ones that moved; the page refetches. The first poll only records where they stand, and a failed poll is not a
-  change.
-- **Shapes.** `itsaplan/host.rs` reads only the fields Anvil uses, from itsaplan's `apps/api/src/modules/*/model.ts`.
-  The fakes in `tests/support/itsaplan.rs` and `e2e/itsaplan.spec.ts` copy them; tests never call a real instance.
-- **Writes (group 2).** The reader comments on and moves an itsaplan issue from its page. An issue in a linked
-  repository files in the linked project (its first `backlog` column, else `unstarted`, else the first), never on
-  Forgejo; Set up goal on an itsaplan issue makes one Anvil issue for it, filed already, in the repository linked to its
-  project. Either way the pair is kept in `itsaplan_issues` (its own table: the `issues` row is already sqlx's
-  16-column tuple), and the issue carries `itsaplan_id`, `itsaplan_key` and the linked `itsaplan_project`. itsaplan's
-  400 or 422 is the request's fault, answered as an invalid argument with itsaplan's words.
-- **An agent asks, the reader decides.** A session of a linked repository, while the reader is signed in, has
-  `propose_itsaplan` (create, comment, move, or bulk lane and priority; never a review or council session; issues by
-  key, columns by name). Anvil checks it with itsaplan first, puts it on the shared proposal board as kind `itsaplan`,
-  and the agent waits. Approve: Anvil makes the write, notes it on the Anvil issue for that itsaplan issue (ledger
-  action `itsaplan`), and tells the agent what it made; one decision at a time, so a second Approve finds nothing
-  waiting. Deny: nothing is written. The agent never gets the key.
-- **The board.** `ListAssigned` asks each linked project for the signed-in user's issues
-  (`assigneeUserId`). An Anvil issue for one carries itsaplan's mark, key and column; one Anvil has none for is a card
-  of its own (Inbox, or Done when itsaplan says completed or canceled) that opens itsaplan's page.
-- **The mirror (group 3).** A goal on an itsaplan issue shows its progress there with no click per write; issues
-  themselves are still made only by the reader. Each write is queued in `itsaplan_outbox`, in the transaction of the
-  change it mirrors (`itsaplan::mirror::enqueue`), so itsaplan being down never stops a goal. The outbox, a worker,
-  sends every 5 s, oldest first per goal, and a goal's writes stop at its first failure so they stay in order; a failed
-  write waits as long as `Retry-After` says, else 5 s doubling up to 10 min, and the goal page shows how many wait and
-  why (it reads the goal again every 5 s while any do). Plan approved (at Close of the setup, when the groups exist):
-  the facts and plan as one doc linked to the issue, the issue moved to the first `started` column, a subtask per
-  group with its steps as a checklist. Ids itsaplan answers are kept (`itsaplan_mirror_refs`), so a retry never makes
-  a thing twice and a step's tick finds its item. A group's branch starts with the issue's Anvil key, then the
-  itsaplan key right after a `/` (`ANVIL-12/ANV-99-slug-1`: itsaplan links a key at a branch's start or after a `/`).
-  The PR names the Anvil key (`Anvil issue ANVIL-12`) and never the itsaplan key: no `Refs`/`Closes <itsaplan key>`,
-  because after a closing word itsaplan would close its issue at the merge without the reader. A correction rewrites the doc at the version Anvil
-  made; a 409 means a teammate edited it, so nothing is overwritten and the goal page says so. Each pass also polls
-  `issue:<id>` for running goals and reports a teammate's edit, move or close on the goal page; nothing in the goal
-  changes.
+- **What went.** The itsaplan integration (2026-12-09 to 2026-12-24: sign-in, linked projects, filing, the goal mirror,
+  `propose_itsaplan`) and File on Forgejo (`IssueService.FileIssue`, the `Tracker` trait). Nobody used them, and each
+  issue could have two keys with overlapping numbers.
+- **What an old issue keeps.** Migration 0087 drops the sign-in and the itsaplan tables. An issue filed before is a saved
+  one; its history still says where it was filed and under which key, and an issue filed on Forgejo keeps its link
+  (`forgejo_url`), which a goal's PR still names (`Closes #N`).
+- **Getting an issue out** is Copy as Markdown on its page.
 
 ## Workbench server (decided 2026-12-10; goal "Port Chase", group 1)
 
@@ -615,7 +567,7 @@ workspace is `vscode-remote`.
     died without running destructors (a signal, a crash) is killed at the next start, found through
     `workbench/server.pid` and checked by command, so a reused pid is left alone.
 - **No token reaches it.** Its environment is cleared down to `PATH`, `HOME` and `LANG`; the server sets its own
-  `VSCODE_*`. Its extensions run arbitrary code, so they must not inherit Anvil's MCP token or any Forgejo or itsaplan
+  `VSCODE_*`. Its extensions run arbitrary code, so they must not inherit Anvil's MCP token or any Forgejo
   secret. `no_token_reaches_the_server` (crates/server/tests/workbench.rs) runs it with those set and checks `ps eww`
   and the data directory.
 - **VS Code's CSS** sits beside Tailwind inside the workbench. Invariant 5 binds Anvil's components, not a vendored
@@ -820,7 +772,7 @@ council session the extension also refuses pi's write and edit, as Claude Code's
   Anvil's AI pi directory at each spawn) with the same list. A review's `find /` read every mounted disk and set off
   macOS's prompts (ANVI-9).
 - **No session reads the reader's credentials** (issue 087b41f0, 2026-12-13): tea's config, gh's, `~/.netrc`, git's
-  credentials and Anvil's database (it holds the Forgejo token and the itsaplan key) are in the sandbox's `denyRead`,
+  credentials and Anvil's database (it holds the Forgejo token) are in the sandbox's `denyRead`,
   and Claude Code's file tools get `Read(...)` deny rules for them; pi's read, grep, find and ls refuse them
   (`anvil-sandbox.ts`). Anvil writes to Forgejo for the sessions; no session can edit a PR as the reader.
   Sessions have no unsandboxed escape: Claude Code's sandbox settings set `allowUnsandboxedCommands` to false for
@@ -1121,28 +1073,14 @@ checks, its merge a local squash.
 
 ## Lanes are Anvil's own (decided 2026-12-17; goal "Lanes and priorities are Anvil's own")
 
-An issue's lane and priority belong to Anvil, not to itsaplan: Anvil works the same with no tracker (invariant 10).
+An issue's lane and priority belong to Anvil (invariant 10).
 
-- **Lanes** are per repository (keyed by its main checkout, as `itsaplan_links` is), named and ordered, in `lanes`;
+- **Lanes** are per repository (keyed by its main checkout), named and ordered, in `lanes`;
   an issue's lane and priority are in `issue_planning`. Both tables are the issues actor's. An issue in none shows
   under **No lane**, last on the board, so no lane may be named that (Inbox is the page of what waits on the reader).
   An open idea is in the board's first column, like any issue not started.
 - **Priority** is `anvil_core::local::issue::Priority` (urgent, high, medium, low), parsed once where text enters (the
-  wire, an agent's tool, itsaplan's JSON).
-- **itsaplan maps onto lanes.** A repository linked to an itsaplan project adopts its initiatives as lanes (by
-  initiative, else by name, else a new lane at the end; a taken name gets " (2)"). The fetch runs off the issues
-  actor's loop, started by `ListLanes`, and comes back as a message, so a hanging itsaplan never holds a list or an
-  agent's `issue_create`. A new initiative shows one list later; an agent's lane by name reads them once more (at most
-  5 s) before it's refused.
-- **Both ways.** Filing and a lane change on a filed issue send the lane's initiative (none for an Anvil-only lane). A
-  teammate's change read by the mirror is followed: an initiative becomes the issue's lane; no initiative clears only a
-  lane that maps onto one, so an Anvil-only lane survives itsaplan's reads.
-- **Without itsaplan** nothing asks for it: filing buttons need itsaplan signed in (linked but signed out, the issue is
-  only kept, and says so), a saved itsaplan page reopens on the Overview, and `propose_itsaplan` is listed only to a
-  session whose repository is linked with itsaplan signed in. The tool list is read when a session connects, so linking
-  or signing in mid-session shows it after the session reconnects.
-- The old `issue_lanes` and `itsaplan_issues` lane columns are copied into `issue_planning` at each start, insert-only
-  (a lane changed or cleared since is never overwritten); `issue_lanes` is no longer read.
+  wire, an agent's tool).
 
 ## Web search and fetch
 
