@@ -107,6 +107,13 @@ const CLAUDE_ENV: [(&str, &str); 13] = [
 /// ponytail's level in Anvil's sessions.
 const PONYTAIL_MODE: &str = "ultra";
 
+/// The build tools' caches of every sandboxed session, in the home folder: the only one a session may write.
+/// `SESSION_ENV` points the tools at it.
+const SESSION_CACHE: &str = ".cache/anvil-sessions";
+
+/// What each sandboxed session's shell commands run first (`CliDirs::session_env`).
+const SESSION_ENV: &str = include_str!("../../kit/session-env.sh");
+
 /// The MCP server's name in each CLI's config; its tools appear as `mcp__anvil__<tool>`.
 const SERVER: &str = "anvil";
 
@@ -200,6 +207,11 @@ impl CliDirs {
             ],
             Kind::Shell => vec![],
         }
+    }
+
+    /// `SESSION_ENV` as installed, where no session may write.
+    fn session_env(&self) -> PathBuf {
+        self.root.join("session-env.sh")
     }
 
     /// An ordinary terminal session's environment: its own MCP token and its id, as a purpose session gets them, without
@@ -343,6 +355,11 @@ impl CliDirs {
                 ),
             )
         }));
+        step(std::fs::write(self.session_env(), SESSION_ENV));
+        // bubblewrap grants only a folder that exists.
+        if let Some(home) = dirs::home_dir() {
+            step(std::fs::create_dir_all(home.join(SESSION_CACHE)));
+        }
         let with_socket =
             |text: &str| text.replace("\"__ANVIL_SOCKET__\"", &json!(socket).to_string());
         step(std::fs::create_dir_all(self.terminal()).and_then(|()| {
@@ -553,6 +570,12 @@ impl CliDirs {
         let dir = self.dir(kind).to_string_lossy().into_owned();
         if kind != Kind::Shell {
             env.push(("PONYTAIL_DEFAULT_MODE".to_owned(), PONYTAIL_MODE.to_owned()));
+            // Claude Code runs it before each shell command, and `anvil-sandbox.ts` before pi's. Never its variables
+            // here: what the CLI itself starts (MCP servers, package installs) runs outside the sandbox.
+            env.push((
+                "CLAUDE_ENV_FILE".to_owned(),
+                self.session_env().to_string_lossy().into_owned(),
+            ));
         }
         match kind {
             Kind::Claude => {
@@ -862,7 +885,8 @@ fn repo_root(cwd: &Path) -> PathBuf {
 
 /// A purpose session's sandbox, as Factree's lanes run (MIT, factree-dev/factree at e00aed9, `runtime/claude.ts`):
 /// shell commands run unasked because the OS holds them to the session's folder, plus the repository's git directory
-/// (a worktree commits there) and the build tools' caches. Local ports stay open for tests; the package registries and
+/// (a worktree commits there) and the sessions' own build caches (`SESSION_CACHE`), never the reader's: those hold
+/// programs, shell lines and sources their Mac runs unconfined. Local ports stay open for tests; the package registries and
 /// the forge are reachable. Never unconfined by accident: without a sandbox the session doesn't start. A setup session
 /// (`read_only`) writes neither the checkout nor .git: only the temp folder and the caches. One value, rendered for
 /// Claude Code's `--settings` (`claude`) and for sandbox-runtime, which runs pi's commands (`runtime`).
@@ -894,7 +918,7 @@ impl Sandbox {
         } else {
             vec![root.join(".git")]
         };
-        writable.extend([".cargo", ".npm", ".cache", "Library/Caches"].map(|d| home.join(d)));
+        writable.push(home.join(SESSION_CACHE));
         let denied = if read_only {
             vec![cwd.to_owned(), root]
         } else {
@@ -1264,6 +1288,35 @@ mod tests {
             assert_eq!(denied.contains(&json!(cwd)), setup, "setup={setup}");
             let writes = claude["filesystem"]["allowWrite"].as_array().unwrap();
             assert_eq!(writes.contains(&git), !setup, "setup={setup}");
+        }
+    }
+
+    /// The reader's caches hold programs, shell lines and sources their Mac runs outside the sandbox.
+    #[test]
+    fn sessions_write_no_cache_the_reader_uses() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dirs::home_dir().unwrap();
+        for setup in [true, false] {
+            let s = Sandbox::new(dir.path(), setup);
+            for sandbox in [s.claude(), s.runtime()] {
+                let writes = sandbox["filesystem"]["allowWrite"].as_array().unwrap();
+                for theirs in [
+                    ".cargo/bin",
+                    ".cargo/env",
+                    ".cargo/config.toml",
+                    ".cargo/registry",
+                    ".npm",
+                    ".cache/anvil",
+                    ".cache/zig",
+                    "Library/Caches",
+                ] {
+                    let path = home.join(theirs);
+                    assert!(
+                        !writes.iter().any(|w| path.starts_with(w.as_str().unwrap())),
+                        "setup={setup}: a session may write {theirs}: {writes:?}"
+                    );
+                }
+            }
         }
     }
 

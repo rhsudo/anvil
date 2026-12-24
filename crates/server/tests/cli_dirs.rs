@@ -809,6 +809,80 @@ fn a_work_session_writes_its_worktree_and_not_the_checkout() {
     assert!(!writable.contains(&json!(repo)), "{sandbox}");
 }
 
+/// A session's shell commands keep their caches in a folder of their own, set by a script no session may write; the CLI
+/// itself, which starts programs outside the sandbox, doesn't get them. Zig's packages the reader has are linked in, so
+/// a first build fetches none of those.
+#[test]
+fn session_commands_use_their_own_caches() {
+    let home = home();
+    let data = tempfile::tempdir().unwrap();
+    let cli = CliDirs::open(data.path()).unwrap();
+    cli.write(Path::new("/tmp/anvil.sock")).unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let pi = cli.env(
+        Kind::Pi,
+        Purpose::Work,
+        Driver::Unattended,
+        repo.path(),
+        "s1",
+    );
+    let var = |name: &str| pi.iter().find(|(k, _)| k == name).unwrap().1.clone();
+    let sandbox: Value = serde_json::from_str(&var("ANVIL_SANDBOX")).unwrap();
+    let writable: Vec<&Path> = sandbox["filesystem"]["allowWrite"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| Path::new(w.as_str().unwrap()))
+        .collect();
+    let may_write = |path: &Path| writable.iter().any(|w| path.starts_with(w));
+    // bubblewrap grants only a folder that exists.
+    assert!(home.join(".cache/anvil-sessions").is_dir());
+
+    let vars = [
+        "CARGO_HOME",
+        "npm_config_cache",
+        "npm_config_devdir",
+        "XDG_CACHE_HOME",
+        "GOCACHE",
+    ];
+    for kind in [Kind::Claude, Kind::Pi] {
+        let env = cli.env(kind, Purpose::Work, Driver::Unattended, repo.path(), "s1");
+        for name in vars {
+            assert!(!env.iter().any(|(k, _)| k == name), "{kind:?} gets {name}");
+        }
+        let script = &env.iter().find(|(k, _)| k == "CLAUDE_ENV_FILE").unwrap().1;
+        assert!(!may_write(Path::new(script)), "{script}");
+
+        // A home of its own: other tests compare the shared one.
+        let theirs = tempfile::tempdir().unwrap();
+        let package = |cache: &str| theirs.path().join(cache).join("zig/p/pkg-1/build.zig");
+        let (from, linked) = (package(".cache"), package(".cache/anvil-sessions"));
+        std::fs::create_dir_all(from.parent().unwrap()).unwrap();
+        std::fs::write(&from, "zig").unwrap();
+        let run = || {
+            let print = vars.map(|v| format!("echo \"${v}\"")).join("; ");
+            let out = std::process::Command::new("bash")
+                .args(["-c", &format!("set -eu; . \"$1\"; {print}"), "bash", script])
+                .env("HOME", theirs.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let out = run();
+        assert_eq!(out.lines().count(), vars.len(), "{out}");
+        for line in out.lines() {
+            let inside = Path::new(line).strip_prefix(theirs.path()).unwrap();
+            assert!(may_write(&home.join(inside)), "not writable: {line}");
+        }
+        assert_eq!(std::fs::read_to_string(&linked).unwrap(), "zig");
+        // The reader cleared Zig's cache: a dead link would stop Zig from fetching the package again.
+        std::fs::remove_dir_all(theirs.path().join(".cache/zig")).unwrap();
+        run();
+        assert!(std::fs::symlink_metadata(linked.parent().unwrap()).is_err());
+    }
+}
+
 /// The key's file is the reader's alone however it was left, and a new key reaches every handle already given out.
 #[test]
 fn opening_tightens_the_keys_mode_and_rotating_changes_every_clones_tokens() {
