@@ -32,6 +32,7 @@ use crate::local::terminals::{Terminals, same_folder};
 use crate::otp::Handle;
 use crate::proto::anvil::v1::{Decision, Issue, Lane};
 use crate::review::pr::{GetChecks, GetJobLog, PrActor};
+use anvil_core::ai::review::{FINDING_DESCRIPTION, FINDING_REASONING, Severity};
 use anvil_core::local::goal::Owner;
 use anvil_core::local::issue::{Evidence, Priority, TicketDecision};
 use std::collections::HashMap;
@@ -917,9 +918,8 @@ fn record_council_tool() -> Tool {
 fn record_review_tool() -> Tool {
     tool(
         "record_review",
-        "Your review of the group, once: `output` is the review ({\"findings\": [...], \"summary\": {...}}: each \
-         finding's file, line, end_line, severity important | nit | pre_existing, description and reasoning; an empty \
-         findings list when the commits are correct), and `facts` a verdict on each of the group's facts: APPROVE \
+        "Your review of the group, once: `output` is the review ({\"findings\": [...], \"summary\": {...}}; an \
+         empty findings list when the commits are correct), and `facts` a verdict on each of the group's facts: APPROVE \
          with the evidence, or REJECT with what you expected and what you found. Anvil ends this session when it \
          records it.",
         json!({
@@ -928,7 +928,21 @@ fn record_review_tool() -> Tool {
                 "output": {
                     "type": "object",
                     "properties": {
-                        "findings": { "type": "array", "items": { "type": "object" } },
+                        "findings": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "file": { "type": ["string", "null"], "description": "Path as the diff shows it; null for a general note." },
+                                    "line": { "type": ["integer", "null"], "description": "First line, as after the change; null for a whole-file or general note." },
+                                    "end_line": { "type": ["integer", "null"], "description": "Last line; `line` for a single line, null when `line` is." },
+                                    "severity": { "type": "string", "enum": Severity::ALL.map(Severity::as_str) },
+                                    "description": { "type": "string", "description": FINDING_DESCRIPTION },
+                                    "reasoning": { "type": "string", "description": FINDING_REASONING }
+                                },
+                                "required": ["severity", "description", "reasoning"]
+                            }
+                        },
                         "summary": { "type": "object" }
                     },
                     "required": ["findings", "summary"]
@@ -1980,8 +1994,8 @@ impl Mcp {
                 .await
                 .map(|next| {
                     format!(
-                        "recorded. Fix every Confirmed and Partly finding, each with a test that fails without the fix, \
-                         commit, then call {} again.",
+                        "recorded. Fix every Confirmed and Partly finding, and every other place in the goal's change with the \
+                         same cause, each with a test that fails without the fix, commit, then call {} again.",
                         next.as_str()
                     )
                 }),

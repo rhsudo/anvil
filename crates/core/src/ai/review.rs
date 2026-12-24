@@ -214,6 +214,17 @@ fn methodology(kind: Prompt) -> String {
     .replace("{GUIDANCE}", GUIDANCE)
 }
 
+/// What a finding's `description` holds, for every reviewer: the contract below, `record_review`'s schema and the reviewer
+/// skill. `Fix:` comes last: the Review tab shows what follows it as the fix.
+pub const FINDING_DESCRIPTION: &str = "one paragraph: the IMPACT (what breaks, for whom) and the TRIGGER (when it \
+happens); any other place you saw with the same cause; then `Fix:` and the smallest change that solves the cause, and \
+where it goes. An important finding always has its `Fix:`. When there is a real choice, say which and why. When you \
+can't tell, say so after `Fix:` instead of guessing.";
+
+/// What a finding's `reasoning` holds, in the same three places.
+pub const FINDING_REASONING: &str = "how you confirmed the issue: the code path you traced, and why it isn't already \
+handled.";
+
 /// The only machine-readable part of pi's answer: one JSON block between the run's own tags.
 pub fn output_contract(nonce: &str) -> String {
     format!(
@@ -232,7 +243,7 @@ tags EXACTLY as shown, including that id, or your findings will be discarded:
       \"line\": 123,
       \"end_line\": 123,
       \"severity\": \"important\",
-      \"description\": \"The issue...\",
+      \"description\": \"The issue... Fix: ...\",
       \"reasoning\": \"Why this is a real issue...\"
     }}
   ],
@@ -253,9 +264,8 @@ Schema:
   - end_line: integer or null — end line; equal to line for a single line, null
     when line is null.
   - severity: one of \"important\", \"nit\", \"pre_existing\"
-  - description: string (one paragraph) — state the IMPACT (what breaks, for
-    whom) and the TRIGGER (when it happens); suggest a minimal fix if obvious
-  - reasoning: string (how the issue was confirmed)
+  - description: string — {FINDING_DESCRIPTION}
+  - reasoning: string — {FINDING_REASONING}
 - summary: object with
   - correctness: string (\"Correct\" or \"Issues Found\")
   - explanation: string (one sentence)

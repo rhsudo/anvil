@@ -167,6 +167,11 @@ flowchart TD
   group's facts, its steps with each check and output, its approval conditions, the approved group plan's decisions,
   scope and what's out of scope, and the deviations recorded for the group. It never reads the builder's notes
   (`brief.md`, progress). It judges the code against the plan as a contract.
+- **Every important finding suggests a fix** (`Fix:`, last in its description): the smallest change that solves the cause
+  and where it goes, or that the reviewer can't tell. The group review and the built-in AI review share one wording.
+- **The session fixes the whole kind of bug**, here and at the final gate: it checks the suggestion against the code,
+  fixes every other place in the goal's change with the same cause, and tests the kind of bug, not only the reported
+  line. The same bug in code the goal didn't touch is fixed when small and in the way, else it becomes an issue.
 - **No CI per group.** The push puts the work off the machine and in front of the reader.
 
 ## The final gate, once

@@ -7,6 +7,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use anvil_core::ai::review::{FINDING_DESCRIPTION, FINDING_REASONING};
 use anvil_core::local::terminal::Kind;
 
 use crate::local::terminals::{Driver, Purpose};
@@ -357,6 +358,10 @@ impl CliDirs {
                 _ => {}
             }
             for (name, text) in SKILLS {
+                // The reviewer's wording for a finding, shared with the built-in review and record_review's schema.
+                let text = text
+                    .replace("{FINDING_DESCRIPTION}", FINDING_DESCRIPTION)
+                    .replace("{FINDING_REASONING}", FINDING_REASONING);
                 let skill = self.dir(kind).join("skills").join(name);
                 step(
                     std::fs::create_dir_all(&skill)
@@ -1139,6 +1144,25 @@ mod tests {
             assert!(gate.contains(said), "{said}");
         }
         assert!(!text.contains("PR description session"));
+    }
+
+    /// Both places the skill handles findings: a group's review and the final gate.
+    #[test]
+    fn the_group_session_skill_fixes_the_whole_kind_of_bug() {
+        let (_, text) = SKILLS.iter().find(|(n, _)| *n == "group-session").unwrap();
+        let (_, rest) = text.split_once("## 5. Finish").unwrap();
+        let (finish, gate) = rest.split_once("## 6. Final gate").unwrap();
+        for (section, text) in [("finish_group", finish), ("final gate", gate)] {
+            for said in [
+                "`Fix:` is a suggestion",
+                "every other place in the goal's change with the same cause",
+                "covers the kind of bug",
+                "the same bug in code the goal didn't touch",
+                "else **issue_create**",
+            ] {
+                assert!(text.contains(said), "{section}: {said}");
+            }
+        }
     }
 
     #[test]

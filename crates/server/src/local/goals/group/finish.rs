@@ -282,7 +282,8 @@ const AFTER_FINDINGS: &str = "Next, in this order:\n\
 1. Check every finding above against the code. Call record_verdicts with a report giving each finding a verdict \
 (Confirmed / Partly / Not a bug / Intended), concise code evidence, and whether the change introduced it, it was \
 there before, or it is deliberate scope.\n\
-2. Fix every Confirmed and Partly finding, each with a test that fails without the fix. Commit.\n\
+2. Fix every Confirmed and Partly finding, and every other place in the goal's change with the same cause, each with a \
+test that fails without the fix. A finding's `Fix:` is a suggestion: check it first. Commit.\n\
 3. Call finish_group again: Anvil runs the tests the fixes touch (there is no second review), and the group closes when \
 they pass.";
 

@@ -918,6 +918,10 @@ For goals' groups only: the Local and Pull requests pages' AI review, and runnin
 - *One report:* `record_review` takes the pi review's JSON (validated the same way) and a verdict per group fact; a
   rejected fact becomes an important finding. The findings take the pi review's place in the group's checkpoint, so
   `record_verdicts`, the merge gates and the PR's text read them unchanged. Anvil ends the session once it records.
+- *One wording for a finding* (2026-12-24): `FINDING_DESCRIPTION` and `FINDING_REASONING` (`crates/core/src/ai/review.rs`)
+  are in the built-in review's contract, `record_review`'s schema and the installed reviewer skill. The review session had
+  its own text, which never asked for a fix. The fix stays in `description`, after `Fix:`, where the Review tab reads it;
+  a finding without one is still recorded, so a missing label never loses a review.
 - *Why:* one-group pi reviews in the model queue ran past two hours and were invisible from the dock; the standard
   workflow (plan / act / review) wants review as its own isolated session.
 - *It replaced a verifier* (2026-12-15) that checked every fact at the goal's end; the final gate (below) now does that

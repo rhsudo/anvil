@@ -26,6 +26,9 @@ A check you think is missing is a finding too: name what it should assert.
 
 ## 3. Report once
 
-Call **record_review** with `findings` (each: `file`, `line`, `end_line`, `severity`, `description`, `reasoning`; an empty list when the commits are correct), a `summary` (`correctness`, `explanation`, `confidence` 0–1), and `facts`: for each of the group's facts, `APPROVE` with the evidence that proves it, or `REJECT` with what you expected and what you found. Anvil ends this session when it records the review: stop there.
+Call **record_review** with `findings` (each: `file`, `line`, `end_line`, `severity`, `description`, `reasoning`, as below; an empty list when the commits are correct), a `summary` (`correctness`, `explanation`, `confidence` 0–1), and `facts`: for each of the group's facts, `APPROVE` with the evidence that proves it, or `REJECT` with what you expected and what you found. Anvil ends this session when it records the review: stop there.
+
+- `description`: {FINDING_DESCRIPTION}
+- `reasoning`: {FINDING_REASONING}
 
 Anything that needs the reader (a question, a blocker) goes to Anvil's inbox with **inbox_send**, in a thread for this repository; messages for you arrive on their own. **inbox_read** shows the whole inbox: this repository's threads, the proposals waiting for the reader, the manual steps asked of them and red CI, with what each waits on, and a count of what waits elsewhere; with `thread`, its messages.

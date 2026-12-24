@@ -754,6 +754,10 @@ async fn a_terminal_agent_reads_its_folders_ai_review() {
     let r = tool("review_findings").await;
     assert!(r.ends_with(md["text"].as_str().unwrap()), "{r}");
     assert!(r.contains("[pre_existing] The repo has no tests."), "{r}");
+    assert!(
+        r.contains("[important] a.txt loses its first value. Fix: keep a1 in a.txt."),
+        "a suggested fix is part of the finding: {r}"
+    );
 
     // An edit moves the head: the findings are about an older one.
     std::fs::write(t.repo.join("a.txt"), "changed after the review\n").unwrap();
