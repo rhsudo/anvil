@@ -846,7 +846,10 @@ impl QueueActor {
                             .refresh(LOCAL_LOGIN, found, watched, &HashMap::new(), &prefs, now)
                             .await
                         {
-                            Ok(rows) => local_prs = rows,
+                            Ok((rows, unread)) => {
+                                local_prs = rows;
+                                local_warnings.extend(unread);
+                            }
                             Err(e) => local_warnings.push(format!("Local PRs: {e}")),
                         }
                     }
@@ -1072,11 +1075,13 @@ async fn sync_forge(
         )
     };
     let cache = loaded.as_ref().map_or(cache, |l| l.cache.clone());
-    let (found, watched, warnings) = forge.discover(prefs, now).await.map_err(SyncError::forge)?;
-    let prs = forge
+    let (found, watched, mut warnings) =
+        forge.discover(prefs, now).await.map_err(SyncError::forge)?;
+    let (prs, unread) = forge
         .refresh(&login, found, watched, &cache, prefs, now)
         .await
         .map_err(SyncError::forge)?;
+    warnings.extend(unread);
     let base_ci = forge
         .base_ci(&login, &prefs.watched, previous_base, now)
         .await;

@@ -91,7 +91,9 @@ pub async fn discover(
     Ok((found, watched, warnings))
 }
 
-/// Reads each PR in full where the cache is out of date, and its status where that is stale.
+/// Reads each PR in full where the cache is out of date, and its status where that is stale. A PR that can't be read
+/// stays as last read, or shows without a status, and is named in the warnings: it never holds back the others. Only a
+/// refused token or no connection fails them all.
 pub async fn refresh(
     forgejo: &Forgejo,
     login: &str,
@@ -100,7 +102,7 @@ pub async fn refresh(
     cache: &HashMap<String, Cached>,
     prefs: &Prefs,
     now: i64,
-) -> Result<Vec<Cached>, HostFailure> {
+) -> Result<(Vec<Cached>, Vec<String>), HostFailure> {
     // A watched PR is already read in full; a search hit for the same PR keeps its role.
     let mut members: Vec<Result<ReviewMember, Found>> = vec![];
     let mut roles: HashMap<(String, u64), Role> = HashMap::new();
@@ -128,11 +130,24 @@ pub async fn refresh(
             members.push(Err(f));
         }
     }
-    let prs: Vec<Cached> = futures::stream::iter(members)
+    let read: Vec<(Option<Cached>, Option<String>)> = futures::stream::iter(members)
         .map(|m| async {
+            let (repo, number) = match &m {
+                Ok(m) => (m.repo.clone(), m.number),
+                Err(f) => (f.repo.clone(), f.number),
+            };
+            let last = by_key.get(&(repo.to_lowercase(), number)).copied();
+            let failed = |e: HostFailure, known: Option<Cached>| match e {
+                HostFailure::Unauthorized | HostFailure::Network => Err(e),
+                e => {
+                    let why = anvil_core::host_access::access_message(&e, Some(&repo));
+                    let warning = format!("{repo}#{number}: {why}");
+                    Ok((last.cloned().or(known), Some(warning)))
+                }
+            };
             let member = match m {
                 Ok(m) => m,
-                Err(f) => match by_key.get(&(f.repo.to_lowercase(), f.number)) {
+                Err(f) => match last {
                     // Forgejo's `mergeable` is false while it checks for conflicts, and the check finishing leaves
                     // `updated_at` as it was: a PR not mergeable is read again until that settles.
                     Some(c)
@@ -144,20 +159,32 @@ pub async fn refresh(
                             ..c.member.clone()
                         }
                     }
-                    _ => host::pull(forgejo, &f.repo, f.number, f.role).await?,
+                    _ => match host::pull(forgejo, &f.repo, f.number, f.role).await {
+                        Ok(member) => member,
+                        Err(e) => return failed(e, None),
+                    },
                 },
             };
             let previous = cache.get(&member.url);
-            let signals = read_signals(forgejo, login, &member, previous, now).await?;
-            Ok::<_, HostFailure>(Cached {
-                member,
-                signals: Some(signals),
-            })
+            match read_signals(forgejo, login, &member, previous, now).await {
+                Ok(signals) => {
+                    let signals = Some(signals);
+                    Ok((Some(Cached { member, signals }), None))
+                }
+                Err(e) => {
+                    let signals = None;
+                    failed(e, Some(Cached { member, signals }))
+                }
+            }
         })
         .buffer_unordered(CONCURRENCY)
         .try_collect()
         .await?;
-    Ok(prs)
+    let (prs, warnings): (Vec<_>, Vec<_>) = read.into_iter().unzip();
+    Ok((
+        prs.into_iter().flatten().collect(),
+        warnings.into_iter().flatten().collect(),
+    ))
 }
 
 /// Status of one PR. Unchanged PRs (same `updated_at` and head) keep their reviews; CI finishing does not bump

@@ -81,7 +81,7 @@ impl Forge for RepoForge {
         cache: &HashMap<String, Cached>,
         prefs: &Prefs,
         now: i64,
-    ) -> Result<Vec<Cached>, ForgeError> {
+    ) -> Result<(Vec<Cached>, Vec<String>), ForgeError> {
         match self {
             Self::Forgejo(c) => sync::refresh(c.api(), login, found, watched, cache, prefs, now)
                 .await

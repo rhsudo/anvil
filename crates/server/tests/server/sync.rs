@@ -10,6 +10,7 @@ use crate::support;
 
 use std::collections::{HashMap, HashSet};
 
+use anvil_core::host_access::HostFailure;
 use anvil_core::queue::signals::ChecksState;
 use anvil_core::workbench::Role;
 use anvil_server::forgejo::host::{self, Secret};
@@ -32,9 +33,10 @@ async fn pass(base: &str, prefs: &Prefs, cache: &HashMap<String, Cached>) -> Vec
     let client = host::client(base, &Secret(TOKEN.into())).unwrap();
     let (found, watched, warnings) = sync::discover(&client, prefs, NOW).await.unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
-    let mut prs = sync::refresh(&client, LOGIN, found, watched, cache, prefs, NOW)
+    let (mut prs, warnings) = sync::refresh(&client, LOGIN, found, watched, cache, prefs, NOW)
         .await
         .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
     prs.sort_by_key(|c| c.member.number);
     prs
 }
@@ -325,6 +327,67 @@ async fn a_pr_behind_its_base_says_by_how_much_and_needs_an_update_when_the_bran
         (unruled.behind_by, unruled.merge_state.as_str()),
         (None, "CLEAN")
     );
+}
+
+/// One PR Forgejo can't answer for held back every other PR, in every repository (ANVIL-408).
+#[tokio::test]
+async fn a_pr_that_cant_be_read_is_named_and_never_holds_back_the_others() {
+    let (base, forge) = start().await;
+    let status = "GET /api/v1/repos/o/broken/commits/h2/status".to_owned();
+    {
+        let mut f = forge.lock().unwrap();
+        f.prs = vec![
+            pr(&base, "o/r", 1, LOGIN, "2026-11-16T10:00:00Z", "h1"),
+            pr(&base, "o/broken", 2, LOGIN, "2026-11-16T10:00:00Z", "h2"),
+        ];
+        f.search
+            .insert("created", vec![key("o/r", 1), key("o/broken", 2)]);
+        f.refuse.insert(status.clone(), (500, "oops".into()));
+    }
+    let client = host::client(&base, &Secret(TOKEN.into())).unwrap();
+    let prefs = prefs(&[]);
+    let read = async |cache: &HashMap<String, Cached>| {
+        let (found, watched, _) = sync::discover(&client, &prefs, NOW).await.unwrap();
+        sync::refresh(&client, LOGIN, found, watched, cache, &prefs, NOW).await
+    };
+    let shown = |mut prs: Vec<Cached>| {
+        prs.sort_by_key(|c| c.member.number);
+        prs.into_iter()
+            .map(|c| (c.member.number, c.signals.is_some()))
+            .collect::<Vec<_>>()
+    };
+
+    let (prs, warnings) = read(&HashMap::new()).await.unwrap();
+    assert_eq!(shown(prs), [(1, true), (2, false)], "shown, no status yet");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].starts_with("o/broken#2: "), "{warnings:?}");
+
+    // Read before, it stays as last read, and the other still updates.
+    forge.lock().unwrap().refuse.clear();
+    let (prs, warnings) = read(&HashMap::new()).await.unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let cache: HashMap<_, _> = prs.into_iter().map(|c| (c.member.url.clone(), c)).collect();
+    {
+        let mut f = forge.lock().unwrap();
+        f.prs = vec![
+            pr(&base, "o/r", 1, LOGIN, "2026-11-17T08:00:00Z", "h3"),
+            pr(&base, "o/broken", 2, LOGIN, "2026-11-17T08:00:00Z", "h2"),
+        ];
+        f.refuse.insert(status.clone(), (500, "oops".into()));
+    }
+    let (prs, warnings) = read(&cache).await.unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(prs.iter().any(|c| c.member.head_sha == "h3"));
+    let broken = prs.iter().find(|c| c.member.number == 2).unwrap();
+    assert_eq!(Some(broken), cache.get(&broken.member.url));
+
+    // A refused token is no PR's fault: the pass stops, and Anvil asks for a new one.
+    forge
+        .lock()
+        .unwrap()
+        .refuse
+        .insert(status, (401, "bad".into()));
+    assert_eq!(read(&cache).await.unwrap_err(), HostFailure::Unauthorized);
 }
 
 #[tokio::test]

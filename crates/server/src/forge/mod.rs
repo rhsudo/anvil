@@ -42,7 +42,7 @@ pub trait Forge {
         cache: &HashMap<String, Cached>,
         prefs: &Prefs,
         now: i64,
-    ) -> impl Future<Output = Result<Vec<Cached>, ForgeError>> + Send;
+    ) -> impl Future<Output = Result<(Vec<Cached>, Vec<String>), ForgeError>> + Send;
     /// CI on the base branches recent merges went into. Reads that fail leave a branch out.
     fn base_ci(
         &self,
