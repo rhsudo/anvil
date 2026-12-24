@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { DatabaseSync } from 'node:sqlite';
 import { basename, join } from 'node:path';
 import { scratch } from './scratch.ts';
 
@@ -40,6 +41,44 @@ async function agentCalls(page: Page, id: string, name: string, args: object, an
 	await page.keyboard.press('Enter');
 	await expect(screen).toContainText(answer);
 }
+
+// First: the badge counts from none.
+test('notice: Anvil is its author, with no session to open, and one that asks counts in the badge until it is settled', async ({ page }) => {
+	const dir = repo();
+	expect((await api(page, 'LocalService/AddRepo', { path: dir })).ok()).toBe(true);
+	const started = await api(page, 'InboxService/StartThread', { repo: dir, subject: "Fix main's CI", body: 'Anvil filed a bug.', tags: [] });
+	const thread: string = (await started.json()).threadId;
+	// As `Inbox::notice` stores one: no RPC posts as Anvil.
+	const write = (sql: string, ...values: string[]) => {
+		const db = new DatabaseSync(join(process.env.ANVIL_E2E_DATA!, 'anvil.db'), { timeout: 5000 });
+		try {
+			db.prepare(sql).run(...values);
+		} finally {
+			db.close();
+		}
+	};
+	write("UPDATE inbox_messages SET author = 'anvil', author_name = 'Anvil', sender = 'Anvil' WHERE thread_id = ?", thread);
+	write("UPDATE inbox_threads SET settles = 'branch', settles_on = 'o/r:notice' WHERE id = ?", thread);
+	// Any write publishes the inbox again.
+	const publish = (subject: string) => api(page, 'InboxService/StartThread', { repo: dir, subject, body: 'Hi', tags: [] });
+	await publish('Another');
+
+	await page.goto(`/inbox?thread=${thread}`);
+	const message = page.getByTestId('inbox-message');
+	await expect(message).toContainText('Anvil');
+	await expect(message).not.toContainText('You');
+	await expect(message.getByRole('link')).toHaveCount(0);
+	const inboxLink = page.getByRole('link', { name: /^Inbox/ });
+	await expect(inboxLink).toContainText('1');
+
+	write(
+		"INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) VALUES (0, 'system', 'forgejo', 'ci', 'o/r:notice', 'base_ci', 'null', ?)",
+		JSON.stringify({ state: 'passed' })
+	);
+	await publish('One more');
+	await expect(inboxLink).not.toContainText(/\d/);
+	await expect(page.getByTestId('inbox-thread').filter({ hasText: "Fix main's CI" })).toHaveCount(0);
+});
 
 test('threads: the reader and a session write, tag, answer and release, filtered by repository', async ({ page }) => {
 	const [dir, other] = [repo(), repo()];

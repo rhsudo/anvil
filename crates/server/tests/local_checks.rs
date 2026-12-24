@@ -1389,3 +1389,28 @@ async fn local_changes_a_restart_reads_back_as_interrupted() {
         "{checks}"
     );
 }
+
+/// The notice that Docker is down closes once local checks reach it again.
+#[tokio::test]
+async fn settled_when_local_checks_reach_docker() {
+    let s = setup().await;
+    let sha = s.act_branch("a", BUILD_PASSES);
+    let closed = async |want: bool| {
+        let mut inbox = s.actors.inbox.watch();
+        let there = inbox.wait_for(|i| {
+            i.threads
+                .iter()
+                .any(|t| t.subject == DOCKER_DOWN && t.closed == want)
+        });
+        tokio::time::timeout(Duration::from_secs(10), there)
+            .await
+            .unwrap_or_else(|_| panic!("the notice never had closed = {want}"))
+            .unwrap();
+    };
+    std::fs::write(s.repo.join(".docker-down"), "").unwrap();
+    s.run(1, "a", &sha).await.unwrap_err();
+    closed(false).await;
+    std::fs::remove_file(s.repo.join(".docker-down")).unwrap();
+    s.run(1, "a", &sha).await.unwrap();
+    closed(true).await;
+}

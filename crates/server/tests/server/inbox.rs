@@ -6,6 +6,8 @@ use crate::support;
 
 use std::time::Duration;
 
+use anvil_server::local::inbox::{Message, Settles};
+use anvil_server::local::ledger::Actor;
 use serde_json::{Value, json};
 use support::goals::{Anvil, setup};
 
@@ -2574,4 +2576,143 @@ async fn a_message_not_yet_told_outlives_a_restart() {
         "A message waits for you in Anvil's inbox: thread Left over",
     )
     .await;
+}
+
+/// Posts a notice as Anvil, and gives back its thread.
+async fn notice(a: &Anvil, repo: &str, settles: Settles, asks: bool, subject: &str) -> String {
+    a.inbox
+        .notice(repo, settles, asks, subject, "Look.".into(), vec![])
+        .await
+        .unwrap()
+        .thread_id
+}
+
+/// A message Anvil writes.
+fn by_anvil(info: bool) -> Message {
+    Message {
+        actor: Actor::System("anvil"),
+        body: "Look.".into(),
+        tags: vec![],
+        questions: vec![],
+        info,
+    }
+}
+
+/// A notice that asks something waits for the reader, in the badge, inbox_read and Since you left, and reads as Anvil's.
+#[tokio::test]
+async fn notice_that_asks_waits_as_anvils() {
+    let a = setup().await;
+    let repo = repo(&a);
+    let s = session(&a, &repo).await;
+    let thread = notice(&a, &repo, Settles::Tests, true, "Tests can't run").await;
+    let inbox = inbox_until(&a, |i| messages(i, &thread).len() == 1).await;
+    assert_eq!(inbox["waiting"], 1, "{inbox}");
+    let m = &messages(&inbox, &thread)[0];
+    assert_eq!(m["author"], "anvil", "{m}");
+    assert_eq!(m["sender"], "Anvil", "{m}");
+    assert!(m["sessionId"].is_null(), "{m}");
+
+    let list = tool(&a, &s, "inbox_read", json!({})).await;
+    assert!(
+        list.contains("last: Anvil · ") && list.contains("waits on: the reader's reply"),
+        "{list}"
+    );
+    let read = tool(&a, &s, "inbox_read", json!({ "thread": thread })).await;
+    assert!(read.contains("] Anvil, "), "{read}");
+    let report = a
+        .ok("WorkService/GetSinceReport", json!({ "sinceMs": 0 }))
+        .await;
+    assert!(report.to_string().contains(&thread), "{report}");
+}
+
+/// A notice that only reports waits for no one, and reads as Anvil's.
+#[tokio::test]
+async fn notice_that_reports_waits_for_no_one() {
+    let a = setup().await;
+    let repo = repo(&a);
+    let thread = notice(&a, &repo, Settles::Agent(0), false, "Agent 1 skipped").await;
+    let inbox = inbox_until(&a, |i| messages(i, &thread).len() == 1).await;
+    assert!(inbox["waiting"].is_null(), "{inbox}");
+    assert_eq!(messages(&inbox, &thread)[0]["author"], "anvil", "{inbox}");
+}
+
+/// Anvil's word is not the reader's OK: an agent's held message stays held after it.
+#[tokio::test]
+async fn notice_leaves_a_held_message_held() {
+    let a = setup().await;
+    let repo = repo(&a);
+    let s = session(&a, &repo).await;
+    let thread = thread_of(
+        &tool(
+            &a,
+            &s,
+            "inbox_send",
+            json!({ "subject": "Notes", "body": "1" }),
+        )
+        .await,
+    );
+    for body in ["2", "3", "4"] {
+        let m = json!({ "thread": thread, "body": body });
+        tool(&a, &s, "inbox_send", m).await;
+    }
+    let sent = a.inbox.send(&thread, by_anvil(false)).await.unwrap();
+    assert!(sent.released.is_empty(), "{sent:?}");
+    let inbox = inbox_until(&a, |i| messages(i, &thread).len() == 5).await;
+    assert_eq!(messages(&inbox, &thread)[3]["held"], true, "{inbox}");
+}
+
+/// Anvil's only way to start a thread is a notice, which names what settles it.
+#[tokio::test]
+async fn start_thread_refuses_anvil() {
+    let a = setup().await;
+    let repo = repo(&a);
+    let r = a.inbox.start_thread(&repo, "Look", by_anvil(true)).await;
+    assert!(
+        matches!(&r, Err(anvil_server::actors::AppError::Invalid(why)) if why.contains("settles")),
+        "{r:?}"
+    );
+}
+
+/// A notice the reader wrote in is a conversation: what settles the others, an event, a goal's end or an actor's
+/// message, leaves it open.
+#[tokio::test]
+async fn a_notice_the_reader_answered_stays_open() {
+    let a = setup().await;
+    let (goal, _) = crate::goals::ready_groups(&a).await;
+    let repo = a.work.path().canonicalize().unwrap().display().to_string();
+    let issue = crate::support::goals::issue(&a, true).await;
+    for (n, settles) in [
+        Settles::Item(issue.clone()),
+        Settles::Goal(goal.clone()),
+        Settles::Tests,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let plain = notice(&a, &repo, settles.clone(), true, "Plain").await;
+        let answered = notice(&a, &repo, settles.clone(), true, "Answered").await;
+        a.ok(
+            "InboxService/SendMessage",
+            json!({ "threadId": answered, "body": "Why?", "tags": [] }),
+        )
+        .await;
+        let inbox = inbox_until(&a, |i| messages(i, &answered).len() == 2).await;
+        assert!(thread_in(&inbox, &plain)["closed"].is_null(), "{inbox}");
+        match n {
+            0 => {
+                let m = json!({ "id": issue, "state": "parked", "reason": "Later." });
+                a.ok("IssueService/SetIssueState", m).await;
+            }
+            1 => {
+                let m = json!({ "id": goal, "reason": "Not needed." });
+                a.ok("GoalService/EndGoal", m).await;
+            }
+            _ => a.inbox.settled(&repo, settles).await.unwrap(),
+        }
+        // Both would close in one pass: once the plain one has, the other has been left.
+        inbox_until(&a, |i| thread_in(i, &plain)["closed"] == true).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let inbox = inbox_until(&a, |_| true).await;
+        assert!(thread_in(&inbox, &answered)["closed"].is_null(), "{inbox}");
+    }
 }

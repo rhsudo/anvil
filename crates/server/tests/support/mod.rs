@@ -722,6 +722,7 @@ pub async fn serve_with(
     anvil_server::itsaplan::mirror::Outbox,
     anvil_server::local::notify::Notify,
     anvil_server::local::terminals::Terminals,
+    anvil_server::local::inbox::Inbox,
 ) {
     serve_with_clock(db, config, anvil_server::review::queue::system_clock()).await
 }
@@ -736,6 +737,7 @@ pub async fn serve_with_clock(
     anvil_server::itsaplan::mirror::Outbox,
     anvil_server::local::notify::Notify,
     anvil_server::local::terminals::Terminals,
+    anvil_server::local::inbox::Inbox,
 ) {
     // As `startup::start` does: a test run from Anvil (a verify) starts at its parent's limit.
     anvil_server::startup::raise_open_files();
@@ -756,17 +758,18 @@ pub async fn serve_with_clock(
     actors.terminals.cli().write(&socket).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let (outbox, notify, terminals) = (
+    let (outbox, notify, terminals, inbox) = (
         actors.outbox.clone(),
         actors.notify.clone(),
         actors.terminals.clone(),
+        actors.inbox.clone(),
     );
     tokio::spawn(async move {
         axum::serve(listener, anvil_server::app(&actors))
             .await
             .unwrap()
     });
-    (base, outbox, notify, terminals)
+    (base, outbox, notify, terminals, inbox)
 }
 
 pub async fn call(base: &str, method: &str, body: Value) -> (u16, Value) {

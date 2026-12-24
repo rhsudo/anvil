@@ -669,7 +669,7 @@ impl GoalsServer {
                 &self.inbox,
                 &r.goal,
                 // Work left over after the merge: the goal's done must not close it unread.
-                None,
+                Settles::Reader,
                 "Commits missed the merge",
                 body,
             )

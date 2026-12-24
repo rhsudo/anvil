@@ -12425,3 +12425,165 @@ async fn the_final_gate_fetches_nothing() {
     git(&wt, &["remote", "set-url", "origin", "/no/such/origin.git"]);
     pass_gate(&a, &session).await;
 }
+
+/// The one notice with this subject, and whether it is closed.
+async fn notice_closed(a: &Anvil, subject: &str) -> bool {
+    let told = crate::work_queue::threads(a, subject).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    told[0]["closed"] == true
+}
+
+/// "A session stopped while it owed…" waits for the reader until the session does what it owed.
+#[tokio::test]
+async fn settled_when_the_session_does_what_it_owed() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    // Two nudges, then the notice.
+    for _ in 0..3 {
+        stop_now(&a, &session, false).await;
+    }
+    let subject = "A session stopped while it owed complete_step 1.1";
+    let told = crate::work_queue::threads(&a, subject).await;
+    assert_eq!(told[0]["waiting"], true, "{told:?}");
+    assert!(!notice_closed(&a, subject).await);
+
+    group_one_done(&a, &goal, &session, "a\n").await;
+    assert!(notice_closed(&a, subject).await);
+}
+
+/// "Tests can't run" closes once a run reaches the container, also when Anvil restarted meanwhile: the notice here is
+/// one this Anvil never posted for an outage it saw.
+#[tokio::test]
+async fn settled_when_a_run_reaches_the_container() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    let subject = "Tests can't run: their container could not start";
+    let run = async || {
+        a.tool(&session, "run_tests", json!({ "command": "true" }))
+            .await
+            .unwrap()
+    };
+    let down = "echo 'scripts/in-container.sh: Docker is not running' >&2\nexit 3";
+    fake_container(&wt, down);
+    assert!(run().await.starts_with("failed"));
+    assert!(!notice_closed(&a, subject).await);
+    fake_container(&wt, "exec \"$@\"");
+    assert!(run().await.starts_with("passed"));
+    assert!(notice_closed(&a, subject).await);
+
+    let cwd = a.work.path().display().to_string();
+    let tests = anvil_server::local::inbox::Settles::Tests;
+    a.inbox
+        .notice(
+            &cwd,
+            tests,
+            true,
+            "Before the restart",
+            "Down.".into(),
+            vec![],
+        )
+        .await
+        .unwrap();
+    assert!(!notice_closed(&a, "Before the restart").await);
+    assert!(run().await.starts_with("passed"));
+    assert!(notice_closed(&a, "Before the restart").await);
+}
+
+/// Commits a merge left out: Anvil can't tell when the reader is done with them, so the notice says that only they
+/// close it, and it waits past the goal's end.
+#[tokio::test]
+async fn only_the_reader_closes_commits_that_missed_the_merge() {
+    let a = setup().await;
+    let (goal, shared, wt, session) = last_close_on_forgejo(&a).await;
+    pass_gate(&a, &session).await;
+    merge_at(&shared, &git(&wt, &["rev-parse", "HEAD"]));
+    std::fs::write(wt.join("late.txt"), "late\n").unwrap();
+    git(&wt, &["add", "late.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Answer the comment"]);
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(got["goal"]["progress"], "done", "{got}");
+    let left = || crate::work_queue::threads(&a, "Commits missed the merge");
+    let told = left().await;
+    assert_eq!(told[0]["waiting"], true, "{told:?}");
+    assert!(
+        told[0].to_string().contains("only you close this thread"),
+        "{told:?}"
+    );
+    a.ok(
+        "InboxService/CloseThread",
+        json!({ "threadId": told[0]["id"] }),
+    )
+    .await;
+    assert_eq!(left().await[0]["closed"], true);
+}
+
+/// "Ready to merge" asks the reader unless the point of contact is the one woken to merge it: "merges PRs" and
+/// Orchestrate on, the item from the queue and not marked "I merge this one", and a CI run that passed, which the
+/// contact's merge gate needs.
+#[tokio::test]
+async fn ready_to_merge_asks_only_when_the_reader_merges() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Case {
+        ContactMerges,
+        MergesOff,
+        OrchestrateOff,
+        Marked,
+        NotQueued,
+        NoCi,
+    }
+    for case in [
+        Case::ContactMerges,
+        Case::MergesOff,
+        Case::OrchestrateOff,
+        Case::Marked,
+        Case::NotQueued,
+        Case::NoCi,
+    ] {
+        let a = setup().await;
+        let (shared, wt, session) = gated_with_a_workflow(&a).await;
+        let agents = json!({ "contact": "AGENT_KIND_CLAUDE", "contactDecides": true,
+                             "contactMerges": case != Case::MergesOff });
+        let forge = git(a.work.path(), &["config", "remote.origin.url"]);
+        a.ok(
+            "SettingsService/UpdateSettings",
+            json!({ "settings": { "forgejoBaseUrl": forge.trim_end_matches("/rh/anvil.git"), "agents": agents } }),
+        )
+        .await;
+        let on = json!({ "cwd": a.work.path(), "on": true });
+        let r = a.ok("WorkService/SetOrchestration", on).await;
+        let contact = r["sessionId"].as_str().unwrap().to_owned();
+        session_until(&a.base, &contact, |s| s["running"] == true).await;
+        if case == Case::OrchestrateOff {
+            let off = json!({ "cwd": a.work.path(), "on": false });
+            a.ok("WorkService/SetOrchestration", off).await;
+        }
+        if case != Case::NotQueued {
+            sqlx::query(
+                "INSERT INTO work_queue (issue_id, cwd, position, state, goal_id, added_ms, reader_merges) \
+                 SELECT issue_id, cwd, 0, 'done', id, 0, ? FROM goals WHERE session_id = ?",
+            )
+            .bind(case == Case::Marked)
+            .bind(&session)
+            .execute(&a.pool().await)
+            .await
+            .unwrap();
+        }
+        let ci = if case == Case::NoCi { "" } else { "success" };
+        ci_at(&shared, &git(&wt, &["rev-parse", "HEAD"]), ci);
+        write_description(&a, &session).await;
+        for _ in 0..3 {
+            a.notify.check().await.unwrap();
+        }
+        let ready = crate::work_queue::threads(&a, "Ready to merge: Speed up reviews").await;
+        assert_eq!(ready.len(), 1, "{case:?}: {ready:?}");
+        assert_eq!(
+            ready[0]["waiting"] == true,
+            case != Case::ContactMerges,
+            "{case:?}: {}",
+            ready[0]
+        );
+    }
+}

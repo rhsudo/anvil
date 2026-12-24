@@ -386,12 +386,12 @@ async fn all_closed(pool: &SqlitePool, goal: &str) -> Result<bool, sqlx::Error> 
     .await
 }
 
-/// An inbox notice from Anvil in the goal's repository, closed with the goal `about` names.
+/// An inbox notice from Anvil in the goal's repository, which asks the reader until `settles`.
 pub(super) async fn notice(
     pool: &SqlitePool,
     inbox: &crate::local::inbox::Inbox,
     goal: &str,
-    about: Option<&str>,
+    settles: Settles,
     subject: &str,
     body: String,
 ) -> Result<(), AppError> {
@@ -399,15 +399,8 @@ pub(super) async fn notice(
         .bind(goal)
         .fetch_one(pool)
         .await?;
-    let message = crate::local::inbox::Message {
-        actor: Actor::System("anvil"),
-        body,
-        tags: vec![],
-        questions: vec![],
-        info: false,
-    };
     inbox
-        .start_thread(&cwd, about, subject, message)
+        .notice(&cwd, settles, true, subject, body, vec![])
         .await
         .map(|_| ())
 }
@@ -833,7 +826,7 @@ pub(super) async fn waits(
         pool,
         inbox,
         goal,
-        Some(goal),
+        Settles::Work(goal.to_owned()),
         &format!("The final gate waits: {title}"),
         body,
     )
@@ -1109,7 +1102,9 @@ impl GoalsServer {
     async fn tell_ready(&self, goal: &str, gate: &Gate, ci: CiEnd) -> Result<(), AppError> {
         let missing = gate.review.as_ref().map(Review::missing);
         let missing = missing.unwrap_or_default();
-        ready_to_merge(self.pool(), &self.inbox, goal, &missing, ci).await
+        let theirs = self.merge_candidates().await?;
+        let contact = theirs.iter().any(|(_, g)| g == goal);
+        ready_to_merge(self.pool(), &self.inbox, goal, &missing, ci, contact).await
     }
 
     /// The PR's CI ended well at `head`, said at every look while it stays so: the reader hears once that the goal is

@@ -479,22 +479,23 @@ impl NotifyServer {
         self.record_ci(&id, "base_fix", Actor::System("anvil"), to)
             .await?;
         let subject = format!("Fix {}'s CI", t.branch);
-        let message = crate::local::inbox::Message {
-            actor: Actor::System("anvil"),
-            body: format!(
-                "Anvil filed {} \"{}\". Mark it ready for work and queue it to fix {branch}'s CI: the queue holds until \
+        let body = format!(
+            "Anvil filed {} \"{}\". Mark it ready for work and queue it to fix {branch}'s CI: the queue holds until \
                  {branch} is green.",
-                issue.id,
-                issue.title,
-                branch = t.branch
-            ),
-            tags: vec![],
-            questions: vec![],
-            info: false,
-        };
+            issue.id,
+            issue.title,
+            branch = t.branch
+        );
         if let Err(e) = self
             .inbox
-            .start_thread(&t.cwd, None, &subject, message)
+            .notice(
+                &t.cwd,
+                crate::local::inbox::Settles::Branch(id),
+                true,
+                &subject,
+                body,
+                vec![],
+            )
             .await
         {
             eprintln!("anvil: posting \"{subject}\" to the inbox failed: {e:?}");

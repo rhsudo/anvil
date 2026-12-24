@@ -25,8 +25,7 @@ use tokio::process::Command;
 use tokio::sync::oneshot;
 
 use crate::actors::AppError;
-use crate::local::inbox::{Inbox, Message};
-use crate::local::ledger::Actor;
+use crate::local::inbox::{Inbox, Settles};
 use crate::otp::{Ctx, Flow, GenServer, Handle, HandleCall, HandleCast, INFINITY, Reply};
 use crate::{casts, requests};
 
@@ -804,21 +803,18 @@ impl LocalChecks {
         if !self.no_docker.insert(repo.to_owned()) {
             return;
         }
-        let message = Message {
-            actor: Actor::System("anvil"),
-            body: format!(
-                "Local checks run this repository's workflows in containers through act, never on this Mac, and \
+        let body = format!(
+            "Local checks run this repository's workflows in containers through act, never on this Mac, and \
                  could not reach them, so nothing ran (a Local PR's merge waits on its checks). Start Docker \
                  (`colima start`), or install act, then run them again from the Checks tab.\n\n```\n{}\n```",
-                why.trim()
-            ),
-            tags: vec![],
-            questions: vec![],
-            info: false,
-        };
+            why.trim()
+        );
         let (inbox, repo) = (self.inbox.clone(), repo.to_owned());
         tokio::spawn(async move {
-            if let Err(e) = inbox.start_thread(&repo, None, DOCKER_DOWN, message).await {
+            if let Err(e) = inbox
+                .notice(&repo, Settles::Checks, true, DOCKER_DOWN, body, vec![])
+                .await
+            {
                 eprintln!("anvil: posting \"{DOCKER_DOWN}\" to the inbox failed: {e:?}");
             }
         });
@@ -841,6 +837,13 @@ impl LocalChecks {
         let Some(ready) = ready else {
             return Ok(None);
         };
+        // At every run: after a restart no outage is remembered, and its notice is still open.
+        let (inbox, repo) = (self.inbox.clone(), r.repo.clone());
+        tokio::spawn(async move {
+            if let Err(e) = inbox.settled(&repo, Settles::Checks).await {
+                eprintln!("anvil: closing \"{DOCKER_DOWN}\" failed: {e:?}");
+            }
+        });
         self.stop_pr(&r.repo, r.number, &r.folder, RunState::Stopped)
             .await?;
         let id = sqlx::query(

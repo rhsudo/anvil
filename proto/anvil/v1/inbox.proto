@@ -112,20 +112,20 @@ message InboxThread {
   string updated_at = 4; // ISO-8601
   // Oldest first.
   repeated InboxMessage messages = 5;
-  // It waits for the reader: an agent wrote last, a question is open or a message is held.
+  // It waits for the reader: an agent or Anvil wrote last, a question is open or a message is held.
   bool waiting = 6;
-  // The reader closed it, or its goal is done. A message written in it reopens it. Not in `waiting`.
+  // The reader closed it, its goal is done, or what its notice reports is settled. A message written in it reopens it. Not in `waiting`.
   bool closed = 7;
 }
 
 message InboxMessage {
   string id = 1;
   string at = 2; // ISO-8601
-  // reader | session
+  // reader | session | anvil (a notice)
   string author = 3;
-  // The writing session's id; empty for the reader.
+  // The writing session's id; empty for the reader and Anvil.
   string session_id = 4;
-  // The session's name when it wrote; empty for the reader.
+  // The session's name when it wrote, or "Anvil"; empty for the reader.
   string author_name = 5;
   string body = 6;
   // The body rendered to safe HTML.

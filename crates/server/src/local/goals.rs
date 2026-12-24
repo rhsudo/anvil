@@ -21,6 +21,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::actors::AppError;
 use crate::forge::{Forge, Forges, forge_for};
+use crate::local::inbox::Settles;
 use crate::local::issues::Issues;
 use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
 use crate::local::notify::PrChange;
@@ -574,7 +575,7 @@ impl Goals {
             .map_err(down)?
     }
 
-    /// The queue's items the point of contact might merge: a goal with a closed group's PR, not marked by the reader.
+    /// The queue's items the point of contact merges once their gates pass (`GoalsServer::merge_candidates`).
     pub async fn merge_candidates(&self) -> Result<Vec<String>, AppError> {
         self.server
             .send(goal::MergeCandidates)
@@ -1578,6 +1579,8 @@ impl GoalsServer {
                     self.post_stall_card(
                         &cwd,
                         &goal_id,
+                        // The plan goes on without its council.
+                        candidate.purpose != Purpose::Council,
                         &format!("Session {} stopped replying: Anvil gave up", candidate.id),
                         body,
                     )
@@ -1661,6 +1664,7 @@ impl GoalsServer {
         self.post_stall_card(
             cwd,
             goal,
+            false,
             &format!("Session {session} stalled: retry {attempt} of 2"),
             body,
         )
@@ -1671,18 +1675,19 @@ impl GoalsServer {
         &self,
         cwd: &str,
         goal: &str,
+        asks: bool,
         subject: &str,
         body: String,
     ) -> Result<(), AppError> {
-        let message = crate::local::inbox::Message {
-            actor: Actor::System("anvil"),
-            body,
-            tags: vec![],
-            questions: vec![],
-            info: false,
-        };
         self.inbox
-            .start_thread(cwd, Some(goal), subject, message)
+            .notice(
+                cwd,
+                Settles::Work(goal.to_owned()),
+                asks,
+                subject,
+                body,
+                vec![],
+            )
             .await?;
         Ok(())
     }
@@ -3670,15 +3675,16 @@ impl GoalsServer {
                 " Call it, or check its session, to carry on."
             }
         );
-        let message = crate::local::inbox::Message {
-            actor: Actor::System("anvil"),
-            body,
-            tags: vec![],
-            questions: vec![],
-            info: false,
-        };
         self.inbox
-            .start_thread(&cwd, Some(&item.goal), &subject, message)
+            .notice(
+                &cwd,
+                Settles::Work(item.goal.clone()),
+                // The plan goes on without its council.
+                item.owed != Owed::RecordCouncil,
+                &subject,
+                body,
+                vec![],
+            )
             .await?;
         Ok(())
     }

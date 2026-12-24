@@ -556,19 +556,14 @@ pub(in crate::local::goals) async fn finish_stop(
         if let Some((session, cwd)) = row
             && !session.is_empty()
         {
-            let message = crate::local::inbox::Message {
-                actor: Actor::System("anvil"),
-                body: review_stopped(&review.head),
-                tags: vec![session],
-                questions: vec![],
-                info: false,
-            };
             inbox
-                .start_thread(
+                .notice(
                     &cwd,
-                    Some(&review.goal),
+                    Settles::Work(review.goal.clone()),
+                    false,
                     "Review stopped by the reader",
-                    message,
+                    review_stopped(&review.head),
+                    vec![session],
                 )
                 .await?;
         }

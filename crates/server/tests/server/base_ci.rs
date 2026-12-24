@@ -614,3 +614,31 @@ async fn after_a_defer_a_new_red_commit_files_a_new_ticket() {
     assert_eq!(now.len(), 2, "{now:?}");
     assert_ne!(now[1], first[0]);
 }
+
+/// "Fix main's CI" waits while main is red, also over a new red run, and closes once main is green.
+#[tokio::test]
+async fn settled_when_main_is_green() {
+    let q = queue_setup().await;
+    q.no_reruns();
+    q.main_run("failure", 1);
+    q.check().await;
+    let told = async || q.threads("Fix main's CI").await;
+    assert_eq!(told().await[0]["waiting"], true);
+    q.main_run("running", 2);
+    q.check().await;
+    q.main_run("failure", 2);
+    q.check().await;
+    // The close follows the event at once: half a second is ample.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(told().await[0]["closed"].is_null());
+    q.main_run("success", 3);
+    q.check().await;
+    let closed = async {
+        while told().await[0]["closed"] != true {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), closed)
+        .await
+        .expect("the notice never closed");
+}

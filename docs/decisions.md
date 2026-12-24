@@ -716,11 +716,25 @@ workspace is `vscode-remote`.
 - **The cap.** After 3 agent messages in a thread since the reader last wrote, the next one is held: shown, but given
   to no one until the reader lets it through. Each later agent message is held too, until the reader writes; the
   reader's own message lets what was held through. Either way the thread stops waiting for the reader.
-- **A goal's threads close with it.** A thread is about a goal when one of its sessions started it, or when Anvil did
-  and named the goal ("Ready to merge", a session that stopped or stalled, a final gate that waits): `start_thread`
-  makes every caller say. They close in the transaction that makes the goal done. End goal closes them too: its
-  sessions are over, so nobody is left to answer. "Commits missed the merge" names no goal, because the work it
-  reports is still there after the merge.
+- **A notice names what settles it** (ANVIL-384). Anvil is an author of its own (`Author`: reader, session, anvil). It
+  posts only through `Inbox::notice`, which takes a `Settles` and whether the notice asks the reader something;
+  `start_thread` refuses it. One that asks waits in the badge until it is settled; the others are info. A settled
+  notice's thread closes:
+  - *Goal* ("Ready to merge"): the goal is done or ended. *Work* (a session that stopped or stalled, a group that
+    stopped or didn't start, a final gate that waits, a stopped review): the same, or a session of the goal records its
+    next act, or a group or review starts. New output alone closes nothing.
+  - *Item* (a follow-up, an item that couldn't start or whose agent was passed over): it is queued, starts or changes
+    state. *Agent* ("Agent N skipped"): that agent runs an issue. *Branch* ("Fix main's CI"): the branch is green.
+  - *Tests* and *Checks* (their containers can't start): a run reaches the container again.
+  - *Reader* ("Commits missed the merge", Orchestration): Anvil can't tell, so only the reader closes it, and one that
+    asks says so.
+
+  The inbox reads these from the ledger at each commit and at its start, looking only at events after the notice's own,
+  so no actor has to tell it and a restart loses nothing. Two have no event: the goals and checks actors send
+  `Settled`. A notice the reader wrote in is a conversation, which only they close. Notices posted before this have no
+  condition and stay until closed by hand.
+- **A goal's threads close with it.** A thread one of its sessions started is the goal's too. They close in the
+  transaction that makes the goal done. End goal closes them too: its sessions are over, so nobody is left to answer.
 - **On the terminals stream.** The page gets the inbox on `WatchTerminals`, as it gets proposals: a browser allows six
   connections, and every stream keeps one. `InboxService.WatchInbox` serves the same thing.
 - **Delivery is pulled by the session, never typed** (group 2). The socket's `inbox` call hands a session what was
@@ -1038,7 +1052,7 @@ issue of their own).
   runs. `actions/cache` misses, so a workflow built around its cache (this repository's `pr.yml`) runs from scratch
   each time, and one whose cache or artifact step is fatal fails locally.
 - *Docker or act missing:* nothing runs and nothing is recorded; one inbox thread per repository ("Local checks can't
-  run: Docker is not running") until a run reaches Docker again. Never on the host.
+  run: Docker is not running") until a run reaches Docker again, which closes it. Never on the host.
 
 ## The goal flow on Local (decided 2026-12-17; goal "The goal flow on Local")
 
