@@ -10,7 +10,6 @@
 	import FileTree from '#lib/FileTree.svelte';
 	import ReviewBar from '#lib/ReviewBar.svelte';
 	import ThreadView from '#lib/ThreadView.svelte';
-	import { toggleQuiet } from '#lib/diff.svelte.ts';
 	import { markJump } from '#lib/here.ts';
 	import { comments, outdatedThreads } from '#lib/comments.svelte.ts';
 	import { failedTicks, fileViewed, folded, tick, unfold, type Place, type PrRef } from '#lib/review.svelte.ts';
@@ -131,7 +130,6 @@
 			}
 		} else if (e.key === 'n') go(unviewed(all, at, 1));
 		else if (e.key === 'N') go(unviewed(all, at, -1));
-		else if (e.key === 'w') toggleQuiet();
 		else return;
 		e.preventDefault();
 	}

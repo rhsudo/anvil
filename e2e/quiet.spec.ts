@@ -19,6 +19,14 @@ const fromBefore = `${keepA}\n${moved}`;
 const toAfter = `${keepB}\n${moved}`;
 const movedRows = moved.trimEnd().split('\n');
 
+// One quiet change of each other kind, a file each.
+const quoteBefore = "export const q = 'x';\n";
+const quoteAfter = 'export const q = "x";\n';
+const noteBefore = '// one\nexport const c = 1;\n';
+const noteAfter = '// two\nexport const c = 1;\n';
+const useBefore = "import { a } from './x';\n\na();\n";
+const useAfter = "import { a } from './x';\nimport { b } from './x';\n\na();\n";
+
 const diff = [
 	'diff --git a/src/fmt.ts b/src/fmt.ts',
 	'index 1111111..2222222 100644',
@@ -48,6 +56,27 @@ const diff = [
 	' export const b = 2;',
 	'+',
 	...movedRows.map((r) => `+${r}`),
+	'diff --git a/src/quote.ts b/src/quote.ts',
+	'--- a/src/quote.ts',
+	'+++ b/src/quote.ts',
+	'@@ -1,1 +1,1 @@',
+	"-export const q = 'x';",
+	'+export const q = "x";',
+	'diff --git a/src/note.ts b/src/note.ts',
+	'--- a/src/note.ts',
+	'+++ b/src/note.ts',
+	'@@ -1,2 +1,2 @@',
+	'-// one',
+	'+// two',
+	' export const c = 1;',
+	'diff --git a/src/use.ts b/src/use.ts',
+	'--- a/src/use.ts',
+	'+++ b/src/use.ts',
+	'@@ -1,3 +1,4 @@',
+	" import { a } from './x';",
+	"+import { b } from './x';",
+	' ',
+	' a();',
 	''
 ].join('\n');
 
@@ -55,14 +84,29 @@ const diff = [
 const texts: Record<string, [string, string]> = {
 	'src/fmt.ts': [fmtAfter, fmtBefore],
 	'src/from.ts': [keepA, fromBefore],
-	'src/to.ts': [toAfter, keepB]
+	'src/to.ts': [toAfter, keepB],
+	'src/quote.ts': [quoteAfter, quoteBefore],
+	'src/note.ts': [noteAfter, noteBefore],
+	'src/use.ts': [useAfter, useBefore]
 };
 
-const pr = () => {
+// A second PR of many files, the last one only respaced: what the reader has on screen while the rest still load.
+const MANY = Array.from({ length: 40 }, (_, i) => `src/many/${String(i).padStart(2, '0')}.ts`);
+const LAST = 'src/respaced.ts';
+for (const path of MANY) texts[path] = ['export const n = 2;\n', 'export const n = 1;\n'];
+texts[LAST] = ['export const sum = 1 + 1;\n', 'export const sum = 1+1;\n'];
+const manyDiff = [...MANY, LAST]
+	.map((path) => {
+		const [after, before] = texts[path];
+		return `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1,1 +1,1 @@\n-${before}+${after}`;
+	})
+	.join('');
+
+const pr = (number = 1) => {
 	const repository = { full_name: 'team/quiet', name: 'quiet', owner: { login: 'team' } };
 	return {
-		number: 1,
-		html_url: `${base}/team/quiet/pulls/1`,
+		number,
+		html_url: `${base}/team/quiet/pulls/${number}`,
 		title: 'Quiet and moved',
 		body: '',
 		user: { login: 'ana' },
@@ -80,7 +124,7 @@ const pr = () => {
 		deletions: 12,
 		merge_base: 'mb',
 		base: { ref: 'main', sha: 'mb', repo: repository },
-		head: { ref: 'quiet', sha: 'head1', repo: repository }
+		head: { ref: 'quiet', sha: `head${number}`, repo: repository }
 	};
 };
 
@@ -101,8 +145,10 @@ test.beforeAll(async () => {
 		if (path === '/api/v1/repos/issues/search') return json([], 0);
 		if (path === '/api/v1/repos/team/quiet/pulls/1') return json(pr());
 		if (path === '/api/v1/repos/team/quiet/pulls/1.diff') return res.end(diff);
+		if (path === '/api/v1/repos/team/quiet/pulls/2') return json(pr(2));
+		if (path === '/api/v1/repos/team/quiet/pulls/2.diff') return res.end(manyDiff);
 		const raw = decodeURIComponent(path).match(/^\/api\/v1\/repos\/team\/quiet\/raw\/(.+)$/);
-		if (raw && texts[raw[1]]) return res.end(texts[raw[1]][new URLSearchParams(query).get('ref') === 'head1' ? 0 : 1]);
+		if (raw && texts[raw[1]]) return res.end(texts[raw[1]][new URLSearchParams(query).get('ref')?.startsWith('head') ? 0 : 1]);
 		if (/\/(reviews|comments)$/.test(path)) return json([], 0);
 		if (path.endsWith('/status')) return json({ statuses: [] });
 		if (path.includes('/git/commits/')) return json({ author: { login: 'ana' }, committer: { login: 'ana' }, commit: {} });
@@ -135,7 +181,7 @@ test('quiet changes hide behind a bar, w shows them, the choice survives a reloa
 	await expect(fmt.getByTestId('quiet-file')).toContainText('Whitespace only');
 	await expect(fmt.getByTestId('quiet-label')).toHaveText('Whitespace only');
 	await expect(page.locator('[data-testid=tree-file][data-path="src/fmt.ts"]')).toContainText('Spaces');
-	await expect(chip).toHaveText(/Quiet · 4 lines/);
+	await expect(chip).toHaveText(/Quiet · 6 lines/);
 
 	// `w` shows every change; the choice is kept across a reload.
 	await page.keyboard.press('w');
@@ -153,6 +199,60 @@ test('quiet changes hide behind a bar, w shows them, the choice survives a reloa
 	await expect(note).toContainText('Moved from src/from.ts:3');
 	await note.getByRole('button').click();
 	await expect(page.getByRole('region', { name: 'src/from.ts' }).getByTestId('move-note')).toBeInViewport();
+});
+
+test('each quiet option by itself changes the diff, and w works right after a click on a switch', async ({ page }) => {
+	await signIn(page);
+	await page.goto('/pr/team/quiet/1?tab=changes');
+	const chip = page.getByTestId('quiet-chip');
+	/** The files the diff shows as one quiet bar. */
+	const bars = async (...paths: string[]) => {
+		for (const path of ['src/fmt.ts', 'src/quote.ts', 'src/note.ts', 'src/use.ts']) {
+			const file = page.getByRole('region', { name: path });
+			await expect(file.getByTestId('quiet-file'), path).toHaveCount(paths.includes(path) ? 1 : 0);
+			await expect(file.getByTestId('diff-hunk'), path).toHaveCount(paths.includes(path) ? 0 : 1);
+		}
+	};
+	const set = (kind: string) => chip.getByText(`Hide ${kind}-only changes`).click();
+	await bars('src/fmt.ts', 'src/quote.ts');
+	await chip.locator('summary').click();
+	await set('formatting');
+	await bars('src/fmt.ts');
+	await set('whitespace');
+	await bars();
+	await set('comment');
+	await bars('src/note.ts');
+	await set('comment');
+	await set('import');
+	await bars('src/use.ts');
+	// The switch just clicked has the focus: the key still works, both ways.
+	await page.keyboard.press('w');
+	await bars();
+	await page.keyboard.press('w');
+	await bars('src/use.ts');
+});
+
+test('while a big diff loads, a toggle changes the file on screen without waiting for the others', async ({ page }) => {
+	await signIn(page);
+	// Each answer takes half a second: two at a time, the 41 files take over 10s in order.
+	await page.route('**/*PrService/GetFileParts', async (route) => {
+		await new Promise((r) => setTimeout(r, 500));
+		await route.continue();
+	});
+	await page.goto('/pr/team/quiet/2?tab=changes');
+	const file = page.getByRole('region', { name: LAST });
+	await page.locator(`[data-testid=tree-file][data-path="${LAST}"]`).getByRole('button', { name: 'respaced.ts', exact: true }).click();
+	await expect(file).toBeInViewport();
+	await expect(file.getByTestId('quiet-file')).toBeVisible({ timeout: 4000 });
+	await page.keyboard.press('w');
+	await expect(file.getByTestId('quiet-file')).toHaveCount(0, { timeout: 3000 });
+	await expect(file.getByTestId('diff-hunk')).toHaveCount(1);
+	await page.keyboard.press('w');
+	await expect(file.getByTestId('quiet-file')).toBeVisible({ timeout: 3000 });
+	// The others were still loading all along, and are not forgotten.
+	const waiting = page.getByTestId('diff-scroller').locator('[data-testid=changes-diff]:not([data-structured])');
+	expect(await waiting.count()).toBeGreaterThan(10);
+	await expect(waiting).toHaveCount(0, { timeout: 25_000 });
 });
 
 test('jumping to a symbol in split view scrolls down to it, not sideways', async ({ page }) => {

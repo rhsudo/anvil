@@ -118,6 +118,8 @@ The desktop redesign (`.ai/Anvil-desktop-UI-redesign`, local) is built as a pack
 
 **The filter rides on the request.** The four Quiet toggles are a view preference, kept in the browser with the diff appearance, and sent in every `GetFileParts`. The server classifies a file once per head (cached by repo, head, path) and builds the bars and dimmed lines for the filter it is given, as it does for gap reveals. The UI never classifies.
 
+**Structure requests go nearest the reader first.** Every file asks again when a toggle changes, two at a time (`structureQueue.ts`). First come, first served, a 57-file diff still loading took 21 seconds to show a toggle in the file on screen (now 1 to 3): replaced requests kept their place, and the file on screen waited behind the rest and the hidden tab's. So a request replaced while it waits is dropped, and a place that frees goes to a file on screen, then to one in the tab that shows, then to the rest, judged at that moment because the reader scrolls.
+
 **The old side comes from the patch.** Quiet compares the new text with the old one rebuilt from it and the hunks (`comparison_texts`), so classifying reads only the new side, which the structure pass has already read.
 
 **Moves are matched across the whole PR, on the server.** `GetMoves` reads the new sides of every file that can hold a move (4 at a time, at most 300 files, as the donor), fingerprints and matches each language family, and caches the result per (repo, head, merge base). A family with a file it could not read finds no moves. The page asks after `GetPr`; when it answers, each file asks for its parts again with `moves: true`. Notes are placed as a unified diff places them.

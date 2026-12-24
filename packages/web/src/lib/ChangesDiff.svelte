@@ -1,21 +1,3 @@
-<script lang="ts" module>
-	// Structure requests read files from Forgejo on a cold server, and a browser opens at most 6 connections to a host:
-	// unlimited, they fill every one, and the highlighter's language chunks queue behind them, so no diff draws.
-	const STRUCTURE_AT_ONCE = 2;
-	let running = 0;
-	const waiting: (() => void)[] = [];
-	async function limited<T>(run: () => Promise<T>): Promise<T> {
-		while (running >= STRUCTURE_AT_ONCE) await new Promise<void>((resolve) => waiting.push(resolve));
-		running++;
-		try {
-			return await run();
-		} finally {
-			running--;
-			waiting.shift()?.();
-		}
-	}
-</script>
-
 <script lang="ts">
 	// One file's diff: hunks with their range headers and breadcrumbs, and the gap bars between them. The server works out
 	// every part; the reader's clicks on gap bars, the definitions they show and the scopes they collapse are view state,
@@ -28,6 +10,7 @@
 	import { isLockFile } from '#lib/lockFiles.ts';
 	import { appearance, sharedScroll, slice } from '#lib/diff.svelte.ts';
 	import { markJump } from '#lib/here.ts';
+	import { distanceOf, queued } from '#lib/structureQueue.ts';
 	import { answersFor, review, setNoise, setSymbols } from '#lib/review.svelte.ts';
 	import { rangesIn, spotsIn } from '#lib/comments.svelte.ts';
 	import type { SliceNote } from '#lib/diff.svelte.ts';
@@ -111,7 +94,10 @@
 		loading = true;
 		// Read without tracking: a tick's answer must not ask for the file again.
 		const asked = untrack(() => answersFor(file.path));
-		(request.structure ? limited(() => pr.getFileParts(request)) : pr.getFileParts(request))
+		const send = () => pr.getFileParts(request);
+		// Untracked too: where this file is on screen must not ask for it again.
+		const turn = request.structure ? untrack(() => queued(send, () => distanceOf(host))) : undefined;
+		(turn?.answer ?? send())
 			.then(async (r) => {
 				if (!current) return;
 				parts = r.parts;
@@ -139,7 +125,10 @@
 			.finally(() => {
 				if (current) loading = false;
 			});
-		return () => (current = false);
+		return () => {
+			current = false;
+			turn?.drop();
+		};
 	});
 
 	const reveal = (gap: number, direction: string) => () => (clicks = [...clicks, { gap, direction }]);
