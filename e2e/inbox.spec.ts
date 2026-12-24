@@ -409,6 +409,28 @@ test('@ list: the pick stays within the list when it shrinks under it (another r
 	}
 });
 
+/** A clock time and its age, as the reader sees them: 9:47 PM · 12m ago. */
+const clockAndAge = (age: string) => new RegExp(`\\d{1,2}:\\d{2}(\\s[AP]M)? · ${age} ago`);
+
+test('times: a message shows its clock time and age as text, the list the age alone, and both move on while the page stays open', async ({ page }) => {
+	const dir = repo();
+	expect((await api(page, 'LocalService/AddRepo', { path: dir })).ok()).toBe(true);
+	try {
+		const started = await api(page, 'InboxService/StartThread', { repo: dir, subject: 'When was this', body: 'Hi', tags: [] });
+		await page.clock.install();
+		await page.goto(`/inbox?thread=${(await started.json()).threadId}`);
+		const sent = page.getByTestId('inbox-message').locator('time');
+		const listed = page.getByTestId('inbox-thread').filter({ hasText: 'When was this' }).locator('time');
+		await expect(sent).toHaveText(clockAndAge('\\d+s'));
+		await expect(listed).toHaveText(/^\d+s$/);
+		await page.clock.fastForward('10:00');
+		await expect(sent).toHaveText(clockAndAge('10m'));
+		await expect(listed).toHaveText('10m');
+	} finally {
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+	}
+});
+
 /** Starts a New issue session in `dir` and has it propose `title`; resolves once the proposal waits. */
 async function proposing(page: Page, dir: string, title: string) {
 	const r = await api(page, 'TerminalService/StartTerminal', { kind: 'claude', cwd: dir, prompt: 'inbox-issue', purpose: 'issue', issueType: 'work' });
@@ -454,6 +476,7 @@ test('proposals: a waiting proposal is an inbox row, decided there or beside its
 		await expect(review.getByTestId('proposal-title')).toHaveText('Inbox first proposal');
 		// The panel fills the pane: nothing beside it to resize against.
 		const pane = page.getByRole('region', { name: 'Issue: Inbox first proposal', exact: true });
+		await expect(pane.locator('header time')).toHaveText(clockAndAge('\\d+[sm]'));
 		const panels = (await pane.getByTestId('session-panels').boundingBox())!;
 		expect(panels.width).toBeGreaterThan((await pane.boundingBox())!.width - 40);
 		await review.getByRole('button', { name: 'Approve', exact: true }).click();

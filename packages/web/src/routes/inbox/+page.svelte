@@ -14,7 +14,7 @@
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
 	import { btn, EmptyState, Icon, iconBtn, input, menuItem, SelectField, tag, type IconName } from '@anvil/design-system';
-	import { short } from '#lib/duration.ts';
+	import { clock, short } from '#lib/duration.ts';
 	import Editor from '#lib/Editor.svelte';
 	import SessionPanels from '#lib/SessionPanels.svelte';
 	import { proposals } from '#lib/issues.svelte.ts';
@@ -213,6 +213,12 @@
 		);
 	const author = (m: InboxMessage) => (m.author === 'reader' ? 'You' : m.sender || m.authorName);
 	const time = (iso: string) => new Date(iso).toLocaleString();
+	// The ages move on while the page stays open.
+	let now = $state(Date.now());
+	$effect(() => {
+		const tick = setInterval(() => (now = Date.now()), 15_000);
+		return () => clearInterval(tick);
+	});
 	// A thread opens at its newest message; a new one keeps the view at the bottom when the reader was there.
 	let pane = $state<HTMLElement>();
 	let seen = { id: '', count: 0 };
@@ -326,7 +332,7 @@
 				<h2 class="text-[15px] font-semibold">CI red on {ci.target}</h2>
 				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the PR or commit on Forgejo -->
 				<a class="font-mono text-[10.5px] text-muted-foreground underline-offset-2 hover:underline" href={ci.url} target="_blank" rel="noreferrer"
-					>{folderName(ci.repo)} · {ci.sha.slice(0, 10)} · {time(ci.at)} ↗</a
+					>{folderName(ci.repo)} · {ci.sha.slice(0, 10)} · <time datetime={ci.at}>{clock(ci.at, now)}</time> ↗</a
 				>
 			</header>
 			<ol class="flex flex-col gap-2 p-3">
@@ -374,7 +380,7 @@
 						{:else}
 							<span class="font-medium">Group {step.groupN}</span>
 						{/if}
-						<time class="font-mono text-[10.5px] text-muted-foreground" datetime={step.at}>{time(step.at)}</time>
+						<time class="font-mono text-[10.5px] text-muted-foreground" datetime={step.at}>{clock(step.at, now)}</time>
 					</div>
 					<div class="anvil-markdown text-[13px]">
 						<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
@@ -402,7 +408,7 @@
 			<header class="flex flex-col gap-0.5 border-b border-[var(--ds-line)] p-3">
 				<h2 class="text-[15px] font-semibold">{proposalName}</h2>
 				<a class="font-mono text-[10.5px] text-muted-foreground underline-offset-2 hover:underline" href="{resolve('/local/terminal')}?id={encodeURIComponent(proposal.s.id)}"
-					>{folderName(proposal.s.repo)} · {sessionName(proposal.s)}</a
+					>{folderName(proposal.s.repo)} · {sessionName(proposal.s)} · <time datetime={proposal.p.at}>{clock(proposal.p.at, now)}</time></a
 				>
 			</header>
 		{:else if opened}
@@ -460,7 +466,7 @@
 									>
 								{/if}
 							{/if}
-							<time class="text-[12px] text-muted-foreground" datetime={m.at} title={time(m.at)}>{short(Date.now() - Date.parse(m.at))} ago</time>
+							<time class="text-[12px] text-muted-foreground" datetime={m.at} title={time(m.at)}>{clock(m.at, now)}</time>
 							{#if m.info}<span class={tag} title="Asks you nothing">info</span>{/if}
 						</div>
 						<div class="anvil-markdown text-[13px]">
@@ -520,7 +526,7 @@
 		<span class="flex min-w-0 flex-1 flex-col gap-1">
 			<span class="flex items-center gap-2">
 				<span class="min-w-0 flex-1 truncate text-[13.5px] {r.dot ? 'font-semibold text-foreground' : 'text-muted-foreground'}">{r.title}</span>
-				{#if r.at}<time class="flex-none text-[12px] text-muted-foreground" datetime={r.at} title={time(r.at)}>{short(Date.now() - Date.parse(r.at))}</time>{/if}
+				{#if r.at}<time class="flex-none text-[12px] text-muted-foreground" datetime={r.at} title={time(r.at)}>{short(now - Date.parse(r.at))}</time>{/if}
 				{#if r.dot}<span class="size-[7px] flex-none rounded-full {r.dot === 'danger' ? 'bg-[var(--ds-danger)]' : 'bg-[var(--ds-warning)]'}" title={r.dot === 'danger' ? 'CI is red' : 'Waits for you'}></span>{/if}
 			</span>
 			<span class="truncate text-[12px] text-muted-foreground">{r.sub}</span>
