@@ -289,6 +289,9 @@ const LIST_EVERY: Duration = Duration::from_secs(2);
 pub(crate) const CLI_RUNS: usize = 2;
 /// How long a CLI has printed nothing before a wake's lines are typed into it.
 const WAKE_QUIET: Duration = Duration::from_secs(2);
+/// A line held by a session's unsent text is tried every second. Not tried for this long, it waits no more: a hook
+/// handed it over, or the session is busy or gone.
+const HELD_FOR: Duration = Duration::from_secs(30);
 
 /// What the terminals server and its handles share: fixed at start, or a channel.
 pub struct Shared {
@@ -511,10 +514,12 @@ impl Terminals {
             id: id.to_owned(),
             line: line.to_owned(),
         };
-        match request_at(&self.shared.socket, &request).await {
+        let typed = match request_at(&self.shared.socket, &request).await {
             Ok(reply) => reply.typed.unwrap_or(TypeOutcome::Gone),
             Err(_) => TypeOutcome::Gone,
-        }
+        };
+        self.server.cast(Tried(id.to_owned(), typed)).ok();
+        typed
     }
 
     /// Asks the helper now instead of at the next list.
@@ -915,13 +920,16 @@ pub struct Ensure(pub String);
 pub struct MarkSeen(pub String);
 /// A goal linked a session: its listed repository and title are read again now, not at the next list.
 pub struct Relist;
+/// What became of a line typed into a session.
+pub struct Tried(pub String, pub TypeOutcome);
 
 casts!(
     TerminalsServer,
     Cast {
         Ensure,
         MarkSeen,
-        Relist
+        Relist,
+        Tried
     }
 );
 
@@ -947,6 +955,8 @@ pub struct TerminalsServer {
     sessions: Handle<Supervisor>,
     /// What runs in the helper, as its last list said (and sessions started since).
     live: HashMap<String, Activity>,
+    /// The sessions whose unsent text holds a line: since when, and when it was last tried (epoch ms).
+    held: HashMap<String, (i64, i64)>,
     /// The helper is from another Anvil: new sessions wait until the reader restarts it.
     problem: Option<String>,
     supervised: HashMap<String, Supervised>,
@@ -967,6 +977,7 @@ impl GenServer for TerminalsServer {
             shared,
             sessions,
             live: HashMap::new(),
+            held: HashMap::new(),
             problem: None,
             supervised: HashMap::new(),
             started: 0,
@@ -1205,6 +1216,23 @@ impl HandleCast<Relist> for TerminalsServer {
     }
 }
 
+impl HandleCast<Tried> for TerminalsServer {
+    async fn handle_cast(&mut self, Tried(id, typed): Tried, _: &Ctx<Self>) -> Flow {
+        let now = now_ms();
+        let changed = match typed {
+            TypeOutcome::Waiting => {
+                let held = self.held.entry(id).or_insert((now, 0));
+                std::mem::replace(&mut held.1, now) == 0
+            }
+            TypeOutcome::Typed | TypeOutcome::Gone => self.held.remove(&id).is_some(),
+        };
+        if changed {
+            self.publish().await;
+        }
+        Flow::Continue
+    }
+}
+
 impl HandleCast<MarkSeen> for TerminalsServer {
     async fn handle_cast(&mut self, MarkSeen(id): MarkSeen, _: &Ctx<Self>) -> Flow {
         self.mark_seen(&id).await;
@@ -1282,6 +1310,9 @@ impl TerminalsServer {
                 Err(e) => eprintln!("anvil: updating terminal sessions failed: {e}"),
             }
         }
+        let now = now_ms();
+        self.held
+            .retain(|_, (_, tried)| now - *tried < HELD_FOR.as_millis() as i64);
         self.publish().await;
     }
 
@@ -1903,6 +1934,7 @@ impl TerminalsServer {
                     reviewed,
                 )| {
                     let activity = live.get(&id);
+                    let held_since_ms = self.held.get(&id).map_or(0, |h| h.0);
                     let (stall_since_ms, waking, back, group) =
                         beside.get(&id).copied().unwrap_or_default();
                     // Ended only once recorded: an open row not listed yet (a just-restarted Anvil, a helper from
@@ -1939,6 +1971,7 @@ impl TerminalsServer {
                     TerminalSession {
                         title,
                         stall_since_ms,
+                        held_since_ms,
                         waking,
                         group: group as i32,
                         goal_id,

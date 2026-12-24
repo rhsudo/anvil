@@ -104,6 +104,8 @@ pub enum Settles {
     Tests,
     /// The repository's local checks reach Docker.
     Checks,
+    /// No line waits on the unsent text in the session's prompt (its id).
+    Prompt(String),
     /// Anvil can't tell: only the reader closes it.
     Reader,
 }
@@ -120,6 +122,7 @@ impl Settles {
             Settles::Branch(id) => ("branch", id.clone(), none()),
             Settles::Tests => ("tests", none(), none()),
             Settles::Checks => ("checks", none(), none()),
+            Settles::Prompt(id) => ("prompt", id.clone(), none()),
             Settles::Reader => ("reader", none(), none()),
         }
     }
@@ -133,6 +136,7 @@ impl Settles {
             "branch" => Settles::Branch(on),
             "tests" => Settles::Tests,
             "checks" => Settles::Checks,
+            "prompt" => Settles::Prompt(on),
             "reader" => Settles::Reader,
             _ => return None,
         })
@@ -160,7 +164,11 @@ impl Settles {
                 id.clone(),
             )),
             // The goal's end (`close_goal_threads`), a `Settled` message, or the reader.
-            Settles::Goal(_) | Settles::Tests | Settles::Checks | Settles::Reader => None,
+            Settles::Goal(_)
+            | Settles::Tests
+            | Settles::Checks
+            | Settles::Prompt(_)
+            | Settles::Reader => None,
         }
     }
 }
@@ -277,7 +285,7 @@ impl Inbox {
         self.server.send(m).await.map_err(down)?
     }
 
-    /// `settles` came true in the repository holding `folder`, and no ledger event says so (`Tests`, `Checks`): its
+    /// `settles` came true in the repository holding `folder`, and no ledger event says so (`Tests`, `Checks`, `Prompt`): its
     /// open notices close.
     pub async fn settled(&self, folder: &str, settles: Settles) -> Result<(), AppError> {
         let repo = crate::local::main_checkout(folder).await?;
@@ -606,6 +614,16 @@ impl GenServer for InboxServer {
         };
         // What settled while Anvil was stopped.
         me.settle().await.map_err(|e| format!("{e:?}"))?;
+        // A wait on unsent text is counted anew after a restart, and asked about again.
+        let asked = sqlx::query_scalar(&format!(
+            "SELECT id FROM inbox_threads WHERE settles = 'prompt' AND {UNANSWERED}"
+        ))
+        .fetch_all(&me.pool)
+        .await
+        .map_err(|e| format!("reading the notices about unsent text: {e}"))?;
+        me.close_settled(asked)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
         me.closed = closed_threads(&me.pool)
             .await
             .map_err(|e| format!("{e:?}"))?;

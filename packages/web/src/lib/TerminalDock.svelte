@@ -126,7 +126,7 @@
 	const running = $derived(visible.filter((s) => s.running));
 	const row = (s: TerminalSession): MenuItemData => ({
 		label: `${s.id === focused?.id && showingTabs ? '✓ ' : ''}${sessionName(s)}`,
-		hint: `${purposeOf(s)}${s.attention ? ' · wants you' : ''}`,
+		hint: `${purposeOf(s)}${s.attention ? ' · wants you' : ''}${s.heldSinceMs ? ' · messages wait' : ''}`,
 		onselect: () => showInDock(s.id)
 	});
 	const items = $derived<MenuItemData[]>([
@@ -479,6 +479,7 @@
 			<div class="{tabs} -mx-2.5" role="tablist" aria-label="Running sessions">
 				{#each shownTabs as t (t.key)}
 					{@const wants = sessionsOf(t.root).some((id) => byId.get(id)?.attention)}
+					{@const held = sessionsOf(t.root).some((id) => byId.get(id)?.heldSinceMs)}
 					<button
 						type="button"
 						class="{tabItem} {dragging === t.key ? 'opacity-50' : ''}"
@@ -504,6 +505,8 @@
 						{#if wants}<span class="size-[7px] flex-none rounded-full bg-[var(--ds-warning)]" title="Wants you"></span>{/if}
 						{#if !isPane(t.root)}<Icon name={t.root.dir === 'row' ? 'split-right' : 'split-down'} size={12} />{/if}
 						<span class="max-w-[22ch] truncate">{tabName(t)}</span>
+						<!-- Words, not the dot: the app shows no tooltip to tell the two apart. -->
+						{#if held}<span class="flex-none text-[12px] text-[var(--ds-warning)]" title="Anvil's messages wait: the prompt holds unsent text">messages wait</span>{/if}
 					</button>
 				{/each}
 			</div>

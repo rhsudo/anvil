@@ -848,6 +848,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_notice_waits_on_text_a_key_recalled() {
+        let (input, activity, written) = notice_input();
+        // Up: the CLI puts the last message back in its prompt.
+        input.lock().unwrap().draft.feed(b"\x1b[A");
+        assert_eq!(
+            write_notice(&input, &activity, "notice"),
+            TypeOutcome::Waiting
+        );
+        assert!(written.lock().unwrap().is_empty(), "nothing was written");
+    }
+
+    #[tokio::test]
     async fn a_notices_enter_clears_the_draft_after_reader_input_during_the_delay() {
         let (input, activity, written) = notice_input();
         assert_eq!(

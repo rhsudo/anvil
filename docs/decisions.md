@@ -487,7 +487,8 @@ recorded as before; only "an agent per step" goes. Anvil issue `ae34ec31`, plan 
     updates" in the panel and on the terminal page), and only once it has neither printed nor been typed into for
     5 s; a burst becomes one line. Nothing from a log, a review or a check's name is typed: a repository's CI output
     must not become instructions to the agent. The pty helper refuses to type into a prompt holding the reader's
-    unsent text: its `Draft` tracker (fed from the reader's keys, cleared only by a bare Enter or Ctrl-C) is checked
+    unsent text: its `Draft` tracker (fed from the reader's keys, cleared only by a bare Enter or Ctrl-C; a key that can
+    put text in the prompt, such as Up, Right, Tab or Ctrl+R, counts as text, since the tracker can't see what it did) is checked
     atomically under the same input lock as the write, in `Request::TypeLine`, answered with `TypeOutcome` (`typed`,
     `waiting` or `gone`); a `waiting` line stays queued and is typed once the prompt is empty. This bumps the helper
     protocol to 3 (an old helper reports a mismatch; the reader clicks Restart helper to update, which stops its
@@ -726,12 +727,16 @@ workspace is `vscode-remote`.
   - *Item* (a follow-up, an item that couldn't start or whose agent was passed over): it is queued, starts or changes
     state. *Agent* ("Agent N skipped"): that agent runs an issue. *Branch* ("Fix main's CI"): the branch is green.
   - *Tests* and *Checks* (their containers can't start): a run reaches the container again.
+  - *Prompt* ("Anvil's messages wait", ANVIL-387): no line Anvil types waits on the session's unsent text. It is posted
+    once such a line has waited 3 minutes for the point of contact. `Terminals::type_line` records the wait, whoever
+    types, and the session's tab says "messages wait" at once. The wait is in memory, so a restart closes the notice
+    and counts anew.
   - *Reader* ("Commits missed the merge", Orchestration): Anvil can't tell, so only the reader closes it, and one that
     asks says so.
 
   The inbox reads these from the ledger at each commit and at its start, looking only at events after the notice's own,
-  so no actor has to tell it and a restart loses nothing. Two have no event: the goals and checks actors send
-  `Settled`. A notice the reader wrote in is a conversation, which only they close. Notices posted before this have no
+  so no actor has to tell it and a restart loses nothing. Three have no event: the goals, checks and
+  notify actors send `Settled`. A notice the reader wrote in is a conversation, which only they close. Notices posted before this have no
   condition and stay until closed by hand.
 - **A goal's threads close with it.** A thread one of its sessions started is the goal's too. They close in the
   transaction that makes the goal done. End goal closes them too: its sessions are over, so nobody is left to answer.
