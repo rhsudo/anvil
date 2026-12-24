@@ -2481,9 +2481,13 @@ impl TerminalsServer {
         argv: &[String],
         cwd: &str,
         (cols, rows): (u16, u16),
-        env: Vec<(String, String)>,
+        mut env: Vec<(String, String)>,
     ) -> Result<(), AppError> {
         self.helper().await?;
+        // This Anvil's PATH, not the helper's: the helper outlives the Anvil that started it, and keeps that one's.
+        if let Ok(path) = std::env::var("PATH") {
+            env.insert(0, ("PATH".into(), path));
+        }
         let reply = self
             .request(&Request::Spawn {
                 id: id.to_owned(),

@@ -3,9 +3,10 @@
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::Actors;
 
@@ -17,6 +18,69 @@ pub fn db_path(env: Option<OsString>) -> PathBuf {
             .join("anvil")
             .join("anvil.db")
     })
+}
+
+/// The PATH macOS gives an app it opens itself (the Dock, Finder, after a restart): nothing the reader installed.
+const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+/// How long the reader's shell has to answer before Anvil opens without its PATH.
+const SHELL_LIMIT: Duration = Duration::from_secs(10);
+
+/// Opened by macOS itself, Anvil takes the PATH the reader's terminal has, so `claude`, `docker` and the rest are found
+/// however it was opened. Started with any other PATH, it keeps that one.
+///
+/// # Safety
+/// Call it before the process starts a thread: it sets an environment variable.
+pub unsafe fn adopt_login_path() {
+    if std::env::var("PATH").is_ok_and(|p| p != SYSTEM_PATH) {
+        return;
+    }
+    let shell = std::env::var("SHELL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/bin/sh".into());
+    match login_path(&shell, SHELL_LIMIT) {
+        // SAFETY: the caller promises that no other thread runs yet.
+        Ok(path) => unsafe { std::env::set_var("PATH", path) },
+        Err(e) => eprintln!("anvil: reading PATH from {shell} failed: {e}"),
+    }
+}
+
+/// PATH in a new terminal of the reader's: their shell as a login and interactive one, since either file may set it.
+fn login_path(shell: &str, limit: Duration) -> io::Result<String> {
+    const MARK: &[u8] = b"anvil-path:";
+    let mut child = Command::new(shell)
+        // `sh` prints it, so the shell's own syntax (fish, tcsh) doesn't matter.
+        .args(["-i", "-l", "-c", "/bin/sh -c 'echo \"anvil-path:$PATH\"'"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if started.elapsed() > limit {
+            child.kill()?;
+            child.wait()?;
+            return Err(io::Error::other(format!("no answer in {limit:?}")));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    if !status.success() {
+        return Err(io::Error::other(status.to_string()));
+    }
+    // Up to the marked line only: something the shell's files left running may hold the pipe open.
+    child
+        .stdout
+        .take()
+        .into_iter()
+        .flat_map(|out| BufReader::new(out).split(b'\n'))
+        .map_while(Result::ok)
+        .find_map(|line| Some(String::from_utf8_lossy(line.strip_prefix(MARK)?).into_owned()))
+        .filter(|path| !path.is_empty())
+        .ok_or_else(|| io::Error::other("it printed no PATH"))
 }
 
 /// Held while this Anvil uses its database; dropping it lets another start. The file is opened close-on-exec (Rust's
@@ -112,6 +176,40 @@ mod tests {
             PathBuf::from("/tmp/x.db")
         );
         assert!(db_path(None).ends_with("anvil/anvil.db"));
+    }
+
+    fn fake_shell(dir: &Path, startup_file: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let shell = dir.join("shell");
+        // Called as `shell -i -l -c <command>`.
+        std::fs::write(
+            &shell,
+            format!("#!/bin/sh\n{startup_file}\nexec /bin/sh -c \"$4\"\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+        shell.to_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn the_readers_path_is_read_past_what_their_shell_prints_and_leaves_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = fake_shell(
+            dir.path(),
+            "echo 'Welcome back'\nsleep 30 &\nexport PATH=\"/my tools/bin:$PATH\"",
+        );
+        let started = Instant::now();
+        let path = login_path(&shell, Duration::from_secs(20)).unwrap();
+        assert!(path.starts_with("/my tools/bin:"), "{path}");
+        assert!(started.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn a_shell_that_never_answers_does_not_keep_anvil_from_opening() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = fake_shell(dir.path(), "exec sleep 30");
+        let refused = login_path(&shell, Duration::from_millis(200)).unwrap_err();
+        assert!(refused.to_string().contains("no answer"), "{refused}");
     }
 
     #[test]

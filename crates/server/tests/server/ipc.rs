@@ -337,6 +337,51 @@ async fn terminal_views_type_resize_close_and_redraw_without_a_token() {
     ends(&mut third).await;
 }
 
+/// The helper outlives the Anvil that started it: one started with a bare PATH still finds the reader's programs.
+#[tokio::test]
+async fn terminal_a_session_gets_this_anvils_path_not_its_helpers() {
+    let bin = env!("CARGO_BIN_EXE_anvil");
+    anvil_server::local::terminals::use_helper_bin(bin);
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("pty.sock");
+    let mut helper = std::process::Command::new(bin)
+        .arg("pty")
+        .arg(&socket)
+        .env("PATH", "/nowhere")
+        .spawn()
+        .unwrap();
+    for _ in 0..500 {
+        if socket.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(socket.exists(), "the helper never listened");
+    let (a, _) = anvil_at(&dir).await;
+    a.call(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "terminals": { "claudeCommand": "sh -c 'echo found; cat' sh" } } }),
+    )
+    .await;
+    let r = a
+        .call(
+            "TerminalService/StartTerminal",
+            json!({ "kind": "claude", "cwd": dir.path(), "prompt": "", "cols": 100, "rows": 30 }),
+        )
+        .await;
+    let session = r["session"]["id"].as_str().unwrap().to_owned();
+    let views = TerminalViews::new(a.actors.terminals.clone());
+    let mut rx = view(&views, 1, &session);
+    assert_eq!(head(&mut rx).await, 200);
+    screen_until(&mut rx, "found").await;
+    assert!(
+        helper.try_wait().unwrap().is_none(),
+        "the session ran in the bare helper"
+    );
+    helper.kill().unwrap();
+    helper.wait().unwrap();
+}
+
 /// Waits for the view's frames to stop: closed by the app, with no `End`.
 async fn closes(rx: &mut UnboundedReceiver<Frame>) {
     let closed = timeout(Duration::from_secs(5), async {

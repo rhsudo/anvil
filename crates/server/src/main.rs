@@ -12,6 +12,8 @@ fn run() -> std::io::Result<()> {
     if let Some(done) = anvil_server::local::relay::subcommand(&args) {
         return done;
     }
+    // SAFETY: no thread runs yet; the runtime starts below.
+    unsafe { anvil_server::startup::adopt_login_path() };
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
