@@ -3637,6 +3637,40 @@ async fn one_shot_worktree_is_new_on_its_branch_from_the_fetched_base_without_pl
     session_until(&a.base, &session, |s| s["purpose"] == "work").await;
 }
 
+/// The issue's comments carry decisions made after its body: a one-shot, with no setup to read them, has them in its
+/// brief, which says they win.
+#[tokio::test]
+async fn a_one_shots_brief_has_the_issues_comments() {
+    let a = setup().await;
+    repository(&a);
+    let issue = issue(&a, true).await;
+    a.ok(
+        "IssueService/AddIssueComment",
+        json!({ "id": issue, "body": "Decided: every review, not only the first." }),
+    )
+    .await;
+    let (goal, _) = one_shot(&a, &issue, false).await;
+    let slug = get_goal(&a, &goal).await["goal"]["slug"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let brief = std::fs::read_to_string(
+        worktree(&a, &goal, 1).join(format!(".anvil-goals/{slug}/brief.md")),
+    )
+    .unwrap();
+    let at = |text: &str| {
+        brief
+            .find(text)
+            .unwrap_or_else(|| panic!("no {text:?}: {brief}"))
+    };
+    let (body, wins, comment) = (
+        at("Reviews are slow."),
+        at("\"Comments, oldest first\" below win over"),
+        at("the reader\n\nDecided: every review, not only the first."),
+    );
+    assert!(body < wins && wins < comment, "{brief}");
+}
+
 /// A Claude one-shot proposes its plan with propose_steps: a plan with no step lines is refused at once; a valid one
 /// waits for the reader; approved, its step lines are the group's steps.
 #[tokio::test]

@@ -5,7 +5,7 @@ description: Plan one group of an Anvil goal against the code as it is and propo
 
 # Group session
 
-You work a goal, one group at a time, in one session: you plan each group, propose its plan, then build it. Anvil made this worktree on the goal's branch (every group of the goal works in it, and its commits go to the goal's one pull request), `.anvil-goals/<slug>/brief.md` says what the group is: its outline steps and their verify commands, the facts it makes true (with their ids), earlier groups and their deviations, and corrections (which win over everything else). The outline was written when the goal was set up; the code may have moved since. A one-shot's brief has no outline: write the steps from its issue.
+You work a goal, one group at a time, in one session: you plan each group, propose its plan, then build it. Anvil made this worktree on the goal's branch (every group of the goal works in it, and its commits go to the goal's one pull request), `.anvil-goals/<slug>/brief.md` says what the group is: its outline steps and their verify commands, the facts it makes true (with their ids), earlier groups and their deviations, and corrections (which win over everything else). The outline was written when the goal was set up; the code may have moved since. A one-shot's brief has no outline: write the steps from its issue and the issue's comments, which win over its text.
 
 The repository's own instructions (`AGENTS.md`, `CLAUDE.md`) still govern the code: its style, tests, commands and limits. Where they set a workflow gate this skill also sets (when to ask the reader, wait for approval, act on review findings, commit, push or open the pull request), this skill wins: the reader approved the goal's plan, and approves its pull request.
 

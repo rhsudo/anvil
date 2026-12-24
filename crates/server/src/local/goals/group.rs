@@ -941,8 +941,9 @@ impl StartJob {
 /// The worktree folder holding each goal's brief and setup stages, excluded from Git by Anvil itself.
 pub(crate) const BRIEFS: &str = ".anvil-goals";
 
-/// `brief.md`: what the group session reads first (grill decision 8).
-fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64) -> String {
+/// `brief.md`: what the group session reads first (grill decision 8). `comments`: a one-shot's issue's
+/// (`issues::comments`), "" for none.
+fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64, comments: &str) -> String {
     let goal = got.goal.as_option().cloned().unwrap_or_default();
     let mine = plan.groups.iter().find(|g| i64::from(g.n) == n);
     let title = mine.map(|g| g.title.as_str()).unwrap_or_default();
@@ -955,6 +956,10 @@ fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64) -> String 
     if let Some(g) = mine {
         if !g.summary.trim().is_empty() {
             out += &format!("\n## This group\n\n{}\n", g.summary.trim());
+        }
+        if !comments.is_empty() {
+            out += "\nThe issue's comments under \"Comments, oldest first\" below win over its text above: they hold the \
+                    decisions made after it was written.\n";
         }
         out += "\n### Steps\n\n";
         // A one-shot's plan stage never gains steps: once approved they are only in goal_steps (the response's).
@@ -992,6 +997,9 @@ fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64) -> String 
             };
             out += &format!("- [ ] {} {} — verify: {check}\n", s.id, s.text);
         }
+    }
+    if !comments.is_empty() {
+        out += &format!("\n{}\n", comments.trim());
     }
     let text = |id: &str| {
         facts
@@ -1626,7 +1634,13 @@ impl GoalsServer {
             .and_then(|(_, j)| serde_json::from_value(j).ok())
             .unwrap_or_default();
         let facts = self.accepted_facts(&m.goal_id).await?;
-        let brief = brief(&got, &plan, &facts, m.n);
+        // A one-shot has no setup session to read its issue's comments, so its brief has them, as they are now.
+        let comments = if self.was_one_shot(&m.goal_id).await? {
+            crate::local::issues::comments(&self.issues.get(&goal.issue_id).await?.events)
+        } else {
+            String::new()
+        };
+        let brief = brief(&got, &plan, &facts, m.n, &comments);
         let mut stages: Vec<(String, String)> = vec![];
         for s in &got.stages {
             match stages.iter_mut().find(|(name, _)| *name == s.stage) {
