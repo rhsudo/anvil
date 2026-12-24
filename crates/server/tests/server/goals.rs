@@ -2112,6 +2112,24 @@ async fn finish_group_reviews_against_the_group_base() {
     assert!(r.contains("Record your verdicts first"), "{r}");
 }
 
+/// A finding's suggested fix reaches the group's session and the goal page.
+#[tokio::test]
+async fn a_suggested_fix_reaches_the_groups_findings() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    a.review_reply(&FINDING.replace("first value.", "first value. Fix: keep a1 in a.txt."));
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let said = "[important] a.txt loses its first value. Fix: keep a1 in a.txt.";
+    let r = finish(&a, &session, "").await;
+    assert!(r.contains(said), "{r}");
+    let stages = review_stages(&get_goal(&a, &goal).await, 1);
+    assert!(
+        stages[0]["findings"].as_str().unwrap().contains(said),
+        "{stages:?}"
+    );
+}
+
 /// A fact the review session rejects is an important finding the group's session answers, as any other.
 #[tokio::test]
 async fn a_rejected_fact_is_a_finding() {
@@ -2164,6 +2182,36 @@ async fn a_review_session_whose_cli_keeps_exiting_fails_finish_group() {
     .await;
     let r = finish(&a, &session, "").await;
     assert!(r.contains("kept exiting"), "{r}");
+}
+
+/// record_review's schema names a finding's fields and holds the wording the built-in review's prompt has.
+#[tokio::test]
+async fn record_reviews_schema_holds_the_shared_finding_wording() {
+    let a = setup().await;
+    a.review_reply(SILENT);
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let _call = a.tool(&session, "finish_group", json!({ "notes": "" }));
+    let (review, _) = a.review_session(0).await;
+    let tools = tools(&a, &review).await;
+    let tool = tools.iter().find(|t| t["name"] == "record_review").unwrap();
+    let finding = &tool["inputSchema"]["properties"]["output"]["properties"]["findings"]["items"]["properties"];
+    for field in ["file", "line", "end_line"] {
+        assert!(finding[field].is_object(), "{field}: {finding}");
+    }
+    assert_eq!(
+        finding["severity"]["enum"],
+        json!(["important", "nit", "pre_existing"])
+    );
+    assert_eq!(
+        finding["description"]["description"],
+        anvil_core::ai::review::FINDING_DESCRIPTION
+    );
+    assert_eq!(
+        finding["reasoning"]["description"],
+        anvil_core::ai::review::FINDING_REASONING
+    );
 }
 
 /// record_review works only in a review session; a group session's call is refused.
@@ -4548,8 +4596,17 @@ async fn a_worktree_off_its_branch_can_neither_finish_nor_close() {
     );
 }
 
-/// The tools this session lists.
+/// The tools this session lists, by name.
 pub(crate) async fn tool_names(a: &Anvil, session: &str) -> Vec<String> {
+    tools(a, session)
+        .await
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The tools this session lists, whole.
+async fn tools(a: &Anvil, session: &str) -> Vec<Value> {
     let meta = json!({ "io.modelcontextprotocol/protocolVersion": "2026-07-28",
                        "io.modelcontextprotocol/clientCapabilities": {} });
     let list = support::mcp_relay(
@@ -4563,9 +4620,7 @@ pub(crate) async fn tool_names(a: &Anvil, session: &str) -> Vec<String> {
     list["result"]["tools"]
         .as_array()
         .unwrap_or_else(|| panic!("{list}"))
-        .iter()
-        .map(|t| t["name"].as_str().unwrap().to_owned())
-        .collect()
+        .clone()
 }
 
 /// The goal id in goal_create's reply: "created goal <slug> (<id>). …".

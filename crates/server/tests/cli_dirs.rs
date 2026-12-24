@@ -610,6 +610,28 @@ fn pi_extension_reports_its_conversation() {
     assert_eq!(served.join().unwrap(), [want("c1"), want("c2")]);
 }
 
+/// The reviewer skill, as installed for both CLIs, holds the wording the built-in review's prompt has.
+#[test]
+fn the_installed_reviewer_skill_holds_the_shared_finding_wording() {
+    use anvil_core::ai::review::{FINDING_DESCRIPTION, FINDING_REASONING};
+    home();
+    let data = tempfile::tempdir().unwrap();
+    let cli = CliDirs::open(data.path()).unwrap();
+    cli.write(Path::new("/data/a.sock")).unwrap();
+    for kind in [Kind::Claude, Kind::Pi] {
+        let skill =
+            std::fs::read_to_string(cli.dir(kind).join("skills/reviewer/SKILL.md")).unwrap();
+        assert!(
+            skill.contains(FINDING_DESCRIPTION) && skill.contains(FINDING_REASONING),
+            "{skill}"
+        );
+        assert!(
+            !skill.contains("{FINDING_"),
+            "a placeholder is left: {skill}"
+        );
+    }
+}
+
 /// Agents are sent to Anvil's inbox for anything that needs the reader: by the MCP server's instructions every session
 /// gets when it connects, and by the group and setup skills.
 #[test]

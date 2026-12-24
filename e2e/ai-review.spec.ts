@@ -56,6 +56,12 @@ test('an AI review of a local checkout puts its findings at their lines and copi
 	for (const part of ['Confidence 80%', 'Important 1', 'Nit 3', 'Pre-existing 1']) await expect(review).toContainText(part);
 	await expect(page.getByTestId('unplaced-finding')).toHaveCount(3);
 
+	// The suggested fix has its own row, apart from the problem.
+	const fixed = page.getByTestId('finding').filter({ hasText: 'a.txt loses its first value.' });
+	await expect(fixed.getByText('a.txt loses its first value.', { exact: true })).toBeVisible();
+	await expect(fixed.getByText('Fix', { exact: true })).toBeVisible();
+	await expect(fixed).toContainText('keep a1 in a.txt.');
+
 	// A finding opens Changes at its lines; the range's rows are tinted.
 	await page.getByTestId('finding').filter({ hasText: 'a.txt loses its first value.' }).click();
 	const a = page.getByRole('region', { name: 'a.txt', exact: true });

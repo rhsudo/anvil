@@ -2,7 +2,7 @@ I read the diff and the files around it.
 <anvil-review:{NONCE}>
 {
   "findings": [
-    {"file": "a.txt", "line": 1, "end_line": 1, "severity": "important", "description": "a.txt loses its first value.", "reasoning": "Traced the only reader."},
+    {"file": "a.txt", "line": 1, "end_line": 1, "severity": "important", "description": "a.txt loses its first value. Fix: keep a1 in a.txt.", "reasoning": "Traced the only reader."},
     {"file": "{CWD}/b.txt", "line": 1, "end_line": 3, "severity": "nit", "description": "b.txt's block reads oddly.", "reasoning": "Seen in context."},
     {"file": "a.txt", "line": null, "end_line": null, "severity": "nit", "description": "a.txt could be split.", "reasoning": ""},
     {"file": "src/app.ts", "line": 4, "end_line": 4, "severity": "nit", "description": "This line reads oddly.", "reasoning": "Read it twice."},

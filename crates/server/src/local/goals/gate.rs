@@ -334,7 +334,8 @@ impl Job {
 const AFTER_FINDINGS: &str = "Next, in this order:\n\
 1. Check every finding above against the code. Call record_verdicts with a report giving each finding a verdict \
 (Confirmed / Partly / Not a bug / Intended) with concise code evidence.\n\
-2. Fix every Confirmed and Partly finding, each with a test that fails without the fix. Commit.\n\
+2. Fix every Confirmed and Partly finding, and every other place in the goal's change with the same cause, each with a \
+test that fails without the fix. A finding's `Fix:` is a suggestion: check it first. Commit.\n\
 3. Call final_gate again: Anvil runs the tests the fixes touch and every fact's test (there is no second review), and \
 the gate passes when they do.";
 

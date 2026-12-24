@@ -6,8 +6,9 @@
 //! Plannotator is MIT-licensed: see THIRD_PARTY_NOTICES.md.
 
 use anvil_core::ai::review::{
-    Finding, Header, Note, Placement, Prompt, Severity, findings_markdown, handoff, local_message,
-    markdown, output_contract, parse, placement, pr_message, prompt, relative, severities, verdict,
+    FINDING_DESCRIPTION, FINDING_REASONING, Finding, Header, Note, Placement, Prompt, Severity,
+    findings_markdown, handoff, local_message, markdown, output_contract, parse, placement,
+    pr_message, prompt, relative, severities, verdict,
 };
 use anvil_core::local::changes::Mode;
 use serde_json::{Value, json};
@@ -230,6 +231,24 @@ fn prompts_are_methodology_then_contract_then_the_message() {
     assert!(deep.ends_with(msg));
     assert_eq!(Prompt::parse("deep"), Prompt::Deep);
     assert_eq!(Prompt::parse(""), Prompt::Standard);
+}
+
+/// The same wording `record_review`'s schema and the reviewer skill hold (the server's tests).
+#[test]
+fn both_prompts_hold_the_shared_finding_wording() {
+    for kind in [Prompt::Standard, Prompt::Deep] {
+        let text = prompt(kind, NONCE, "Review X.");
+        assert!(text.contains(FINDING_DESCRIPTION), "{kind:?}");
+        assert!(text.contains(FINDING_REASONING), "{kind:?}");
+    }
+    for said in [
+        "An important finding always has its `Fix:`",
+        "say which and why",
+        "instead of guessing",
+        "same cause",
+    ] {
+        assert!(FINDING_DESCRIPTION.contains(said), "{said}");
+    }
 }
 
 #[test]
