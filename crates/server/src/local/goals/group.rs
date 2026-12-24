@@ -207,7 +207,8 @@ impl Drop for KillGroup {
     }
 }
 
-/// The worktree's container wrapper: a repository that has it runs its tests only there, never on the Mac.
+/// The container wrapper: a repository that has it runs its tests only there, never on the Mac. Anvil runs the main
+/// checkout's copy, which a session's sandbox can't write, never the worktree's.
 const CONTAINER: &str = "scripts/in-container.sh";
 
 /// How a verify (or a run_tests command) ended.
@@ -230,21 +231,22 @@ impl Ran {
 const NO_CONTAINER: i32 = 3;
 
 /// The verify command: the reader's login shell in the worktree, its own process group, without the session's
-/// environment. A worktree with [`CONTAINER`] runs it through that, the verify passed as an argument, never pasted
-/// into the script.
-fn verify_command(cwd: &str, verify: &str, wrapped: bool) -> tokio::process::Command {
+/// environment. With `wrapper` ([`CONTAINER`]'s text) it runs through that, the verify passed as an argument, never
+/// pasted into the script; `$0` is the worktree's path, from which the wrapper finds the worktree.
+fn verify_command(cwd: &str, verify: &str, wrapper: Option<&str>) -> tokio::process::Command {
     let shell = std::env::var("SHELL")
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "/bin/sh".into());
     let mut cmd = tokio::process::Command::new(shell);
-    if wrapped {
+    if let Some(wrapper) = wrapper {
         cmd.args([
             "-l",
             "-c",
-            &format!("exec 2>&1\nexec {CONTAINER} bash -c \"$1\""),
+            &format!("exec 2>&1\nexec bash -c \"$2\" {CONTAINER} bash -c \"$1\""),
             "anvil-verify",
             verify,
+            wrapper,
         ]);
     } else {
         cmd.args(["-l", "-c", &format!("exec 2>&1\n{verify}")]);
@@ -271,20 +273,44 @@ fn verify_command(cwd: &str, verify: &str, wrapped: bool) -> tokio::process::Com
 /// Runs a step's verify command (or a touched test command) in the worktree with the reader's login shell, stopped
 /// after `limit`: passed, and its output (stdout and stderr together, the last lines). When it ends, is stopped or
 /// the call is dropped, everything it started is killed.
-async fn run_verify(cwd: &str, verify: &str, limit: Duration) -> (Ran, String) {
-    let (ran, output) = run_whole(cwd, verify, limit).await;
+async fn run_verify(main: &str, cwd: &str, verify: &str, limit: Duration) -> (Ran, String) {
+    let (ran, output) = run_whole(main, cwd, verify, limit).await;
     (ran, tail(&output))
 }
 
-/// [`run_verify`] with everything the command printed.
-pub(super) async fn run_whole(cwd: &str, verify: &str, limit: Duration) -> (Ran, String) {
-    let wrapped = Path::new(cwd).join(CONTAINER).is_file();
-    run_shell(cwd, verify, limit, wrapped).await
+/// [`run_verify`] with everything the command printed. `main` is the main checkout, whose wrapper runs it.
+pub(super) async fn run_whole(
+    main: &str,
+    cwd: &str,
+    verify: &str,
+    limit: Duration,
+) -> (Ran, String) {
+    let wrapper = match std::fs::read_to_string(Path::new(main).join(CONTAINER)) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            let why = format!("Nothing ran: could not read {main}/{CONTAINER}: {e}");
+            return (Ran::Failed, why);
+        }
+    };
+    if wrapper.is_none() && Path::new(cwd).join(CONTAINER).is_file() {
+        let why = format!(
+            "Nothing ran: this worktree has {CONTAINER}, but the main checkout ({main}) doesn't, and Anvil runs only \
+             the main checkout's copy. The reader updates the main checkout, or puts the file there."
+        );
+        return (Ran::Failed, why);
+    }
+    run_shell(cwd, verify, limit, wrapper.as_deref()).await
 }
 
-/// [`run_verify`]'s run, in CI's container when `wrapped`, else on this machine.
-async fn run_shell(cwd: &str, verify: &str, limit: Duration, wrapped: bool) -> (Ran, String) {
-    let mut cmd = verify_command(cwd, verify, wrapped);
+/// [`run_verify`]'s run, in CI's container through `wrapper`, or on this machine without one.
+async fn run_shell(
+    cwd: &str,
+    verify: &str,
+    limit: Duration,
+    wrapper: Option<&str>,
+) -> (Ran, String) {
+    let mut cmd = verify_command(cwd, verify, wrapper);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => return (Ran::Failed, format!("Could not run the command: {e}")),
@@ -327,7 +353,7 @@ async fn run_shell(cwd: &str, verify: &str, limit: Duration, wrapped: bool) -> (
         Ok(Ok(status)) => {
             let ran = match status.code() {
                 Some(0) => Ran::Passed,
-                Some(NO_CONTAINER) if wrapped => Ran::NoContainer,
+                Some(NO_CONTAINER) if wrapper.is_some() => Ran::NoContainer,
                 _ => Ran::Failed,
             };
             (ran, String::from_utf8_lossy(&out).into_owned())
@@ -349,7 +375,7 @@ pub(super) fn prune_volumes(cwd: &str) {
     }
     let cwd = cwd.to_owned();
     tokio::spawn(async move {
-        let (ran, out) = run_shell(&cwd, &format!("{CONTAINER} --prune"), PRUNE_LIMIT, false).await;
+        let (ran, out) = run_shell(&cwd, &format!("{CONTAINER} --prune"), PRUNE_LIMIT, None).await;
         if !ran.passed() {
             eprintln!(
                 "anvil: pruning removed worktrees' container volumes failed: {}",
@@ -873,7 +899,7 @@ impl StartJob {
             return;
         }
         let started = spans::now_ms();
-        let (ran, output) = run_shell(&path.to_string_lossy(), PREPARE, PREPARE_LIMIT, false).await;
+        let (ran, output) = run_shell(&path.to_string_lossy(), PREPARE, PREPARE_LIMIT, None).await;
         let passed = ran.passed();
         spans::ran(
             pool,
@@ -3992,8 +4018,9 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
             self.busy.remove(&r.goal);
             return Reply::now(Err(e));
         }
-        let (pool, worktree, goal, n, step) = (
+        let (pool, main, worktree, goal, n, step) = (
             self.pool.clone(),
+            r.cwd.clone(),
             r.worktree.clone(),
             r.goal.clone(),
             r.n,
@@ -4001,7 +4028,7 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
         );
         let task = tokio::spawn(async move {
             let ran_at = spans::now_ms();
-            let (ran, output) = run_verify(&worktree, &verify, VERIFY_LIMIT).await;
+            let (ran, output) = run_verify(&main, &worktree, &verify, VERIFY_LIMIT).await;
             let span = spans::Span::Verify {
                 passed: ran.passed(),
             };
@@ -4159,9 +4186,10 @@ impl HandleCall<goal::RunTests> for GoalsServer {
             return Reply::now(Err(AppError::Invalid("Give the command to run.".into())));
         }
         // Never on the Mac: a repository without the container runs no tests through Anvil.
-        if !Path::new(&r.worktree).join(CONTAINER).is_file() {
+        if !Path::new(&r.cwd).join(CONTAINER).is_file() {
             return Reply::now(Err(AppError::Precondition(format!(
-                "This repository has no {CONTAINER}: run_tests runs only in its container."
+                "The main checkout ({}) has no {CONTAINER}: run_tests runs only in its container.",
+                r.cwd
             ))));
         }
         if let Err(e) = self.refuse_finished(&r.goal).await {
@@ -4190,7 +4218,7 @@ impl HandleCall<goal::RunTests> for GoalsServer {
         Reply::then(async move {
             // Dropping the run on Stop kills everything it started.
             let ran = tokio::select! {
-                ran = run_verify(&r.worktree, &m.command, VERIFY_LIMIT) => Ok(ran),
+                ran = run_verify(&r.cwd, &r.worktree, &m.command, VERIFY_LIMIT) => Ok(ran),
                 _ = stop.wait_for(|s| *s) => Err(AppError::Precondition(
                     "Stopped by the reader: run_tests ended.".into(),
                 )),
@@ -4634,7 +4662,7 @@ mod tests {
 
     #[test]
     fn verify_runs_without_the_sessions_environment() {
-        let cmd = verify_command("/", "true", false);
+        let cmd = verify_command("/", "true", None);
         let removed: Vec<_> = cmd
             .as_std()
             .get_envs()
@@ -4672,6 +4700,7 @@ mod tests {
         // Out of time: the shell and the grandchild it left in the background both end.
         let (ran, out) = run_verify(
             cwd,
+            cwd,
             "sleep 600 & echo $! > bg; sleep 600",
             std::time::Duration::from_secs(2),
         )
@@ -4685,6 +4714,7 @@ mod tests {
         );
         // Passed, with a server-like child still running: it ends too.
         let (ran, _) = run_verify(
+            cwd,
             cwd,
             "sleep 600 & echo $! > bg2",
             std::time::Duration::from_secs(60),
@@ -4700,6 +4730,7 @@ mod tests {
         // A process that leaves the group but keeps the output open can't hold the verify past a few seconds.
         let started = std::time::Instant::now();
         let (ran, out) = run_verify(
+            cwd,
             cwd,
             // It keeps writing: once Anvil stops reading, its next write fails and it dies of SIGPIPE.
             "echo before; perl -e 'use POSIX; setsid(); $|=1; while (1) { print \"x\"; select(undef, undef, undef, 0.05) }' & echo $! > esc; sleep 1",
@@ -4728,46 +4759,72 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_worktree_with_the_container_wrapper_runs_its_verify_through_it() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let cwd = dir.path().to_str().unwrap();
+    async fn the_main_checkouts_wrapper_runs_never_the_worktrees() {
+        let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let [main, wt] = dirs.each_ref().map(|d| d.path());
+        let run = async |verify: &str| {
+            let limit = std::time::Duration::from_secs(60);
+            run_verify(main.to_str().unwrap(), wt.to_str().unwrap(), verify, limit).await
+        };
+        let write = |at: &std::path::Path, body: &str| {
+            use std::os::unix::fs::PermissionsExt;
+            let wrapper = at.join(CONTAINER);
+            std::fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
+            std::fs::write(&wrapper, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
         let verify = "echo \"it's $((1 + 1))\" && touch ran";
-        // Without the wrapper: run here, as before; an exit 3 is just a failure.
-        let (ran, out) = run_verify(cwd, verify, std::time::Duration::from_secs(60)).await;
+        // Neither has the wrapper: run here; an exit 3 is just a failure.
+        let (ran, out) = run(verify).await;
         assert!(ran.passed() && out.contains("it's 2"), "{out}");
-        let (ran, _) = run_verify(cwd, "exit 3", std::time::Duration::from_secs(60)).await;
-        assert_eq!(ran, Ran::Failed);
-        assert!(!dir.path().join("wrapped").exists());
-        // With it: the wrapper gets `bash -c <verify>`, the verify untouched, and its output comes back.
-        std::fs::remove_file(dir.path().join("ran")).unwrap();
-        let wrapper = dir.path().join("scripts/in-container.sh");
-        std::fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
-        std::fs::write(
-            &wrapper,
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > wrapped\nexec \"$@\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let (ran, out) = run_verify(cwd, verify, std::time::Duration::from_secs(60)).await;
-        assert!(ran.passed() && out.contains("it's 2"), "{out}");
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("wrapped")).unwrap(),
-            format!("bash\n-c\n{verify}\n")
+        assert_eq!(run("exit 3").await.0, Ran::Failed);
+        std::fs::remove_file(wt.join("ran")).unwrap();
+        // Only the worktree has one: it may be the session's, so nothing runs.
+        let swapped = "touch swapped\nexec \"$@\"";
+        write(wt, swapped);
+        let (ran, out) = run(verify).await;
+        assert!(
+            ran == Ran::Failed && out.contains(main.to_str().unwrap()),
+            "{out}"
         );
-        assert!(dir.path().join("ran").exists());
+        assert!(!wt.join("swapped").exists() && !wt.join("ran").exists());
+        // The main checkout's runs, in the worktree (found from `$0`, as the real one does), whatever the worktree's is:
+        // the same, edited or deleted. It gets `bash -c <verify>`, the verify untouched, and its output comes back.
+        let real = "cd \"$(dirname \"$0\")/..\"\nprintf '%s\\n' \"$@\" > wrapped\nexec \"$@\"";
+        write(main, real);
+        for worktrees in [Some(real), Some(swapped), None] {
+            match worktrees {
+                Some(body) => write(wt, body),
+                None => std::fs::remove_file(wt.join(CONTAINER)).unwrap(),
+            }
+            let (ran, out) = run(verify).await;
+            assert!(ran.passed() && out.contains("it's 2"), "{out}");
+            assert_eq!(
+                std::fs::read_to_string(wt.join("wrapped")).unwrap(),
+                format!("bash\n-c\n{verify}\n")
+            );
+            assert!(!wt.join("swapped").exists());
+            for made in ["wrapped", "ran"] {
+                std::fs::remove_file(wt.join(made)).unwrap();
+            }
+        }
         // The wrapper's own exit 3 (act exits 1 for any failed job): its container didn't start, nothing ran.
-        std::fs::write(
-            &wrapper,
-            "#!/bin/sh\necho 'Docker is not running' >&2\nexit 3\n",
-        )
-        .unwrap();
-        let (ran, out) = run_verify(cwd, "touch host", std::time::Duration::from_secs(60)).await;
+        write(main, "echo 'Docker is not running' >&2\nexit 3");
+        let (ran, out) = run("touch host").await;
         assert!(
             ran == Ran::NoContainer && out.contains("Docker is not running"),
             "{out}"
         );
-        assert!(!dir.path().join("host").exists());
+        assert!(!wt.join("host").exists());
+        // One that can't be read is never taken for a repository without one.
+        std::fs::remove_file(main.join(CONTAINER)).unwrap();
+        std::fs::create_dir(main.join(CONTAINER)).unwrap();
+        let (ran, out) = run("touch host").await;
+        assert!(
+            ran == Ran::Failed && out.contains("could not read"),
+            "{out}"
+        );
+        assert!(!wt.join("host").exists());
     }
 
     #[tokio::test]

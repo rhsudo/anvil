@@ -703,7 +703,7 @@ async fn run(
 ) -> Result<(bool, String), AppError> {
     // Dropping the run on Stop kills everything it started.
     let (ran, output) = tokio::select! {
-        ran = run_whole(folder, command, VERIFY_LIMIT) => ran,
+        ran = run_whole(&job.cwd, folder, command, VERIFY_LIMIT) => ran,
         _ = job.stop.wait_for(|s| *s) => return Err(stopped()),
     };
     let step = Step::Tested {

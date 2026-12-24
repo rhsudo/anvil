@@ -5870,7 +5870,6 @@ async fn ending_a_goal_prunes_the_removed_worktrees_container_volumes() {
     let wt = worktree(&a, &goal, 1);
     a.ok("TerminalService/CancelSession", json!({ "id": session }))
         .await;
-    // Untracked in the main checkout, so the goal's worktree never runs its verifies through it.
     let script = a.work.path().join("scripts/in-container.sh");
     std::fs::create_dir_all(script.parent().unwrap()).unwrap();
     std::fs::write(
@@ -9124,11 +9123,11 @@ async fn get_goal_carries_each_groups_and_the_setups_stages() {
     assert!(has("facts", 0), "{proposals:?}");
 }
 
-/// A fake `scripts/in-container.sh` in `wt`: notes that it ran, then runs its command here. `exit 3` instead stands for
+/// A fake `scripts/in-container.sh` in `checkout` (the main one: Anvil never runs a worktree's): notes that it ran, then runs its command here. `exit 3` instead stands for
 /// the real wrapper with Docker down.
-pub(crate) fn fake_container(wt: &Path, body: &str) {
+pub(crate) fn fake_container(checkout: &Path, body: &str) {
     use std::os::unix::fs::PermissionsExt;
-    let wrapper = wt.join("scripts/in-container.sh");
+    let wrapper = checkout.join("scripts/in-container.sh");
     std::fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
     std::fs::write(&wrapper, format!("#!/bin/sh\n{body}\n")).unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -9158,7 +9157,10 @@ async fn run_tests_runs_only_through_the_worktrees_container_and_the_reader_can_
     assert!(!wt.join("ran").exists());
 
     // Through the wrapper: its output comes back, passed or failed.
-    fake_container(&wt, "printf '%s\\n' \"$@\" > wrapped\nexec \"$@\"");
+    fake_container(
+        a.work.path(),
+        "printf '%s\\n' \"$@\" > wrapped\nexec \"$@\"",
+    );
     let r = run("echo out-$((1 + 1)) && touch ran").await.unwrap();
     assert!(r.starts_with("passed") && r.contains("out-2"), "{r}");
     assert!(wt.join("ran").exists());
@@ -9190,6 +9192,34 @@ async fn run_tests_runs_only_through_the_worktrees_container_and_the_reader_can_
     assert!(r.starts_with("passed") && r.contains("again"), "{r}");
 }
 
+/// A session can write its worktree, so an edited or deleted wrapper there changes nothing: a verify and run_tests go
+/// through the main checkout's.
+#[tokio::test]
+async fn a_session_cannot_swap_the_container_wrapper() {
+    let a = setup().await;
+    let (goal, _) = ready_with(&a, &GROUPS.replace("`test -f a.txt`", "`false`")).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    fake_container(a.work.path(), "echo contained; exec \"$@\"");
+    fake_container(&wt, "touch swapped; exec \"$@\"");
+    for deleted in [false, true] {
+        if deleted {
+            std::fs::remove_file(wt.join("scripts/in-container.sh")).unwrap();
+        }
+        for (tool, args) in [
+            ("complete_step", json!({ "id": "1.1" })),
+            ("run_tests", json!({ "command": "false" })),
+        ] {
+            let r = a.tool(&session, tool, args).await.unwrap();
+            assert!(
+                r.starts_with("failed") && r.contains("contained"),
+                "{tool}, deleted {deleted}: {r}"
+            );
+        }
+    }
+    assert!(!wt.join("swapped").exists(), "the worktree's wrapper ran");
+}
+
 /// Docker down, or the Mac's disk nearly full: the wrapper exits 3 before act runs. A verify and run_tests fail at once with its message, nothing runs
 /// here, and the reader hears of it once per outage.
 #[tokio::test]
@@ -9203,7 +9233,7 @@ async fn with_docker_down_verify_and_run_tests_fail_at_once_and_the_inbox_hears_
     let session = start_group(&a, &goal, 1).await;
     let wt = worktree(&a, &goal, 1);
     let down = "scripts/in-container.sh: Docker is not running: start it (colima start)";
-    fake_container(&wt, &format!("echo '{down}' >&2\nexit 3"));
+    fake_container(a.work.path(), &format!("echo '{down}' >&2\nexit 3"));
     let subject = "Tests can't run: their container could not start";
     let notices = |i: &Value| {
         i["threads"]
@@ -9241,7 +9271,7 @@ async fn with_docker_down_verify_and_run_tests_fail_at_once_and_the_inbox_hears_
     assert_eq!(notices(&inbox), 1, "{inbox}");
 
     // Docker back: the next run reaches the container, and the next outage is told again.
-    fake_container(&wt, "exec \"$@\"");
+    fake_container(a.work.path(), "exec \"$@\"");
     let r = a
         .tool(&session, "run_tests", json!({ "command": "true" }))
         .await
@@ -9249,7 +9279,7 @@ async fn with_docker_down_verify_and_run_tests_fail_at_once_and_the_inbox_hears_
     assert!(r.starts_with("passed"), "{r}");
     // This one is the Mac's full disk: the notice quotes the wrapper's cause and never blames Docker.
     let full = "scripts/in-container.sh: only 5 GB free on this Mac";
-    fake_container(&wt, &format!("echo '{full}' >&2\nexit 3"));
+    fake_container(a.work.path(), &format!("echo '{full}' >&2\nexit 3"));
     let r = a
         .tool(&session, "run_tests", json!({ "command": "true" }))
         .await
@@ -9267,7 +9297,7 @@ async fn with_docker_down_verify_and_run_tests_fail_at_once_and_the_inbox_hears_
 
     // Still no container: less free space is the same cause, told once; Docker going down is a new one, told at once.
     for said in ["scripts/in-container.sh: only 4 GB free on this Mac", down] {
-        fake_container(&wt, &format!("echo '{said}' >&2\nexit 3"));
+        fake_container(a.work.path(), &format!("echo '{said}' >&2\nexit 3"));
         let r = a
             .tool(&session, "run_tests", json!({ "command": "true" }))
             .await
@@ -12471,7 +12501,6 @@ async fn settled_when_a_run_reaches_the_container() {
     let a = setup().await;
     let (goal, _) = ready_groups(&a).await;
     let session = start_group(&a, &goal, 1).await;
-    let wt = worktree(&a, &goal, 1);
     let subject = "Tests can't run: their container could not start";
     let run = async || {
         a.tool(&session, "run_tests", json!({ "command": "true" }))
@@ -12479,10 +12508,10 @@ async fn settled_when_a_run_reaches_the_container() {
             .unwrap()
     };
     let down = "echo 'scripts/in-container.sh: Docker is not running' >&2\nexit 3";
-    fake_container(&wt, down);
+    fake_container(a.work.path(), down);
     assert!(run().await.starts_with("failed"));
     assert!(!notice_closed(&a, subject).await);
-    fake_container(&wt, "exec \"$@\"");
+    fake_container(a.work.path(), "exec \"$@\"");
     assert!(run().await.starts_with("passed"));
     assert!(notice_closed(&a, subject).await);
 

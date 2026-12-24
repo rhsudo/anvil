@@ -97,7 +97,9 @@ Tests never run on the Mac: there they could reach the reader's real Claude Code
 other credentials. Every anvil-server test binary (`crates/server/tests/support/container.rs`) and Playwright
 (`e2e/in-container.ts`) refuse to start unless `ANVIL_IN_CONTAINER` (set by the wrapper) or `CI` is set, and say to use
 `scripts/in-container.sh`. A session runs tests with Anvil's `run_tests` tool, which runs them in the container outside
-its sandbox, and its verifies run there too.
+its sandbox, and its verifies run there too. Both go through the main checkout's copy of the wrapper, never the
+worktree's, which the session could edit or delete: a group that changes the wrapper is tested by the main checkout's
+until its change is merged and pulled, and one that adds it runs nothing until the main checkout has it.
 
 A check only macOS can make (Seatbelt, sandbox-runtime's allowPty) is skipped in the container with
 `not tested locally (macOS only): <check>`; the wrapper lists those lines once at the end of the run and keeps the
