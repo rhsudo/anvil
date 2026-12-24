@@ -27,8 +27,9 @@ disagree. Don't ask first, and don't explain why something is safe before doing 
   a CI fix needs the reader first.
 - **What the tests need:** `scripts/prepare-worktree.sh` (each package's `npm ci`, the workbench server), cargo builds,
   Playwright (each spec file's Anvil picks its own port), a demo on `127.0.0.1:7879` with a temp database. The downloads it makes are
-  pinned and checked. Anvil runs `scripts/prepare-worktree.sh` on the Mac when it starts a group, and the container
+  pinned and checked. Anvil runs `scripts/prepare-worktree.sh` on the Mac once, as it makes a goal's worktree, and the container
   runs it before every command, so a session never runs it in its sandbox (which can't unpack the workbench server).
+  When a lockfile changed since, run `npm ci` in that package.
 - **Reading:** any file in the repository; the reader's database only through Anvil's tools (`issue_list`, `issue_find`, `issue_history`, `goal_status`, …; never `sqlite3`: when none fits, record the missing tool and ask the reader); Forgejo through `tea api`
   (a sandbox instance: fixtures may be fetched from it); CI logs.
 - **Inside an approved plan:** implementation details are yours. A departure goes in `record_deviation` and the work

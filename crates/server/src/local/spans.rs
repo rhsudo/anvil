@@ -31,7 +31,7 @@ pub enum Span {
     Verify {
         passed: bool,
     },
-    /// The worktree's `scripts/prepare-worktree.sh`, run as its group starts.
+    /// The worktree's `scripts/prepare-worktree.sh`, run once, as Anvil makes the worktree.
     Prepare {
         passed: bool,
     },
