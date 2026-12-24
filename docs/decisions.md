@@ -758,14 +758,34 @@ workspace is `vscode-remote`.
 The Claude Code sessions Anvil starts for a purpose (New issue, work, review, council) get Claude Code's own sandbox through
 their `--settings` (`cli_dirs.rs`, `sandbox`), as Factree's lanes do (MIT at 0.20.0, `THIRD_PARTY_NOTICES.md`):
 - **Unasked:** a shell command runs without a permission prompt because the OS holds it (`autoAllowBashIfSandboxed`).
-- **Writes:** the session's folder, the repository's `.git` (a worktree commits there) and the build caches
-  (`~/.cargo`, `~/.npm`, `~/.cache`, `~/Library/Caches`).
+- **Writes:** the session's folder, the repository's `.git` (a worktree commits there) and the sessions' own build caches
+  (`~/.cache/anvil-sessions`; amended 2026-12-24, below).
 - **Network:** local ports, the package registries and the forge's host. A new domain asks the reader.
 - **Never unconfined by accident:** `failIfUnavailable`; without Seatbelt (macOS) or bubblewrap (Linux) no sandbox is set.
 
 Not sandboxed: the repository session (it pushes and works across worktrees), ordinary terminals and shells, and the
 AI review (pi, its own isolation). Asked for by the reader after a review ran `find /`; "not everything should be bound
 to sandbox".
+
+*Amended 2026-12-24: sessions write none of the reader's caches.* They could write all of `~/.cargo`, `~/.npm`, `~/.cache`
+and `~/Library/Caches`, and so plant what the Mac runs outside the sandbox: a program in `~/.cargo/bin`, a line in
+`~/.cargo/env`. Now every sandboxed session shares one folder, `~/.cache/anvil-sessions`, and `kit/session-env.sh`
+points cargo, npm, node-gyp, Go and whatever follows `XDG_CACHE_HOME` (Zig, buf, uv) at it.
+- **Not an allowlist** of the caches' data (`~/.cargo/registry`, npm's cache): cargo checks a crate's checksum when it
+  downloads it, never again. It built an edited unpacked source, and an edited `.crate`, with `--locked`. npm checks a
+  package's hash at each read, but not the cached package listings.
+- **Shell commands only:** `CLAUDE_ENV_FILE` names the script; Claude Code runs it before each Bash command, and
+  `anvil-sandbox.ts` before pi's. The variables aren't in the CLI's own environment: the MCP servers and package
+  installs it starts run outside the sandbox, and would use a cache a session can write.
+- **Zig's packages:** Ghostty's build fetches them from `deps.files.ghostty.org`, `github.com` and `codeload.github.com`,
+  which the sandbox doesn't allow. The script links those in the reader's `~/.cache/zig`, read-only to the session, so
+  a first build waits for no Zig package host the reader's own build has already used. Without `~/.cache/zig`, or for
+  Ghostty's own clone from `github.com` into a fresh `target/`, it still does, as before. The script runs inside the sandbox: nothing outside writes to a folder a session controls.
+- **Unproven with the real Claude Code:** no test starts it. In the first session after an upgrade, `echo $CARGO_HOME`
+  must name a folder inside `~/.cache/anvil-sessions`. If it doesn't, builds and installs in sessions fail with
+  "Operation not permitted" on the reader's caches; the sandbox still holds.
+- **Costs:** about 1 GB, and each crate and package downloaded once more. Sessions can still spoil each other's cache;
+  what that runs stays in a sandbox.
 
 *Amended 2026-12-13: pi's purpose sessions are sandboxed too.* pi has no sandbox of its own, so Anvil's pi extension
 `anvil-sandbox.ts` runs each of their bash commands under @anthropic-ai/sandbox-runtime (Seatbelt on macOS, bubblewrap

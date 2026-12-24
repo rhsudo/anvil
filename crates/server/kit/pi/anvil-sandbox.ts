@@ -49,7 +49,9 @@ export function confined(local: BashOperations, sandbox: Promise<Sandbox>): Bash
 		exec: async (command, cwd, options) => {
 			const s = await sandbox;
 			if ("error" in s) throw new Error(REFUSED + s.error);
-			return local.exec(await s.wrap(command), cwd, options);
+			// As Claude Code does: Anvil's script (the session's own build caches) first, in the same shell and sandbox.
+			const first = process.env.CLAUDE_ENV_FILE ? '. "$CLAUDE_ENV_FILE"\n' : "";
+			return local.exec(await s.wrap(first + command), cwd, options);
 		}
 	};
 }

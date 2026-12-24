@@ -123,6 +123,21 @@ test("the temp folder commands get exists, even where Claude Code never made it"
 	}
 });
 
+test("a command gets the session's cache variables", async () => {
+	const script = join(root, 'session env.sh');
+	writeFileSync(script, 'export CARGO_HOME=/session/cargo\n');
+	const wrapped: string[] = [];
+	const sandbox: Promise<Sandbox> = Promise.resolve({ wrap: async (c) => (wrapped.push(c), c) });
+	process.env.CLAUDE_ENV_FILE = script;
+	try {
+		const r = await run(sandbox, 'echo "$CARGO_HOME"');
+		assert.deepEqual([r.code, r.out], [0, '/session/cargo\n']);
+		assert.match(wrapped[0], /CLAUDE_ENV_FILE/, 'the script runs inside the sandbox');
+	} finally {
+		delete process.env.CLAUDE_ENV_FILE;
+	}
+});
+
 test("if pi's bash can't be registered, bash is refused, and a council still refuses write and edit", async () => {
 	const handlers: ((e: { toolName: string }) => Promise<unknown>)[] = [];
 	const pi = { on: (_: string, h: (typeof handlers)[number]) => handlers.push(h), registerTool: () => {} };
