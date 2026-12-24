@@ -12651,3 +12651,185 @@ async fn ready_to_merge_asks_only_when_the_reader_merges() {
         );
     }
 }
+
+/// A merge on the forge: a commit pushed to the bare origin's main from elsewhere, which the mock Forgejo names as
+/// main's head. The commit.
+fn merged_elsewhere(a: &Anvil, shared: &support::Shared) -> String {
+    let other = a.dir.path().join("elsewhere");
+    let bare = a.dir.path().join("origin.git");
+    git(
+        a.dir.path(),
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            other.to_str().unwrap(),
+        ],
+    );
+    git(&other, &["config", "user.email", ME]);
+    git(&other, &["config", "user.name", "Me"]);
+    git(
+        &other,
+        &["commit", "-q", "--allow-empty", "-m", "Another PR"],
+    );
+    git(&other, &["push", "-q", "origin", "main"]);
+    let sha = git(&other, &["rev-parse", "HEAD"]);
+    main_at(shared, &sha);
+    sha
+}
+
+fn main_at(shared: &support::Shared, sha: &str) {
+    shared.lock().unwrap().branches.insert(
+        "rh/anvil:main".into(),
+        json!({ "name": "main", "commit": { "id": sha } }),
+    );
+}
+
+/// `repo`'s fetches from its origin fail from here on.
+fn unreachable_origin(a: &Anvil, repo: &Path) {
+    let bare = a.dir.path().join("origin.git");
+    git(
+        repo,
+        &[
+            "config",
+            "--unset",
+            &format!("url.{}.insteadOf", bare.display()),
+        ],
+    );
+    let url = git(repo, &["config", "remote.origin.url"]);
+    git(repo, &["config", "url./no/such/origin.git.insteadOf", &url]);
+}
+
+/// A PR merged on the forge while a work session runs: the watcher fetches main, so the session (whose sandbox can't
+/// fetch) finds the merge at `origin/main`. Only that ref moves, in every clone with a live goal, and a fetch that
+/// fails holds up nothing else.
+#[tokio::test]
+async fn a_merge_on_the_forge_moves_the_clones_origin_main() {
+    let a = setup().await;
+    let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
+    start_group(&a, &goal, 1).await;
+    let (work, wt) = (a.work.path(), worktree(&a, &goal, 1));
+    let second = a.dir.path().join("second");
+    git(
+        a.dir.path(),
+        &[
+            "clone",
+            "-q",
+            work.to_str().unwrap(),
+            second.to_str().unwrap(),
+        ],
+    );
+    let url = git(work, &["config", "remote.origin.url"]);
+    let bare = a.dir.path().join("origin.git");
+    git(&second, &["remote", "set-url", "origin", &url]);
+    git(
+        &second,
+        &["config", &format!("url.{}.insteadOf", bare.display()), &url],
+    );
+    sqlx::query(
+        "INSERT INTO goals (id, issue_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
+         VALUES ('second', 'i', 'second', 'Second', ?, 'claude', 'ready', 0, 0)",
+    )
+    .bind(second.to_str().unwrap())
+    .execute(&a.pool().await)
+    .await
+    .unwrap();
+    let left_alone = || {
+        [
+            git(work, &["rev-parse", "main"]),
+            git(
+                work,
+                &["status", "--porcelain", "--branch", "--untracked-files=no"],
+            )
+            .split("...")
+            .next()
+            .unwrap()
+            .to_owned(),
+            git(&wt, &["rev-parse", "HEAD"]),
+            git(&second, &["rev-parse", "main"]),
+        ]
+    };
+    let before = left_alone();
+
+    let merge = merged_elsewhere(&a, &shared);
+    assert_ne!(git(&wt, &["rev-parse", "origin/main"]), merge);
+    a.notify.check().await.unwrap();
+    assert_eq!(git(&wt, &["rev-parse", "origin/main"]), merge);
+    assert_eq!(git(&second, &["rev-parse", "origin/main"]), merge);
+    assert_eq!(left_alone(), before, "only origin/main moves");
+
+    // Origin can't be reached: main's red run at its next head is still recorded.
+    unreachable_origin(&a, work);
+    let next = "f".repeat(40);
+    main_at(&shared, &next);
+    {
+        let mut f = shared.lock().unwrap();
+        f.green = false;
+        f.runs.insert(
+            next.clone(),
+            vec![
+                json!({ "id": 7, "index_in_repo": 7, "workflow_id": "main.yml", "event": "push",
+                         "title": "Merge", "commit_sha": next }),
+            ],
+        );
+        f.jobs.insert(
+            7,
+            vec![json!({ "id": 70, "run_id": 7, "name": "test", "status": "failure", "attempt": 1, "steps": [] })],
+        );
+    }
+    a.notify.check().await.unwrap();
+    let cards: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM events WHERE action = 'ci_card' AND subject_id = 'rh/anvil:main' \
+         AND json_extract(to_json, '$.sha') = ?",
+    )
+    .bind(&next)
+    .fetch_one(&a.pool().await)
+    .await
+    .unwrap();
+    assert_eq!(cards, 1);
+    assert_eq!(git(&wt, &["rev-parse", "origin/main"]), merge);
+}
+
+/// `merge_pr` on Forgejo: `origin/main` has the merge when the tool answers, with no look by the watcher, so a session
+/// told next to take main finds it. A fetch that fails leaves the merge as it is.
+#[tokio::test]
+async fn merge_pr_on_forgejo_moves_origin_main_before_it_answers() {
+    for reachable in [true, false] {
+        let a = setup().await;
+        let (shared, wt, session) = gated_with_a_workflow(&a).await;
+        let forge = git(a.work.path(), &["config", "remote.origin.url"]);
+        a.ok(
+            "SettingsService/UpdateSettings",
+            json!({ "settings": { "forgejoBaseUrl": forge.trim_end_matches("/rh/anvil.git"),
+                                  "agents": { "contact": "AGENT_KIND_CLAUDE", "contactDecides": true,
+                                              "contactMerges": true } } }),
+        )
+        .await;
+        let contact = start_repo(&a, "claude", a.work.path()).await;
+        let pool = a.pool().await;
+        sqlx::query(
+            "INSERT INTO work_queue (issue_id, cwd, position, state, goal_id, added_ms) \
+             SELECT issue_id, cwd, 0, 'done', id, 0 FROM goals WHERE session_id = ?",
+        )
+        .bind(&session)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let issue: String = sqlx::query_scalar("SELECT issue_id FROM work_queue")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        write_description(&a, &session).await;
+        ci_at(&shared, &git(&wt, &["rev-parse", "HEAD"]), "success");
+        let old = git(a.work.path(), &["rev-parse", "origin/main"]);
+        let merge = merged_elsewhere(&a, &shared);
+        if !reachable {
+            unreachable_origin(&a, a.work.path());
+        }
+        let args = json!({ "issue": issue, "reason": "Green and reviewed." });
+        let r = mcp_call(&a, &contact, "merge_pr", args).await;
+        assert!(r.starts_with("merged:"), "{r}");
+        let now = git(a.work.path(), &["rev-parse", "origin/main"]);
+        assert_eq!(now, if reachable { merge } else { old });
+    }
+}
