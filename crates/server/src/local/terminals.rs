@@ -256,9 +256,18 @@ impl Purpose {
     }
 }
 
-/// A session's row as a respawn reads it: kind, cwd, agent session, ended, purpose, model, driver.
-type RespawnRow = (String, String, String, Option<i64>, String, String, String);
-/// A session's row as a stall restart reads it: kind, cwd, agent session, purpose, model, state, driver.
+/// A session's row as a respawn reads it: kind, cwd, agent session, ended, purpose, model, driver, its saved file.
+type RespawnRow = (
+    String,
+    String,
+    String,
+    Option<i64>,
+    String,
+    String,
+    String,
+    String,
+);
+/// A session's row as a stall restart reads it: kind, cwd, agent session, purpose, model, state, driver, its saved file.
 type RestartRow = (
     String,
     String,
@@ -267,7 +276,42 @@ type RestartRow = (
     String,
     Option<String>,
     String,
+    String,
 );
+
+/// Whether an agent CLI's conversation id is safe as an argument.
+fn is_conversation_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// The reported conversation file if it is one now: a regular file (no link) with pi's `.jsonl` ending and header. Else
+/// empty: pi writes it at the first message, and what is there may have changed since the report.
+fn saved(file: &str) -> &str {
+    let path = Path::new(file);
+    let regular = path.symlink_metadata().is_ok_and(|m| m.is_file());
+    if regular && path.extension().is_some_and(|e| e == "jsonl") && has_pi_header(path) {
+        file
+    } else {
+        ""
+    }
+}
+
+/// pi's own test: the first line that parses is its session header. pi exits on any other file, at every Resume.
+fn has_pi_header(path: &Path) -> bool {
+    use std::io::{BufRead, BufReader, Read};
+    // shortcut: pi has no limit on the header's size, raise this one if a real header passes it
+    const HEADER_MAX: u64 = 64 * 1024;
+    std::fs::File::open(path).is_ok_and(|f| {
+        BufReader::new(f.take(HEADER_MAX))
+            .split(b'\n')
+            .map_while(Result::ok)
+            .find_map(|line| serde_json::from_slice::<serde_json::Value>(&line).ok())
+            .is_some_and(|entry| entry["type"] == "session" && entry["id"].is_string())
+    })
+}
 
 /// A review or plan council waiting its turn, as its start reads it.
 #[derive(sqlx::FromRow)]
@@ -850,6 +894,24 @@ impl Terminals {
             .map_err(down)?
     }
 
+    /// Keeps the conversation a pi session says it is in (`/new`, `/resume` and `/fork` change it), so Resume opens that
+    /// one. Only for a session that runs the reader's own setup: a sandboxed one could name a file its sandbox hides.
+    pub async fn set_conversation(
+        &self,
+        id: &str,
+        conversation: &str,
+        file: &str,
+    ) -> Result<(), AppError> {
+        self.server
+            .send(SetConversation {
+                id: id.to_owned(),
+                conversation: conversation.to_owned(),
+                file: file.to_owned(),
+            })
+            .await
+            .map_err(down)?
+    }
+
     /// Stops a running purpose session's CLI (the reader's Restart, or a stalled model's) and reopens its conversation
     /// in the same row and id (resume flag), keeping it running and supervised.
     pub async fn restart_cli(&self, id: &str) -> Result<(), AppError> {
@@ -929,6 +991,12 @@ pub struct Wake {
     pub id: String,
     pub line: String,
 }
+/// The conversation a pi session is in now: its id and the file it is saved in.
+pub struct SetConversation {
+    pub id: String,
+    pub conversation: String,
+    pub file: String,
+}
 pub struct Stop(pub String);
 pub struct StopAll;
 pub struct Dismiss(pub String);
@@ -947,6 +1015,7 @@ pub struct QuietResume;
 requests!(TerminalsServer, Call {
     StartSession => Result<TerminalSession, AppError>, timeout = INFINITY;
     Conversation => Result<String, AppError>, timeout = INFINITY;
+    SetConversation => Result<(), AppError>, timeout = INFINITY;
     Resume => Result<(), AppError>, timeout = INFINITY;
     ResumePurpose => Result<(), AppError>, timeout = INFINITY;
     End => Result<(), AppError>, timeout = INFINITY;
@@ -1073,6 +1142,33 @@ impl HandleCall<Conversation> for TerminalsServer {
                 .fetch_optional(&self.shared.pool)
                 .await;
         Reply::now(got.map(|id| id.unwrap_or_default()).map_err(Into::into))
+    }
+}
+
+impl HandleCall<SetConversation> for TerminalsServer {
+    async fn handle_call(
+        &mut self,
+        m: SetConversation,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, SetConversation> {
+        if !is_conversation_id(&m.conversation) || !Path::new(&m.file).is_absolute() {
+            return Reply::now(Err(AppError::Invalid(
+                "A conversation is reported by its id and its file's absolute path.".into(),
+            )));
+        }
+        let set = sqlx::query(
+            "UPDATE terminals SET agent_session_id = ?, agent_session_file = ? \
+             WHERE id = ? AND kind = ? AND purpose IN (?, ?)",
+        )
+        .bind(&m.conversation)
+        .bind(&m.file)
+        .bind(&m.id)
+        .bind(Kind::Pi.as_str())
+        .bind(Purpose::Ordinary.as_str())
+        .bind(Purpose::Repo.as_str())
+        .execute(&self.shared.pool)
+        .await;
+        Reply::now(set.map(drop).map_err(Into::into))
     }
 }
 
@@ -2302,9 +2398,7 @@ impl TerminalsServer {
         let resume = resume.trim();
         if !resume.is_empty()
             && (!matches!(purpose, Purpose::Ordinary | Purpose::Repo | Purpose::Review)
-                || !resume
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+                || !is_conversation_id(resume))
         {
             return Err(AppError::Invalid(
                 "Only an ordinary, repository or review Claude Code or pi session reopens a conversation, named by \
@@ -2315,7 +2409,7 @@ impl TerminalsServer {
         let built = if resume.is_empty() {
             argv(kind, command, &model, &shell, &id, &first).map_err(AppError::Invalid)?
         } else {
-            resume_argv(kind, command, &model, resume).map_err(AppError::Invalid)?
+            resume_argv(kind, command, &model, resume, "").map_err(AppError::Invalid)?
         };
         let argv = self.with_anvil(kind, purpose, driver, Path::new(cwd), built);
         // A review or plan council takes its turn on its CLI and model, behind those that already wait for it.
@@ -2417,12 +2511,12 @@ impl TerminalsServer {
     /// Reopens an ended Claude Code or pi session's conversation in a new process, in the same row.
     async fn respawn(&mut self, id: &str) -> Result<(), AppError> {
         let row: Option<RespawnRow> = sqlx::query_as(
-            "SELECT kind, cwd, agent_session_id, ended_ms, purpose, model, driver FROM terminals WHERE id = ?",
+            "SELECT kind, cwd, agent_session_id, ended_ms, purpose, model, driver, agent_session_file FROM terminals WHERE id = ?",
         )
         .bind(id)
         .fetch_optional(&self.shared.pool)
         .await?;
-        let Some((kind, cwd, agent, ended, purpose, model, driver)) = row else {
+        let Some((kind, cwd, agent, ended, purpose, model, driver, file)) = row else {
             return Err(AppError::Invalid("No such session.".into()));
         };
         if ended.is_none() || self.live.contains_key(id) {
@@ -2445,7 +2539,8 @@ impl TerminalsServer {
             purpose,
             driver,
             Path::new(&cwd),
-            resume_argv(kind, &command, &model, &agent).map_err(AppError::Precondition)?,
+            resume_argv(kind, &command, &model, &agent, saved(&file))
+                .map_err(AppError::Precondition)?,
         );
         let env = self.env(kind, purpose, driver, Path::new(&cwd), id)?;
         self.spawn(id, &argv, &cwd, (0, 0), env).await?;
@@ -2558,12 +2653,12 @@ impl TerminalsServer {
     /// The row stays `running`, and the session stays supervised under the same id.
     async fn restart_cli(&mut self, id: &str) -> Result<(), AppError> {
         let row: Option<RestartRow> = sqlx::query_as(
-            "SELECT kind, cwd, agent_session_id, purpose, model, state, driver FROM terminals WHERE id = ?",
+            "SELECT kind, cwd, agent_session_id, purpose, model, state, driver, agent_session_file FROM terminals WHERE id = ?",
         )
         .bind(id)
         .fetch_optional(&self.shared.pool)
         .await?;
-        let Some((kind, cwd, agent_session, purpose, model, state, driver)) = row else {
+        let Some((kind, cwd, agent_session, purpose, model, state, driver, file)) = row else {
             return Err(AppError::Invalid("No such session.".into()));
         };
         if state.as_deref() != Some("running") {
@@ -2626,7 +2721,8 @@ impl TerminalsServer {
             purpose,
             driver,
             Path::new(&cwd),
-            resume_argv(kind, &command, &model, &agent_session).map_err(AppError::Precondition)?,
+            resume_argv(kind, &command, &model, &agent_session, saved(&file))
+                .map_err(AppError::Precondition)?,
         );
         let env = self.env(kind, purpose, driver, Path::new(&cwd), id)?;
         self.spawn(id, &argv, &cwd, (0, 0), env).await?;
@@ -2741,7 +2837,7 @@ impl TerminalsServer {
         if !argv.is_empty() {
             let at = argv
                 .iter()
-                .position(|a| a == "--session-id" || a == "--resume")
+                .position(|a| matches!(a.as_str(), "--session-id" | "--session" | "--resume"))
                 .unwrap_or(argv.len());
             argv.splice(at..at, added);
         }

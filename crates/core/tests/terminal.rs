@@ -106,15 +106,28 @@ fn a_uuid_has_the_version_4_shape() {
 #[test]
 fn a_resume_reopens_the_conversation_by_its_id() {
     assert_eq!(
-        resume_argv(Kind::Claude, "claude --model opus", "", "id-1").unwrap(),
+        resume_argv(Kind::Claude, "claude --model opus", "", "id-1", "").unwrap(),
         ["claude", "--model", "opus", "--resume", "id-1"]
     );
     assert_eq!(
-        resume_argv(Kind::Pi, "", "", "id-2").unwrap(),
+        resume_argv(Kind::Pi, "", "", "id-2", "").unwrap(),
         ["pi", "--session-id", "id-2"]
     );
-    assert!(resume_argv(Kind::Shell, "", "", "id-3").is_err());
-    assert!(resume_argv(Kind::Claude, "", "", "").is_err());
+    assert!(resume_argv(Kind::Shell, "", "", "id-3", "").is_err());
+    assert!(resume_argv(Kind::Claude, "", "", "", "").is_err());
+}
+
+#[test]
+fn a_pi_resume_opens_the_saved_file() {
+    let file = "/pi/sessions/--repo--/2026_id-2.jsonl";
+    assert_eq!(
+        resume_argv(Kind::Pi, "pi -x", "m", "id-2", file).unwrap(),
+        ["pi", "-x", "--model", "m", "--session", file]
+    );
+    assert_eq!(
+        resume_argv(Kind::Claude, "", "", "id-1", file).unwrap(),
+        ["claude", "--resume", "id-1"]
+    );
 }
 
 #[test]
