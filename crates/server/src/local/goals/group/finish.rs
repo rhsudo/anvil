@@ -564,7 +564,12 @@ pub(in crate::local::goals) async fn finish_stop(
                 info: false,
             };
             inbox
-                .start_thread(&cwd, "Review stopped by the reader", message)
+                .start_thread(
+                    &cwd,
+                    Some(&review.goal),
+                    "Review stopped by the reader",
+                    message,
+                )
                 .await?;
         }
     }

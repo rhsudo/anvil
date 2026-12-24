@@ -125,15 +125,22 @@ impl Inbox {
         self.list.subscribe()
     }
 
-    /// Starts a thread in the repository holding `folder`.
+    /// Starts a thread in the repository holding `folder`. One about `goal` closes when that goal is done or ended;
+    /// with `None`, a session's thread is about the goal it works on.
     pub async fn start_thread(
         &self,
         folder: &str,
+        goal: Option<&str>,
         subject: &str,
         message: Message,
     ) -> Result<Sent, AppError> {
         let repo = crate::local::main_checkout(folder).await?;
-        let m = msg::Start(repo, subject.trim().to_owned(), message);
+        let m = msg::Start(
+            repo,
+            goal.map(str::to_owned),
+            subject.trim().to_owned(),
+            message,
+        );
         self.server.send(m).await.map_err(down)?
     }
 
@@ -201,7 +208,7 @@ impl Inbox {
 pub mod msg {
     use super::*;
 
-    pub struct Start(pub String, pub String, pub Message);
+    pub struct Start(pub String, pub Option<String>, pub String, pub Message);
     pub struct Send(pub String, pub Message);
     pub struct Answer(pub String, pub Vec<(String, Vec<String>)>);
     pub struct Release(pub String);
@@ -504,7 +511,7 @@ async fn close_thread(
     Ok(())
 }
 
-/// The goal is done: the open threads its sessions started close, inside the goal's transaction.
+/// The goal is done or ended: the open threads about it close, inside the goal's transaction.
 pub async fn close_goal_threads(
     tx: &mut Transaction<'_, Sqlite>,
     actor: &Actor,
@@ -521,7 +528,7 @@ pub async fn close_goal_threads(
     Ok(())
 }
 
-/// The closed threads' ids, in one string: a ledger commit that changes it (a goal done) republishes the inbox.
+/// The closed threads' ids, in one string: a ledger commit that changes it (a goal done or ended) republishes the inbox.
 async fn closed_threads(pool: &SqlitePool) -> Result<String, AppError> {
     let ids: Option<String> = sqlx::query_scalar(
         "SELECT group_concat(id) FROM (SELECT id FROM inbox_threads WHERE closed_ms IS NOT NULL ORDER BY id)",
@@ -935,7 +942,13 @@ impl InboxServer {
         })
     }
 
-    async fn start(&self, repo: String, subject: String, m: Message) -> Result<Sent, AppError> {
+    async fn start(
+        &self,
+        repo: String,
+        goal: Option<String>,
+        subject: String,
+        m: Message,
+    ) -> Result<Sent, AppError> {
         let subject = match subject.is_empty() {
             false => subject,
             true => m
@@ -955,9 +968,10 @@ impl InboxServer {
         let (contact, missing) = self.contact(&repo, &m.actor, &mut tags).await?;
         let (thread, now) = (new_id()?, now_ms());
         let mut tx = crate::begin(&self.pool).await?;
-        // A thread a goal's session starts is the goal's: it closes when the goal is done.
-        let goal = match &m.actor {
-            Actor::Session(id) => sender(&mut tx, id, "").await?.1,
+        // A thread a goal's session starts is the goal's too.
+        let goal = match (goal, &m.actor) {
+            (Some(goal), _) => goal,
+            (None, Actor::Session(id)) => sender(&mut tx, id, "").await?.1,
             _ => String::new(),
         };
         sqlx::query(
@@ -1430,10 +1444,10 @@ impl InboxServer {
 impl HandleCall<msg::Start> for InboxServer {
     async fn handle_call(
         &mut self,
-        msg::Start(repo, subject, m): msg::Start,
+        msg::Start(repo, goal, subject, m): msg::Start,
         me: &Ctx<Self>,
     ) -> Reply<Self, msg::Start> {
-        let r = self.start(repo, subject, m).await;
+        let r = self.start(repo, goal, subject, m).await;
         if let Ok(sent) = &r {
             for message in std::iter::once(&sent.message_id).chain(&sent.released) {
                 self.queue_wake(message, me).await;

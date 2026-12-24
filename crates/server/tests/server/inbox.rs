@@ -2099,6 +2099,40 @@ async fn inbox_read_never_shows_a_token_or_a_key() {
     asked.abort();
 }
 
+/// End goal closes the threads the goal's sessions started, as done does; the reader's own stay open.
+#[tokio::test]
+async fn an_ended_goal_closes_its_threads() {
+    let a = setup().await;
+    let (goal, _) = crate::goals::ready_groups(&a).await;
+    let repo = a.work.path().canonicalize().unwrap().display().to_string();
+    let group = crate::goals::start_group(&a, &goal, 1).await;
+    let sent = tool(
+        &a,
+        &group,
+        "inbox_send",
+        json!({ "subject": "From group 1", "body": "A question." }),
+    )
+    .await;
+    let theirs = thread_of(&sent);
+    a.ok(
+        "InboxService/StartThread",
+        json!({ "repo": repo, "subject": "Mine", "body": "Hi", "tags": [] }),
+    )
+    .await;
+    let r = a
+        .ok(
+            "GoalService/EndGoal",
+            json!({ "id": goal, "reason": "Not needed." }),
+        )
+        .await;
+    assert_eq!(r["goal"]["progress"], "ended", "{r}");
+    let closed = crate::work_queue::threads(&a, "From group 1").await;
+    assert_eq!(closed[0]["id"], json!(theirs));
+    assert_eq!(closed[0]["closed"], true, "{}", closed[0]);
+    let mine = crate::work_queue::threads(&a, "Mine").await;
+    assert!(mine[0]["closed"].is_null(), "{}", mine[0]);
+}
+
 /// A goal's work session, setting it up: the threads it starts are that goal's, so the goal's done closes them.
 #[tokio::test]
 async fn a_work_session_setting_a_goal_up_starts_the_goals_threads() {

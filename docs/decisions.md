@@ -716,6 +716,11 @@ workspace is `vscode-remote`.
 - **The cap.** After 3 agent messages in a thread since the reader last wrote, the next one is held: shown, but given
   to no one until the reader lets it through. Each later agent message is held too, until the reader writes; the
   reader's own message lets what was held through. Either way the thread stops waiting for the reader.
+- **A goal's threads close with it.** A thread is about a goal when one of its sessions started it, or when Anvil did
+  and named the goal ("Ready to merge", a session that stopped or stalled, a final gate that waits): `start_thread`
+  makes every caller say. They close in the transaction that makes the goal done. End goal closes them too: its
+  sessions are over, so nobody is left to answer. "Commits missed the merge" names no goal, because the work it
+  reports is still there after the merge.
 - **On the terminals stream.** The page gets the inbox on `WatchTerminals`, as it gets proposals: a browser allows six
   connections, and every stream keeps one. `InboxService.WatchInbox` serves the same thing.
 - **Delivery is pulled by the session, never typed** (group 2). The socket's `inbox` call hands a session what was

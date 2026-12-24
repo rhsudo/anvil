@@ -170,6 +170,7 @@ impl GoalsServer {
                 .bind(carry)
                 .execute(&mut **tx)
                 .await?;
+                crate::local::inbox::close_goal_threads(tx, actor, goal).await?;
             }
             GoalEnd::SetupCancelled | GoalEnd::SetupFailed { .. } => {}
         }
@@ -667,6 +668,8 @@ impl GoalsServer {
                 self.pool(),
                 &self.inbox,
                 &r.goal,
+                // Work left over after the merge: the goal's done must not close it unread.
+                None,
                 "Commits missed the merge",
                 body,
             )

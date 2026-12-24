@@ -614,7 +614,7 @@ async fn dashboard_tiles_count_for_one_repository_and_for_all() {
     };
     a.actors
         .inbox
-        .start_thread(&r, "A question", question)
+        .start_thread(&r, None, "A question", question)
         .await
         .unwrap();
 

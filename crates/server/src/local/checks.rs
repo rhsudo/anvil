@@ -818,7 +818,7 @@ impl LocalChecks {
         };
         let (inbox, repo) = (self.inbox.clone(), repo.to_owned());
         tokio::spawn(async move {
-            if let Err(e) = inbox.start_thread(&repo, DOCKER_DOWN, message).await {
+            if let Err(e) = inbox.start_thread(&repo, None, DOCKER_DOWN, message).await {
                 eprintln!("anvil: posting \"{DOCKER_DOWN}\" to the inbox failed: {e:?}");
             }
         });

@@ -492,7 +492,11 @@ impl NotifyServer {
             questions: vec![],
             info: false,
         };
-        if let Err(e) = self.inbox.start_thread(&t.cwd, &subject, message).await {
+        if let Err(e) = self
+            .inbox
+            .start_thread(&t.cwd, None, &subject, message)
+            .await
+        {
             eprintln!("anvil: posting \"{subject}\" to the inbox failed: {e:?}");
         }
         Ok(())

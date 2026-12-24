@@ -894,7 +894,7 @@ async fn the_contact_reports_and_wakes_an_unattended_work_session() {
     let repo = t._dir.path().join("repo");
     let inbox = &t.a.actors.inbox;
     inbox
-        .start_thread(repo.to_str().unwrap(), "Red CI", message)
+        .start_thread(repo.to_str().unwrap(), None, "Red CI", message)
         .await
         .unwrap();
     awake().await;

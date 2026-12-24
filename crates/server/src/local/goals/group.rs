@@ -2869,7 +2869,12 @@ pub(super) async fn ready_to_merge(
         info: false,
     };
     inbox
-        .start_thread(&cwd, &format!("Ready to merge: {title}"), message)
+        .start_thread(
+            &cwd,
+            Some(goal),
+            &format!("Ready to merge: {title}"),
+            message,
+        )
         .await
         .map(|_| ())
 }
@@ -4127,7 +4132,7 @@ impl GoalsServer {
         let (inbox, cwd) = (self.inbox.clone(), cwd.to_owned());
         tokio::spawn(async move {
             let subject = "Tests can't run: their container could not start";
-            if let Err(e) = inbox.start_thread(&cwd, subject, message).await {
+            if let Err(e) = inbox.start_thread(&cwd, None, subject, message).await {
                 eprintln!("anvil: posting \"{subject}\" to the inbox failed: {e:?}");
             }
         });

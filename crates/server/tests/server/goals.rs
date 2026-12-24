@@ -6481,6 +6481,51 @@ async fn ready_to_merge_waits_for_ci() {
     );
 }
 
+/// The goal's merge closes the "Ready to merge" thread Anvil started: nothing is left for the reader to do there.
+#[tokio::test]
+async fn a_merge_closes_the_goals_notice() {
+    let a = setup().await;
+    let (goal, shared, wt, session) = last_close_on_forgejo(&a).await;
+    pass_gate(&a, &session).await;
+    write_description(&a, &session).await;
+    let ready = || crate::work_queue::threads(&a, "Ready to merge: Speed up reviews");
+    let posted = ready().await;
+    assert_eq!(posted.len(), 1, "{posted:?}");
+    assert!(posted[0]["closed"].is_null(), "{}", posted[0]);
+
+    merge_at(&shared, &git(&wt, &["rev-parse", "HEAD"]));
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(got["goal"]["progress"], "done", "{got}");
+    let posted = ready().await;
+    assert_eq!(posted[0]["closed"], true, "{}", posted[0]);
+}
+
+/// The thread about a session that stopped while it owed work closes with its goal too.
+#[tokio::test]
+async fn a_done_goal_closes_a_stopped_sessions_notice() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    // Two nudges, then the thread.
+    for _ in 0..3 {
+        stop_now(&a, &session, false).await;
+    }
+    let stopped =
+        || crate::work_queue::threads(&a, "A session stopped while it owed complete_step 1.1");
+    let posted = stopped().await;
+    assert_eq!(posted.len(), 1, "{posted:?}");
+    assert!(posted[0]["closed"].is_null(), "{}", posted[0]);
+
+    for n in [1, 2] {
+        a.ok("GoalService/GroupDone", json!({ "goalId": goal, "n": n }))
+            .await;
+    }
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(got["goal"]["progress"], "done", "{got}");
+    let posted = stopped().await;
+    assert_eq!(posted[0]["closed"], true, "{}", posted[0]);
+}
+
 /// Workflow files, but none that runs on the pull request: ready at the second look that lists no check.
 #[tokio::test]
 async fn ready_to_merge_with_no_run_on_the_pr() {
@@ -12068,6 +12113,14 @@ async fn commits_a_merge_left_out_keep_their_branch() {
         assert_eq!(left.is_empty(), !late, "{left:?}");
         assert_eq!(told.len(), usize::from(late), "{told:?}");
         if late {
+            assert!(told[0]["closed"].is_null(), "{}", told[0]);
+            let about: String =
+                sqlx::query_scalar("SELECT goal_id FROM inbox_threads WHERE id = ?")
+                    .bind(told[0]["id"].as_str().unwrap())
+                    .fetch_one(&a.pool().await)
+                    .await
+                    .unwrap();
+            assert_eq!(about, "", "no goal's end closes it unread");
             assert!(
                 told[0].to_string().contains("Answer the comment"),
                 "{}",

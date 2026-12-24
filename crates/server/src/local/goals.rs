@@ -1577,6 +1577,7 @@ impl GoalsServer {
                     );
                     self.post_stall_card(
                         &cwd,
+                        &goal_id,
                         &format!("Session {} stopped replying: Anvil gave up", candidate.id),
                         body,
                     )
@@ -1620,6 +1621,7 @@ impl GoalsServer {
                     };
                     work::Info::Stalled {
                         session,
+                        goal: goal_id,
                         outcome,
                         cwd: cwd_c,
                         attempt,
@@ -1636,6 +1638,7 @@ impl GoalsServer {
     async fn stalled_typed(
         &self,
         session: &str,
+        goal: &str,
         cwd: &str,
         attempt: i64,
         since: i64,
@@ -1657,6 +1660,7 @@ impl GoalsServer {
         );
         self.post_stall_card(
             cwd,
+            goal,
             &format!("Session {session} stalled: retry {attempt} of 2"),
             body,
         )
@@ -1666,6 +1670,7 @@ impl GoalsServer {
     async fn post_stall_card(
         &self,
         cwd: &str,
+        goal: &str,
         subject: &str,
         body: String,
     ) -> Result<(), AppError> {
@@ -1676,7 +1681,9 @@ impl GoalsServer {
             questions: vec![],
             info: false,
         };
-        self.inbox.start_thread(cwd, subject, message).await?;
+        self.inbox
+            .start_thread(cwd, Some(goal), subject, message)
+            .await?;
         Ok(())
     }
 
@@ -2327,6 +2334,7 @@ impl GenServer for GoalsServer {
             work::Info::Recheck => {}
             work::Info::Stalled {
                 session,
+                goal,
                 outcome,
                 cwd,
                 attempt,
@@ -2337,7 +2345,7 @@ impl GenServer for GoalsServer {
                 match outcome {
                     TypeOutcome::Typed => {
                         if let Err(e) = self
-                            .stalled_typed(&session, &cwd, attempt, since, &role)
+                            .stalled_typed(&session, &goal, &cwd, attempt, since, &role)
                             .await
                         {
                             eprintln!(
@@ -3669,7 +3677,9 @@ impl GoalsServer {
             questions: vec![],
             info: false,
         };
-        self.inbox.start_thread(&cwd, &subject, message).await?;
+        self.inbox
+            .start_thread(&cwd, Some(&item.goal), &subject, message)
+            .await?;
         Ok(())
     }
 
