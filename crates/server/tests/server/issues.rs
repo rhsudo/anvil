@@ -391,9 +391,7 @@ async fn an_ordinary_terminal_agent_gets_anvils_shared_tools_for_its_launch_only
         assert!(
             !names
                 .iter()
-                // propose_itsaplan is every session's: the reader decides each write (goal "itsaplan integration").
-                .any(|n| (n.starts_with("propose_") && n != "propose_itsaplan")
-                    || n == "complete_step"),
+                .any(|n| n.starts_with("propose_") || n == "complete_step"),
             "{session}: {names:?}"
         );
     }
@@ -1043,7 +1041,6 @@ async fn save_keeps_the_conversation_from_the_transcript_and_the_readers_feedbac
     let (status, r) = call(&a.base, "IssueService/SaveIssue", json!({ "id": id })).await;
     assert_eq!(status, 200, "{r}");
     assert_eq!(r["issue"]["progress"], "saved");
-    assert_eq!(r["issue"]["forgejoRepo"], "rh/anvil");
     let (_, got) = call(&a.base, "IssueService/GetIssue", json!({ "id": id })).await;
     let stage = |name: &str| {
         got["stages"]
@@ -1079,119 +1076,21 @@ async fn save_keeps_the_conversation_from_the_transcript_and_the_readers_feedbac
     assert_eq!(list["issues"][0]["id"], id.as_str());
 }
 
+/// ANVIL-307: an issue lives in Anvil only. Saving one from a repository on Forgejo sends Forgejo nothing, and no call
+/// files it there.
 #[tokio::test]
-async fn file_creates_the_issue_once_and_a_refusal_leaves_it_saved_to_retry() {
-    let (a, forge, shared) = signed_in().await;
-    let work = checkout(&format!("{forge}/rh/anvil.git"));
-    let (_, id) = approved(&a, "pi", work.path()).await;
-    let create = "POST /api/v1/repos/rh/anvil/issues".to_owned();
-    shared.lock().unwrap().refuse.insert(
-        create.clone(),
-        (403, "You may not create issues here".into()),
-    );
-
-    let (status, r) = call(&a.base, "IssueService/FileIssue", json!({ "id": id })).await;
-    assert_ne!(status, 200);
-    assert!(
-        r["message"]
-            .as_str()
-            .unwrap()
-            .contains("You may not create issues here"),
-        "{r}"
-    );
-    let (_, got) = call(&a.base, "IssueService/GetIssue", json!({ "id": id })).await;
-    assert_eq!(
-        got["issue"]["progress"], "saved",
-        "a refusal leaves it saved"
-    );
-
-    shared.lock().unwrap().refuse.clear();
-    let (status, r) = call(&a.base, "IssueService/FileIssue", json!({ "id": id })).await;
-    assert_eq!(status, 200, "{r}");
-    assert_eq!(r["issue"]["progress"], "filed");
-    assert_eq!(
-        r["issue"]["forgejoUrl"],
-        "http://forge.test/rh/anvil/issues/2"
-    );
-    let sent: Vec<Value> = shared
-        .lock()
-        .unwrap()
-        .writes
-        .iter()
-        .filter(|(c, _)| *c == create)
-        .map(|(_, b)| b.clone())
-        .collect();
-    assert_eq!(sent.len(), 2, "one refused, one created");
-    assert_eq!(sent[1]["title"], "Speed up reviews");
-    assert_eq!(sent[1]["body"], "Big PRs take long to review.");
-    // Filing again changes nothing.
-    call(&a.base, "IssueService/FileIssue", json!({ "id": id })).await;
-    assert_eq!(
-        shared
-            .lock()
-            .unwrap()
-            .writes
-            .iter()
-            .filter(|(c, _)| *c == create)
-            .count(),
-        2
-    );
-}
-
-#[tokio::test]
-async fn an_origin_elsewhere_can_only_be_saved() {
-    let (a, _, shared) = signed_in().await;
-    let work = checkout("https://github.com/rh/anvil.git");
-    let (_, id) = approved(&a, "claude", work.path()).await;
-    let (status, r) = call(&a.base, "IssueService/FileIssue", json!({ "id": id })).await;
-    assert_ne!(status, 200);
-    assert!(
-        r["message"].as_str().unwrap().contains("can only be saved"),
-        "{r}"
-    );
-    let (_, got) = call(&a.base, "IssueService/GetIssue", json!({ "id": id })).await;
-    assert_eq!(got["issue"]["progress"], "saved");
-    assert_eq!(got["issue"]["forgejoRepo"], json!(null));
-    assert!(
-        shared.lock().unwrap().writes.is_empty(),
-        "nothing sent to Forgejo"
-    );
-}
-
-#[tokio::test]
-async fn two_files_at_once_create_one_issue() {
+async fn an_issue_is_never_filed_on_forgejo() {
     let (a, forge, shared) = signed_in().await;
     let work = checkout(&format!("{forge}/rh/anvil.git"));
     let (_, id) = approved(&a, "claude", work.path()).await;
-    shared.lock().unwrap().slow_issue_ms = 500;
-    let file = || {
-        let (base, id) = (a.base.clone(), id.clone());
-        tokio::spawn(
-            async move { call(&base, "IssueService/FileIssue", json!({ "id": id })).await },
-        )
-    };
-    let (one, two) = (file(), file());
-    let (one, two) = (one.await.unwrap(), two.await.unwrap());
-    let mut statuses = [one.0, two.0];
-    statuses.sort();
-    assert_eq!(statuses[0], 200, "{one:?} {two:?}");
-    assert_ne!(statuses[1], 200, "{one:?} {two:?}");
-    let refused = if one.0 == 200 { two.1 } else { one.1 };
-    assert!(
-        refused["message"]
-            .as_str()
-            .unwrap()
-            .contains("already being filed"),
-        "{refused}"
-    );
-    let creates = shared
-        .lock()
-        .unwrap()
-        .writes
-        .iter()
-        .filter(|(c, _)| c == "POST /api/v1/repos/rh/anvil/issues")
-        .count();
-    assert_eq!(creates, 1);
+    let r = ok(&a.base, "IssueService/SaveIssue", json!({ "id": id })).await;
+    assert_eq!(r["issue"]["progress"], "saved", "{r}");
+    let (status, _) = call(&a.base, "IssueService/FileIssue", json!({ "id": id })).await;
+    assert_ne!(status, 200, "no call files an issue");
+    let got = ok(&a.base, "IssueService/GetIssue", json!({ "id": id })).await;
+    assert_eq!(got["issue"].get("forgejoUrl"), None, "{got}");
+    let writes = shared.lock().unwrap().writes.clone();
+    assert!(writes.is_empty(), "sent to Forgejo: {writes:?}");
 }
 
 #[tokio::test]
@@ -1524,117 +1423,10 @@ async fn a_new_issue_session_is_named_by_the_issue_it_proposed() {
     waiting.abort();
 }
 
-#[tokio::test]
-async fn filed_on_itsaplan() {
-    let (a, forge, _) = signed_in().await;
-    let itsaplan = support::itsaplan::fake().await;
-    let (status, r) = call(
-        &a.base,
-        "ItsaplanService/SignIn",
-        json!({ "url": itsaplan.url, "key": support::itsaplan::key() }),
-    )
-    .await;
-    assert_eq!(status, 200, "{r}");
-    let linked = checkout(&format!("{forge}/rh/anvil.git"));
-    let path = linked.path().to_string_lossy().into_owned();
-    let (status, r) = call(&a.base, "LocalService/AddRepo", json!({ "path": path })).await;
-    assert_eq!(status, 200, "{r}");
-    let path = r["path"].as_str().unwrap().to_owned();
-    let (status, r) = call(
-        &a.base,
-        "ItsaplanService/LinkRepository",
-        json!({ "path": path, "project": "core.ANV" }),
-    )
-    .await;
-    assert_eq!(status, 200, "{r}");
-
-    // A linked repository's issue files in its itsaplan project, not on Forgejo.
-    let (_, r) = call(
-        &a.base,
-        "IssueService/CreateIssue",
-        json!({ "cwd": path, "type": "work", "title": "Read the board", "body": "Columns **and** cards." }),
-    )
-    .await;
-    let id = r["issue"]["id"].as_str().unwrap().to_owned();
-    assert_eq!(r["issue"]["itsaplanProject"], "core.ANV", "{r}");
-    // Its comments, made before it is filed, follow it there oldest first.
-    for body in ["First thought.", "Decided: **columns** first."] {
-        let (status, r) = call(
-            &a.base,
-            "IssueService/AddIssueComment",
-            json!({ "id": id, "body": body }),
-        )
-        .await;
-        assert_eq!(status, 200, "{r}");
-    }
-    assert_eq!(
-        r["issue"].get("forgejoRepo"),
-        None,
-        "Forgejo is not offered: {r}"
-    );
-    let (status, r) = call(&a.base, "IssueService/FileIssue", json!({ "id": id })).await;
-    assert_eq!(status, 200, "{r}");
-    assert_eq!(r["issue"]["progress"], "filed", "{r}");
-    assert_eq!(
-        (&r["issue"]["itsaplanKey"], &r["issue"]["itsaplanId"]),
-        (&json!("ANV-40"), &json!("40")),
-        "{r}"
-    );
-    assert_eq!(r["issue"].get("forgejoUrl"), None, "{r}");
-    assert_eq!(
-        itsaplan.writes.lock().unwrap()[0],
-        (
-            "POST /projects/core.ANV/issues".to_owned(),
-            json!({ "title": "Read the board", "description": "Columns **and** cards.", "columnId": 10, "typeId": 3 })
-        ),
-        "made once, in the first backlog column, as a Task (Anvil's work)"
-    );
-    let comments: Vec<(String, String)> = itsaplan.writes.lock().unwrap()[1..]
-        .iter()
-        .map(|(what, b)| {
-            (
-                what.clone(),
-                b["body"].as_str().unwrap_or_default().to_owned(),
-            )
-        })
-        .collect();
-    assert_eq!(comments.len(), 2, "{comments:?}");
-    for ((what, body), want) in comments
-        .iter()
-        .zip(["First thought.", "Decided: **columns** first."])
-    {
-        assert_eq!(what, "POST /issues/40/comments");
-        assert!(
-            body.starts_with("*From Anvil, ") && body.ends_with(want),
-            "{body}"
-        );
-    }
-    // Filed is filed: a second click writes nothing more, and the history says where it went.
-    call(&a.base, "IssueService/FileIssue", json!({ "id": id })).await;
-    assert_eq!(itsaplan.writes.lock().unwrap().len(), 3);
-    let mut rx = stream(&a.base, "IssueService/WatchIssue", json!({ "id": id })).await;
-    let h = tokio::time::timeout(Duration::from_secs(5), rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(h.to_string().contains("ANV-40"), "{h}");
-
-    // A repository that is not linked still files on Forgejo.
-    let other = checkout(&format!("{forge}/rh/anvil.git"));
-    let (_, r) = call(
-        &a.base,
-        "IssueService/CreateIssue",
-        json!({ "cwd": other.path(), "type": "bug", "title": "Elsewhere", "body": "x" }),
-    )
-    .await;
-    assert_eq!(r["issue"]["forgejoRepo"], "rh/anvil", "{r}");
-    assert_eq!(r["issue"].get("itsaplanProject"), None, "{r}");
-}
-
-/// issue_list lists this repository's issues from Anvil's records, filtered by lane name, state, type, filed and goal:
+/// issue_list lists this repository's issues from Anvil's records, filtered by lane name, state, type and goal:
 /// each with its id, key, title, type, state, lane and priority. Another folder's issues are never listed.
 #[tokio::test]
-async fn issue_list_filters_by_lane_state_type_filed_and_goal() {
+async fn issue_list_filters_by_lane_state_type_and_goal() {
     let a = setup().await;
     let (work, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let session = start(&a.base, "claude", work.path(), "").await;
@@ -1662,15 +1454,7 @@ async fn issue_list_filters_by_lane_state_type_filed_and_goal() {
     )
     .await;
     let pool = a.pool().await;
-    sqlx::query(
-        "INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key) VALUES (?, 12, 'ANV-12')",
-    )
-    .bind(&ids[1])
-    .execute(&pool)
-    .await
-    .unwrap();
     for (sql, id) in [
-        ("UPDATE issues SET progress = 'filed' WHERE id = ?", &ids[1]),
         ("UPDATE issues SET state = 'parked' WHERE id = ?", &ids[2]),
         (
             "UPDATE issues SET goal_id = 'goal-abc123' WHERE id = ?",
@@ -1704,7 +1488,7 @@ async fn issue_list_filters_by_lane_state_type_filed_and_goal() {
     assert!(
         all.contains(&format!(
             "- {} \"Read the board\": work, open, ready for work (the reader created it); lane Workflow into Anvil, \
-             priority high, itsaplan ANV-12",
+             priority high",
             ids[1]
         )),
         "{all}"
@@ -1727,11 +1511,6 @@ async fn issue_list_filters_by_lane_state_type_filed_and_goal() {
     );
     assert_eq!(by(json!({ "state": "parked" })).await, [ids[2].clone()]);
     assert_eq!(by(json!({ "type": "bug" })).await, [ids[0].clone()]);
-    assert_eq!(by(json!({ "filed": true })).await, [ids[1].clone()]);
-    assert_eq!(
-        by(json!({ "filed": false })).await,
-        [ids[0].clone(), ids[2].clone()]
-    );
     assert_eq!(by(json!({ "goal": "goal-abc" })).await, [ids[0].clone()]);
     assert!(
         list(json!({ "type": "bug", "state": "parked" }))
@@ -1745,13 +1524,12 @@ async fn issue_list_filters_by_lane_state_type_filed_and_goal() {
     assert!(got.starts_with("No type Bug: bug, "), "{got}");
 }
 
-/// A session finds issues by id prefix, itsaplan key or title words, each with its id, title, type, state, key, lane
+/// A session finds issues by key, id prefix or title words, each with its id, title, type, state, key, lane
 /// and priority; issue_history takes a prefix or a key, and refuses a prefix that names several issues.
 #[tokio::test]
 async fn issue_find_by_prefix_title_or_key() {
     let a = setup().await;
-    let work = tempfile::tempdir().unwrap();
-    let session = start(&a.base, "claude", work.path(), "").await;
+    let (work, session) = keyed_repo(&a).await;
     let mut ids = vec![];
     for (kind, title) in [("bug", "Board columns flicker"), ("work", "Read the board")] {
         let (status, r) = call(
@@ -1764,13 +1542,6 @@ async fn issue_find_by_prefix_title_or_key() {
         ids.push(r["issue"]["id"].as_str().unwrap().to_owned());
     }
     set_lane(&a.base, work.path(), &ids[1], "Workflow into Anvil", "high").await;
-    sqlx::query(
-        "INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key) VALUES (?, 12, 'ANV-12')",
-    )
-    .bind(&ids[1])
-    .execute(&a.pool().await)
-    .await
-    .unwrap();
     let tool = |name: &'static str, args: Value| {
         let (socket, token, session) = (a.socket(), a.token(), session.clone());
         async move {
@@ -1782,12 +1553,12 @@ async fn issue_find_by_prefix_title_or_key() {
         }
     };
     let read = format!(
-        "- {} \"Read the board\": work, open, ready for work (the reader created it); lane Workflow into Anvil, \
-         priority high, itsaplan ANV-12",
+        "- ANVI-2 ({}) \"Read the board\": work, open, ready for work (the reader created it); lane Workflow into Anvil, \
+         priority high",
         ids[1]
     );
     // By key (any case), by an id prefix, and by title words in any order.
-    assert_eq!(tool("issue_find", json!({ "query": "anv-12" })).await, read);
+    assert_eq!(tool("issue_find", json!({ "query": "anvi-2" })).await, read);
     assert_eq!(
         tool("issue_find", json!({ "query": &ids[1][..8] })).await,
         read
@@ -1800,7 +1571,7 @@ async fn issue_find_by_prefix_title_or_key() {
     assert_eq!(both.lines().count(), 2, "{both}");
     assert!(
         both.contains(&format!(
-            "- {} \"Board columns flicker\": bug, open, ready for work (the reader created it); no lane",
+            "- ANVI-1 ({}) \"Board columns flicker\": bug, open, ready for work (the reader created it); no lane",
             ids[0]
         )),
         "{both}"
@@ -1812,12 +1583,12 @@ async fn issue_find_by_prefix_title_or_key() {
     );
 
     // issue_history: a key or a prefix is enough.
-    for named in ["ANV-12", &ids[1][..8]] {
+    for named in ["ANVI-2", &ids[1][..8]] {
         let md = tool("issue_history", json!({ "id": named })).await;
         assert!(md.contains("Read the board"), "{named}: {md}");
     }
     // So for the tools that change an issue: issue_comment by key, then by prefix.
-    for (named, body) in [("anv-12", "By its key."), (&ids[1][..8], "By a prefix.")] {
+    for (named, body) in [("anvi-2", "By its key."), (&ids[1][..8], "By a prefix.")] {
         let r = tool("issue_comment", json!({ "id": named, "body": body })).await;
         assert_eq!(r, "commented.", "{named}");
     }
@@ -1840,7 +1611,7 @@ async fn issue_find_by_prefix_title_or_key() {
     )
     .await;
     assert_eq!(status, 200, "{r}");
-    let md = tool("issue_history", json!({ "id": "anv-12" })).await;
+    let md = tool("issue_history", json!({ "id": "anvi-2" })).await;
     assert!(md.contains("Read the board"), "{md}");
 }
 
@@ -2034,7 +1805,7 @@ async fn new_issue(base: &str, cwd: &Path, title: &str) -> String {
     r["issue"]["id"].as_str().unwrap().to_owned()
 }
 
-/// With no itsaplan at all, a repository has its own lanes, in the order made; a name it has (in any case) and "No lane"
+/// A repository has its own lanes, in the order made; a name it has (in any case) and "No lane"
 /// are refused. An issue takes one of its repository's lanes and a priority, and both clear; another repository's
 /// lane and a priority that isn't one are refused.
 #[tokio::test]
@@ -2093,170 +1864,6 @@ async fn lanes_and_priorities_are_anvils_own() {
     assert_eq!(planning(&a.base, &id).await, ("".into(), "low".into()));
 }
 
-/// The lanes kept before Anvil had its own (an itsaplan issue's, one set for its filing) become lanes and issues'
-/// lanes at start, even for an issue whose folder is gone (in the repository its itsaplan project is linked to). A
-/// lane changed or cleared since is kept as it is at the next start.
-#[tokio::test]
-async fn the_backfill_survives_a_gone_folder_and_later_edits() {
-    let a = setup().await;
-    let work = checkout("");
-    let gone = checkout("");
-    let main = String::from_utf8(
-        std::process::Command::new("git")
-            .args(["rev-parse", "--show-toplevel"])
-            .current_dir(work.path())
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap()
-    .trim()
-    .to_owned();
-    let (planned, filed, polish) = (
-        new_issue(&a.base, work.path(), "Planned").await,
-        new_issue(&a.base, gone.path(), "Filed from a worktree").await,
-        new_issue(&a.base, work.path(), "Polish").await,
-    );
-    drop(gone);
-    let pool = a.pool().await;
-    for (sql, binds) in [
-        (
-            "INSERT INTO itsaplan_links (path, project_id, project_key, project_name, linked_ms) \
-             VALUES (?, 3, 'core.ANV', 'Anvil', 1)",
-            vec![main.as_str()],
-        ),
-        (
-            "INSERT INTO issue_lanes (issue_id, lane_id, lane, priority) VALUES (?, 7, 'Workflow', 'high')",
-            vec![&planned],
-        ),
-        (
-            "INSERT INTO issue_lanes (issue_id, lane_id, lane, priority) VALUES (?, 9, 'Polish', 'low')",
-            vec![&polish],
-        ),
-        (
-            "INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key, lane_id, lane, priority) \
-             VALUES (?, 12, 'ANV-12', 7, 'Workflow', 'medium')",
-            vec![&filed],
-        ),
-    ] {
-        let mut q = sqlx::query(sql);
-        for b in binds {
-            q = q.bind(b);
-        }
-        q.execute(&pool).await.unwrap();
-    }
-    let db = a.dir.path().join("anvil.db");
-    let base = serve(&db).await;
-    let mut names: Vec<String> = lanes(&base, work.path())
-        .await
-        .into_iter()
-        .map(|l| l.0)
-        .collect();
-    names.sort();
-    assert_eq!(names, ["Polish", "Workflow"]);
-    let id_of = |name: &'static str| {
-        let base = base.clone();
-        let cwd = work.path().to_owned();
-        async move {
-            ok(&base, "IssueService/ListLanes", json!({ "cwd": cwd })).await["lanes"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|l| l["name"] == name)
-                .unwrap()["id"]
-                .as_str()
-                .unwrap()
-                .to_owned()
-        }
-    };
-    // The gone folder's issue is in the linked repository's lane, not one of its own.
-    let filed_lane =
-        ok(&base, "IssueService/GetIssue", json!({ "id": filed })).await["issue"]["laneId"].clone();
-    assert_eq!(filed_lane, json!(id_of("Workflow").await));
-    assert_eq!(
-        planning(&base, &planned).await,
-        ("Workflow".into(), "high".into())
-    );
-    assert_eq!(
-        planning(&base, &filed).await,
-        ("Workflow".into(), "medium".into())
-    );
-    assert_eq!(
-        planning(&base, &polish).await,
-        ("Polish".into(), "low".into())
-    );
-
-    // Edited since: moved to another lane, and cleared.
-    let polish_lane = id_of("Polish").await;
-    ok(
-        &base,
-        "IssueService/SetIssueLane",
-        json!({ "id": planned, "laneId": polish_lane, "priority": "low" }),
-    )
-    .await;
-    ok(
-        &base,
-        "IssueService/SetIssueLane",
-        json!({ "id": polish, "laneId": "0", "priority": "low" }),
-    )
-    .await;
-
-    let base = serve(&db).await;
-    assert_eq!(
-        planning(&base, &planned).await,
-        ("Polish".into(), "low".into())
-    );
-    assert_eq!(planning(&base, &polish).await, ("".into(), "low".into()));
-    assert_eq!(lanes(&base, work.path()).await.len(), 2);
-}
-
-/// The copied lanes are in their names' order, whichever issue came first, and migration 0060 puts back the order an
-/// earlier copy scrambled.
-#[tokio::test]
-async fn copied_lanes_are_in_their_names_order() {
-    const ORDER: [&str; 7] = [
-        "0 · Zero",
-        "1 · One",
-        "2 · Two",
-        "10 · Ten",
-        "Any time",
-        "Ideas",
-        "Later",
-    ];
-    let a = setup().await;
-    let work = checkout("");
-    let pool = a.pool().await;
-    for (n, lane) in ORDER.iter().enumerate().rev() {
-        let id = new_issue(&a.base, work.path(), lane).await;
-        sqlx::query(
-            "INSERT INTO issue_lanes (issue_id, lane_id, lane, priority) VALUES (?, ?, ?, 'low')",
-        )
-        .bind(id)
-        .bind(n as i64 + 1)
-        .bind(lane)
-        .execute(&pool)
-        .await
-        .unwrap();
-    }
-    let base = serve(&a.dir.path().join("anvil.db")).await;
-    let names = async || -> Vec<String> {
-        let all = lanes(&base, work.path()).await;
-        all.into_iter().map(|l| l.0).collect()
-    };
-    assert_eq!(names().await, ORDER);
-
-    sqlx::query("UPDATE lanes SET position = 100 - position")
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert_ne!(names().await, ORDER);
-    sqlx::raw_sql(include_str!("../../migrations/0060_lane_order.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert_eq!(names().await, ORDER);
-}
-
 /// A new lane `name` in `cwd`'s repository, and issue `id` in it with `priority`.
 async fn set_lane(base: &str, cwd: &Path, id: &str, name: &str, priority: &str) {
     let lane = ok(
@@ -2274,10 +1881,10 @@ async fn set_lane(base: &str, cwd: &Path, id: &str, name: &str, priority: &str) 
     .await;
 }
 
-/// Without itsaplan, an agent puts an issue in one of the repository's lanes by name (any case); an unknown name is
+/// An agent puts an issue in one of the repository's lanes by name (any case); an unknown name is
 /// refused, naming the lanes there are; an issue given no lane is in none, and the answer names the lanes.
 #[tokio::test]
-async fn issue_create_puts_an_issue_in_a_lane_by_name_without_itsaplan() {
+async fn issue_create_puts_an_issue_in_a_lane_by_name() {
     let a = setup().await;
     let work = checkout("");
     let session = start(&a.base, "claude", work.path(), "").await;
@@ -2325,57 +1932,6 @@ async fn issue_create_puts_an_issue_in_a_lane_by_name_without_itsaplan() {
         r.contains("In no lane; this repository's lanes: Now; Later."),
         "{r}"
     );
-}
-
-/// `propose_itsaplan` is listed only to a session whose repository is linked to itsaplan, with itsaplan signed in.
-#[tokio::test]
-async fn propose_itsaplan_is_listed_only_when_linked() {
-    let a = setup().await;
-    let itsaplan = support::itsaplan::fake().await;
-    let work = checkout("");
-    let names = |session: String| {
-        let (socket, token) = (a.socket(), a.token());
-        async move {
-            let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {
-                "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                           "io.modelcontextprotocol/clientCapabilities": {} } } });
-            mcp(&socket, Some(&token), &session, body).await["result"]["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|t| t["name"].as_str().unwrap().to_owned())
-                .collect::<Vec<_>>()
-        }
-    };
-    let listed = |names: &[String]| names.iter().any(|n| n == "propose_itsaplan");
-    let unlinked = start(&a.base, "claude", work.path(), "repo").await;
-    let got = names(unlinked).await;
-    assert!(got.iter().any(|n| n == "issue_create"), "{got:?}");
-    assert!(!listed(&got), "not linked, not signed in: {got:?}");
-
-    ok(
-        &a.base,
-        "ItsaplanService/SignIn",
-        json!({ "url": itsaplan.url, "key": support::itsaplan::key() }),
-    )
-    .await;
-    let signed_in = start(&a.base, "claude", work.path(), "repo").await;
-    assert!(!listed(&names(signed_in).await), "signed in, not linked");
-
-    let added = ok(
-        &a.base,
-        "LocalService/AddRepo",
-        json!({ "path": work.path() }),
-    )
-    .await;
-    ok(
-        &a.base,
-        "ItsaplanService/LinkRepository",
-        json!({ "path": added["path"], "project": "core.ANV" }),
-    )
-    .await;
-    let linked = start(&a.base, "claude", work.path(), "repo").await;
-    assert!(listed(&names(linked).await), "linked and signed in");
 }
 
 /// The reader's own issue starts ready (groomed as created); the reader clears and sets the mark through
@@ -3427,43 +2983,6 @@ async fn keys_number_a_linked_repositorys_issues_oldest_first() {
     assert_eq!(key_of(&a.base, &between).await, "ANVI-5");
 }
 
-/// Filing on itsaplan gives the issue its itsaplan key beside Anvil's, which stays.
-#[tokio::test]
-async fn keys_stay_when_filed_on_itsaplan() {
-    let (a, forge, _) = signed_in().await;
-    let itsaplan = support::itsaplan::fake().await;
-    ok(
-        &a.base,
-        "ItsaplanService/SignIn",
-        json!({ "url": itsaplan.url, "key": support::itsaplan::key() }),
-    )
-    .await;
-    let linked = checkout(&format!("{forge}/rh/anvil.git"));
-    let r = ok(
-        &a.base,
-        "LocalService/AddRepo",
-        json!({ "path": linked.path() }),
-    )
-    .await;
-    let path = r["path"].as_str().unwrap().to_owned();
-    ok(
-        &a.base,
-        "ItsaplanService/LinkRepository",
-        json!({ "path": path, "project": "core.ANV" }),
-    )
-    .await;
-    let p = new_project(&a.base, "Anvil", "ANVI").await;
-    link_repo(&a.base, &p, linked.path()).await;
-    let id = new_issue(&a.base, linked.path(), "Read the board").await;
-    assert_eq!(key_of(&a.base, &id).await, "ANVI-1");
-    let r = ok(&a.base, "IssueService/FileIssue", json!({ "id": id })).await;
-    assert_eq!(
-        (&r["issue"]["key"], &r["issue"]["itsaplanKey"]),
-        (&json!("ANVI-1"), &json!("ANV-40")),
-        "{r}"
-    );
-}
-
 /// A tool's text answer, called by `session` through the relay.
 async fn tool(a: &Anvil, session: &str, name: &str, args: Value) -> String {
     let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -3482,36 +3001,21 @@ async fn keyed_repo(a: &Anvil) -> (tempfile::TempDir, String) {
     (work, session)
 }
 
-async fn mark_itsaplan(a: &Anvil, id: &str, n: i64, key: &str) {
-    sqlx::query(
-        "INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key) VALUES (?, ?, ?)",
-    )
-    .bind(id)
-    .bind(n)
-    .bind(key)
-    .execute(&a.pool().await)
-    .await
-    .unwrap();
-}
-
-/// Every issue tool's `id` takes the Anvil key in any case, the id, a prefix of it, or the itsaplan key; an archived
-/// issue is still found by its keys.
+/// Every issue tool's `id` takes its key in any case, its id or a prefix of it; an archived issue is still found
+/// by its key.
 #[tokio::test]
-async fn resolve_by_anvil_key_any_case_uuid_prefix_or_itsaplan_key() {
+async fn resolve_by_key_any_case_or_uuid_prefix() {
     let a = setup().await;
     let (work, session) = keyed_repo(&a).await;
     let id = new_issue(&a.base, work.path(), "Read the board").await;
     new_issue(&a.base, work.path(), "Another").await;
-    mark_itsaplan(&a, &id, 40, "ANV-40").await;
-    for named in ["anvi-1", "ANVI-1", " Anvi-1 ", &id, &id[..8], "anv-40"] {
+    for named in ["anvi-1", "ANVI-1", " Anvi-1 ", &id, &id[..8]] {
         let md = tool(&a, &session, "issue_history", json!({ "id": named })).await;
         assert!(md.contains("Read the board"), "{named}: {md}");
     }
     ok(&a.base, "IssueService/ArchiveIssue", json!({ "id": id })).await;
-    for named in ["anvi-1", "ANV-40"] {
-        let md = tool(&a, &session, "issue_history", json!({ "id": named })).await;
-        assert!(md.contains("Read the board"), "archived, {named}: {md}");
-    }
+    let md = tool(&a, &session, "issue_history", json!({ "id": "anvi-1" })).await;
+    assert!(md.contains("Read the board"), "archived: {md}");
     let r = tool(
         &a,
         &session,
@@ -3520,35 +3024,6 @@ async fn resolve_by_anvil_key_any_case_uuid_prefix_or_itsaplan_key() {
     )
     .await;
     assert_eq!(r, "commented.");
-}
-
-/// A name that is one issue's Anvil key and another's itsaplan key is refused, naming both; both keys on one issue
-/// name it.
-#[tokio::test]
-async fn resolve_refuses_a_name_two_issues_share() {
-    let a = setup().await;
-    let (work, session) = keyed_repo(&a).await;
-    let x = new_issue(&a.base, work.path(), "Anvil's twelve").await;
-    let y = new_issue(&a.base, work.path(), "Itsaplan's twelve").await;
-    mark_itsaplan(&a, &y, 12, "ANVI-1").await;
-    let r = tool(&a, &session, "issue_history", json!({ "id": "anvi-1" })).await;
-    assert!(r.contains("names 2 issues"), "{r}");
-    for (id, title) in [(&x, "Anvil's twelve"), (&y, "Itsaplan's twelve")] {
-        assert!(r.contains(id.as_str()) && r.contains(title), "{r}");
-    }
-    let r = tool(
-        &a,
-        &session,
-        "issue_comment",
-        json!({ "id": "ANVI-1", "body": "x" }),
-    )
-    .await;
-    assert!(r.contains("names 2 issues"), "{r}");
-
-    let z = new_issue(&a.base, work.path(), "Both keys").await;
-    mark_itsaplan(&a, &z, 13, "ANVI-3").await;
-    let md = tool(&a, &session, "issue_history", json!({ "id": "anvi-3" })).await;
-    assert!(md.contains("Both keys"), "{md}");
 }
 
 /// Every tool output that names an issue leads with its Anvil key; a repository without a project keeps today's text.
@@ -3652,21 +3127,18 @@ async fn keys_given_to_a_straggler_by_linking_again() {
     assert_eq!(key_of(&a.base, &late).await, "ANVI-3");
 }
 
-/// A database migrated up to 0066 keeps its marks through 0067: a ready issue was marked by the reader, an issue the
-/// system created is automated, and the rest are neither.
-#[tokio::test]
-async fn grooming_backfill_marks_ready_issues_and_anvils_own() {
-    let dir = tempfile::tempdir().unwrap();
-    let old = dir.path().join("migrations");
+/// A database in `dir` with the migrations before `end` applied, as an older Anvil left it.
+async fn migrated_before(dir: &Path, end: &str) -> (std::path::PathBuf, sqlx::SqlitePool) {
+    let old = dir.join("migrations");
     std::fs::create_dir(&old).unwrap();
     let all = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
     for e in std::fs::read_dir(&all).unwrap() {
         let name = e.unwrap().file_name().into_string().unwrap();
-        if name.ends_with(".sql") && name.as_str() < "0067" {
+        if name.ends_with(".sql") && name.as_str() < end {
             std::fs::copy(all.join(&name), old.join(&name)).unwrap();
         }
     }
-    let db = dir.path().join("a.db");
+    let db = dir.join("a.db");
     let pool = sqlx::SqlitePool::connect_with(
         sqlx::sqlite::SqliteConnectOptions::new()
             .filename(&db)
@@ -3680,6 +3152,73 @@ async fn grooming_backfill_marks_ready_issues_and_anvils_own() {
         .run(&pool)
         .await
         .unwrap();
+    (db, pool)
+}
+
+/// ANVIL-307: retiring itsaplan (0087) drops its sign-in and tables, and keeps every issue with its lane, priority,
+/// Forgejo page and history; a filed issue is a saved one.
+#[tokio::test]
+async fn retiring_itsaplan_keeps_issues_lanes_and_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, pool) = migrated_before(dir.path(), "0087").await;
+    for sql in [
+        "INSERT INTO settings (key, value) VALUES ('itsaplan_url', 'http://plan.test'), ('itsaplan_key', 'k'), \
+         ('forgejo_base_url', 'http://forge.test')",
+        "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, state, forgejo_url, created_ms, updated_ms) \
+         VALUES ('plan', '/r', '', '', 'On itsaplan', 'x', 'filed', 'open', '', 0, 0), \
+         ('forge', '/r', '', '', 'On Forgejo', 'x', 'filed', 'closed', 'http://forge.test/r/r/issues/7', 0, 0), \
+         ('draft', '/r', '', '', 'Approved', 'x', 'approved', NULL, '', 0, 0)",
+        "INSERT INTO itsaplan_links (path, project_id, project_key, project_name, linked_ms) VALUES ('/r', 3, 'core.ANV', 'Anvil', 0)",
+        "INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key) VALUES ('plan', 12, 'ANV-12')",
+        "INSERT INTO itsaplan_outbox (goal_id, kind, created_ms) VALUES ('g', 'tick', 0)",
+        "INSERT INTO lanes (id, path, name, position, itsaplan_id, created_ms) VALUES (1, '/r', 'Now', 0, 7, 0), (2, '/r', 'Later', 1, NULL, 0)",
+        "INSERT INTO issue_planning (issue_id, lane_id, priority) VALUES ('plan', 1, 'high'), ('forge', 2, 'low')",
+        "INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) VALUES \
+         (0, 'reader', '', 'issue', 'plan', 'filed', 'null', '{\"itsaplan\":\"ANV-12\"}')",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    pool.close().await;
+
+    let pool = anvil_server::open_db(&db).await.unwrap();
+    let issues: Vec<String> = sqlx::query_scalar(
+        "SELECT concat_ws(' | ', i.id, i.progress, i.forgejo_url, l.name, p.priority) FROM issues i \
+         LEFT JOIN issue_planning p ON p.issue_id = i.id LEFT JOIN lanes l ON l.id = p.lane_id ORDER BY i.id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        issues,
+        [
+            "draft | approved",
+            "forge | saved | http://forge.test/r/r/issues/7 | Later | low",
+            "plan | saved | Now | high",
+        ]
+    );
+    let left: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE name LIKE '%itsaplan%' OR sql LIKE '%itsaplan_id%' \
+         UNION SELECT key FROM settings WHERE key LIKE 'itsaplan%'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(left.is_empty(), "{left:?}");
+    let kept: Vec<String> = sqlx::query_scalar(
+        "SELECT to_json FROM events WHERE action = 'filed' UNION ALL SELECT value FROM settings",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(kept, ["{\"itsaplan\":\"ANV-12\"}", "http://forge.test"]);
+}
+
+/// A database migrated up to 0066 keeps its marks through 0067: a ready issue was marked by the reader, an issue the
+/// system created is automated, and the rest are neither.
+#[tokio::test]
+async fn grooming_backfill_marks_ready_issues_and_anvils_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, pool) = migrated_before(dir.path(), "0067").await;
     for sql in [
         "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms, ready) VALUES \
          ('ready', '/r', '', 'claude', 'Ready', 'x', 'saved', 0, 0, 1), \

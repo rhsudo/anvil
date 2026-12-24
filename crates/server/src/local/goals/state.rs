@@ -12,8 +12,7 @@ impl GoalsServer {
     /// The one way a goal reaches an end state: `to`, from the progress read in this transaction. `Ok(None)` when the
     /// goal can't take `to` from there: finished already, a setup end once past setup, or Done with groups left.
     /// Ended: running groups are carried (`carry`) or not started again (a closed issue's end, which leaves its other
-    /// groups as they are); with `carry`, every group not done is carried, and a ready goal's itsaplan subtasks are
-    /// cancelled. A setup's issue is open again. `after_end` follows its commit.
+    /// groups as they are); with `carry`, every group not done is carried. A setup's issue is open again. `after_end` follows its commit.
     pub(super) async fn transition(
         &self,
         goal: &str,
@@ -136,31 +135,10 @@ impl GoalsServer {
         };
         match &to {
             GoalEnd::Done => {
-                crate::itsaplan::mirror::enqueue(tx, goal, "goal_done", json!({})).await?;
                 close_issue(tx, actor, goal).await?;
                 crate::local::inbox::close_goal_threads(tx, actor, goal).await?;
             }
             GoalEnd::Ended { carry, .. } => {
-                // A cancelled setup reopened its issue and mirrored nothing: completing its itsaplan issue would be
-                // wrong. A closed issue already owns the itsaplan move.
-                if from == Progress::Ready && *carry {
-                    let open: Vec<i64> = sqlx::query_scalar(
-                        "SELECT n FROM goal_groups WHERE goal_id = ? AND state != 'done'",
-                    )
-                    .bind(goal)
-                    .fetch_all(&mut **tx)
-                    .await?;
-                    for n in open {
-                        crate::itsaplan::mirror::enqueue(
-                            tx,
-                            goal,
-                            "subtask_canceled",
-                            json!({ "n": n }),
-                        )
-                        .await?;
-                    }
-                    crate::itsaplan::mirror::enqueue(tx, goal, "goal_done", json!({})).await?;
-                }
                 sqlx::query(
                     "UPDATE goal_groups SET state = CASE WHEN ? THEN 'carried' ELSE 'not_started' END \
                      WHERE goal_id = ? AND state != 'done' AND (? OR state = 'running')",
@@ -598,8 +576,6 @@ impl GoalsServer {
                 json!({ "state": "done", "by": "merge", "pr": number }),
             );
             ledger::record(&mut tx, by, change).await?;
-            crate::itsaplan::mirror::enqueue(&mut tx, goal, "subtask_done", json!({ "n": n }))
-                .await?;
             close_group_issues(&mut tx, by, goal, n, url).await?;
             ended = self
                 .transition_in(&mut tx, goal, &GoalEnd::Done, by)
@@ -766,8 +742,6 @@ impl GoalsServer {
             json!({ "state": "done", "by": "adopted", "pr": number }),
         );
         ledger::record(&mut tx, &actor, change).await?;
-        crate::itsaplan::mirror::enqueue(&mut tx, &m.goal_id, "subtask_done", json!({ "n": m.n }))
-            .await?;
         close_group_issues(&mut tx, &actor, &m.goal_id, m.n, &m.pr_url).await?;
         self.store_pr(&mut tx, &actor, &m.goal_id, m.n, (repo, number, &m.pr_url))
             .await?;
@@ -1034,7 +1008,6 @@ impl GoalsServer {
             json!({ "state": "done", "by": "reader" }),
         );
         ledger::record(&mut tx, &Actor::Reader, change).await?;
-        crate::itsaplan::mirror::enqueue(&mut tx, goal, "subtask_done", json!({ "n": n })).await?;
         let ended = self
             .transition_in(&mut tx, goal, &GoalEnd::Done, &Actor::Reader)
             .await?;

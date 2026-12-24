@@ -270,7 +270,7 @@ export type WorkItem = Message<"anvil.v1.WorkItem"> & {
   title: string;
 
   /**
-   * Its Anvil key (ANVIL-12) when its repository is in a project, else its itsaplan key (ANVI-40) when filed there.
+   * Its Anvil key (ANVIL-12) when its repository is in a project.
    *
    * @generated from field: string key = 3;
    */

@@ -687,7 +687,7 @@ fn denied(cwd: &Path, setup: bool, sandboxed: bool) -> Vec<String> {
 }
 
 /// What no purpose session may read (issue 087b41f0): the reader's Forgejo token where tea and git keep it, gh's, and
-/// Anvil's database, which holds the Forgejo token and the itsaplan key. And the key every session's MCP
+/// Anvil's database, which holds the Forgejo token. And the key every session's MCP
 /// token is made from: with it, a session could speak for any other. Anvil writes to Forgejo for its sessions. Nor what
 /// the reader typed in shells, REPLs and database clients, pi's folder (their conversations, memories and sign-ins) and
 /// Claude Code's config, which can hold MCP servers' keys. Claude Code's folder has exceptions: `beside_memory` for

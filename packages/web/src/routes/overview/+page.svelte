@@ -64,7 +64,7 @@
 	const cards = $derived(boardCards());
 	// Quiet mode: no goal's or agent's ask, and no Claude Code or pi session (kept, and back in Assistant mode).
 	const needs = $derived(assistant() ? cards.filter((c) => c.needs && inRepo(filter, c.repo)) : []);
-	// A proposal for a new issue, or a write to itsaplan an agent asks for, has no goal (and so no card): it waits in
+	// A proposal for a new issue has no goal (and so no card): it waits in
 	// its session.
 	// Under a repository, it follows its session's repository; with no session, it shows under All only.
 	const proposalRepo = (sessionId: string) => sessions.list.find((t) => t.id === sessionId)?.repo ?? '';
@@ -72,7 +72,7 @@
 		assistant() ? proposals.list.filter((p) => !p.goalId && inRepo(filter, proposalRepo(p.sessionId))) : []
 	);
 	const live = $derived(sessions.list.filter((s) => s.running && (assistant() || s.kind === 'shell') && inRepo(filter, s.repo)));
-	const cardLink = (c: (typeof cards)[number]) => cardHref({ goal: resolve('/local/goal'), issue: resolve('/local/issue'), itsaplan: resolve('/itsaplan/issue') }, c);
+	const cardLink = (c: (typeof cards)[number]) => cardHref({ goal: resolve('/local/goal'), issue: resolve('/local/issue') }, c);
 	// Starred repositories (Local's star), each with a menu of its branches: a branch opens its local changes.
 	const stars = $derived(repos.filter((r) => starred.paths.includes(r.path) && inRepo(filter, r.path)));
 	let anchors = $state<Record<string, HTMLElement>>({});
@@ -217,7 +217,7 @@
 			<PaneTitle title="Needs you" count={needs.length + issueProposals.length} />
 			<ul class="m-0 max-h-[220px] list-none overflow-y-auto p-0">
 				{#each issueProposals as p (p.sessionId)}
-					<li><button type="button" class="{item} w-full text-left" onclick={() => showInDock(p.sessionId)}><span class="min-w-0 flex-1 truncate">{p.title}</span><span class="flex-none text-primary">{p.kind === 'itsaplan' ? 'write to itsaplan' : 'issue proposal'}</span></button></li>
+					<li><button type="button" class="{item} w-full text-left" onclick={() => showInDock(p.sessionId)}><span class="min-w-0 flex-1 truncate">{p.title}</span><span class="flex-none text-primary">issue proposal</span></button></li>
 				{/each}
 				{#each needs as c (c.key)}
 					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- cardLink() resolves the route; only the query differs -->

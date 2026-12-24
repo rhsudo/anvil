@@ -1,7 +1,7 @@
 //! Projects are Anvil's own: a name and a key prefix (fixed once made), and the local repositories linked to it, each
 //! in at most one. An issue in a linked repository gets its key (PREFIX-N) at creation, from the project's counter,
 //! which only goes up; the issue keeps it for life. In `projects`, `project_repos` and `issues.project_id`/`key_n`,
-//! read and written only by the issues actor. No forge, itsaplan or model is involved.
+//! read and written only by the issues actor. No forge or model is involved.
 
 use sqlx::{Sqlite, Transaction};
 
@@ -248,12 +248,11 @@ impl Db {
         self.ledger.commit(tx).await
     }
 
-    /// The issue `named` names: its Anvil key (any case) or itsaplan key, archived ones included; its id; or a prefix
-    /// of the id among the listed issues. A key that is Anvil's for one issue and itsaplan's for another, or a prefix
-    /// of several, is `Ambiguous`. None found: the name as given (the caller's read refuses it).
+    /// The issue `named` names: its key (any case), archived ones included; its id; or a prefix of the id among the
+    /// listed issues. A prefix of several is `Ambiguous`. None found: the name as given (the caller's read refuses it).
     pub(super) async fn resolve(&self, named: &str) -> Result<Resolved, AppError> {
         let q = named.trim();
-        let anvil: Option<String> = match q.rsplit_once('-') {
+        let keyed: Option<String> = match q.rsplit_once('-') {
             Some((prefix, n)) if n.parse::<i64>().is_ok() => {
                 sqlx::query_scalar(
                     "SELECT i.id FROM issues i JOIN projects p ON p.id = i.project_id \
@@ -266,21 +265,8 @@ impl Db {
             }
             _ => None,
         };
-        let itsaplan: Option<String> = sqlx::query_scalar(
-            "SELECT issue_id FROM itsaplan_issues WHERE itsaplan_key = ? COLLATE NOCASE",
-        )
-        .bind(q)
-        .fetch_optional(&self.pool)
-        .await?;
-        match (anvil, itsaplan) {
-            (Some(a), Some(b)) if a != b => {
-                return Ok(Resolved::Ambiguous(vec![
-                    self.issue(&a).await?,
-                    self.issue(&b).await?,
-                ]));
-            }
-            (Some(id), _) | (None, Some(id)) => return Ok(Resolved::One(id)),
-            (None, None) => {}
+        if let Some(id) = keyed {
+            return Ok(Resolved::One(id));
         }
         let exact: Option<String> = sqlx::query_scalar("SELECT id FROM issues WHERE id = ?")
             .bind(q)

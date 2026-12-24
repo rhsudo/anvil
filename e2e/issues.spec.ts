@@ -228,7 +228,6 @@ test.beforeAll(async () => {
 			req.on('data', (c) => (raw += c));
 			req.on('end', () => {
 				created.push(JSON.parse(raw));
-				if (created.length === 1) return json({ message: 'You may not create issues here' }, 403);
 				json({ number: 7, html_url: `${forge}/rh/anvil/issues/7` }, 201);
 			});
 			return;
@@ -251,7 +250,7 @@ test.beforeAll(async () => {
 
 test.afterAll(() => forgejo.close());
 
-test('an approved issue is filed from beside the terminal, after a refusal; its page shows and exports the record', async ({ page }) => {
+test('an approved issue is saved beside the terminal and sent nowhere; its page shows and exports the record', async ({ page }) => {
 	test.setTimeout(90_000);
 	await setCommands(page, fake);
 	await page.goto('/?section=forgejo');
@@ -277,16 +276,13 @@ test('an approved issue is filed from beside the terminal, after a refusal; its 
 		await review.getByRole('button', { name: 'Save', exact: true }).click();
 		await review.getByRole('button', { name: 'Approve with feedback' }).click();
 
-		// Beside the terminal: Save or File. Forgejo refuses; the issue stays saved, and File works the second time.
+		// Beside the terminal: Save, and nothing offers to file it, though the repository is on Forgejo (ANVIL-307).
 		const approved = page.getByRole('complementary', { name: 'Approved issue' });
-		await expect(approved).toContainText('Approved. Save it, or file it on Forgejo.');
-		await approved.getByRole('button', { name: 'File on Forgejo' }).click();
-		await expect(approved.getByRole('alert')).toContainText('You may not create issues here');
-		await expect(approved.getByTestId('issue-progress')).toHaveText('Saved in Anvil, not filed.');
-		await approved.getByRole('button', { name: 'File on Forgejo' }).click();
-		await expect(approved).toContainText(`Filed: ${forge}/rh/anvil/issues/7`);
-		expect(created).toHaveLength(2);
-		expect(created[1]).toMatchObject({ title: 'Speed up reviews' });
+		await expect(approved.getByTestId('issue-progress')).toHaveText('Approved, not saved yet.');
+		await expect(approved.getByRole('button', { name: /File/ })).toHaveCount(0);
+		await approved.getByRole('button', { name: 'Save' }).click();
+		await expect(approved.getByTestId('issue-progress')).toHaveText('Saved in Anvil.');
+		expect(created).toHaveLength(0);
 
 		// Its page: the issue, the proposal with the feedback, the conversation from the transcript, and the export.
 		await approved.getByRole('link', { name: 'Open the issue' }).click();
@@ -299,15 +295,15 @@ test('an approved issue is filed from beside the terminal, after a refusal; its 
 		await page.getByRole('button', { name: 'Copy as Markdown' }).click();
 		await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible();
 		const md = await page.evaluate(() => navigator.clipboard.readText());
-		expect(md).toContain(`Filed: ${forge}/rh/anvil/issues/7`);
+		expect(md).toContain('Progress: saved');
 		expect(md).toContain('## Conversation');
 
-		// Goals shows it in its repository's lane, filed.
+		// Goals shows it in its repository's lane, with no way to file it.
 		await page.goto('/issues');
 		const listed = page.locator(`[id="${dir}"]`).getByTestId('board-card');
 		await expect(listed).toHaveCount(1);
 		await expect(listed).toContainText('Speed up reviews');
-		await expect(listed.getByRole('link', { name: 'On Forgejo ↗' })).toHaveAttribute('href', `${forge}/rh/anvil/issues/7`);
+		await expect(listed.getByRole('button')).toHaveCount(0);
 	} finally {
 		await cleanup(page, dir);
 		await api(page, 'AuthService/ClearToken', {});
@@ -391,7 +387,7 @@ test('a saved issue is typed, parked, reopened, commented on and closed with evi
 		await choose(page, 'Type', 'Bug');
 		await expect(approved.getByRole('combobox', { name: 'Type' })).toHaveText('Bug');
 		await approved.getByRole('button', { name: 'Save' }).click();
-		await expect(approved.getByTestId('issue-progress')).toHaveText('Saved in Anvil, not filed.');
+		await expect(approved.getByTestId('issue-progress')).toHaveText('Saved in Anvil.');
 		await approved.getByRole('link', { name: 'Open the issue' }).click();
 		await expect(page.getByTestId('issue-state')).toHaveText('open');
 		const id = new URL(page.url()).searchParams.get('id')!;
@@ -558,119 +554,6 @@ test('Save as written keeps the reader’s own issue and opens it', async ({ pag
 	}
 });
 
-// Lane and priority (goals/anvil-does-the-upkeep-the-repository-ses group 6): in a repository linked to an itsaplan
-// project, the reader files with a lane (one of the project's initiatives) and a priority, set in the same create, then
-// changes the lane on the issue. Against a small fake itsaplan; the Anvil server calls it, not the browser.
-const ITSAPLAN_KEY = ['itsaplan-', 'e2e-lane-', '4'.repeat(10)].join('');
-const lanes = { initiative: null as null | { id: number; title: string }, priority: null as null | string, writes: [] as string[] };
-const initiatives = [
-	{ id: 7, title: 'Workflow into Anvil', status: 'active' },
-	{ id: 9, title: 'Upkeep', status: 'active' }
-];
-let laneServer: Server;
-let laneUrl = '';
-
-test.beforeAll(async () => {
-	const project = { id: 3, teamId: 1, teamName: 'Core', teamRef: 'core', key: 'ANV', ref: 'core.ANV', name: 'Anvil', description: '' };
-	const answer = (path: string, query: URLSearchParams): unknown => {
-		if (path === '/me') return { authenticated: true, user: { id: 'u-1', name: 'Rae Holt', email: 'rae@example.test', timezone: 'UTC', isAgent: false } };
-		if (path === '/projects') return [project];
-		if (path === '/projects/core.ANV')
-			return { project, columns: [{ id: 10, name: 'Backlog', stateType: 'backlog' }], issueTypes: [{ id: 3, name: 'Task' }], assignees: [] };
-		if (path === '/projects/core.ANV/issues' || path === '/projects/core.ANV/cycles' || path === '/projects/core.ANV/documents') return [];
-		if (path === '/projects/core.ANV/initiatives') return { items: initiatives, total: initiatives.length, page: 1, pageSize: 100 };
-		const one = initiatives.find((i) => path === `/initiatives/${i.id}`);
-		if (one) return { ...one, projectId: 3, description: '', ownerUserId: null, priority: null, startDate: null };
-		if (path === '/issues/41')
-			return { id: 41, projectId: 3, identifier: 'ANV-41', title: 'Tidy the board', description: '', columnId: 10, assigneeUserId: null, subtasks: [], checklists: [], ...lanes };
-		if (path === '/sync/rev') return { revs: Object.fromEntries((query.get('scopes') ?? '').split(',').map((s) => [s, String(lanes.writes.length)])) };
-		return undefined;
-	};
-	laneServer = createServer((req, res) => {
-		const u = new URL(req.url ?? '/', 'http://fake');
-		res.setHeader('content-type', 'application/json');
-		if (req.headers['x-api-key'] !== ITSAPLAN_KEY) {
-			res.statusCode = 401;
-			return res.end('{"error":"Invalid API key"}');
-		}
-		if (req.method !== 'GET') {
-			let sent = '';
-			req.on('data', (c) => (sent += c));
-			req.on('end', () => {
-				lanes.writes.push(`${req.method} ${u.pathname} ${sent}`);
-				// Made as itsaplan makes it, so the issue reads back the same.
-				const b = JSON.parse(sent || '{}');
-				if ('initiativeId' in b) lanes.initiative = initiatives.find((i) => i.id === b.initiativeId) ?? null;
-				if ('priority' in b) lanes.priority = b.priority;
-				res.statusCode = req.method === 'POST' ? 201 : 200;
-				res.end(JSON.stringify(req.method === 'POST' ? { id: 41, identifier: 'ANV-41' } : { id: 41 }));
-			});
-			return;
-		}
-		const body = answer(u.pathname, u.searchParams);
-		res.statusCode = body === undefined ? 404 : 200;
-		res.end(JSON.stringify(body ?? { error: 'Not found' }));
-	});
-	await new Promise<void>((resolve) => laneServer.listen(0, '127.0.0.1', resolve));
-	laneUrl = `http://127.0.0.1:${(laneServer.address() as AddressInfo).port}`;
-});
-
-test.afterAll(() => laneServer.close());
-
-test('an issue is filed on itsaplan with a lane and a priority, and its lane changes on the issue', async ({ page }) => {
-	const dir = repo();
-	expect((await api(page, 'ItsaplanService/SignIn', { url: laneUrl, key: ITSAPLAN_KEY })).ok()).toBe(true);
-	let issue = '';
-	try {
-		const added = await (await api(page, 'LocalService/AddRepo', { path: dir })).json();
-		expect((await api(page, 'ItsaplanService/LinkRepository', { path: added.path, project: 'core.ANV' })).ok()).toBe(true);
-		const made = await (await api(page, 'IssueService/CreateIssue', { cwd: added.path, type: 'work', title: 'Tidy the board', body: 'Old cards.' })).json();
-		issue = made.issue.id;
-		// The project's initiatives become the repository's lanes; a list reads them in the background, so a later one has them.
-		await expect
-			.poll(async () => ((await (await api(page, 'IssueService/ListLanes', { cwd: added.path })).json()).lanes ?? []).map((l: { name: string }) => l.name))
-			.toEqual(['Workflow into Anvil', 'Upkeep']);
-		await page.goto(`/local/issue?id=${issue}`);
-
-		// Picked beside File on itsaplan, and set in the same create.
-		const laneRow = page.getByTestId('issue-lane');
-		const picked = combobox(page, 'Lane');
-		await picked.click();
-		await expect(page.getByRole('option', { name: 'Upkeep', exact: true })).toBeVisible();
-		await page.getByRole('option', { name: 'Workflow into Anvil', exact: true }).click();
-		await choose(page, 'Priority', 'High');
-		await page.getByRole('button', { name: 'File on itsaplan' }).click();
-		await expect(page.getByTestId('itsaplan-key')).toHaveText('ANV-41');
-		expect(lanes.writes[0]).toContain('POST /projects/core.ANV/issues');
-		expect(JSON.parse(lanes.writes[0].split(' ').slice(2).join(' '))).toMatchObject({ initiativeId: 7, priority: 'high' });
-		await expect(picked).toHaveText('Workflow into Anvil');
-		await expect(combobox(page, 'Priority')).toHaveText('High');
-
-		// Changed on the issue: written to itsaplan, and the issue shows it.
-		await choose(page, 'Lane', 'Upkeep');
-		await expect.poll(() => lanes.writes.at(-1)).toBe('PATCH /issues/41 {"initiativeId":9,"priority":"high"}');
-		await expect(picked).toHaveText('Upkeep');
-		await expect(page.getByTestId('timeline-entry').filter({ hasText: 'Upkeep' })).toBeVisible();
-
-		// Signed out, the repository still linked: the issue page shows its lane as kept, and no alert.
-		await api(page, 'ItsaplanService/SignOut', {});
-		await page.reload();
-		await expect(page.getByTestId('itsaplan-key')).toHaveText('ANV-41');
-		await expect(picked).toHaveText('Upkeep');
-		await expect(page.getByRole('alert')).toHaveCount(0);
-
-		// Goals groups it under its initiative, inside its repository.
-		await page.goto('/issues');
-		const upkeep = page.locator(`[id="${dir}"]`).getByTestId('initiative').filter({ hasText: 'Upkeep' });
-		await expect(upkeep.getByTestId('board-card').filter({ hasText: 'Tidy the board' })).toBeVisible();
-	} finally {
-		// Filed as ANV-41 (the itsaplan spec files its own ANV-40), it would show on the itsaplan spec's board.
-		if (issue) await api(page, 'IssueService/ArchiveIssue', { id: issue });
-		await api(page, 'LocalService/RemoveRepo', { path: dir });
-		await api(page, 'ItsaplanService/SignOut', {});
-	}
-});
-
 // The board: a search filters every card and opens what it finds; a folded initiative stays folded on the next visit.
 test('the Goals board searches its cards and remembers a folded initiative', async ({ page }) => {
 	const dir = repo();
@@ -704,7 +587,7 @@ test('the Goals board searches its cards and remembers a folded initiative', asy
 	}
 });
 
-// Lanes are Anvil's own: a repository with no itsaplan has its own, made on an issue, and the board folds by them, in
+// Lanes are Anvil's own: a repository has its own, made on an issue, and the board folds by them, in
 // their order, no lane last.
 test('a lane made on an unlinked repository is its own fold on the board', async ({ page }) => {
 	const dir = repo();

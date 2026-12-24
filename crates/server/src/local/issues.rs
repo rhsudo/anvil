@@ -1,7 +1,7 @@
 //! The issue work record (goals/new-issue): issues an agent proposed in a New issue session, each stage stored as
 //! markdown with its JSON beside it, and the proposals waiting for the reader's decision.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use anvil_core::local::terminal::uuid_v4;
 use serde_json::{Value, json};
@@ -9,14 +9,12 @@ use sqlx::SqlitePool;
 use tokio::sync::watch;
 
 use crate::actors::AppError;
-use crate::forge::{Forge, ForgeError, Forges, RepoForge, Tracker, forge_for};
+use crate::forge::{Forge, Forges, forge_for};
 use crate::local::goals::Goals;
 use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
 pub use crate::local::proposals::Answer;
 use crate::local::proposals::{Board, ProposalKind};
-use crate::otp::{
-    CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, HandleCast, INFINITY, Reply,
-};
+use crate::otp::{CallError, ChildSpec, Ctx, GenServer, Handle, HandleCall, INFINITY, Reply};
 use crate::proto::anvil::v1::{
     Decision, IssueGrooming, Proposal, TicketDecision as WireDecision, WatchProposalsResponse,
 };
@@ -40,11 +38,6 @@ pub struct Issues {
     /// Every recorded change moves its revision.
     ledger: Ledger,
 }
-
-/// The longest a list's read of the linked project's initiatives runs, in the background.
-const PULL_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
-/// The longest an agent's lane by name waits for the initiatives.
-const REFRESH_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The server is restarting (or gone): the call is refused, not lost.
 fn down(e: CallError) -> AppError {
@@ -135,19 +128,6 @@ impl Issues {
         &self.board
     }
 
-    /// Records an approved itsaplan write on the Anvil issue that refers to that itsaplan issue, if any.
-    pub async fn note_itsaplan(
-        &self,
-        actor: Actor,
-        itsaplan_id: i64,
-        to: Value,
-    ) -> Result<(), AppError> {
-        self.server
-            .send(issue::Note(actor, itsaplan_id, to))
-            .await
-            .map_err(down)?
-    }
-
     /// Withdraws `session`'s waiting proposal (the session ended, or the agent stopped waiting).
     pub async fn withdraw(&self, session: &str) {
         self.board.withdraw(session).await
@@ -170,15 +150,7 @@ impl Issues {
         self.server.send(msg).await.map_err(down)?
     }
 
-    /// Saves the issue, then creates it on Forgejo (or its itsaplan project, in its lane with its priority) once. A
-    /// refusal is the host's words, and the issue stays saved.
-    pub async fn file(&self, id: &str) -> Result<Issue, AppError> {
-        let msg = issue::File(id.to_owned());
-        self.server.send(msg).await.map_err(down)?
-    }
-
-    /// An issue's lane (one of its repository's; 0 for none) and priority, by `actor`: kept, and a filed itsaplan
-    /// issue's set on itsaplan first.
+    /// An issue's lane (one of its repository's; 0 for none) and priority, by `actor`.
     pub async fn set_lane(
         &self,
         actor: Actor,
@@ -202,24 +174,7 @@ impl Issues {
         self.server.send(msg).await.map_err(down)?
     }
 
-    /// `lanes`, after reading the linked itsaplan project's initiatives once (at most `REFRESH_WAIT`): an agent's lane
-    /// by name may be an initiative made a moment ago.
-    pub async fn refresh_lanes(&self, cwd: &str) -> Result<Vec<Lane>, AppError> {
-        let msg = issue::RefreshLanes(cwd.to_owned());
-        self.server.send(msg).await.map_err(down)?
-    }
-
-    /// An itsaplan issue's lane and priority, read on itsaplan, followed by its Anvil issue.
-    pub async fn follow_itsaplan_lane(
-        &self,
-        f: crate::itsaplan::mirror::Follow,
-    ) -> Result<(), AppError> {
-        let msg = issue::FollowItsaplanLane(f);
-        self.server.send(msg).await.map_err(down)?
-    }
-
-    /// A new lane at the end of `cwd`'s repository's, by `actor`. In a repository linked to itsaplan, a new initiative
-    /// it maps onto is made first; a refusal there keeps nothing.
+    /// A new lane at the end of `cwd`'s repository's, by `actor`.
     pub async fn create_lane(&self, actor: Actor, cwd: &str, name: &str) -> Result<Lane, AppError> {
         let msg = issue::CreateLane(actor, cwd.to_owned(), name.to_owned());
         self.server.send(msg).await.map_err(down)?
@@ -233,8 +188,7 @@ impl Issues {
         self.server.send(issue::GetLane(id)).await.map_err(down)?
     }
 
-    /// `actor`'s change to lane `id`: a mapped initiative's written first (`LaneEdit::itsaplan_patch`), and a refusal
-    /// there keeps nothing. Its repository's lanes after, archived ones last.
+    /// `actor`'s change to lane `id`; its repository's lanes after, archived ones last.
     pub async fn edit_lane(
         &self,
         actor: Actor,
@@ -307,13 +261,6 @@ impl Issues {
     pub async fn archive(&self, id: &str) -> Result<Issue, AppError> {
         let msg = issue::Archive(id.to_owned());
         self.server.send(msg).await.map_err(down)?
-    }
-
-    /// An issue recorded at once, saved and open (an agent's idea, bug or correction; the reader's correction). It
-    /// knows the goal and group of `session`; a correction needs its old wording and a goal.
-    /// The Anvil issue for an itsaplan issue, made once.
-    pub async fn track(&self, t: Tracked) -> Result<Issue, AppError> {
-        self.server.send(issue::Track(t)).await.map_err(down)?
     }
 
     pub async fn create(&self, new: NewIssue) -> Result<Issue, AppError> {
@@ -460,28 +407,12 @@ impl Issues {
             .map_err(down)?
     }
 
-    /// Reads the default branch of each repository linked to an itsaplan project since it was last read: a commit
-    /// whose title names issue keys closes those issues, by Forgejo. Not signed in: nothing.
-    pub async fn read_main(&self) -> Result<(), AppError> {
-        self.server.send(issue::ReadMain).await.map_err(down)?
-    }
-
     /// Reads the issue's linked PRs on Forgejo: when every one has merged, the issue closes with the last as
     /// evidence, by Forgejo. Not signed in, or Forgejo unreachable: nothing changes.
     pub async fn check_links(&self, id: &str) -> Result<(), AppError> {
         let msg = issue::CheckLinks(id.to_owned());
         self.server.send(msg).await.map_err(down)?
     }
-}
-
-/// An issue to record at once (`Issues::create`).
-/// An itsaplan issue to work on in Anvil: the repository linked to its project, and what itsaplan says of it.
-pub struct Tracked {
-    pub cwd: String,
-    pub itsaplan_id: i64,
-    pub key: String,
-    pub title: String,
-    pub body: String,
 }
 
 pub struct NewIssue {
@@ -516,23 +447,14 @@ pub mod issue {
     pub struct List;
     pub struct Get(pub String);
     pub struct Save(pub String);
-    pub struct File(pub String);
     pub struct SetLane(pub Actor, pub String, pub i64, pub Option<Priority>);
     pub struct ListLanes(pub String, pub bool, pub bool);
-    pub struct RefreshLanes(pub String);
     pub struct CreateLane(pub Actor, pub String, pub String);
     pub struct EditLane(pub Actor, pub i64, pub LaneEdit);
     pub struct GetLane(pub i64);
     pub struct EditLaneAt(pub Actor, pub i64, pub LaneEdit);
-    pub struct AdoptInitiatives(pub String, pub Vec<(i64, String)>);
-    pub struct FollowItsaplanLane(pub crate::itsaplan::mirror::Follow);
-    pub struct FollowAt(
-        pub String,
-        pub Option<String>,
-        pub crate::itsaplan::mirror::Follow,
-    );
-    /// By the actor, in the repository, named, mapped onto the initiative made for it.
-    pub struct CreateLaneAt(pub Actor, pub String, pub String, pub Option<i64>);
+    /// By the actor, in the repository, named.
+    pub struct CreateLaneAt(pub Actor, pub String, pub String);
     pub struct SetState {
         pub actor: Actor,
         pub id: String,
@@ -565,11 +487,8 @@ pub mod issue {
         pub url: String,
     }
     pub struct CheckLinks(pub String);
-    pub struct ReadMain;
     pub struct LinkUrl(pub Actor, pub String, pub String);
     pub struct Repo(pub String);
-    pub struct Track(pub super::Tracked);
-    pub struct Note(pub Actor, pub i64, pub serde_json::Value);
     pub struct ListProjects;
     pub struct Resolve(pub String);
     pub struct Keys;
@@ -604,17 +523,12 @@ pub mod issue {
         List => Result<Vec<Issue>, AppError>, timeout = INFINITY;
         Get => Result<GetIssueResponse, AppError>, timeout = INFINITY;
         Save => Result<Issue, AppError>, timeout = INFINITY;
-        File => Result<Issue, AppError>, timeout = INFINITY;
         SetLane => Result<Issue, AppError>, timeout = INFINITY;
         ListLanes => Result<Vec<Lane>, AppError>, timeout = INFINITY;
-        RefreshLanes => Result<Vec<Lane>, AppError>, timeout = INFINITY;
         CreateLane => Result<Lane, AppError>, timeout = INFINITY;
         EditLane => Result<Vec<Lane>, AppError>, timeout = INFINITY;
         GetLane => Result<crate::proto::anvil::v1::GetLaneResponse, AppError>, timeout = INFINITY;
         EditLaneAt => Result<String, AppError>, timeout = INFINITY;
-        AdoptInitiatives => Result<(), AppError>, timeout = INFINITY;
-        FollowItsaplanLane => Result<(), AppError>, timeout = INFINITY;
-        FollowAt => Result<(), AppError>, timeout = INFINITY;
         CreateLaneAt => Result<Lane, AppError>, timeout = INFINITY;
         SetState => Result<Issue, AppError>, timeout = INFINITY;
         Comment => Result<(), AppError>, timeout = INFINITY;
@@ -625,11 +539,8 @@ pub mod issue {
         Create => Result<Issue, AppError>, timeout = INFINITY;
         Link => Result<(), AppError>, timeout = INFINITY;
         CheckLinks => Result<(), AppError>, timeout = INFINITY;
-        ReadMain => Result<(), AppError>, timeout = INFINITY;
         LinkUrl => Result<(), AppError>, timeout = INFINITY;
         Repo => String, timeout = INFINITY;
-        Track => Result<Issue, AppError>, timeout = INFINITY;
-        Note => Result<(), AppError>, timeout = INFINITY;
         ListProjects => Result<Vec<Project>, AppError>, timeout = INFINITY;
         Resolve => Result<Resolved, AppError>, timeout = INFINITY;
         Keys => Result<HashMap<String, String>, AppError>, timeout = INFINITY;
@@ -645,22 +556,14 @@ pub mod issue {
         PrMerged => Result<(), AppError>, timeout = INFINITY;
         CheckOpenLinks => Result<(), AppError>, timeout = INFINITY;
     });
-    /// Read repository `.0`'s linked itsaplan project `.1`'s initiatives, unless that runs already.
-    pub struct PullInitiatives(pub String, pub String);
-
-    casts!(IssuesServer, Cast { PullInitiatives });
-}
-
-pub enum Info {
-    /// The read of this repository's initiatives ended.
-    Pulled(String),
+    casts!(IssuesServer, Cast {});
 }
 
 impl GenServer for IssuesServer {
     type Args = (SqlitePool, Board, Ledger, Handle<Forges>, Goals);
     type Call = issue::Call;
     type Cast = issue::Cast;
-    type Info = Info;
+    type Info = ();
 
     async fn init(
         (pool, board, ledger, forges, goals): Self::Args,
@@ -672,38 +575,7 @@ impl GenServer for IssuesServer {
             forges,
             goals,
         };
-        // A failed copy leaves those lanes unset; the next start tries again.
-        if let Err(e) = db.backfill_lanes().await {
-            eprintln!("anvil: copying the issues' lanes failed: {e:?}");
-        }
-        Ok(Self {
-            db,
-            board,
-            filing: HashSet::new(),
-            pulling: HashSet::new(),
-            creating: HashSet::new(),
-        })
-    }
-
-    async fn handle_info(&mut self, Info::Pulled(path): Info, _: &Ctx<Self>) -> Flow {
-        self.pulling.remove(&path);
-        Flow::Continue
-    }
-}
-
-impl HandleCast<issue::PullInitiatives> for IssuesServer {
-    async fn handle_cast(
-        &mut self,
-        issue::PullInitiatives(path, project): issue::PullInitiatives,
-        ctx: &Ctx<Self>,
-    ) -> Flow {
-        if self.pulling.insert(path.clone()) {
-            let (pool, me) = (self.db.pool.clone(), ctx.handle());
-            let pull = lanes::pull_initiatives(pool, me, path.clone(), project, PULL_WAIT);
-            // Monitored, so a read that panics ends too.
-            ctx.monitor(tokio::spawn(pull), move |_| Info::Pulled(path));
-        }
-        Flow::Continue
+        Ok(Self { db, board })
     }
 }
 
@@ -779,28 +651,6 @@ impl HandleCall<issue::Save> for IssuesServer {
     }
 }
 
-impl HandleCall<issue::File> for IssuesServer {
-    async fn handle_call(
-        &mut self,
-        issue::File(id): issue::File,
-        _: &Ctx<Self>,
-    ) -> Reply<Self, issue::File> {
-        if !self.filing.insert(id.clone()) {
-            return Reply::now(Err(AppError::Precondition(
-                "This issue is already being filed.".into(),
-            )));
-        }
-        let db = self.db.clone();
-        Reply::then(async move {
-            let filed = db.file_once(&id).await;
-            move |s: &mut IssuesServer| {
-                s.filing.remove(&id);
-                filed
-            }
-        })
-    }
-}
-
 impl HandleCall<issue::SetLane> for IssuesServer {
     async fn handle_call(
         &mut self,
@@ -816,87 +666,24 @@ impl HandleCall<issue::ListLanes> for IssuesServer {
     async fn handle_call(
         &mut self,
         issue::ListLanes(cwd, archived, progress): issue::ListLanes,
-        ctx: &Ctx<Self>,
+        _: &Ctx<Self>,
     ) -> Reply<Self, issue::ListLanes> {
-        let (db, me) = (self.db.clone(), ctx.handle());
+        let db = self.db.clone();
         Reply::off(async move {
             let path = repo_key(&cwd).await;
-            // Answered from what's kept: a new initiative shows in the next list. One read per repository at a time.
-            let project = crate::itsaplan::linked_project(&db.pool, &cwd).await;
-            if !project.is_empty() {
-                me.cast(issue::PullInitiatives(path.clone(), project))
-                    .map_err(down)?;
-            }
             db.lanes(&path, archived, progress).await
         })
-    }
-}
-
-impl HandleCall<issue::RefreshLanes> for IssuesServer {
-    async fn handle_call(
-        &mut self,
-        issue::RefreshLanes(cwd): issue::RefreshLanes,
-        ctx: &Ctx<Self>,
-    ) -> Reply<Self, issue::RefreshLanes> {
-        let (db, me) = (self.db.clone(), ctx.handle());
-        Reply::off(async move {
-            let path = repo_key(&cwd).await;
-            let project = crate::itsaplan::linked_project(&db.pool, &cwd).await;
-            if !project.is_empty() {
-                // Slow or refused: the lanes as kept.
-                let pool = db.pool.clone();
-                lanes::pull_initiatives(pool, me, path.clone(), project, REFRESH_WAIT).await;
-            }
-            db.lanes(&path, false, false).await
-        })
-    }
-}
-
-impl HandleCall<issue::AdoptInitiatives> for IssuesServer {
-    async fn handle_call(
-        &mut self,
-        issue::AdoptInitiatives(path, list): issue::AdoptInitiatives,
-        _: &Ctx<Self>,
-    ) -> Reply<Self, issue::AdoptInitiatives> {
-        Reply::now(self.db.adopt_all(&path, &list).await)
-    }
-}
-
-impl HandleCall<issue::FollowItsaplanLane> for IssuesServer {
-    async fn handle_call(
-        &mut self,
-        issue::FollowItsaplanLane(f): issue::FollowItsaplanLane,
-        ctx: &Ctx<Self>,
-    ) -> Reply<Self, issue::FollowItsaplanLane> {
-        // git off the loop; the lane writes on it.
-        let (db, me) = (self.db.clone(), ctx.handle());
-        Reply::off(async move {
-            let Some((id, path)) = db.follow_where(&f).await? else {
-                return Ok(());
-            };
-            me.send(issue::FollowAt(id, path, f)).await.map_err(down)?
-        })
-    }
-}
-
-impl HandleCall<issue::FollowAt> for IssuesServer {
-    async fn handle_call(
-        &mut self,
-        issue::FollowAt(id, path, f): issue::FollowAt,
-        _: &Ctx<Self>,
-    ) -> Reply<Self, issue::FollowAt> {
-        Reply::now(self.db.follow(&id, path.as_deref(), f).await)
     }
 }
 
 impl HandleCall<issue::CreateLaneAt> for IssuesServer {
     async fn handle_call(
         &mut self,
-        issue::CreateLaneAt(actor, path, name, itsaplan): issue::CreateLaneAt,
+        issue::CreateLaneAt(actor, path, name): issue::CreateLaneAt,
         _: &Ctx<Self>,
     ) -> Reply<Self, issue::CreateLaneAt> {
         // On the loop, with no git: two at once never make the same name twice.
-        Reply::now(self.db.create_lane(&actor, &path, &name, itsaplan).await)
+        Reply::now(self.db.create_lane(&actor, &path, &name).await)
     }
 }
 
@@ -906,36 +693,13 @@ impl HandleCall<issue::CreateLane> for IssuesServer {
         issue::CreateLane(actor, cwd, name): issue::CreateLane,
         ctx: &Ctx<Self>,
     ) -> Reply<Self, issue::CreateLane> {
-        // The repository through git, and a linked one's initiative, off the loop; then the lane made on it.
-        let key = (cwd.clone(), name.trim().to_lowercase());
-        if !self.creating.insert(key.clone()) {
-            return Reply::now(Err(AppError::Precondition(format!(
-                "The lane {:?} is being made already.",
-                name.trim()
-            ))));
-        }
-        let (db, me) = (self.db.clone(), ctx.handle());
-        Reply::then(async move {
-            let made = async {
-                let path = repo_key(&cwd).await;
-                let project = crate::itsaplan::linked_project(&db.pool, &cwd).await;
-                let itsaplan = if project.is_empty() {
-                    None
-                } else {
-                    let name = db.lane_name(&path, &name, 0).await?;
-                    let it = crate::itsaplan::Itsaplan::new(db.pool.clone());
-                    it.ready().await?;
-                    Some(it.create_initiative(&project, &name).await?)
-                };
-                me.send(issue::CreateLaneAt(actor, path, name, itsaplan))
-                    .await
-                    .map_err(down)?
-            }
-            .await;
-            move |s: &mut IssuesServer| {
-                s.creating.remove(&key);
-                made
-            }
+        // The repository through git, off the loop; then the lane made on it.
+        let me = ctx.handle();
+        Reply::off(async move {
+            let path = repo_key(&cwd).await;
+            me.send(issue::CreateLaneAt(actor, path, name))
+                .await
+                .map_err(down)?
         })
     }
 }
@@ -946,20 +710,9 @@ impl HandleCall<issue::EditLane> for IssuesServer {
         issue::EditLane(actor, id, edit): issue::EditLane,
         ctx: &Ctx<Self>,
     ) -> Reply<Self, issue::EditLane> {
-        // A mapped initiative written off the loop, only once the edit would be kept; then the lane on it.
+        // The edit on the loop; then the repository's lanes, read off it.
         let (db, me) = (self.db.clone(), ctx.handle());
         Reply::off(async move {
-            let (path, lane) = db.lane_or_refuse(id).await?;
-            if let Some(patch) = edit
-                .itsaplan_patch()
-                .filter(|_| lane.itsaplan_initiative_id != 0)
-            {
-                db.check_edit(&path, &lane, &edit).await?;
-                let it = crate::itsaplan::Itsaplan::new(db.pool.clone());
-                it.ready().await?;
-                it.update_initiative(lane.itsaplan_initiative_id, patch)
-                    .await?;
-            }
             let path = me
                 .send(issue::EditLaneAt(actor, id, edit))
                 .await
@@ -1053,28 +806,6 @@ impl HandleCall<issue::Archive> for IssuesServer {
     ) -> Reply<Self, issue::Archive> {
         let db = self.db.clone();
         Reply::off(async move { db.archive(&id).await })
-    }
-}
-
-impl HandleCall<issue::Note> for IssuesServer {
-    async fn handle_call(
-        &mut self,
-        issue::Note(actor, id, to): issue::Note,
-        _: &Ctx<Self>,
-    ) -> Reply<Self, issue::Note> {
-        let db = self.db.clone();
-        Reply::off(async move { db.note_itsaplan(&actor, id, to).await })
-    }
-}
-
-impl HandleCall<issue::Track> for IssuesServer {
-    async fn handle_call(
-        &mut self,
-        issue::Track(t): issue::Track,
-        _: &Ctx<Self>,
-    ) -> Reply<Self, issue::Track> {
-        // In the actor's turn: two clicks at once make one issue.
-        Reply::now(self.db.track(t).await)
     }
 }
 
@@ -1332,18 +1063,6 @@ impl HandleCall<issue::CheckLinks> for IssuesServer {
     }
 }
 
-impl HandleCall<issue::ReadMain> for IssuesServer {
-    async fn handle_call(
-        &mut self,
-        _: issue::ReadMain,
-        _: &Ctx<Self>,
-    ) -> Reply<Self, issue::ReadMain> {
-        // Forgejo and git off the loop.
-        let db = self.db.clone();
-        Reply::off(async move { db.read_main().await })
-    }
-}
-
 /// What every handler reads and writes: the database, and the ledger every change is recorded in. Cloned into the
 /// work a call runs off the loop.
 #[derive(Clone)]
@@ -1358,13 +1077,6 @@ struct Db {
 pub struct IssuesServer {
     db: Db,
     board: Board,
-    /// Issues being filed now: a second File while one runs sends nothing.
-    filing: HashSet<String>,
-    /// Repositories whose itsaplan initiatives are being read now: a list while one runs starts no other.
-    pulling: HashSet<String>,
-    /// Lanes being made now, by folder and name (case aside): a second create while one runs makes no second
-    /// initiative on itsaplan.
-    creating: HashSet<(String, String)>,
 }
 
 fn now_ms() -> i64 {
@@ -1628,7 +1340,7 @@ type Row = (
 const COLUMNS: &str = "id, cwd, session_id, kind, title, body, progress, forgejo_url, created_ms, updated_ms, \
                        type, state, archived_ms, goal_id, group_n, replaces";
 
-fn issue_of(r: Row, forgejo_repo: String) -> Issue {
+fn issue_of(r: Row) -> Issue {
     Issue {
         id: r.0,
         cwd: r.1,
@@ -1640,7 +1352,6 @@ fn issue_of(r: Row, forgejo_repo: String) -> Issue {
         forgejo_url: r.7,
         created_ms: r.8,
         updated_ms: r.9,
-        forgejo_repo,
         r#type: r.10,
         state: r.11.unwrap_or_default(),
         archived_ms: r.12.unwrap_or_default(),
@@ -1761,11 +1472,15 @@ pub async fn stored_pr(pool: &SqlitePool, url: &str) -> Result<StoredPr, AppErro
     })
 }
 
-impl Db {
-    async fn repo_of(&self, cwd: &str) -> String {
-        repo_of(&self.pool, cwd).await
+/// What a branch made for an issue starts with: its key and a dash, or nothing.
+pub(crate) fn branch_prefix(key: &str) -> String {
+    match key {
+        "" => String::new(),
+        key => format!("{key}-"),
     }
+}
 
+impl Db {
     async fn row(&self, id: &str) -> Result<Row, AppError> {
         sqlx::query_as(&format!("SELECT {COLUMNS} FROM issues WHERE id = ?"))
             .bind(id)
@@ -1776,17 +1491,11 @@ impl Db {
 
     async fn issue(&self, id: &str) -> Result<Issue, AppError> {
         let r = self.row(id).await?;
-        let repo = self.repo_of(&r.1).await;
-        let project = crate::itsaplan::linked_project(&self.pool, &r.1).await;
-        self.with_itsaplan(issue_of(r, repo), project).await
+        self.with_beside(issue_of(r)).await
     }
 
-    /// Where the issue files (a linked itsaplan project instead of Forgejo) and the itsaplan issue it refers to.
-    async fn with_itsaplan(&self, mut issue: Issue, project: String) -> Result<Issue, AppError> {
-        if !project.is_empty() {
-            issue.forgejo_repo.clear();
-        }
-        issue.itsaplan_project = project;
+    /// The rest of the issue, kept beside its row: its key, readiness, grooming, ticket decision, lane and priority.
+    async fn with_beside(&self, mut issue: Issue) -> Result<Issue, AppError> {
         // Read beside Row: it is at sqlx's 16-column tuple limit.
         let beside: Option<(bool, Option<String>, String, bool)> = sqlx::query_as(
             "SELECT i.ready, p.prefix || '-' || i.key_n, i.groomed, i.automated FROM issues i \
@@ -1803,15 +1512,6 @@ impl Db {
             let mut conn = self.pool.acquire().await?;
             issue.ticket_decision = decision_wire(last_triage(&mut conn, &issue.id).await?).into();
         }
-        let found: Option<(i64, String)> = sqlx::query_as(
-            "SELECT itsaplan_id, itsaplan_key FROM itsaplan_issues WHERE issue_id = ?",
-        )
-        .bind(&issue.id)
-        .fetch_optional(&self.pool)
-        .await?;
-        if let Some((id, key)) = found {
-            (issue.itsaplan_id, issue.itsaplan_key) = (id, key);
-        }
         self.with_planning(&mut issue).await?;
         Ok(issue)
     }
@@ -1823,7 +1523,6 @@ impl Db {
         ))
         .fetch_all(&self.pool)
         .await?;
-        let mut repos: HashMap<String, (String, String)> = HashMap::new();
         // Every issue's state changes in one read, for each one's stats.
         let changes: Vec<(String, i64, String)> = sqlx::query_as(
             "SELECT subject_id, at_ms, to_json FROM events WHERE subject = 'issue' AND to_json LIKE '%\"state\"%' \
@@ -1840,13 +1539,7 @@ impl Db {
         let now = now_ms();
         let mut out = vec![];
         for r in rows {
-            if !repos.contains_key(&r.1) {
-                let repo = self.repo_of(&r.1).await;
-                let project = crate::itsaplan::linked_project(&self.pool, &r.1).await;
-                repos.insert(r.1.clone(), (repo, project));
-            }
-            let (repo, project) = repos[&r.1].clone();
-            let mut issue = self.with_itsaplan(issue_of(r, repo), project).await?;
+            let mut issue = self.with_beside(issue_of(r)).await?;
             let mine = states.get(&issue.id).map(Vec::as_slice).unwrap_or_default();
             issue.stats = Some(stats_of(mine, now)).into();
             out.push(issue);
@@ -2056,10 +1749,6 @@ impl Db {
         .execute(&mut *tx)
         .await?;
         let key = projects::assign_key(&mut tx, &id, &repo).await?;
-        // A goal's correction reaches the doc its plan was published as, if it was.
-        if let (Some(goal), "correction") = (&goal, ty.as_str()) {
-            crate::itsaplan::mirror::enqueue(&mut tx, goal, "doc_update", json!({})).await?;
-        }
         let change = Change {
             subject: Subject::Issue,
             id: &id,
@@ -2247,120 +1936,6 @@ impl Db {
         Ok(())
     }
 
-    async fn read_main(&self) -> Result<(), AppError> {
-        let paths: Vec<String> =
-            sqlx::query_scalar("SELECT path FROM itsaplan_links ORDER BY path")
-                .fetch_all(&self.pool)
-                .await?;
-        if paths.is_empty() {
-            return Ok(());
-        }
-        let Some(base) = crate::actors::base(&self.pool).await? else {
-            return Ok(());
-        };
-        let mut repos = vec![];
-        for p in &paths {
-            let repo = repo_of(&self.pool, p).await;
-            if !repo.is_empty() && !repos.contains(&repo) {
-                repos.push(repo);
-            }
-        }
-        for repo in repos {
-            // Not signed in: nothing to read the branches with.
-            let Ok(forge) = forge_for(&self.forges, &repo).await else {
-                return Ok(());
-            };
-            if let Err(e) = self.read_branch(&forge, &base, &repo).await {
-                eprintln!("anvil: reading {repo}'s default branch failed: {e:?}");
-            }
-        }
-        Ok(())
-    }
-
-    /// One repository's default branch since its cursor. The first read only sets the cursor.
-    async fn read_branch(&self, forge: &RepoForge, base: &str, repo: &str) -> Result<(), AppError> {
-        let failed = |e: ForgeError| AppError::Precondition(format!("Forgejo: {e:?}"));
-        let cursor: Option<String> =
-            sqlx::query_scalar("SELECT sha FROM main_cursors WHERE repo = ?")
-                .bind(repo)
-                .fetch_optional(&self.pool)
-                .await?;
-        let branch = forge.default_branch(repo).await.map_err(failed)?;
-        let commits = match forge.branch_commits(repo, &branch, cursor.as_deref()).await {
-            Ok(c) => c,
-            Err(e) => {
-                // The cursor may be gone from the branch (history rewritten): the next read starts afresh, closing
-                // nothing, as a first read does.
-                if cursor.is_some() {
-                    sqlx::query("DELETE FROM main_cursors WHERE repo = ?")
-                        .bind(repo)
-                        .execute(&self.pool)
-                        .await?;
-                }
-                return Err(failed(e));
-            }
-        };
-        let Some(head) = commits.first().map(|c| c.sha.clone()) else {
-            return Ok(());
-        };
-        if cursor.is_some() {
-            for c in commits.iter().rev() {
-                self.close_named(base, repo, c).await?;
-            }
-        }
-        sqlx::query("INSERT OR REPLACE INTO main_cursors (repo, sha) VALUES (?, ?)")
-            .bind(repo)
-            .bind(head)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    /// Closes the open issues whose itsaplan keys `c`'s title names: with its PR (linked first) when it names one,
-    /// else with the commit.
-    async fn close_named(
-        &self,
-        base: &str,
-        repo: &str,
-        c: &crate::forge::BranchCommit,
-    ) -> Result<(), AppError> {
-        let forgejo = Actor::System("forgejo");
-        let pr = anvil_core::local::issue::title_pr(&c.title);
-        for key in anvil_core::local::issue::title_keys(&c.title) {
-            let id: Option<String> = sqlx::query_scalar(
-                "SELECT i.id FROM itsaplan_issues ii JOIN issues i ON i.id = ii.issue_id \
-                 WHERE ii.itsaplan_key = ? AND i.state IN ('open', 'in_progress')",
-            )
-            .bind(&key)
-            .fetch_optional(&self.pool)
-            .await?;
-            let Some(id) = id else { continue };
-            let evidence = match pr {
-                Some(n) => {
-                    let url = format!("{}/{repo}/pulls/{n}", base.trim_end_matches('/'));
-                    self.link(&forgejo, &id, repo, n as i64, &url).await?;
-                    Evidence::Pr(url)
-                }
-                // Forgejo sends the page; without it, its address, so the close has evidence.
-                None if c.url.is_empty() => Evidence::Commit(format!(
-                    "{}/{repo}/commit/{}",
-                    base.trim_end_matches('/'),
-                    c.sha
-                )),
-                None => Evidence::Commit(c.url.clone()),
-            };
-            match self
-                .set_state(&forgejo, &id, "closed", "", Some(&evidence))
-                .await
-            {
-                // Closed meanwhile: nothing to do.
-                Err(AppError::Precondition(_)) | Ok(_) => {}
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(())
-    }
-
     /// Writes the stage; whether it changed (an identical one is left as it is).
     async fn put_stage(
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
@@ -2385,11 +1960,11 @@ impl Db {
     }
 
     /// Keeps an approved issue: the conversation (read again, so later turns are in), the final issue with the
-    /// reader's feedback, and progress `saved` (a filed issue stays filed).
+    /// reader's feedback, and progress `saved`.
     async fn save(&self, id: &str) -> Result<Issue, AppError> {
         let r = self.row(id).await?;
         let (title, body, progress) = (r.4.clone(), r.5.clone(), r.6.clone());
-        if !matches!(progress.as_str(), "approved" | "saved" | "filed") {
+        if !matches!(progress.as_str(), "approved" | "saved") {
             return Err(AppError::Precondition(
                 "Approve the issue before saving it.".into(),
             ));
@@ -2465,203 +2040,6 @@ impl Db {
         }
         self.ledger.commit(tx).await?;
         self.issue(id).await
-    }
-
-    async fn file_once(&self, id: &str) -> Result<Issue, AppError> {
-        let saved = self.save(id).await?;
-        if saved.progress == "filed" {
-            return Ok(saved);
-        }
-        if !saved.itsaplan_project.is_empty() {
-            return self.file_on_itsaplan(saved).await;
-        }
-        if saved.forgejo_repo.is_empty() {
-            return Err(AppError::Precondition(
-                "This repository's origin is not on the configured Forgejo, so it can only be saved.".into(),
-            ));
-        }
-        let url = forge_for(&self.forges, &saved.forgejo_repo)
-            .await?
-            .file_issue(&saved.forgejo_repo, &saved.title, &saved.body)
-            .await
-            .map_err(|e| AppError::Precondition(e.to_string()))?;
-        let mut tx = crate::begin(&self.pool).await?;
-        sqlx::query(
-            "UPDATE issues SET progress = 'filed', forgejo_url = ?, updated_ms = ? WHERE id = ?",
-        )
-        .bind(&url)
-        .bind(now_ms())
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-        let change = Change {
-            subject: Subject::Issue,
-            id,
-            action: "filed",
-            from: json!({ "progress": saved.progress }),
-            to: json!({ "progress": "filed", "url": url }),
-        };
-        ledger::record(&mut tx, &Actor::Reader, change).await?;
-        self.ledger.commit(tx).await?;
-        self.issue(id).await
-    }
-
-    /// The Anvil issue that refers to an itsaplan issue: the one it was filed as or made from, else a new one, filed
-    /// already (it is in itsaplan), so a goal can be set up from it as from any saved issue.
-    async fn track(&self, t: Tracked) -> Result<Issue, AppError> {
-        let known: Option<String> =
-            sqlx::query_scalar("SELECT issue_id FROM itsaplan_issues WHERE itsaplan_id = ?")
-                .bind(t.itsaplan_id)
-                .fetch_optional(&self.pool)
-                .await?;
-        if let Some(id) = known {
-            return self.issue(&id).await;
-        }
-        let body = if t.body.trim().is_empty() {
-            t.title.clone()
-        } else {
-            t.body
-        };
-        let made = self
-            .create(&NewIssue {
-                actor: Actor::Reader,
-                session: String::new(),
-                kind: String::new(),
-                cwd: t.cwd,
-                r#type: "work".into(),
-                title: t.title,
-                body,
-                goal: String::new(),
-                replaces: String::new(),
-            })
-            .await?;
-        let mut tx = crate::begin(&self.pool).await?;
-        sqlx::query(
-            "INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key) VALUES (?, ?, ?)",
-        )
-        .bind(&made.id)
-        .bind(t.itsaplan_id)
-        .bind(&t.key)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query("UPDATE issues SET progress = 'filed', updated_ms = ? WHERE id = ?")
-            .bind(now_ms())
-            .bind(&made.id)
-            .execute(&mut *tx)
-            .await?;
-        let change = Change {
-            subject: Subject::Issue,
-            id: &made.id,
-            action: "filed",
-            from: json!({ "progress": made.progress }),
-            to: json!({ "progress": "filed", "itsaplan": t.key, "itsaplanId": t.itsaplan_id, "from": true }),
-        };
-        ledger::record(&mut tx, &Actor::Reader, change).await?;
-        self.ledger.commit(tx).await?;
-        self.issue(&made.id).await
-    }
-
-    async fn note_itsaplan(
-        &self,
-        actor: &Actor,
-        itsaplan_id: i64,
-        to: Value,
-    ) -> Result<(), AppError> {
-        let issue: Option<String> =
-            sqlx::query_scalar("SELECT issue_id FROM itsaplan_issues WHERE itsaplan_id = ?")
-                .bind(itsaplan_id)
-                .fetch_optional(&self.pool)
-                .await?;
-        let Some(id) = issue else { return Ok(()) };
-        let mut tx = crate::begin(&self.pool).await?;
-        let change = Change {
-            subject: Subject::Issue,
-            id: &id,
-            action: "itsaplan",
-            from: Value::Null,
-            to,
-        };
-        ledger::record(&mut tx, actor, change).await?;
-        self.ledger.commit(tx).await
-    }
-
-    /// Files a saved issue in its repository's itsaplan project, as the itsaplan type closest to its own; Anvil keeps
-    /// the new issue's id and key. Its comments follow, oldest first, once the link is kept: a refused comment never
-    /// files the issue twice.
-    async fn file_on_itsaplan(&self, saved: Issue) -> Result<Issue, AppError> {
-        let itsaplan = crate::itsaplan::Itsaplan::new(self.pool.clone());
-        // Its own lane (an unmapped one as no initiative) and priority.
-        let lane = self.lane_for(&saved, saved.lane_id).await?;
-        let lane = lanes::itsaplan_lane(lane.as_ref(), Priority::parse(&saved.priority));
-        let kind = match saved.r#type.as_str() {
-            "bug" => "Bug",
-            "idea" => "Feature",
-            "work" | "correction" => "Task",
-            _ => "",
-        };
-        let (made, key) = itsaplan
-            .create(
-                &saved.itsaplan_project,
-                &saved.title,
-                &saved.body,
-                kind,
-                &lane,
-            )
-            .await?;
-        let mut tx = crate::begin(&self.pool).await?;
-        sqlx::query(
-            "INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key, lane_id, lane, priority) \
-             VALUES (?, ?, ?, ?, ?, ?)",
-        )
-        .bind(&saved.id)
-        .bind(made)
-        .bind(&key)
-        .bind(lane.id)
-        .bind(&lane.title)
-        .bind(&lane.priority)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query("UPDATE issues SET progress = 'filed', updated_ms = ? WHERE id = ?")
-            .bind(now_ms())
-            .bind(&saved.id)
-            .execute(&mut *tx)
-            .await?;
-        let change = Change {
-            subject: Subject::Issue,
-            id: &saved.id,
-            action: "filed",
-            from: json!({ "progress": saved.progress }),
-            to: json!({ "progress": "filed", "itsaplan": key, "itsaplanId": made, "lane": lane.title,
-                        "priority": lane.priority }),
-        };
-        ledger::record(&mut tx, &Actor::Reader, change).await?;
-        self.ledger.commit(tx).await?;
-        let comments: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT at_ms, COALESCE(json_extract(to_json, '$.body'), '') FROM events \
-             WHERE subject = 'issue' AND subject_id = ? AND action = 'comment' ORDER BY at_ms, id",
-        )
-        .bind(&saved.id)
-        .fetch_all(&self.pool)
-        .await?;
-        let total = comments.len();
-        for (n, (at, body)) in comments.into_iter().enumerate() {
-            let text = format!(
-                "*From Anvil, {}*\n\n{}",
-                anvil_core::workbench::ms_iso(at),
-                body.trim()
-            );
-            if let Err(e) = itsaplan.comment(made, &text).await {
-                let why = match e {
-                    AppError::Invalid(m) | AppError::Precondition(m) | AppError::Host(m, _) => m,
-                    AppError::Db(d) => d.to_string(),
-                };
-                return Err(AppError::Precondition(format!(
-                    "Filed as {key}, but comment {} of {total} didn't reach itsaplan: {why}",
-                    n + 1
-                )));
-            }
-        }
-        self.issue(&saved.id).await
     }
 
     /// A saved issue's state, checked by the ledger's rules; a close keeps its evidence.
@@ -2775,10 +2153,6 @@ async fn set_state_in(
         .bind(now)
         .execute(&mut **tx)
         .await?;
-    }
-    // A deterministic close moves its itsaplan issue by itself; an agent's asks the reader first (issue_set_state).
-    if to == State::Closed && !matches!(actor, Actor::Session(_)) {
-        crate::itsaplan::mirror::enqueue_issue(tx, id).await?;
     }
     let mut after = json!({ "state": to.as_str() });
     if !reason.trim().is_empty() {
@@ -2945,16 +2319,6 @@ impl Db {
                 from: serde_json::Value::Null,
                 to: json!({ "why": "archived by the reader" }),
             };
-            // An archived correction leaves the goal's published doc too.
-            let goal: Option<String> = sqlx::query_scalar(
-                "SELECT goal_id FROM issues WHERE id = ? AND type = 'correction' AND goal_id IS NOT NULL",
-            )
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?;
-            if let Some(goal) = goal {
-                crate::itsaplan::mirror::enqueue(&mut tx, &goal, "doc_update", json!({})).await?;
-            }
             ledger::record(&mut tx, &Actor::Reader, change).await?;
         }
         self.ledger.commit(tx).await?;
@@ -2975,10 +2339,10 @@ pub fn export(
     if let Some(state) = State::parse(&issue.state) {
         out += &format!("State: {}\n", state.words());
     }
-    out += &match issue.progress.as_str() {
-        "filed" => format!("Filed: {}\n", issue.forgejo_url),
-        p => format!("Progress: {p}\n"),
-    };
+    out += &format!("Progress: {}\n", issue.progress);
+    if !issue.forgejo_url.is_empty() {
+        out += &format!("Filed: {}\n", issue.forgejo_url);
+    }
     for e in evidence {
         let what = if e.reference.is_empty() {
             &e.text
@@ -3153,9 +2517,6 @@ mod tests {
                 goals: Goals::new(Board::default(), Ledger::default()),
             },
             board: stopped_board().await,
-            filing: HashSet::new(),
-            pulling: HashSet::new(),
-            creating: HashSet::new(),
         };
         let done =
             tokio::time::timeout(std::time::Duration::from_secs(5), server.discard("s")).await;

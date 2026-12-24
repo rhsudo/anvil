@@ -1,4 +1,4 @@
-//! Goal setup's helpers, shared by the goals tests and the itsaplan mirror's: an Anvil with the fake pi and a fake
+//! Goal setup's helpers: an Anvil with the fake pi and a fake
 //! agent CLI, a saved issue, and a setup session taken through facts and plan as the reader decides them.
 
 use std::path::Path;
@@ -35,7 +35,6 @@ pub struct Anvil {
     pub dir: tempfile::TempDir,
     pub base: String,
     pub work: tempfile::TempDir,
-    pub outbox: anvil_server::itsaplan::mirror::Outbox,
     /// The PR watcher, to look at the goals' PRs now.
     pub notify: anvil_server::local::notify::Notify,
     /// The terminals handle, for tests of stall restarts and session state.
@@ -159,7 +158,7 @@ async fn setup_in(
         .collect(),
         timeout: Duration::from_secs(5),
     };
-    let (base, outbox, notify, terminals, inbox) =
+    let (base, notify, terminals, inbox) =
         serve_with_clock(&dir.path().join("anvil.db"), Some(config), now).await;
     let (status, _) = call(
         &base,
@@ -173,7 +172,6 @@ async fn setup_in(
         dir,
         base,
         work,
-        outbox,
         notify,
         terminals,
         inbox,
@@ -548,56 +546,6 @@ pub async fn ready_goal(a: &Anvil) -> (String, String) {
 
 pub async fn get_goal(a: &Anvil, id: &str) -> Value {
     a.ok("GoalService/GetGoal", json!({ "id": id })).await
-}
-
-/// Signed in to `itsaplan`, the work folder a repository linked to core.ANV, and a goal being set up from ANV-12
-/// there: the goal, its setup session, and its Anvil issue.
-pub async fn tracked_goal(a: &Anvil, itsaplan: &super::itsaplan::Fake) -> (String, String, String) {
-    let issue = tracked_issue(a, itsaplan).await;
-    let (goal, session) = start_setup(a, &issue).await;
-    (goal, session, issue)
-}
-
-/// Signed in to `itsaplan`, the work folder a repository linked to core.ANV, and ANV-12 tracked there: its Anvil issue.
-pub async fn tracked_issue(a: &Anvil, itsaplan: &super::itsaplan::Fake) -> String {
-    a.ok(
-        "ItsaplanService/SignIn",
-        json!({ "url": itsaplan.url, "key": super::itsaplan::key() }),
-    )
-    .await;
-    let git = std::process::Command::new("git")
-        .args(["init", "-q", "-b", "main"])
-        .current_dir(a.work.path())
-        .status()
-        .unwrap();
-    assert!(git.success());
-    let added = a
-        .ok("LocalService/AddRepo", json!({ "path": a.work.path() }))
-        .await;
-    a.ok(
-        "ItsaplanService/LinkRepository",
-        json!({ "path": added["path"], "project": "core.ANV" }),
-    )
-    .await;
-    let id = a
-        .ok("ItsaplanService/TrackItsaplanIssue", json!({ "id": 12 }))
-        .await["issue"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    committed(a, &id).await;
-    id
-}
-
-/// The itsaplan writes the fake took, as `method path body` lines.
-pub fn wrote(itsaplan: &super::itsaplan::Fake) -> Vec<String> {
-    itsaplan
-        .writes
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|(w, b)| format!("{w} {b}"))
-        .collect()
 }
 
 // The work queue, for its tests and the inbox's.

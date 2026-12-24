@@ -70,7 +70,7 @@
 	const MARK: Record<string, string> = { touched: 'touched by the change', flake: 'known flake' };
 	const proposal = $derived(asked.find((a) => a.p.sessionId === opened));
 	const openedSession = $derived(opened ? sessionOf(opened) : undefined);
-	const KIND: Record<string, string> = { issue: 'Issue', interview: 'Interview', facts: 'Facts', plan: 'Plan', draft: 'Plan', verify: 'Verify correction', itsaplan: 'itsaplan write' };
+	const KIND: Record<string, string> = { issue: 'Issue', interview: 'Interview', facts: 'Facts', plan: 'Plan', draft: 'Plan', verify: 'Verify correction' };
 	const proposalName = $derived(proposal ? `${KIND[proposal.p.kind] ?? 'Proposal'}: ${proposal.p.title || sessionName(proposal.s)}` : undefined);
 	const thread = $derived(inboxList.threads.find((t) => t.id === selected));
 	// What is open goes when the reader leaves its list: another repository picked, or Closed toggled away from it. The

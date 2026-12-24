@@ -3,8 +3,6 @@
 	import { auth, health, issue, local, settings, terminal } from '#lib/api.ts';
 	import type { Project } from '../client/anvil/v1/issue_pb.ts';
 	import type { LocalRepo } from '../client/anvil/v1/local_pb.ts';
-	import ItsaplanSignIn from '#lib/ItsaplanSignIn.svelte';
-	import { itsaplan } from '#lib/itsaplan.svelte.ts';
 	import { ai, loadAi } from '#lib/ai.svelte.ts';
 	import { server, watchHealth } from '#lib/health.svelte.ts';
 	import { ConnectError } from '@connectrpc/connect';
@@ -163,9 +161,8 @@
 
 	const allSections: SettingsSection[] = [
 		{ title: 'Adapters', description: 'Each adds a service to Anvil. Anvil works with none of them: issues, Local PRs, checks, goals and the editor live on this machine.' },
-		{ title: 'Projects', description: "Anvil's own: each issue in a linked repository gets a key, PREFIX-N. No forge or itsaplan needed." },
+		{ title: 'Projects', description: "Anvil's own: each issue in a linked repository gets a key, PREFIX-N. No forge needed." },
 		{ title: 'Forgejo', description: 'Optional. Your pull requests and their reviews on a Forgejo server, beside Local PRs.' },
-		{ title: 'itsaplan', description: 'Optional. A project tracker with docs. Signed in, the sidebar shows its projects, and a repository on Local can be linked to one of them.' },
 		{
 			title: 'Job logs',
 			description:
@@ -239,13 +236,6 @@
 	const adapters = $derived([
 		{ id: 'forgejo', name: 'Forgejo', adds: 'Remote pull requests, their reviews and CI from a Forgejo server.', state: authStatus?.hasToken ? authLine : 'Not set up', section: 'forgejo' },
 		{ id: 'github', name: 'GitHub', adds: 'Pull requests on GitHub, with several accounts signed in at once.', state: 'Not available yet', section: '' },
-		{
-			id: 'itsaplan',
-			name: 'itsaplan',
-			adds: 'A project tracker with docs: its projects in the sidebar, linked to a repository.',
-			state: itsaplan.status?.signedIn ? `Signed in${itsaplan.status.userName ? ` as ${itsaplan.status.userName}` : ''}` : 'Not set up',
-			section: 'itsaplan'
-		},
 		// Quiet mode: no Models adapter (its settings are kept).
 		...(assistant()
 			? [
@@ -543,8 +533,6 @@
 						<button type="submit" form="token-form" class={btn('primary')} disabled={!loaded || authBusy}>Sign in</button>
 					</span>
 				</div>
-			{:else if section.title === 'itsaplan'}
-				<ItsaplanSignIn />
 			{:else if section.title === 'Job logs'}
 				<TextField layout="row" form="settings-form" id="log-days" type="number" min={0} max={36500} label="Keep for (days)" bind:value={logDays} disabled={!loaded} />
 				<TextField layout="row" form="settings-form" id="log-mb" type="number" min={0} max={1000000} label="Keep at most (MB)" bind:value={logMb} disabled={!loaded} />

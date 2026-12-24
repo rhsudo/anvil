@@ -276,8 +276,8 @@ message GetGoalResponse {
   string markdown = 6;
   // What happened to each group's pull request after Close, in order: CI runs, reruns, AI reviews, merge or close.
   repeated GoalHistoryLine history = 7;
-  // Set when the goal runs on an itsaplan issue: what Anvil mirrors there.
-  GoalItsaplan itsaplan = 8;
+  reserved 8;
+  reserved "itsaplan";
   // The end-of-goal verifier's rounds, removed 2026-12-15 (a group's review session checks its facts).
   reserved 9;
   reserved "verify_rounds";
@@ -298,21 +298,6 @@ message CoveredIssue {
   string title = 2;
   // open | in_progress | closed | parked
   string state = 3;
-}
-
-// A goal's mirror in itsaplan: its issue, the published doc, the writes still waiting, and what teammates changed.
-message GoalItsaplan {
-  int64 issue_id = 1;
-  string key = 2;
-  // 0 until the doc is published.
-  int64 doc_id = 3;
-  string project_ref = 4;
-  // Writes not made yet, and why the next one failed.
-  int32 waiting = 5;
-  string error = 6;
-  // A teammate edited the doc, so Anvil left it as it was.
-  bool conflict = 7;
-  repeated string changed = 8;
 }
 
 message GoalHistoryLine {

@@ -353,10 +353,10 @@ impl GoalsServer {
             "SELECT w.cwd, w.issue_id, w.lane_id, \
              COALESCE(i.title, (SELECT l.title FROM goals l WHERE l.lane_id = w.lane_id \
                ORDER BY l.created_ms DESC LIMIT 1), '') AS title, \
-             w.state, w.goal_id, k.itsaplan_key, w.one_shot, w.reader_merges, \
+             w.state, w.goal_id, w.one_shot, w.reader_merges, \
              w.agent_kind, w.agent_model, \
              COALESCE(i.automated, 0) AS automated FROM work_queue w \
-             LEFT JOIN issues i ON i.id = w.issue_id LEFT JOIN itsaplan_issues k ON k.issue_id = w.issue_id \
+             LEFT JOIN issues i ON i.id = w.issue_id \
              WHERE w.state != ? AND (w.lane_id IS NOT NULL OR i.id IS NOT NULL) ORDER BY w.cwd, w.position",
         )
         .bind(Stage::Done.as_str())
@@ -370,7 +370,6 @@ impl GoalsServer {
             title,
             state: s,
             goal_id,
-            itsaplan_key: key,
             one_shot,
             reader_merges,
             agent_kind,
@@ -394,7 +393,6 @@ impl GoalsServer {
                     issue_id: item.issue().unwrap_or_default().to_owned(),
                     lane_id: item.lane().unwrap_or_default(),
                     title,
-                    key: key.unwrap_or_default(),
                     state: Stage::parse(&s)?.wire().into(),
                     goal_id,
                     one_shot,
@@ -500,7 +498,7 @@ impl GoalsServer {
                     ProposalKind::Facts => Some("its facts".to_owned()),
                     ProposalKind::Plan | ProposalKind::Draft => Some("its plan".to_owned()),
                     ProposalKind::Verify => Some("a corrected verify".to_owned()),
-                    ProposalKind::Issue | ProposalKind::Itsaplan => None,
+                    ProposalKind::Issue => None,
                 })
                 .collect();
             what.extend(
@@ -1790,7 +1788,6 @@ struct ListRow {
     title: String,
     state: String,
     goal_id: String,
-    itsaplan_key: Option<String>,
     one_shot: bool,
     reader_merges: bool,
     agent_kind: String,

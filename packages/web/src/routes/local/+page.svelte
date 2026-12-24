@@ -10,10 +10,7 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
-	import { issue, itsaplan as itsaplanApi, local } from '#lib/api.ts';
-	import ItsaplanLink from '#lib/ItsaplanLink.svelte';
-	import { itsaplan } from '#lib/itsaplan.svelte.ts';
-	import type { ItsaplanLink as Link } from '../../client/anvil/v1/itsaplan_pb.ts';
+	import { issue, local } from '#lib/api.ts';
 	import NewIssue from '#lib/NewIssue.svelte';
 	import NewTerminal from '#lib/NewTerminal.svelte';
 	import { Banner, btn, Checkbox, Icon, IconButton, input, Menu, PaneTitle, TextArea, Toolbar } from '@anvil/design-system';
@@ -69,12 +66,6 @@
 	let issues = $state<Issue[]>([]);
 	onMount(() => {
 		issue.listIssues({}).then((r) => (issues = r.issues), () => {});
-	});
-	// Each repository's itsaplan project, while signed in to itsaplan.
-	let links = $state<Link[]>([]);
-	const loadLinks = () => void itsaplanApi.listLinks({}).then((r) => (links = r.links), () => {});
-	$effect(() => {
-		if (itsaplan.status?.signedIn) loadLinks();
 	});
 	const openIn = (path: string) => issues.filter((i) => i.cwd === path && (i.state === 'open' || i.state === 'in_progress')).length;
 	// The add-repository form, behind its button.
@@ -200,7 +191,6 @@
 								<button type="button" class={btn('ghost')} onclick={() => (starting = `repo:${r.path}`)} aria-label="New session in {r.name}">New session</button>
 								<button type="button" class={btn('ghost')} onclick={() => (starting = `issue:${r.path}`)} aria-label="New issue in {r.name}">New issue</button>
 								<button type="button" class={btn('ghost')} onclick={() => openPr(r)} aria-label="Open PR in {r.name}">Open PR</button>
-								{#if itsaplan.status?.signedIn}<ItsaplanLink path={r.path} name={r.name} link={links.find((l) => l.path === r.path)} onchange={loadLinks} />{/if}
 								<IconButton icon="trash" label="Remove {r.name} from Anvil (its folder stays)" disabled={busy} onclick={() => run(() => local.removeRepo({ path: r.path }).then(() => {}))} />
 							</span>
 						</header>

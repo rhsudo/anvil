@@ -17,8 +17,8 @@ use anvil_core::queue::signals::{Checks, ChecksState, HeadActors, Readiness, Sig
 use anvil_core::workbench::{PrState, ReviewMember, Role, ms_iso};
 
 use super::{
-    ActionSources, BaseRules, BranchCommit, Cached, Candidates, Discovered, ForgeError, Found,
-    MergeMethod, PrWrite, Prefs, SummarySources,
+    ActionSources, BaseRules, Cached, Candidates, Discovered, ForgeError, Found, MergeMethod,
+    PrWrite, Prefs, SummarySources,
 };
 use crate::actors::AppError;
 use crate::local::checks::{self, LocalChecks};
@@ -578,35 +578,6 @@ impl super::Forge for LocalForge {
 
     async fn branch_exists(&self, repo: &str, branch: &str) -> Result<bool, ForgeError> {
         Ok(prs::branch_sha(&path_of(repo)?, branch).await.is_ok())
-    }
-
-    async fn branch_commits(
-        &self,
-        repo: &str,
-        branch: &str,
-        since: Option<&str>,
-    ) -> Result<Vec<BranchCommit>, ForgeError> {
-        let path = path_of(repo)?;
-        let tip = prs::branch_sha(&path, branch).await.map_err(refused)?;
-        let range = match since {
-            Some(s) => format!("{s}..{tip}"),
-            None => tip,
-        };
-        Ok(commits(&path, &range)
-            .await?
-            .iter()
-            .map(|c| BranchCommit {
-                sha: c["sha"].as_str().unwrap_or_default().into(),
-                title: c["commit"]["message"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .into(),
-                url: String::new(),
-            })
-            .collect())
     }
 
     /// The default branch as a local branch: `origin/main` names `main`.

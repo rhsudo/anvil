@@ -3311,7 +3311,7 @@ async fn status_quiet_mode() {
 }
 
 #[tokio::test]
-async fn a_queued_issue_shows_its_anvil_key_not_its_itsaplan_key() {
+async fn a_queued_issue_shows_its_key() {
     let a = setup().await;
     let id = issue_of(&a, "bug").await;
     let init = std::process::Command::new("git")
@@ -3331,12 +3331,6 @@ async fn a_queued_issue_shows_its_anvil_key_not_its_itsaplan_key() {
         json!({ "projectId": project["project"]["id"], "path": a.work.path() }),
     )
     .await;
-    // Filed on itsaplan too: the queue row's own key is the itsaplan one.
-    sqlx::query("INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key) VALUES (?, 40, 'ANVI-40')")
-        .bind(&id)
-        .execute(&a.pool().await)
-        .await
-        .unwrap();
     ready(&a, &id).await;
     let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
     a.ok(

@@ -144,14 +144,6 @@
 	// The inbox thread the goal waits on: the server's rule, the one goal_status uses.
 	const asked = $derived(got?.waitsOnThread ? inboxList.threads.find((t) => t.id === got?.waitsOnThread) : undefined);
 
-	// Writes to itsaplan still waiting: read again every 5 s, as the outbox sends them.
-	const mirroring = $derived((got?.itsaplan?.waiting ?? 0) > 0);
-	$effect(() => {
-		if (!mirroring) return;
-		const timer = setInterval(() => void act(async () => {}), 5_000);
-		return () => clearInterval(timer);
-	});
-
 	const g = $derived(got?.goal);
 	// The goal's issue's Anvil key, read once per issue (not on each poll): a key, once set, never changes.
 	let issueKey = $state('');
@@ -355,19 +347,6 @@
 									<li><a class="hover:underline" href="{resolve('/local/issue')}?id={c.id}" title={c.state}>{c.title}</a></li>
 								{/each}
 							</ul>
-						</PanelSection>
-					{/if}
-					<!-- Its itsaplan mirror: the issue and the published doc, the writes still waiting, a doc left as a teammate edited it, and teammates' changes. -->
-					{#if got.itsaplan}
-						{@const m = got.itsaplan}
-						<PanelSection title="itsaplan" id="goal.itsaplan">
-							<div data-testid="goal-itsaplan" class="flex flex-wrap items-center gap-1.5 text-[13px]">
-								<a class="{tag} hover:bg-accent hover:underline" href="{resolve('/itsaplan/issue')}?id={m.issueId}">{m.key}</a>
-								{#if m.docId}<a class="{tag} hover:bg-accent hover:underline" href="{resolve('/itsaplan/doc')}?project={encodeURIComponent(m.projectRef)}&id={m.docId}">Plan doc</a>{/if}
-								{#if m.waiting}<span class={pill('warn')} title={m.error}>{m.waiting} {m.waiting === 1 ? 'write' : 'writes'} waiting{m.error ? `: ${m.error}` : ''}</span>{/if}
-								{#if m.conflict}<span class={pill('warn')}>A teammate edited the doc; Anvil didn't overwrite it</span>{/if}
-								{#if m.changed.length}<span class={pill('info')}>Changed in itsaplan: {m.changed.join('; ')}</span>{/if}
-							</div>
 						</PanelSection>
 					{/if}
 					{#if got.stats?.timeline.length}

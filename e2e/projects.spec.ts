@@ -1,4 +1,4 @@
-// Projects and Anvil keys (goal every-anvil-issue-gets-a-key-of-its-own): with no forge, itsaplan or model, Settings ›
+// Projects and Anvil keys (goal every-anvil-issue-gets-a-key-of-its-own): with no forge or model, Settings ›
 // Projects makes a project and links a repository; its issues get keys, shown on the board, the issue page, the goal
 // page and the inbox.
 import { test, expect } from './anvil.ts';

@@ -56,7 +56,7 @@ test('a saved issue is set up as a goal: interview, facts and plan beside the te
 		await page.getByRole('region', { name: 'Proposed issue' }).getByRole('button', { name: 'Approve', exact: true }).click();
 		const approved = page.getByRole('complementary', { name: 'Approved issue' });
 		await approved.getByRole('button', { name: 'Save' }).click();
-		await expect(approved.getByTestId('issue-progress')).toHaveText('Saved in Anvil, not filed.');
+		await expect(approved.getByTestId('issue-progress')).toHaveText('Saved in Anvil.');
 		await approved.getByRole('link', { name: 'Open the issue' }).click();
 
 		// Set up goal: a setup session with the issue as its prompt.
@@ -494,7 +494,7 @@ test('One-shot from the issue page: a goal of one group whose session proposes i
 		await page.getByRole('region', { name: 'Proposed issue' }).getByRole('button', { name: 'Approve', exact: true }).click();
 		const approved = page.getByRole('complementary', { name: 'Approved issue' });
 		await approved.getByRole('button', { name: 'Save' }).click();
-		await expect(approved.getByTestId('issue-progress')).toHaveText('Saved in Anvil, not filed.');
+		await expect(approved.getByTestId('issue-progress')).toHaveText('Saved in Anvil.');
 		await approved.getByRole('link', { name: 'Open the issue' }).click();
 		await expect(page).toHaveURL(/\/local\/issue\?id=/);
 		const issueUrl = page.url();

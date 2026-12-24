@@ -1745,7 +1745,7 @@ async fn a_resting_session_wakes_in_its_conversation_and_quiet_mode_leaves_it() 
     pty_or_skip!();
     anvil_server::local::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
     let dir = tempfile::tempdir().unwrap();
-    let (base, _, _, terminals, _) = support::serve_with(&dir.path().join("anvil.db"), None).await;
+    let (base, _, terminals, _) = support::serve_with(&dir.path().join("anvil.db"), None).await;
     let commands = json!({ "terminals": { "claudeCommand": FAKE, "piCommand": FAKE } });
     let ok = async |method: &str, body: Value| {
         let (status, r) = call(&base, method, body).await;

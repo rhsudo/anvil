@@ -19,10 +19,9 @@
 	import { inTauri, openExternal } from '#lib/ipc.ts';
 	import { listen } from '@tauri-apps/api/event';
 	import TerminalDock from '#lib/TerminalDock.svelte';
-	import { goal, issue, itsaplan as itsaplanApi, local, pr, settings, terminal } from '#lib/api.ts';
-	import { SCREEN_KEY, checkFor, isItsaplanPage, parseSaved, reopenTo, shouldSave } from '#lib/screen.ts';
+	import { goal, issue, local, pr, settings, terminal } from '#lib/api.ts';
+	import { SCREEN_KEY, checkFor, parseSaved, reopenTo, shouldSave } from '#lib/screen.ts';
 	import { aiSessions, type Stop } from '#lib/aiSessions.ts';
-	import { itsaplan, loadItsaplan } from '#lib/itsaplan.svelte.ts';
 	import { assistant, mode, pairAvailable, setMode } from '#lib/mode.svelte.ts';
 	import { Mode, type ModeItem } from '../client/anvil/v1/settings_pb.ts';
 	import type { LayoutProps } from './$types';
@@ -61,9 +60,6 @@
 		try {
 			if (check.kind === 'goal') await goal.getGoal({ id: check.id }, options);
 			else if (check.kind === 'issue') await issue.getIssue({ id: check.id }, options);
-			else if (check.kind === 'itsaplanIssue') await itsaplanApi.getItsaplanIssue({ id: BigInt(check.id) }, options);
-			else if (check.kind === 'itsaplanDoc') await itsaplanApi.getDocument({ project: check.project, id: BigInt(check.id) }, options);
-			else if (check.kind === 'itsaplanProject') await itsaplanApi.getProject({ key: check.key }, options);
 			else if (check.kind === 'pr') await pr.getPr({ pr: { owner: check.owner, repo: check.repo, index: check.index } }, options);
 			else if (check.kind === 'local') await pr.getPr({ pr: { owner: '', repo: '', index: 0, local: { path: check.path, mode: check.mode, base: check.base } } }, options);
 			return true;
@@ -73,15 +69,8 @@
 	}
 	onMount(() => {
 		if (!restoring || !reopen) return;
-		// Only an itsaplan page waits on itsaplan (which asks its host), and no longer than a page's own check.
-		const signedIn = isItsaplanPage(reopen)
-			? itsaplanApi.getStatus({}, { signal: AbortSignal.timeout(10_000) }).then(
-					(r) => !!r.status?.signedIn,
-					() => false
-				)
-			: Promise.resolve(true);
-		void Promise.all([loads(reopen), signedIn]).then(async ([ok, signed]) => {
-			const to = reopenTo(page.url.pathname + page.url.search, reopen, ok, openTabs.list, signed);
+		void loads(reopen).then(async (ok) => {
+			const to = reopenTo(page.url.pathname + page.url.search, reopen, ok, openTabs.list);
 			// eslint-disable-next-line svelte/no-navigation-without-resolve -- a saved path of this app, checked by parseSaved
 			if (to) await goto(to, { replaceState: true }).catch(() => {});
 			restoring = false;
@@ -96,7 +85,6 @@
 		void watchTerminals(abort.signal);
 		void watchModelQueue(abort.signal);
 		void pollHealth(abort.signal);
-		void loadItsaplan();
 		// The app's menu bar (crates/desktop/src/main.rs): ⌘W and ⌘, arrive here even when nothing has focus.
 		const unlisten = inTauri() ? listen<string>('menu', (event) => menu(event.payload)) : undefined;
 		return () => {
@@ -119,7 +107,7 @@
 	// The inbox first, its badge live: everything that waits for the reader there: threads, proposals and manual steps.
 	// Quiet mode hides proposals and manual steps, so they don't count.
 	const waiting = $derived(inboxList.waiting + (assistant() ? proposals.list.length + inboxList.steps.length : 0) + inboxList.ci.length);
-	// itsaplan's shape: the inbox and the overview first, uncaptioned; then the work, then review.
+	// The inbox and the overview first, uncaptioned; then the work, then review.
 	const top: NavGroupData = $derived({
 		caption: '',
 		items: [
@@ -146,24 +134,17 @@
 		]
 	});
 	const review: NavGroupData = { caption: 'Review', items: [{ id: resolve('/queue'), label: 'Pull requests', icon: 'queue', href: resolve('/queue') }] };
-	// itsaplan's section, only while signed in to it.
-	const groups: NavGroupData[] = $derived(
-		itsaplan.status?.signedIn
-			? [top, work, review, { caption: 'itsaplan', items: [{ id: resolve('/itsaplan'), label: 'Projects', icon: 'panel', href: resolve('/itsaplan') }] }]
-			: [top, work, review]
-	);
+	const groups: NavGroupData[] = $derived([top, work, review]);
 	const pinned: NavItemData[] = [{ id: resolve('/'), label: 'Settings', icon: 'settings', href: resolve('/') }];
 
 	// The terminal dock beside every page, about the repository this page is about (a review's folder, an issue, a
 	// goal, a PR's repository), else the last one. A session's own page shows it at full width, so no dock there.
-	// An issue's page belongs to Issues and a goal's to Goals, where they are listed; an itsaplan page to its Projects.
+	// An issue's page belongs to Issues and a goal's to Goals, where they are listed.
 	const railCurrent = $derived(
 		page.route.id === '/local/issue'
 			? resolve('/issues')
 			: page.route.id === '/local/goal'
 				? resolve('/goals')
-				: page.route.id?.startsWith('/itsaplan')
-				? resolve('/itsaplan')
 				: page.url.pathname
 	);
 	let repoPath = $state('');

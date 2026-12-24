@@ -1,7 +1,7 @@
 // The screen the app reopens on (packages/web/src/lib/screen.ts).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { checkFor, isItsaplanPage, parseSaved, reopenTo, restore, shouldSave } from './screen.ts';
+import { checkFor, parseSaved, reopenTo, restore, shouldSave } from './screen.ts';
 import type { Tab } from './tabs.ts';
 
 const a: Tab = { id: 'a', url: '/pr/rh/anvil/60?tab=review', title: 'A' };
@@ -14,26 +14,9 @@ void test('a screen that loads comes back with its query', () => {
 	assert.equal(restore('/inbox', true, []), '/inbox');
 });
 
-void test("only an itsaplan page waits on itsaplan's status to reopen", () => {
-	assert.equal(isItsaplanPage('/itsaplan/issue?id=12'), true);
-	assert.equal(isItsaplanPage('/itsaplan'), true);
-	assert.equal(isItsaplanPage('/goals'), false);
-	assert.equal(isItsaplanPage('/local/issue?id=itsaplan'), false);
-});
-
-void test('signed out of itsaplan, a saved itsaplan page reopens on the Overview; other pages as they were', () => {
-	assert.equal(restore('/itsaplan', true, [], false), '/overview');
-	assert.equal(restore('/itsaplan/issue?id=12', true, [], false), '/overview');
-	assert.equal(restore('/itsaplan/issue?id=12', true, [], true), '/itsaplan/issue?id=12');
-	assert.equal(restore('/goals', true, [], false), '/goals');
-});
-
-void test('a gone goal or issue falls back to Goals, an itsaplan page to its list', () => {
+void test('a gone goal or issue falls back to its list', () => {
 	assert.equal(restore('/local/goal?id=gone', false, []), '/goals');
 	assert.equal(restore('/local/issue?id=gone', false, []), '/issues');
-	assert.equal(restore('/itsaplan/issue?id=X-1', false, []), '/itsaplan');
-	assert.equal(restore('/itsaplan/doc?project=X&id=d', false, []), '/itsaplan');
-	assert.equal(restore('/itsaplan/project?key=X', false, []), '/itsaplan');
 });
 
 void test('a gone PR or local review falls back to the tab closing it would show, else the Overview', () => {
@@ -50,6 +33,8 @@ void test('a gone PR or local review falls back to the tab closing it would show
 
 void test('an unknown route goes to the Overview', () => {
 	assert.equal(restore('/nowhere', true, []), '/overview');
+	// A page Anvil no longer has, saved by an older version.
+	assert.equal(restore('/itsaplan/issue?id=12', true, []), '/overview');
 	assert.equal(checkFor('/nowhere').kind, 'unknown');
 	assert.deepEqual(checkFor('/pr/rh/anvil/7'), { kind: 'pr', owner: 'rh', repo: 'anvil', index: 7 });
 });

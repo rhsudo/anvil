@@ -92,19 +92,6 @@ impl IssueService for IssueSvc {
         })
     }
 
-    async fn file_issue(
-        &self,
-        _: RequestContext,
-        request: ServiceRequest<'_, FileIssueRequest>,
-    ) -> ServiceResult<FileIssueResponse> {
-        let r = request.to_owned_message();
-        let issue = self.issues.file(&r.id).await.map_err(app_error)?;
-        Response::ok(FileIssueResponse {
-            issue: Some(issue).into(),
-            ..Default::default()
-        })
-    }
-
     async fn set_issue_lane(
         &self,
         _: RequestContext,

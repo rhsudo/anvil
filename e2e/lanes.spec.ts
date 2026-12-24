@@ -3,7 +3,7 @@ import { combobox } from './combobox.ts';
 import type { Page } from '@playwright/test';
 import { api, repo } from './goal.ts';
 
-// Lanes on the Goals board (initiatives are first-class, group 1), with no itsaplan: the reader makes, renames, writes
+// Lanes on the Goals board (initiatives are first-class, group 1): the reader makes, renames, writes
 // the goal of, reorders (by drag and by keyboard), archives and restores a repository's lanes, and each row shows its
 // goal's first line, done of total, its age and its lead time.
 

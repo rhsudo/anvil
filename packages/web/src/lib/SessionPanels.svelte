@@ -1,6 +1,6 @@
 <!--
 	What a session asks of the reader beside its terminal: a proposal (the interview, the facts, or an issue or plan to
-	review), a group's steps with what finish_group runs, or the issue just approved (Save or File). Beside the terminal on
+	review), a group's steps with what finish_group runs, or the issue just approved (Save). Beside the terminal on
 	the session's own page; below it in the dock, with a divider to drag and its own scroll; filling a pane of its own in
 	the inbox.
 -->
@@ -12,7 +12,6 @@
 	import InterviewPanel from './InterviewPanel.svelte';
 	import FactsPanel from './FactsPanel.svelte';
 	import ProposalReview from './ProposalReview.svelte';
-	import ItsaplanProposal from './ItsaplanProposal.svelte';
 	import GroupSteps from './GroupSteps.svelte';
 	import IssueActions from './IssueActions.svelte';
 	import { isLive } from './consoleLayout.ts';
@@ -42,7 +41,7 @@
 	const stalled = $derived(!!s?.stallSinceMs);
 	const waitsFor = $derived(s ? reviewWaitsFor(s.goalId) : '');
 
-	// After an approval the proposal leaves the list; its issue stays beside the terminal for Save or File.
+	// After an approval the proposal leaves the list; its issue stays beside the terminal for Save.
 	let approved = $state<Issue | undefined>();
 	async function onapproved(issueId: string) {
 		approved = (await issue.getIssue({ id: issueId })).issue;
@@ -142,7 +141,6 @@
 			<aside class="min-h-0">
 				{#if proposal.kind === 'interview'}<InterviewPanel {proposal} />
 				{:else if proposal.kind === 'facts'}<FactsPanel {proposal} />
-				{:else if proposal.kind === 'itsaplan'}<ItsaplanProposal {proposal} />
 				{:else}<ProposalReview {proposal} {onapproved} />{/if}
 			</aside>
 		{:else if steps && s}
