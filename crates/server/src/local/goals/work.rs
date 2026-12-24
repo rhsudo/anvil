@@ -2341,7 +2341,8 @@ impl GoalsServer {
     }
 
     /// Whether main's CI holds a repository's queue: its last `base_ci` (the watcher's, at the default branch's head)
-    /// is pending or red. A red main's fix (the watcher's `base_fix` ticket, once the reader queues it) runs anyway.
+    /// is pending or red. A red main's fix (the watcher's `base_fix` ticket, once the reader queues it) runs anyway; a
+    /// scheduled workflow's ticket (`scheduled`) is neither a fix nor a defer here.
     async fn base_held(&self, cwd: &str, issue_id: &str) -> Result<bool, sqlx::Error> {
         // Held while main's latest CI is pending or red, unless the item is a fix, or the point of contact's latest
         // decision on a ticket filed (or commented) at that red commit is a defer.
@@ -2351,9 +2352,11 @@ impl GoalsServer {
                ORDER BY id DESC LIMIT 1) \
              SELECT COALESCE((SELECT state IN ('pending', 'failed') FROM last), 0) \
              AND NOT EXISTS (SELECT 1 FROM events WHERE subject = 'ci' AND action = 'base_fix' \
+               AND json_extract(to_json, '$.scheduled') IS NOT 1 \
                AND json_extract(to_json, '$.issue') = ?2) \
              AND NOT EXISTS (SELECT 1 FROM events f JOIN last ON json_extract(f.to_json, '$.sha') = last.sha \
                WHERE f.subject = 'ci' AND f.action = 'base_fix' AND json_extract(f.to_json, '$.cwd') = ?1 \
+               AND json_extract(f.to_json, '$.scheduled') IS NOT 1 \
                AND (SELECT json_extract(t.to_json, '$.decision') FROM events t WHERE t.subject = 'issue' \
                  AND t.subject_id = json_extract(f.to_json, '$.issue') AND t.action = 'triage' \
                  ORDER BY t.id DESC LIMIT 1) = ?3)",
@@ -2412,11 +2415,12 @@ impl GoalsServer {
         .await
     }
 
-    /// The repository's first queued fix for a red main (the watcher's `base_fix`).
+    /// The repository's first queued fix for a red main (the watcher's `base_fix`, never a scheduled workflow's).
     async fn queued_fix(&self, cwd: &str) -> Result<Option<String>, sqlx::Error> {
         sqlx::query_scalar(
             "SELECT w.issue_id FROM work_queue w WHERE w.cwd = ? AND w.state = ? AND EXISTS (SELECT 1 FROM events e \
-             WHERE e.subject = 'ci' AND e.action = 'base_fix' AND json_extract(e.to_json, '$.issue') = w.issue_id) \
+             WHERE e.subject = 'ci' AND e.action = 'base_fix' AND json_extract(e.to_json, '$.scheduled') IS NOT 1 \
+             AND json_extract(e.to_json, '$.issue') = w.issue_id) \
              ORDER BY w.position LIMIT 1",
         )
         .bind(cwd)

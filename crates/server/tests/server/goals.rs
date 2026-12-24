@@ -5436,12 +5436,18 @@ async fn the_point_of_contact_decides_an_automated_ticket() {
     assert!(r.contains("block, defer or fix"), "{r}");
     assert_eq!(decision(ticket.clone()).await, Value::Null);
 
-    let r = call(
-        contact.clone(),
-        json!({ "issue": ticket, "decision": "defer" }),
-    )
-    .await;
-    assert!(r.starts_with("deferred"), "{r}");
+    // A scheduled run's ticket is decided here too: neither answer says it holds the queue.
+    for (choice, says) in [("block", "blocked"), ("defer", "deferred")] {
+        let r = call(
+            contact.clone(),
+            json!({ "issue": ticket, "decision": choice }),
+        )
+        .await;
+        assert!(
+            r.starts_with(says) && r.contains("a scheduled run's"),
+            "{r}"
+        );
+    }
     assert_eq!(
         decision(ticket.clone()).await,
         json!("TICKET_DECISION_DEFER")

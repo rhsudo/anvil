@@ -21,7 +21,7 @@ jobs:
         with:
           fetch-depth: 0
       # Before the marker's lookup: actions/cache matches only entries of the compression it would use itself, and the
-      # marker is saved with zstd.
+      # marker is saved with zstd. It also lets actions/cache compress on every core, not gzip several GB on one.
       - run: apt-get update && apt-get install -y --no-install-recommends zstd
       # A commit already checked is not checked again: one edit of the title and description starts two runs.
       - id: passed
@@ -38,10 +38,6 @@ jobs:
             echo "This branch conflicts with ${{ github.base_ref }}: merge ${{ github.base_ref }} into it and push." >&2
             exit 1
           }
-      # The system setup, shared with scripts/in-container.sh's image. zstd is in already
-      # (above): it also lets actions/cache compress on every core, not gzip several GB on one (8 min to save).
-      - if: steps.passed.outputs.cache-hit != 'true'
-        run: scripts/ci-setup.sh
       # Toolchain, crates and build output. A lockfile change saves a new entry seeded from the newest old one.
       - if: steps.passed.outputs.cache-hit != 'true'
         uses: actions/cache@v4
@@ -55,6 +51,10 @@ jobs:
             target
           key: rust-v2-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: rust-v2-
+      # The system setup, shared with scripts/in-container.sh's image. After the Rust cache, which holds rustup and Zig:
+      # before it, every run downloads them.
+      - if: steps.passed.outputs.cache-hit != 'true'
+        run: scripts/ci-setup.sh
       - if: steps.passed.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:

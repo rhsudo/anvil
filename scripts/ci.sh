@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # CI entry point, also runnable locally. `light` runs on pull requests ready for review (a `WIP:` one runs nothing:
 # .forgejo/workflows/pr.yml); `full` on main and manual runs; `release` before a release. Playwright runs only in
-# `full` (quarantined specs skipped) and `release` (none may be quarantined): a PR never waits on it
+# `release` (nothing may be quarantined) and on its own schedule (scripts/ci-browser.sh): no PR and no push waits on it
 # (docs/continuous-integration.md).
 set -euo pipefail
 mode="${1:-light}"
@@ -43,6 +43,8 @@ fi
 scripts/forge-guard.sh
 # The guard's own test: a probe outside forge/ must make it fail, so it can't quietly stop catching anything.
 bash scripts/forge-guard.test.sh
+# What the workflows run and in which order, and what test-changed.sh plans.
+bash scripts/pr-workflow.test.sh
 
 cargo test -p anvil-core -p anvil-server
 
@@ -52,22 +54,14 @@ cargo test -p anvil-core -p anvil-server
 (cd packages/workbench && npm run check && npm run lint && npm test)
 
 [ "$mode" = light ] && exit 0
-# Browser flows: after merge on main, blocking nothing; a release waits on them with nothing quarantined.
-if [ "$mode" = release ] && grep -qv '^\s*\(#\|$\)' e2e/quarantine.txt; then
-  echo "e2e/quarantine.txt lists specs: fix them before a release." >&2
-  exit 1
+# A release waits on the browser flows, with nothing quarantined; main's run on a schedule (browser.yml).
+if [ "$mode" = release ]; then
+  if grep -qv '^\s*\(#\|$\)' e2e/quarantine.txt; then
+    echo "e2e/quarantine.txt lists specs: fix them before a release." >&2
+    exit 1
+  fi
+  scripts/ci-browser.sh
 fi
-npx playwright install --with-deps chromium webkit
-# A failure prints each failed test's page snapshot: CI keeps no artifacts, and a failure only CI's Linux shows is
-# otherwise a guess.
-npx playwright test || {
-  for f in test-results/*/error-context.md test-results/*/server.log; do
-    [ -f "$f" ] && { echo "::group::$f"; cat "$f"; echo "::endgroup::"; }
-  done
-  exit 1
-}
-# Each spec file's own server keeps a failure from reaching the next: probes prove it (issue ee9eb70d).
-sh scripts/e2e-isolation.test.sh
 
 if [ "$mode" = full ] || [ "$mode" = release ]; then
   cargo clippy -p anvil-app --all-targets -- -D warnings

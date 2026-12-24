@@ -82,7 +82,7 @@ perf:
 ci:
     scripts/ci.sh light
 
-# What main runs in CI (adds buf breaking and Playwright)
+# What a push to main runs in CI (adds buf breaking and the app's clippy)
 ci-full:
     scripts/ci.sh full
 
@@ -106,7 +106,7 @@ setup:
     npm ci
     npx playwright install chromium webkit
 
-# Run a CI workflow locally in Docker with act: `just act` (PR, light) or `just act push` (main, full)
+# Run a CI workflow locally in Docker with act: `just act` (PR, light) or `just act push` (main, full), `just act schedule` (browser flows)
 act event="pull_request":
     # The job never needs Docker itself; mounting the socket breaks under Colima.
     act {{event}} -W .forgejo/workflows -P self-hosted=node:24-bookworm --container-daemon-socket -

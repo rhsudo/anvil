@@ -4,7 +4,7 @@
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -115,6 +115,34 @@ fn optional(v: &Value, key: &str) -> Option<String> {
     Some(text(v, key).to_string()).filter(|s| !s.is_empty())
 }
 
+/// The event of a run a schedule started, as Forgejo's `trigger_event` names it.
+pub const SCHEDULE: &str = "schedule";
+
+/// What started a run: the workflow's trigger. Forgejo's `event` is `push` on a scheduled run too (the push that
+/// registered the schedule); local runs have only `event`.
+fn run_event(run: &Value) -> &str {
+    match text(run, "trigger_event") {
+        "" => text(run, "event"),
+        trigger => trigger,
+    }
+}
+
+/// The newest run a schedule started of each workflow among `runs`: (workflow, the commit it ran at), by workflow.
+pub fn latest_scheduled(runs: &[Value]) -> Vec<(String, String)> {
+    let mut newest: BTreeMap<&str, &Value> = BTreeMap::new();
+    let id = |r: &Value| r.get("id").and_then(Value::as_i64);
+    for run in runs.iter().filter(|r| run_event(r) == SCHEDULE) {
+        let last = newest.entry(text(run, "workflow_id")).or_insert(run);
+        if id(run) > id(last) {
+            *last = run;
+        }
+    }
+    newest
+        .into_iter()
+        .map(|(workflow, run)| (workflow.to_string(), text(run, "commit_sha").to_string()))
+        .collect()
+}
+
 /// One job of a run (`GET /actions/jobs/{id}`, with its steps). It runs from its first step's start to its last's end.
 pub fn from_forgejo_job(job: &Value, run: &Value) -> PrCheck {
     let (status, conclusion) = job_state(text(job, "status"));
@@ -154,7 +182,7 @@ pub fn from_forgejo_job(job: &Value, run: &Value) -> PrCheck {
                 .and_then(Value::as_i64)
                 .unwrap_or_default(),
             workflow_id: text(run, "workflow_id").to_string(),
-            event: text(run, "event").to_string(),
+            event: run_event(run).to_string(),
             title: text(run, "title").to_string(),
         }),
         job_id: id,
@@ -382,7 +410,7 @@ pub fn has_superseded_runs(runs: &[Value]) -> bool {
         let id = run.get("id").and_then(Value::as_i64).unwrap_or_default();
         let key = (
             text(run, "workflow_id").to_string(),
-            text(run, "event").to_string(),
+            run_event(run).to_string(),
         );
         match seen.insert(key, id) {
             Some(other) if other != id => return true,

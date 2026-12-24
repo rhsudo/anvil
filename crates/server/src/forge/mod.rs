@@ -148,6 +148,12 @@ pub trait Forge {
         repo: &str,
         head_sha: &str,
     ) -> impl Future<Output = Result<Vec<serde_json::Value>, ForgeError>> + Send;
+    /// A branch's newest runs, at any commit.
+    fn branch_runs(
+        &self,
+        repo: &str,
+        branch: &str,
+    ) -> impl Future<Output = Result<Vec<serde_json::Value>, ForgeError>> + Send;
     fn run_jobs(
         &self,
         repo: &str,

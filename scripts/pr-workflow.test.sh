@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Checks the PR workflow (a WIP PR runs nothing; taking WIP: off runs everything but Playwright) and what
-# scripts/test-changed.sh plans. Run: bash scripts/pr-workflow.test.sh
+# Checks the workflows (a WIP PR runs nothing; taking WIP: off runs everything but Playwright; Playwright runs only on
+# its schedule; no run downloads what the cache holds) and what scripts/test-changed.sh plans. Run: bash scripts/pr-workflow.test.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 fail=0
@@ -19,10 +19,25 @@ has 'scripts/ci.sh light' "it doesn't run the light checks"
 # The title is untrusted: only the job's `if` may read it, never a step.
 if sed -n '/^    steps:/,$p' "$wf" | grep -n 'pull_request.title'; then echo "$wf: a step reads the title" >&2; fail=1; fi
 
-# Light exits before the browser flows.
-light=$(grep -n '"$mode" = light ] && exit 0' scripts/ci.sh | cut -d: -f1)
-pw=$(grep -n '^npx playwright test' scripts/ci.sh | cut -d: -f1)
-[ -n "$light" ] && [ -n "$pw" ] && [ "$light" -lt "$pw" ] || { echo "scripts/ci.sh: light mode reaches Playwright" >&2; fail=1; }
+# zstd, then the Rust cache (it holds rustup and Zig), then the setup that installs only what is missing.
+for w in main pr browser; do
+  f=.forgejo/workflows/$w.yml
+  line() { grep -nE -- "$1" "$f" | head -1 | cut -d: -f1; }
+  zstd=$(line '^ .*apt-get install .*\bzstd\b') cache=$(line 'key: rust-v2-') setup=$(line 'run: scripts/ci-setup\.sh')
+  [ -n "$zstd" ] && [ -n "$cache" ] && [ "$zstd" -lt "$cache" ] || { echo "$f: zstd isn't installed before the Rust cache is restored" >&2; fail=1; }
+  [ -n "$setup" ] && [ -n "$cache" ] && [ "$setup" -gt "$cache" ] || { echo "$f: ci-setup.sh runs before the Rust cache is restored, so it downloads Zig every time" >&2; fail=1; }
+done
+
+# Only a release reaches the browser flows from ci.sh: a PR and a push to main never wait on Playwright.
+release=$(sed -n '/^if \[ "$mode" = release \]; then$/,/^fi$/p' scripts/ci.sh)
+if [ "$(grep -cE '^[^#]*(ci-browser|playwright)' scripts/ci.sh)" != 1 ] || ! grep -q 'scripts/ci-browser.sh' <<<"$release"; then
+  echo "scripts/ci.sh: light or full mode reaches Playwright" >&2; fail=1
+fi
+# They run on main's schedule instead. Anvil's queue tells such a run by its trigger, so no push may start it.
+wf=.forgejo/workflows/browser.yml
+has '  schedule:' 'the browser flows have no schedule'
+has 'scripts/ci-browser.sh' "it doesn't run the browser flows"
+if grep -nE '^  (push|pull_request):' "$wf"; then echo "$wf: a push or a PR starts it" >&2; fail=1; fi
 
 # test-changed runs only changed specs, never the whole suite, and none with --no-e2e. Untracked files count as changed.
 probe_spec=e2e/zz-probe.spec.ts probe_shared=crates/server/src/rpc/zz_probe.rs

@@ -633,6 +633,11 @@ impl super::Forge for LocalForge {
             .map_err(refused)
     }
 
+    /// None: local checks run for a PR's head, never on a schedule.
+    async fn branch_runs(&self, _: &str, _: &str) -> Result<Vec<Value>, ForgeError> {
+        Ok(vec![])
+    }
+
     async fn run_jobs(&self, repo: &str, run_ids: &[i64]) -> Result<Vec<Value>, ForgeError> {
         let (repo, run_ids) = (path_of(repo)?, run_ids.to_vec());
         self.checks

@@ -215,6 +215,53 @@ impl Queue {
         );
     }
 
+    /// A run a schedule started at `sha`, beside whatever else ran there: `run` of browser.yml, its job `run * 10`.
+    fn scheduled_at(&self, sha: &str, run: i64, status: &str, attempt: i64) {
+        let mut f = self.forge.lock().unwrap();
+        let runs = f.runs.entry(sha.into()).or_default();
+        runs.retain(|r| r["id"] != run);
+        // Forgejo names the push that registered the schedule as its event.
+        runs.push(
+            json!({"id": run, "index_in_repo": run, "workflow_id": "browser.yml", "event": "push",
+                    "trigger_event": "schedule", "title": "Browser", "commit_sha": sha}),
+        );
+        f.jobs.insert(
+            run,
+            vec![
+                json!({"id": run * 10, "run_id": run, "name": "browser", "status": status, "attempt": attempt,
+                        "steps": []}),
+            ],
+        );
+    }
+
+    /// The scheduled workflow's last card.
+    async fn scheduled_card(&self) -> Value {
+        let all = self.events("ci_card").await;
+        let mut cards = all
+            .into_iter()
+            .filter(|j| j["target"] == "main (browser.yml)");
+        cards.next_back().unwrap_or_default()
+    }
+
+    /// The queue's status, as the Work queue page shows it.
+    async fn status(&self) -> Value {
+        let mut work = stream(&self.a.base, "WorkService/WatchWork", json!({})).await;
+        work.recv().await.unwrap_or_default()["repositories"][0]["status"].clone()
+    }
+
+    /// The queue's status once its text is `text`.
+    async fn status_is(&self, text: &str) {
+        let mut last = Value::Null;
+        for _ in 0..100 {
+            last = self.status().await;
+            if last["text"] == text {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("want {text:?}, got {last}");
+    }
+
     /// Forgejo refuses to rerun main's jobs (80 at mq1, 90 at mq2), so a red main files at once.
     fn no_reruns(&self) {
         let mut f = self.forge.lock().unwrap();
@@ -273,13 +320,13 @@ impl Queue {
     }
 
     fn reruns(&self) -> usize {
-        self.forge
-            .lock()
-            .unwrap()
-            .writes
-            .iter()
-            .filter(|(c, _)| c == "POST /api/v1/repos/o/r/actions/jobs/80/rerun")
-            .count()
+        self.reruns_of(80)
+    }
+
+    fn reruns_of(&self, job: i64) -> usize {
+        let call = format!("POST /api/v1/repos/o/r/actions/jobs/{job}/rerun");
+        let f = self.forge.lock().unwrap();
+        f.writes.iter().filter(|(c, _)| *c == call).count()
     }
 }
 
@@ -641,4 +688,170 @@ async fn settled_when_main_is_green() {
     tokio::time::timeout(std::time::Duration::from_secs(10), closed)
         .await
         .expect("the notice never closed");
+}
+
+/// A run a schedule started holds nothing: main passed is passed while it still runs. A push's run still holds.
+#[tokio::test]
+async fn a_scheduled_run_pending_holds_nothing() {
+    let q = queue_setup().await;
+    q.main_run("running", 1);
+    q.scheduled_at("mq1", 20, "running", 1);
+    q.check().await;
+    assert_eq!(q.state().await, "pending", "main's own run");
+    q.status_is("Waiting for main's CI (pending)").await;
+
+    q.main_run("success", 1);
+    q.scheduled_at("mq1", 20, "running", 1);
+    q.check().await;
+    assert_eq!(q.state().await, "passed", "only the scheduled run is left");
+    // The head goes on to its next need: an agent (none is set here).
+    q.status_is("No free agent: the pool has no agents").await;
+}
+
+/// Red, a scheduled run is rerun once, shown and ticketed as main's is, and holds nothing. Its ticket is no red
+/// main's: queued it doesn't pass main's hold, and deferred it lifts none.
+#[tokio::test]
+async fn a_scheduled_run_red_is_ticketed_and_holds_nothing() {
+    let q = queue_setup().await;
+    q.main_run("success", 1);
+    q.scheduled_at("mq1", 20, "failure", 1);
+    q.check().await;
+    q.check().await;
+    assert_eq!(q.reruns_of(200), 1);
+    assert!(q.fixes().await.is_empty());
+    assert_eq!(q.scheduled_card().await["result"], "failed");
+
+    q.scheduled_at("mq1", 20, "failure", 2);
+    q.check().await;
+    q.check().await;
+    assert_eq!(q.reruns_of(200), 1, "once per commit");
+    let fixes = q.fixes().await;
+    assert_eq!(fixes.len(), 1, "{fixes:?}");
+    assert_eq!(q.state().await, "passed");
+    let (title, body): (String, String) =
+        sqlx::query_as("SELECT title, body FROM issues WHERE id = ?")
+            .bind(&fixes[0])
+            .fetch_one(&q.a.actors.pool)
+            .await
+            .unwrap();
+    assert_eq!(title, "Fix main's scheduled browser.yml at mq1");
+    assert!(
+        body.contains("It doesn't hold the work queue.") && body.contains("- browser"),
+        "{body}"
+    );
+
+    // Main holds at the same commit, the scheduled ticket queued: it isn't main's fix.
+    q.a.call(
+        "IssueService/SetIssueReady",
+        json!({ "id": fixes[0], "ready": true }),
+    )
+    .await;
+    q.a.call(
+        "WorkService/AddWork",
+        json!({ "issueId": fixes[0], "next": true, "oneShot": true }),
+    )
+    .await;
+    q.no_reruns();
+    q.main_run("running", 2);
+    q.check().await;
+    q.status_is("Waiting for main's CI (pending)").await;
+    // Red there too: deferring the scheduled ticket lifts nothing.
+    q.decide(&fixes[0], "defer").await;
+    q.main_run("failure", 2);
+    q.check().await;
+    q.status_is("Waiting for main's CI (failed)").await;
+}
+
+/// Main moves on while a scheduled run is pending: the run's red result is still rerun, shown and ticketed, at the
+/// commit it ran at.
+#[tokio::test]
+async fn a_scheduled_run_red_after_main_moved_on_is_reported_at_its_commit() {
+    let q = queue_setup().await;
+    q.main_run("success", 1);
+    q.scheduled_at("mq1", 20, "running", 1);
+    q.check().await;
+    q.main_at("mq2", 21, "success", 1);
+    q.check().await;
+    assert_eq!(q.scheduled_card().await, Value::Null, "still running");
+
+    q.scheduled_at("mq1", 20, "failure", 1);
+    q.check().await;
+    assert_eq!(q.reruns_of(200), 1);
+    q.scheduled_at("mq1", 20, "failure", 2);
+    q.check().await;
+    q.check().await;
+    let card = q.scheduled_card().await;
+    assert_eq!(
+        (&card["result"], &card["sha"]),
+        (&json!("failed"), &json!("mq1"))
+    );
+    let fixes = q.events("base_fix").await;
+    assert_eq!(fixes.len(), 1, "{fixes:?}");
+    assert_eq!(fixes[0]["sha"], "mq1");
+    let title: String = sqlx::query_scalar("SELECT title FROM issues WHERE id = ?")
+        .bind(fixes[0]["issue"].as_str())
+        .fetch_one(&q.a.actors.pool)
+        .await
+        .unwrap();
+    assert_eq!(title, "Fix main's scheduled browser.yml at mq1");
+    assert_eq!(q.state().await, "passed", "main at mq2");
+}
+
+/// A red scheduled run's card and notice outlast a passing push, and its run leaving the list; a later scheduled run
+/// that passes clears both.
+#[tokio::test]
+async fn a_red_scheduled_run_stays_until_a_later_scheduled_run_passes() {
+    let q = queue_setup().await;
+    q.forge.lock().unwrap().refuse.insert(
+        "POST /api/v1/repos/o/r/actions/jobs/200/rerun".into(),
+        (404, "not found".into()),
+    );
+    let file = "main:.forgejo/workflows/browser.yml";
+    q.forge
+        .lock()
+        .unwrap()
+        .files
+        .insert(file.into(), "on: schedule".into());
+    q.main_run("success", 1);
+    q.scheduled_at("mq1", 20, "failure", 1);
+    q.check().await;
+    let told = async || q.threads("Fix main's scheduled browser.yml").await;
+    assert_eq!(told().await.len(), 1);
+
+    q.main_at("mq2", 21, "running", 1);
+    q.check().await;
+    q.main_at("mq2", 21, "success", 1);
+    q.check().await;
+    q.forge.lock().unwrap().runs.remove("mq1");
+    q.check().await;
+    assert_eq!(q.state().await, "passed");
+    // The close follows the event at once: half a second is ample.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(told().await[0]["closed"].is_null());
+    assert_eq!(q.scheduled_card().await["result"], "failed");
+
+    q.scheduled_at("mq2", 22, "success", 1);
+    q.check().await;
+    assert_eq!(q.scheduled_card().await["result"], "passed");
+    let closed = async {
+        while told().await[0]["closed"] != true {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), closed)
+        .await
+        .expect("the notice never closed");
+}
+
+/// A red scheduled workflow deleted from the branch can't pass any more: its card goes once its runs left the list.
+#[tokio::test]
+async fn a_deleted_scheduled_workflows_red_card_goes() {
+    let q = queue_setup().await;
+    q.main_run("success", 1);
+    q.scheduled_at("mq1", 20, "failure", 1);
+    q.check().await;
+    assert_eq!(q.scheduled_card().await["result"], "failed");
+    q.main_run("success", 1);
+    q.check().await;
+    assert_eq!(q.scheduled_card().await["result"], "gone");
 }

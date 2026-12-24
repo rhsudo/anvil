@@ -570,8 +570,11 @@ pub async fn start() -> (String, Shared) {
         .route(
             "/api/v1/repos/{owner}/{name}/actions/runs",
             get(|State(forge): State<Shared>, Query(q): Query<HashMap<String, String>>| async move {
-                let sha = q.get("head_sha").cloned().unwrap_or_default();
-                let runs = forge.lock().unwrap().runs.get(&sha).cloned().unwrap_or_default();
+                let runs: Vec<Value> = match q.get("head_sha") {
+                    Some(sha) => forge.lock().unwrap().runs.get(sha).cloned().unwrap_or_default(),
+                    // A branch's runs, at any commit.
+                    None => forge.lock().unwrap().runs.values().flatten().cloned().collect(),
+                };
                 Json(json!({"total_count": runs.len(), "workflow_runs": runs}))
             }),
         )

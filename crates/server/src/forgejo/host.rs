@@ -519,6 +519,26 @@ pub async fn action_runs(
     Ok(json_list(runs.workflow_runs.unwrap_or_default()))
 }
 
+/// A branch's newest Actions runs, at any commit, as Forgejo's JSON.
+// shortcut: the newest 50; a scheduled run that ends after 50 newer runs of the branch is missed. Page if it shows.
+pub async fn branch_runs(
+    forgejo: &Forgejo,
+    repo: &str,
+    branch: &str,
+) -> Result<Vec<serde_json::Value>, HostFailure> {
+    let (owner, name) = split(repo);
+    let query = ListActionRunsQuery {
+        r#ref: Some(format!("refs/heads/{branch}")),
+        ..Default::default()
+    };
+    let runs = forgejo
+        .list_action_runs(owner, name, query)
+        .page_size(50)
+        .await
+        .map_err(classify)?;
+    Ok(json_list(runs.workflow_runs.unwrap_or_default()))
+}
+
 /// How many Forgejo requests a fan-out (queue sync, checks, merges) has in flight at once.
 pub const CONCURRENCY: usize = 6;
 
