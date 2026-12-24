@@ -370,14 +370,12 @@ impl super::Forge for LocalForge {
         _: &HashMap<String, Cached>,
         _: &Prefs,
         _: i64,
-    ) -> Result<Vec<Cached>, ForgeError> {
-        Ok(watched
-            .into_iter()
-            .map(|member| Cached {
-                member,
-                signals: None,
-            })
-            .collect())
+    ) -> Result<(Vec<Cached>, Vec<String>), ForgeError> {
+        let prs = watched.into_iter().map(|member| Cached {
+            member,
+            signals: None,
+        });
+        Ok((prs.collect(), vec![]))
     }
 
     async fn base_ci(&self, _: &str, _: &[String], _: &[BaseCi], _: i64) -> Vec<BaseCi> {

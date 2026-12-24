@@ -1,5 +1,7 @@
 //! The only module that talks to `forgejo_api`. An API bump touches this file alone.
 
+use std::collections::BTreeMap;
+
 use anvil_core::host_access::HostFailure;
 use anvil_core::host_actors::is_automation;
 use anvil_core::queue::signals::{
@@ -806,17 +808,30 @@ pub async fn branch_head(
     Ok(b.commit.and_then(|c| c.id).unwrap_or_default())
 }
 
+/// A commit's combined status. With no statuses (a repository without CI) Forgejo sends `state` blank, which
+/// `CombinedStatus` can't read: blank is none.
+async fn read_combined_status(
+    forgejo: &Forgejo,
+    repo: &str,
+    sha: &str,
+) -> Result<CombinedStatus, HostFailure> {
+    let (owner, name) = split(repo);
+    let mut body = forgejo
+        .repo_get_combined_status_by_ref(owner, name, sha)
+        .response_type::<BTreeMap<String, serde_json::Value>>()
+        .await
+        .map_err(classify)?;
+    body.retain(|key, value| key != "state" || value != "");
+    serde_json::from_value(body.into_iter().collect()).map_err(|_| HostFailure::Other(0))
+}
+
 /// A commit's combined status as Forgejo's JSON (`state`, and the latest status per context).
 pub async fn combined_status_json(
     forgejo: &Forgejo,
     repo: &str,
     sha: &str,
 ) -> Result<serde_json::Value, HostFailure> {
-    let (owner, name) = split(repo);
-    let (_, status) = forgejo
-        .repo_get_combined_status_by_ref(owner, name, sha)
-        .await
-        .map_err(classify)?;
+    let status = read_combined_status(forgejo, repo, sha).await?;
     Ok(serde_json::to_value(status).unwrap_or_default())
 }
 
@@ -862,12 +877,7 @@ pub async fn combined_status(
     repo: &str,
     sha: &str,
 ) -> Result<Checks, HostFailure> {
-    let (owner, name) = split(repo);
-    let (_, status) = forgejo
-        .repo_get_combined_status_by_ref(owner, name, sha)
-        .await
-        .map_err(classify)?;
-    Ok(checks(status))
+    Ok(checks(read_combined_status(forgejo, repo, sha).await?))
 }
 
 /// The head commit's author and committer accounts, and when it was committed.

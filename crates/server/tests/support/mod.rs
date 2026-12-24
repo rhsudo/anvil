@@ -633,10 +633,19 @@ pub async fn start() -> (String, Shared) {
         )
         .route(
             "/api/v1/repos/{owner}/{name}/commits/{sha}/status",
-            get(|State(forge): State<Shared>, Path((_, _, sha)): Path<(String, String, String)>| async move {
+            get(|State(forge): State<Shared>, uri: Uri, Path((_, _, sha)): Path<(String, String, String)>| async move {
+                let refused = forge.lock().unwrap().refuse.get(&format!("GET {}", uri.path())).cloned();
+                if let Some((status, message)) = refused {
+                    return (StatusCode::from_u16(status).unwrap(), Json(json!({"message": message}))).into_response();
+                }
                 let statuses = forge.lock().unwrap().statuses_at(&sha);
                 let count = statuses.len().to_string();
-                ([("x-total-count", count)], Json(json!({"sha": sha, "statuses": statuses}))).into_response()
+                // Word for word what Forgejo 17 answers for a commit with no statuses (a repository without CI).
+                let body = match statuses.is_empty() {
+                    true => json!({"state": "", "sha": "", "total_count": 0, "statuses": null, "repository": null, "commit_url": "", "url": ""}),
+                    false => json!({"sha": sha, "statuses": statuses}),
+                };
+                ([("x-total-count", count)], Json(body)).into_response()
             }),
         )
         .route(
