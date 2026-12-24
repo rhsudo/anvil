@@ -1964,6 +1964,7 @@ impl Mcp {
                     crate::local::goals::finish_group(
                     &self.goals,
                     &self.inbox,
+                    &self.terminals,
                     &session,
                     &field("notes"),
                 )
@@ -2674,7 +2675,11 @@ impl Mcp {
                 let inbox = self.inbox.watch().borrow().clone();
                 let thread = waiting_thread(&got, &inbox.threads);
                 let keys = self.issues.keys().await?;
-                Ok(goal_status(&got, &self.goals.waiting(&id), thread, &keys))
+                let mut out = goal_status(&got, &self.goals.waiting(&id), thread, &keys);
+                if let Some(what) = self.terminals.goal_waits_for(&id) {
+                    out += &format!("Waiting: {what}\n");
+                }
+                Ok(out)
             }
             "review_status" | "review_findings" => {
                 let (repo, number) = self.review_ref(&cwd, args).await?;

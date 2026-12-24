@@ -322,6 +322,8 @@
 					{/if}
 					{#if s.running}
 						<Terminal id={s.id} flush {shown} />
+					{:else if s.state === 'waiting'}
+						<p class="flex-none px-3 py-2 text-[length:var(--type-control)] text-muted-foreground" role="status">It starts at its turn.</p>
 					{:else}
 						<!-- No process to attach to: its last screen. A Resume draws a new terminal, which connects; the old one had given up. -->
 						<p class="flex-none border-b border-[var(--ds-line)] px-3 py-2 text-[length:var(--type-control)] text-muted-foreground" role="status">

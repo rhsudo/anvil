@@ -62,6 +62,9 @@ void test('a session at rest keeps its tab and says what it waits for', () => {
 	assert.equal(stateLabel({ state: 'awaiting', waking: true }), 'waiting to wake');
 	assert.equal(stateLabel({ state: 'crashing', waking: false }), 'keeps exiting');
 	assert.equal(stateLabel({ state: 'paused', waking: false }), 'paused');
+	assert.equal(isLive({ state: 'waiting' }), true);
+	assert.equal(keepsTab({ running: false, state: 'waiting' }), true);
+	assert.equal(stateLabel({ state: 'waiting', waking: false, waitsFor: 'a review in site uses this model' }), 'Waiting: a review in site uses this model');
 });
 
 

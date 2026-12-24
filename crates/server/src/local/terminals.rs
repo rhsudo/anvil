@@ -179,26 +179,30 @@ pub enum SessionState {
     Paused,
     /// A work session at rest: nothing to do until its pull request needs it, or a message. A wake starts it again.
     Awaiting,
+    /// A review or plan council whose turn on its model hasn't come (`start_due`): no CLI has started.
+    Waiting,
     Crashing,
     Cancelled,
     Closed,
 }
 
 impl SessionState {
-    pub const ALL: [SessionState; 6] = [
+    pub const ALL: [SessionState; 7] = [
         SessionState::Running,
         SessionState::Paused,
         SessionState::Awaiting,
+        SessionState::Waiting,
         SessionState::Crashing,
         SessionState::Cancelled,
         SessionState::Closed,
     ];
 
     /// The states of a session that still holds its work.
-    pub const LIVE: [SessionState; 4] = [
+    pub const LIVE: [SessionState; 5] = [
         SessionState::Running,
         SessionState::Paused,
         SessionState::Awaiting,
+        SessionState::Waiting,
         SessionState::Crashing,
     ];
 
@@ -207,6 +211,7 @@ impl SessionState {
             SessionState::Running => "running",
             SessionState::Paused => "paused",
             SessionState::Awaiting => "awaiting",
+            SessionState::Waiting => "waiting",
             SessionState::Crashing => "crashing",
             SessionState::Cancelled => "cancelled",
             SessionState::Closed => "closed",
@@ -219,7 +224,7 @@ impl SessionState {
             .find(|state| state.as_str() == s)
     }
 
-    /// The session is still live (its CLI may be running or restarting).
+    /// The session is still live (its CLI may be running or restarting, or still to start).
     pub fn live(self) -> bool {
         SessionState::LIVE.contains(&self)
     }
@@ -264,6 +269,18 @@ type RestartRow = (
     String,
 );
 
+/// A review or plan council waiting its turn, as its start reads it.
+#[derive(sqlx::FromRow)]
+struct WaitingRow {
+    id: String,
+    kind: String,
+    model: String,
+    cwd: String,
+    argv: String,
+    purpose: String,
+    driver: String,
+}
+
 /// A group session's step, for its aside: session, goal, id, text, verify, done, output, and what its group's
 /// finish_group runs now.
 type GroupStepRow = (
@@ -303,6 +320,8 @@ pub struct Shared {
     list: watch::Sender<WatchTerminalsResponse>,
     /// Pair and Quiet modes pause agent sessions and refuse agent starts (Settings' pushed copy; never written here).
     mode: watch::Receiver<crate::actors::Mode>,
+    /// The goals' clock, whose time limits count from `turn_ms`.
+    clock: crate::review::queue::Clock,
 }
 
 impl Shared {
@@ -360,6 +379,7 @@ impl Terminals {
                 cli,
                 list: watch::channel(WatchTerminalsResponse::default()).0,
                 mode: watch::channel(crate::actors::Mode::Assistant).1,
+                clock: crate::review::queue::system_clock(),
             }),
             server: Handle::new(),
             sessions: Handle::new(),
@@ -372,6 +392,14 @@ impl Terminals {
         Arc::get_mut(&mut self.shared)
             .expect("with_mode before the handle is cloned")
             .mode = mode;
+        self
+    }
+
+    /// The same handle, telling the time by `clock`. Called as `with_mode` is.
+    pub fn with_clock(mut self, clock: crate::review::queue::Clock) -> Self {
+        Arc::get_mut(&mut self.shared)
+            .expect("with_clock before the handle is cloned")
+            .clock = clock;
         self
     }
 
@@ -599,12 +627,36 @@ impl Terminals {
         .transpose()
     }
 
-    /// Whether a purpose session exists and is still live (running, paused, at rest or crashing).
+    /// Whether a purpose session exists and is still live (running, paused, at rest, waiting its turn or crashing).
     pub async fn purpose_live(&self, id: &str) -> Result<bool, AppError> {
         Ok(self
             .purpose_session_state(id)
             .await?
             .is_some_and(|(_, state)| state.live()))
+    }
+
+    /// What the goal's review or plan council waits for, while it waits its turn (`waits_for`).
+    pub fn goal_waits_for(&self, goal: &str) -> Option<String> {
+        let list = self.shared.list.borrow();
+        let waits = |s: &&TerminalSession| s.goal_id == goal && !s.waits_for.is_empty();
+        list.sessions
+            .iter()
+            .find(waits)
+            .map(|s| s.waits_for.clone())
+    }
+
+    /// When the time limit of a review or plan council asked for at `asked_ms` starts: then, or at its turn when it
+    /// waited for one. `None` when no limit runs: it still waits, or it is over.
+    pub async fn limit_from(&self, id: &str, asked_ms: i64) -> Result<Option<i64>, AppError> {
+        match self.purpose_session_state(id).await? {
+            Some((_, state)) if state.live() && state != SessionState::Waiting => {}
+            _ => return Ok(None),
+        }
+        let turn: Option<i64> = sqlx::query_scalar("SELECT turn_ms FROM terminals WHERE id = ?")
+            .bind(id)
+            .fetch_one(&self.shared.pool)
+            .await?;
+        Ok(Some(turn.map_or(asked_ms, |t| t.max(asked_ms))))
     }
 
     /// Waits until `id` has shown output and then stayed quiet for `quiet` (or `limit` passed); false when it ended
@@ -726,7 +778,8 @@ impl Terminals {
         self.server.send(Rest(id.to_owned())).await.map_err(down)?
     }
 
-    /// Has `line` typed into a work session once it is idle, resuming it first when it is at rest. A line already
+    /// Has `line` typed into a work session or a review once it is idle: one at rest is resumed first, and a review
+    /// that waits its turn gets it after its start. A line already
     /// waiting isn't added twice. One the reader paused, or Quiet mode, keeps it for its Resume.
     pub async fn wake(&self, id: &str, line: &str) -> Result<(), AppError> {
         self.server
@@ -1218,15 +1271,7 @@ impl HandleCast<Relist> for TerminalsServer {
 
 impl HandleCast<Tried> for TerminalsServer {
     async fn handle_cast(&mut self, Tried(id, typed): Tried, _: &Ctx<Self>) -> Flow {
-        let now = now_ms();
-        let changed = match typed {
-            TypeOutcome::Waiting => {
-                let held = self.held.entry(id).or_insert((now, 0));
-                std::mem::replace(&mut held.1, now) == 0
-            }
-            TypeOutcome::Typed | TypeOutcome::Gone => self.held.remove(&id).is_some(),
-        };
-        if changed {
+        if self.tried(&id, typed) {
             self.publish().await;
         }
         Flow::Continue
@@ -1304,6 +1349,9 @@ impl TerminalsServer {
                     }
                     if let Err(e) = self.wake_due(me).await {
                         eprintln!("anvil: waking the sessions at rest failed: {e:?}");
+                    }
+                    if let Err(e) = self.start_due(me).await {
+                        eprintln!("anvil: starting the sessions waiting their turn failed: {e:?}");
                     }
                 }
                 Ok(false) => {}
@@ -1443,9 +1491,12 @@ impl TerminalsServer {
                 .await?;
         } else {
             sqlx::query(
-                "UPDATE terminals SET state = ?, stall_since_ms = NULL, stall_retries = 0, stall_gave_up = 0, \
-                 stall_retry_ms = NULL WHERE id = ? AND purpose != ''",
+                // One that waited its turn had no process to end: it ends now, not when it was asked for.
+                "UPDATE terminals SET ended_ms = CASE state WHEN 'waiting' THEN ? ELSE ended_ms END, state = ?, \
+                 stall_since_ms = NULL, stall_retries = 0, stall_gave_up = 0, stall_retry_ms = NULL \
+                 WHERE id = ? AND purpose != ''",
             )
+            .bind(now_ms())
             .bind(state)
             .bind(id)
             .execute(&self.shared.pool)
@@ -1497,9 +1548,12 @@ impl TerminalsServer {
         let Some((purpose, state, cwd, wake)) = row else {
             return Err(AppError::Invalid("No such session.".into()));
         };
-        if Purpose::parse(&purpose) != Some(Purpose::Work) {
+        if !matches!(
+            Purpose::parse(&purpose),
+            Some(Purpose::Work | Purpose::Review)
+        ) {
             return Err(AppError::Invalid(
-                "Only a goal's work session is woken.".into(),
+                "Only a goal's work session or review is woken.".into(),
             ));
         }
         if !SessionState::parse(&state).is_some_and(SessionState::live) {
@@ -1527,6 +1581,18 @@ impl TerminalsServer {
             .execute(&self.shared.pool)
             .await?;
         Ok(())
+    }
+
+    /// Notes what became of a line typed into `id`: whether its unsent text holds it now. True when that changed.
+    fn tried(&mut self, id: &str, typed: TypeOutcome) -> bool {
+        let now = now_ms();
+        match typed {
+            TypeOutcome::Waiting => {
+                let held = self.held.entry(id.to_owned()).or_insert((now, 0));
+                std::mem::replace(&mut held.1, now) == 0
+            }
+            TypeOutcome::Typed | TypeOutcome::Gone => self.held.remove(id).is_some(),
+        }
     }
 
     /// Each waiting wake: a session at rest is resumed, driven as before; a running one is typed its lines once its CLI
@@ -1579,13 +1645,17 @@ impl TerminalsServer {
                     };
                     // `Waiting` (the reader's unsent text) and a helper that didn't answer: the next round tries again.
                     if let Ok(reply) = self.request(&request).await
-                        && reply.typed == Some(TypeOutcome::Typed)
+                        && let Some(typed) = reply.typed
                     {
-                        self.set_wake(&id, "").await?;
+                        self.tried(&id, typed);
+                        if typed == TypeOutcome::Typed {
+                            self.set_wake(&id, "").await?;
+                        }
                     }
                 }
                 Some(
                     SessionState::Paused
+                    | SessionState::Waiting
                     | SessionState::Crashing
                     | SessionState::Cancelled
                     | SessionState::Closed,
@@ -1593,6 +1663,82 @@ impl TerminalsServer {
                 | None => {}
             }
         }
+        Ok(())
+    }
+
+    /// Whether a review or plan council on `kind` and `model` may start: fewer of them run on it than Settings › Calls
+    /// at once per model. Counted from the rows, so however one ends its turn is free.
+    async fn turn_free(&self, kind: Kind, model: &str) -> Result<bool, sqlx::Error> {
+        let run: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM terminals WHERE purpose IN ('review', 'council') AND state = 'running' \
+             AND kind = ? AND model = ?",
+        )
+        .bind(kind.as_str())
+        .bind(model)
+        .fetch_one(&self.shared.pool)
+        .await?;
+        Ok(run < i64::from(crate::actors::model_calls(&self.shared.pool).await?))
+    }
+
+    /// Starts each waiting review and plan council whose turn has come, in the order they were asked for. One that
+    /// can't start is left `crashing`. Nothing in Pair or Quiet mode.
+    async fn start_due(&mut self, me: &Ctx<Self>) -> Result<(), AppError> {
+        if self.shared.pauses_ai() {
+            return Ok(());
+        }
+        let rows: Vec<WaitingRow> = sqlx::query_as(
+            "SELECT id, kind, model, cwd, argv, purpose, driver FROM terminals WHERE state = 'waiting' \
+             ORDER BY started_ms, rowid",
+        )
+        .fetch_all(&self.shared.pool)
+        .await?;
+        for row in rows {
+            let id = row.id.clone();
+            let kind = Kind::parse(&row.kind)
+                .ok_or_else(|| AppError::Invalid(format!("Unknown terminal kind: {}", row.kind)))?;
+            if !self.turn_free(kind, &row.model).await? {
+                continue;
+            }
+            if let Err(e) = self.start_waiting(kind, row, me).await {
+                eprintln!("anvil: session {id} could not start at its turn: {e:?}");
+                self.set_state(&id, SessionState::Crashing.as_str()).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Starts a waiting session's CLI with the command it was asked for with.
+    async fn start_waiting(
+        &mut self,
+        kind: Kind,
+        row: WaitingRow,
+        me: &Ctx<Self>,
+    ) -> Result<(), AppError> {
+        let cwd = Path::new(&row.cwd);
+        if !cwd.is_dir() {
+            return Err(AppError::Precondition(format!(
+                "Its folder is gone: {}",
+                row.cwd
+            )));
+        }
+        let argv: Vec<String> = serde_json::from_str(&row.argv)
+            .map_err(|e| AppError::Invalid(format!("Its command is stored wrongly: {e}")))?;
+        let purpose = Purpose::parse(&row.purpose)
+            .ok_or_else(|| AppError::Invalid(format!("Unknown purpose: {}", row.purpose)))?;
+        let driver = Driver::parse(&row.driver)
+            .ok_or_else(|| AppError::Invalid(format!("Unknown driver: {}", row.driver)))?;
+        let env = self.env(kind, purpose, driver, cwd, &row.id)?;
+        self.spawn(&row.id, &argv, &row.cwd, (0, 0), env).await?;
+        sqlx::query(
+            "UPDATE terminals SET state = 'running', ended_ms = NULL, started_ms = ?, turn_ms = ?, \
+             agent_session_id = COALESCE(NULLIF(agent_session_id, ''), id) WHERE id = ?",
+        )
+        .bind(now_ms())
+        .bind((self.shared.clock)())
+        .bind(&row.id)
+        .execute(&self.shared.pool)
+        .await?;
+        self.supervise_one(row.id, me).await;
         Ok(())
     }
 
@@ -1868,19 +2014,19 @@ impl TerminalsServer {
         // Stall timestamps, waiting wakes and the group a work session builds, read beside Row (which is at sqlx's
         // 16-column tuple limit).
         // And whether a purpose session can be resumed though it isn't paused: it keeps exiting, or ended while its goal goes on.
-        let beside: HashMap<String, (i64, bool, bool, i64)> = match sqlx::query_as::<_, (String, Option<i64>, bool, bool, i64)>(
+        let beside: HashMap<String, (i64, bool, bool, i64, String)> = match sqlx::query_as::<_, (String, Option<i64>, bool, bool, i64, String)>(
             "SELECT id, stall_since_ms, COALESCE(state = 'awaiting', 0) AND wake != '', \
              COALESCE(state = 'crashing' OR purpose = 'work' AND state IN ('cancelled', 'closed') AND EXISTS (\
                SELECT 1 FROM goals g WHERE g.session_id = terminals.id AND g.progress = 'ready'), 0), \
              CASE purpose WHEN 'work' THEN COALESCE((SELECT gg.n FROM goal_groups gg \
-               WHERE gg.session_id = terminals.id AND gg.state = 'running' LIMIT 1), 0) ELSE 0 END FROM terminals",
+               WHERE gg.session_id = terminals.id AND gg.state = 'running' LIMIT 1), 0) ELSE 0 END, model FROM terminals",
         )
         .fetch_all(&self.shared.pool)
         .await
         {
             Ok(r) => r
                 .into_iter()
-                .map(|(id, since, waking, back, group)| (id, (since.unwrap_or(0), waking, back, group)))
+                .map(|(id, since, waking, back, group, model)| (id, (since.unwrap_or(0), waking, back, group, model)))
                 .collect(),
             Err(e) => {
                 eprintln!("anvil: reading terminal stalls and wakes failed: {e}");
@@ -1912,6 +2058,35 @@ impl TerminalsServer {
         let now = now_ms();
         let problem = self.problem.clone().unwrap_or_default();
         let live = self.live.clone();
+        // What each waiting review or plan council waits for: those that run on its CLI and model.
+        let model = |id: &str| beside.get(id).map_or("", |b| b.4.as_str());
+        let state = |r: &Row| r.10.as_deref().and_then(SessionState::parse);
+        let waits_for: HashMap<String, String> = rows
+            .iter()
+            .filter(|w| state(w) == Some(SessionState::Waiting))
+            .map(|w| {
+                let on: Vec<String> = rows
+                    .iter()
+                    .filter(|r| state(r) == Some(SessionState::Running))
+                    .filter(|r| r.1 == w.1 && model(&r.0) == model(&w.0))
+                    .filter_map(|r| {
+                        let what = match Purpose::parse(&r.9)? {
+                            Purpose::Review => "a review",
+                            Purpose::Council => "a plan council",
+                            _ => return None,
+                        };
+                        let repo = Path::new(&r.14).file_name()?.to_string_lossy();
+                        Some(format!("{what} in {repo}"))
+                    })
+                    .collect();
+                let text = match on.len() {
+                    0 => "its turn".to_owned(),
+                    1 => format!("{} uses this model", on[0]),
+                    _ => format!("{} use this model", on.join(" and ")),
+                };
+                (w.0.clone(), text)
+            })
+            .collect();
         let sessions = rows
             .into_iter()
             .map(
@@ -1935,8 +2110,11 @@ impl TerminalsServer {
                 )| {
                     let activity = live.get(&id);
                     let held_since_ms = self.held.get(&id).map_or(0, |h| h.0);
-                    let (stall_since_ms, waking, back, group) =
-                        beside.get(&id).copied().unwrap_or_default();
+                    let (stall_since_ms, waking, back, group, _) =
+                        beside.get(&id).cloned().unwrap_or_default();
+                    let waits_for = waits_for.get(&id).cloned().unwrap_or_default();
+                    // One that waits its turn has no process, so its row has an end; it hasn't ended.
+                    let ended_at = ended.filter(|_| waits_for.is_empty());
                     // Ended only once recorded: an open row not listed yet (a just-restarted Anvil, a helper from
                     // another version) is still running, not resumable or dismissible.
                     let running = activity.is_some() || ended.is_none();
@@ -1993,7 +2171,8 @@ impl TerminalsServer {
                         cwd,
                         prompt,
                         started_at: iso(started),
-                        ended_at: ended.map(iso).unwrap_or_default(),
+                        ended_at: ended_at.map(iso).unwrap_or_default(),
+                        waits_for,
                         exit_code: exit_code as i32,
                         purpose,
                         state: state.unwrap_or_default(),
@@ -2017,7 +2196,8 @@ impl TerminalsServer {
         });
     }
 
-    /// Starts a session; a purpose session is supervised from here on.
+    /// Starts a session; a purpose session is supervised from here on. A review or plan council over the limit of its
+    /// model is kept `waiting` instead, and `start_due` starts it.
     async fn start_session(
         &mut self,
         StartSession {
@@ -2138,17 +2318,35 @@ impl TerminalsServer {
             resume_argv(kind, command, &model, resume).map_err(AppError::Invalid)?
         };
         let argv = self.with_anvil(kind, purpose, driver, Path::new(cwd), built);
+        // A review or plan council takes its turn on its CLI and model, behind those that already wait for it.
+        let waits = matches!(purpose, Purpose::Review | Purpose::Council)
+            && (!self.turn_free(kind, model.trim()).await?
+                || sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM terminals WHERE state = 'waiting' AND kind = ? AND model = ?)",
+                )
+                .bind(kind.as_str())
+                .bind(model.trim())
+                .fetch_one(&self.shared.pool)
+                .await?);
+        let state = match waits {
+            true => SessionState::Waiting,
+            false => SessionState::Running,
+        };
         {
             let env = self.env(kind, purpose, driver, Path::new(cwd), &id)?;
-            self.spawn(&id, &argv, cwd, size, env).await?;
+            if !waits {
+                self.spawn(&id, &argv, cwd, size, env).await?;
+            }
             let agent_session = match (kind, resume) {
                 (Kind::Shell, _) => "",
+                // No conversation until its CLI starts: stopped before, there is none to resume.
+                (_, "") if waits => "",
                 (_, "") => id.as_str(),
                 (_, r) => r,
             };
             sqlx::query(
                 "INSERT INTO terminals (id, kind, cwd, argv, prompt, agent_session_id, started_ms, purpose, state, \
-                 issue_type, model, driver) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 issue_type, model, driver, ended_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&id)
             .bind(kind.as_str())
@@ -2158,14 +2356,16 @@ impl TerminalsServer {
             .bind(agent_session)
             .bind(now_ms())
             .bind(purpose.as_str())
-            .bind((purpose != Purpose::Ordinary).then_some("running"))
+            .bind((purpose != Purpose::Ordinary).then_some(state.as_str()))
             .bind(issue_type)
             .bind(model.trim())
             .bind(driver.as_str())
+            // No process yet: `sync_rows` would end an open row the helper doesn't run.
+            .bind(waits.then(now_ms))
             .execute(&self.shared.pool)
             .await?;
         }
-        if purpose != Purpose::Ordinary {
+        if purpose != Purpose::Ordinary && !waits {
             self.supervise_one(id.clone(), me).await;
         }
         self.publish().await;

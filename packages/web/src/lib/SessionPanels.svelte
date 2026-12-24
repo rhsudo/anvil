@@ -19,7 +19,8 @@
 	import { proposals } from './issues.svelte.ts';
 	import { assistant } from './mode.svelte.ts';
 	import { stallLabel } from './stall.ts';
-	import { FINISHING, ranBy } from '#lib/finishing.ts';
+	import { finishingText } from '#lib/finishing.ts';
+	import { reviewWaitsFor } from './terminals.svelte.ts';
 	import type { Issue } from '../client/anvil/v1/issue_pb.ts';
 	import type { TerminalSession } from '../client/anvil/v1/terminal_pb.ts';
 
@@ -39,6 +40,7 @@
 	const live = $derived(!!s && isLive(s));
 	const steps = $derived(s?.purpose === 'work' && !!s.steps.length);
 	const stalled = $derived(!!s?.stallSinceMs);
+	const waitsFor = $derived(s ? reviewWaitsFor(s.goalId) : '');
 
 	// After an approval the proposal leaves the list; its issue stays beside the terminal for Save or File.
 	let approved = $state<Issue | undefined>();
@@ -160,7 +162,7 @@
 				<GroupSteps goalId={s.goalId} steps={s.steps} running={live} verifying={s.verifying} />
 				{#if s.finishing}
 					<div class="flex items-center gap-2" data-testid="finishing">
-						<span class="text-[length:var(--type-control)]" role="status">{ranBy(s.finishing)}: {FINISHING[s.finishing] ?? s.finishing}…</span>
+						<span class="text-[length:var(--type-control)]" role="status">{finishingText(s.finishing, waitsFor)}</span>
 						<button type="button" class={btn()} onclick={() => act(() => goal.stopFinish({ goalId: s.goalId }))}>Stop</button>
 					</div>
 				{/if}

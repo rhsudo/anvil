@@ -1415,12 +1415,17 @@ pub(crate) fn group(got: &Value, n: i64) -> Value {
 
 pub(crate) fn worktree(a: &Anvil, goal: &str, n: u32) -> std::path::PathBuf {
     let name = a.work.path().file_name().unwrap().to_owned();
-    a.dir
+    let of = a
+        .dir
         .path()
         .join("worktrees")
         .join(goal)
-        .join(n.to_string())
-        .join(name)
+        .join(n.to_string());
+    // Named after its repository, which need not be `a.work`.
+    let made = std::fs::read_dir(&of)
+        .ok()
+        .and_then(|mut d| Some(d.next()?.ok()?.path()));
+    made.unwrap_or_else(|| of.join(name))
 }
 
 #[tokio::test]
@@ -2268,6 +2273,8 @@ async fn stop_cancels_finish_group() {
     // Stopped while the review runs: the review ends, nothing is stored, and the next call reviews again.
     let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
     session_until(&a.base, &session, |s| s["finishing"] == "review").await;
+    // It runs once the plan council's session has ended: they take turns on the model.
+    let (review, _) = a.review_session(0).await;
     a.ok("GoalService/StopFinish", json!({ "goalId": goal }))
         .await;
     let r = tokio::time::timeout(Duration::from_secs(10), call)
@@ -2278,7 +2285,6 @@ async fn stop_cancels_finish_group() {
     session_until(&a.base, &session, |s| s["finishing"].is_null()).await;
     assert!(review_stages(&get_goal(&a, &goal).await, 1).is_empty());
     assert_eq!(git(&wt, &["branch", "--show-current"]), format!("{slug}-1"));
-    let (review, _) = a.review_session(0).await;
     session_until(&a.base, &review, |s| s["state"] == "cancelled").await;
 
     // Cancel while finish_group runs stops it too.

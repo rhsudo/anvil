@@ -245,7 +245,7 @@ impl TerminalService for TerminalSvc {
             Some(SessionState::Paused | SessionState::Awaiting | SessionState::Crashing) => true,
             Some(SessionState::Cancelled) => repo || work,
             Some(SessionState::Closed) => work,
-            Some(SessionState::Running) | None => false,
+            Some(SessionState::Running | SessionState::Waiting) | None => false,
         };
         if purpose == Purpose::Ordinary || !resumable {
             return Err(app_error(AppError::Precondition(

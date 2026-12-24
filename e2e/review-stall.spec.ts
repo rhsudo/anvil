@@ -1,3 +1,4 @@
+import { basename } from 'node:path';
 import { expect, test } from './anvil.ts';
 import { api, buildApprovedPlan, fake, goalOf, repo, say, screen, setCommands, setUpGoal, startGoal } from './goal.ts';
 
@@ -88,6 +89,55 @@ test('a stalled review shows its stall on the goal page, its console tab and its
 		for (const id of [...sessions].reverse()) await api(page, 'TerminalService/CancelSession', { id });
 		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
 		await api(page, 'LocalService/RemoveRepo', { path: dir });
+		await setCommands(page, '');
+	}
+});
+
+test('a second review waits its turn: the goal page says for what, and Stop ends the wait', async ({ page }) => {
+	test.setTimeout(150_000);
+	await setCommands(page, fake);
+	// The silent reviews are not stalled here.
+	const settings = { reviewSession: { kind: 'AGENT_KIND_CLAUDE' }, stallLimit: { minutes: 60 } };
+	expect((await api(page, 'SettingsService/UpdateSettings', { settings })).ok()).toBe(true);
+	const dirs = [repo(ONE_GROUP), repo(ONE_GROUP)];
+	const sessions: string[] = [];
+	const goals: { id: string; work: string }[] = [];
+	const status = page.getByTestId('finish-status');
+	try {
+		// Both built before either finishes: the second's plan council would wait behind the first's review.
+		for (const dir of dirs) {
+			await setUpGoal(page, dir, sessions);
+			const work = await startGoal(page, sessions);
+			await buildApprovedPlan(page, 1, ['1', '2'], ['- [ ] Make made.txt — verify: `test -f made.txt`']);
+			await say(page, 'make made.txt');
+			await say(page, 'commit Add made.txt');
+			await expect(screen(page)).toContainText('committed');
+			await say(page, 'step 1.1');
+			await expect(screen(page)).toContainText('answer: passed');
+			goals.push({ id: await goalOf(page), work });
+		}
+		const [first] = goals;
+		const waiting = `Waiting: a review in ${basename(dirs[0])} uses this model`;
+		for (const { id, work } of goals) {
+			await page.goto(`/local/terminal?id=${encodeURIComponent(work)}`);
+			await expect(screen(page)).toContainText('answer: passed');
+			await say(page, 'finish Adds made.txt.');
+			// The panel beside the work session, then the goal page.
+			const text = id === first.id ? 'waiting for the review' : waiting;
+			await expect(page.getByTestId('finishing')).toContainText(text);
+			await page.goto(`/local/goal?id=${encodeURIComponent(id)}`);
+			await expect(status).toContainText(text);
+		}
+
+		await status.getByRole('button', { name: 'Stop', exact: true }).click();
+		await expect(status).toBeHidden();
+		// The running one goes on, and the stopped one has left the line.
+		await page.goto(`/local/goal?id=${encodeURIComponent(first.id)}`);
+		await expect(status).toContainText('waiting for the review');
+	} finally {
+		for (const id of [...sessions].reverse()) await api(page, 'TerminalService/CancelSession', { id });
+		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
+		for (const path of dirs) await api(page, 'LocalService/RemoveRepo', { path });
 		await setCommands(page, '');
 	}
 });

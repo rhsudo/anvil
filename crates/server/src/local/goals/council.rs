@@ -190,10 +190,7 @@ impl GoalsServer {
             .bind(goal)
             .fetch_one(self.pool())
             .await?;
-            let (kind, mut model) = crate::actors::review_session(self.pool()).await?;
-            if model.is_empty() && kind == Kind::Pi {
-                model = crate::actors::ai(self.pool()).await?.model;
-            }
+            let (kind, model) = self.review_model().await?;
             let cwd = worktree.display().to_string();
             let start = StartSession {
                 kind: kind.as_str().to_owned(),
@@ -236,7 +233,7 @@ impl GoalsServer {
         Ok(council)
     }
 
-    /// Whether the council is still to report: its CLI runs, or waits paused. A crashing one is over.
+    /// Whether the council is still to report: its CLI runs, waits its turn, or is paused. A crashing one is over.
     async fn council_reads(&self, council: &Council) -> Result<bool, AppError> {
         if council.challenges.is_some() || council.council.is_empty() {
             return Ok(false);
@@ -245,7 +242,12 @@ impl GoalsServer {
             .terminals
             .purpose_session_state(&council.council)
             .await?;
-        Ok(state.is_some_and(|(_, s)| matches!(s, SessionState::Running | SessionState::Paused)))
+        Ok(state.is_some_and(|(_, s)| {
+            matches!(
+                s,
+                SessionState::Running | SessionState::Waiting | SessionState::Paused
+            )
+        }))
     }
 
     async fn end_council_session(&self, council: &Council) -> Result<(), AppError> {
@@ -305,6 +307,14 @@ impl GoalsServer {
             }))
     }
 
+    /// Whether `session` is a goal's council that has reported.
+    pub(super) async fn council_reported(&self, session: &str) -> Result<bool, AppError> {
+        Ok(self
+            .council_of(session)
+            .await?
+            .is_some_and(|(_, c)| c.challenges.is_some()))
+    }
+
     /// The goal `session` is the council of, and that council.
     async fn council_of(&self, session: &str) -> Result<Option<(String, Council)>, AppError> {
         let goal: Option<String> = sqlx::query_scalar(
@@ -331,7 +341,11 @@ impl GoalsServer {
         let limit_ms = i64::from(crate::actors::review_minutes(self.pool()).await?) * 60_000;
         for goal in goals {
             if let Some(council) = self.council(&goal).await?
-                && (self.clock)().saturating_sub(council.started_ms) >= limit_ms
+                && let Some(from) = self
+                    .terminals
+                    .limit_from(&council.council, council.started_ms)
+                    .await?
+                && (self.clock)().saturating_sub(from) >= limit_ms
             {
                 self.end_council_session(&council).await?;
             }

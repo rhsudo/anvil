@@ -69,7 +69,7 @@
 						{#if s.title}<span title={s.prompt || undefined}>{sessionPlace(s)} · </span>{/if}
 						{#if s.folderGone}<span class="text-[var(--ds-warning)]">folder gone · </span>{/if}
 						{#if s.state && s.state !== 'running'}<span class={s.state === 'crashing' ? 'text-[var(--ds-warning)]' : ''}>{stateLabel(s)} · </span>{/if}
-						{s.running ? `running since ${when(s.startedAt)}` : `ended ${when(s.endedAt)}${s.exitCode ? ` (exit ${s.exitCode})` : ''}`}
+						{s.running ? `running since ${when(s.startedAt)}` : s.state === 'waiting' ? `asked for ${when(s.startedAt)}` : `ended ${when(s.endedAt)}${s.exitCode ? ` (exit ${s.exitCode})` : ''}`}
 					</span>
 				</li>
 			{/each}
