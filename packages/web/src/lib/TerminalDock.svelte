@@ -14,6 +14,7 @@
 	import { local, terminal } from './api.ts';
 	import CancelSession from './CancelSession.svelte';
 	import Terminal from './Terminal.svelte';
+	import StartGoal from './StartGoal.svelte';
 	import SessionPanels from './SessionPanels.svelte';
 	import NewTerminal from './NewTerminal.svelte';
 	import SearchPane from './SearchPane.svelte';
@@ -246,6 +247,7 @@
 		{#if s.purpose === 'review' || s.purpose === 'council'}
 			{#if isLive(s)}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.cancelSession({ id: s.id }))}>Stop</button>{/if}
 		{:else}
+			<StartGoal {s} {act} disabled={busy} />
 			{#if s.state === 'running'}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.pauseSession({ id: s.id }))}>Pause</button>
 				<button type="button" class={btn('ghost')} title="Ends the CLI and reopens the same conversation. A group it builds stays as it is." disabled={busy} onclick={() => act(() => terminal.restartSession({ id: s.id }))}>Restart</button>{/if}
 			{#if s.state === 'paused' || s.state === 'awaiting' || s.resumable}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.resumeSession({ id: s.id }))}>Resume</button>{/if}

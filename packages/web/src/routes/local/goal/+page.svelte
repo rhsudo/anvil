@@ -163,8 +163,9 @@
 			gone = true;
 		};
 	});
-	// The group Start goal / Resume goal starts: the first that can start, while none runs.
-	const next = $derived(working ? undefined : got?.groups.find((x) => x.state === 'not_started' && !x.locked));
+	// The group Start goal / Resume goal starts, as Anvil pushes it (the session's header offers the same one).
+	const start = $derived(sessions.starts.find((x) => x.goalId === id));
+	const next = $derived(got?.groups.find((x) => x.n === start?.n));
 	// Every group's work is in: the goal's open PR (a closed group's) waits for the reader's review.
 	const ready = $derived(
 		got?.groups.length && got.groups.every((x) => x.state === 'closed' || x.state === 'done' || x.state === 'carried')
@@ -298,7 +299,7 @@
 								{/if}
 								{#if next}
 									<!-- The goal starts (or resumes) at its next group; each group that closes starts the next in the same session. -->
-									{@const verb = got.groups.every((x) => x.state === 'not_started') ? 'Start' : 'Resume'}
+									{@const verb = start?.state === 'not_started' ? 'Start' : 'Resume'}
 									<div class={nextRow} data-testid="goal-start">
 										<div class={nextWords}><span class="text-[12px] text-muted-foreground">Next · group {next.n} of {got.groups.length}</span><span class="text-[15px]">{next.title}</span></div>
 										{#if g.startsSession}

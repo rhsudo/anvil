@@ -11787,6 +11787,67 @@ pub(crate) async fn council(a: &Anvil) -> Value {
     panic!("no plan council started");
 }
 
+/// Reads `list` until what it says of `goal`'s start is `want` (null: not listed).
+async fn starts(list: &mut tokio::sync::mpsc::UnboundedReceiver<Value>, goal: &str, want: Value) {
+    let mut last = json!("nothing sent");
+    let seen = async {
+        while let Some(v) = list.recv().await {
+            last = v["starts"]
+                .as_array()
+                .and_then(|all| all.iter().find(|s| s["goalId"] == goal))
+                .cloned()
+                .unwrap_or_default();
+            if last == want {
+                return;
+            }
+        }
+    };
+    // Out of time or the stream closed: either way the last list seen isn't the wanted one.
+    let _ = tokio::time::timeout(Duration::from_secs(20), seen).await;
+    assert_eq!(last, want);
+}
+
+/// ANVIL-390: what a goal's session header and its page offer is Anvil's answer, pushed with the sessions: the group
+/// that can start, whether one ran before, and whether the queue will start it.
+#[tokio::test]
+async fn the_next_group_to_start_is_pushed_with_its_queue_place() {
+    let a = setup().await;
+    repository(&a);
+    let issue = issue(&a, true).await;
+    let (goal, session) = start_setup(&a, &issue).await;
+    let mut list = stream(&a.base, "TerminalService/WatchTerminals", json!({})).await;
+    starts(&mut list, &goal, Value::Null).await;
+    through_plan_with(&a, &session, "DECISION_APPROVE", GROUPS).await;
+    let first = json!({ "goalId": goal, "sessionId": session, "issueId": issue, "n": 1, "state": "not_started" });
+    starts(&mut list, &goal, first.clone()).await;
+
+    ready(&a, &issue).await;
+    a.ok("WorkService/AddWork", json!({ "issueId": issue }))
+        .await;
+    let mut queued = first.clone();
+    queued["queued"] = json!(true);
+    starts(&mut list, &goal, queued).await;
+    a.ok("WorkService/RemoveWork", json!({ "issueId": issue }))
+        .await;
+    starts(&mut list, &goal, first.clone()).await;
+
+    assert_eq!(start_group_planning(&a, &goal, 1).await, session);
+    starts(&mut list, &goal, Value::Null).await;
+    // Cancelled, group 1 is the first start again; done, group 2 resumes the goal.
+    a.ok(
+        "TerminalService/CancelSession",
+        json!({ "id": session, "group": 1 }),
+    )
+    .await;
+    starts(&mut list, &goal, first.clone()).await;
+    a.ok("GoalService/GroupDone", json!({ "goalId": goal, "n": 1 }))
+        .await;
+    let mut second = first;
+    second["n"] = json!(2);
+    second["state"] = json!("building");
+    starts(&mut list, &goal, second).await;
+}
+
 /// A goal in setup, its facts accepted: the goal and its work session.
 pub(crate) async fn at_plan(a: &Anvil) -> (String, String) {
     let issue = issue(a, true).await;

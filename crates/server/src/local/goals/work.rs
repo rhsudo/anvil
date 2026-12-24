@@ -347,8 +347,53 @@ impl GoalsServer {
         Ok(())
     }
 
+    /// Every ready goal's group that can start now, by the rule StartGroup refuses with ([`super::group::locked`]).
+    async fn goal_starts(&self) -> Result<Vec<pb::GoalStart>, AppError> {
+        type StartRow = (
+            String,
+            String,
+            Option<String>,
+            Option<i64>,
+            bool,
+            i64,
+            String,
+        );
+        let rows: Vec<StartRow> = sqlx::query_as(
+            "SELECT g.id, COALESCE(g.session_id, ''), g.issue_id, g.lane_id, \
+             EXISTS (SELECT 1 FROM work_queue w WHERE w.state != ? \
+               AND (w.issue_id = g.issue_id OR w.lane_id = g.lane_id)), gg.n, gg.state \
+             FROM goals g JOIN goal_groups gg ON gg.goal_id = g.id WHERE g.progress = ? ORDER BY g.id, gg.n",
+        )
+        .bind(Stage::Done.as_str())
+        .bind(Progress::Ready.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = vec![];
+        for goal in rows.chunk_by(|a, b| a.0 == b.0) {
+            let groups: Vec<(i64, String)> = goal.iter().map(|r| (r.5, r.6.clone())).collect();
+            let Some((id, session, issue, lane, queued, n, _)) = goal
+                .iter()
+                .find(|r| super::group::locked(Some(Progress::Ready), &groups, r.5).is_empty())
+            else {
+                continue;
+            };
+            let state = super::gate::state_of(&self.pool, id, Progress::Ready).await?;
+            out.push(pb::GoalStart {
+                goal_id: id.clone(),
+                session_id: session.clone(),
+                issue_id: issue.clone().unwrap_or_default(),
+                lane_id: lane.unwrap_or_default(),
+                n: *n as i32,
+                state: state.as_str().into(),
+                queued: *queued,
+                ..Default::default()
+            });
+        }
+        Ok(out)
+    }
+
     /// The queue as the page shows it: each repository's running item, then its queued ones, in order.
-    pub(super) async fn work_list(&self) -> Result<WatchWorkResponse, sqlx::Error> {
+    pub(super) async fn work_list(&self) -> Result<WatchWorkResponse, AppError> {
         let rows: Vec<ListRow> = sqlx::query_as(
             "SELECT w.cwd, w.issue_id, w.lane_id, \
              COALESCE(i.title, (SELECT l.title FROM goals l WHERE l.lane_id = w.lane_id \
@@ -362,7 +407,10 @@ impl GoalsServer {
         .bind(Stage::Done.as_str())
         .fetch_all(&self.pool)
         .await?;
-        let mut out = WatchWorkResponse::default();
+        let mut out = WatchWorkResponse {
+            starts: self.goal_starts().await?,
+            ..Default::default()
+        };
         for ListRow {
             cwd,
             issue_id,
@@ -659,7 +707,7 @@ impl GoalsServer {
             Ok(list) => {
                 self.work.send_replace(list);
             }
-            Err(e) => eprintln!("anvil: reading the work queue failed: {e}"),
+            Err(e) => eprintln!("anvil: reading the work queue failed: {e:?}"),
         }
     }
 

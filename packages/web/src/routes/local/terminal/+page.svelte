@@ -13,6 +13,7 @@
 	import { goal, terminal } from '#lib/api.ts';
 	import CancelSession from '#lib/CancelSession.svelte';
 	import Terminal from '#lib/Terminal.svelte';
+	import StartGoal from '#lib/StartGoal.svelte';
 	import SessionPanels from '#lib/SessionPanels.svelte';
 	import { isLive, stateLabel } from '#lib/consoleLayout.ts';
 	import { sessionName, sessionPlace, sessions, showInDock } from '#lib/terminals.svelte.ts';
@@ -69,6 +70,7 @@
 			{#if s.purpose === 'review' || s.purpose === 'council'}
 				{#if live}<button type="button" class={btn()} onclick={() => act(() => terminal.cancelSession({ id }))}>Stop</button>{/if}
 			{:else}
+				<StartGoal {s} {act} />
 				{#if s.state === 'running'}<button type="button" class={btn()} onclick={() => act(() => terminal.pauseSession({ id }))}>Pause</button>
 					<button type="button" class={btn()} title="Ends the CLI and reopens the same conversation. A group it builds stays as it is." onclick={() => act(() => terminal.restartSession({ id }))}>Restart</button>{/if}
 				{#if s.state === 'paused' || s.state === 'awaiting' || s.resumable}<button type="button" class={btn()} onclick={() => act(() => terminal.resumeSession({ id }))}>Resume</button>{/if}

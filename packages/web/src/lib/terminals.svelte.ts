@@ -3,13 +3,16 @@ import { goto } from '$app/navigation';
 import { resolve } from '$app/paths';
 import { terminal } from './api.ts';
 import type { TerminalSession } from '../client/anvil/v1/terminal_pb.ts';
+import type { GoalStart } from '../client/anvil/v1/work_pb.ts';
 import { proposals } from './issues.svelte.ts';
 import { inboxList } from './inbox.svelte.ts';
 import { applyMode, pairAvailable } from './mode.svelte.ts';
-import { detach, insert, keepsTab, newTab, pairPane, paneId, paneIdsOf, panesOf, parseTabs, searchPane, sessionPane, sessionsOf, settle, SEARCH_PANE_KEY, type Pane, type Side, type Tab } from './consoleLayout.ts';
+import { detach, insert, isLive, keepsTab, newTab, pairPane, paneId, paneIdsOf, panesOf, parseTabs, searchPane, sessionPane, sessionsOf, settle, SEARCH_PANE_KEY, type Pane, type Side, type Tab } from './consoleLayout.ts';
 
 export const sessions = $state({
 	list: [] as TerminalSession[],
+	/** The goals with a group that can start now, as Anvil decides. */
+	starts: [] as GoalStart[],
 	/** Why new sessions cannot start (the helper is from another Anvil); empty when they can. */
 	problem: '',
 	/** Whether the list has come once: before it, an empty list doesn't mean nothing runs. */
@@ -22,6 +25,7 @@ export async function watchTerminals(signal: AbortSignal) {
 		try {
 			for await (const r of terminal.watchTerminals({}, { signal })) {
 				sessions.list = r.sessions;
+				sessions.starts = r.starts;
 				sessions.problem = r.helperProblem;
 				sessions.loaded = true;
 				settleConsole();
@@ -49,6 +53,9 @@ export const sessionPlace = (s: { kind: string; cwd: string }) => `${kindLabel(s
 
 /** A session's name: what Anvil says it is for (its issue, goal or first prompt), else where it runs. */
 export const sessionName = (s: { title: string; kind: string; cwd: string }) => s.title || sessionPlace(s);
+
+/** The start a live goal work session's header offers: its goal's next group, when that can start now. */
+export const startOf = (s: TerminalSession) => (isLive(s) ? sessions.starts.find((x) => x.sessionId === s.id) : undefined);
 
 /** What a goal's group review waits for, while it waits its turn on its model; '' otherwise. */
 export const reviewWaitsFor = (goalId: string) => sessions.list.find((s) => s.purpose === 'review' && s.goalId === goalId && s.waitsFor)?.waitsFor ?? '';
