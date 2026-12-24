@@ -250,3 +250,45 @@ test('the picture is sandboxed, nothing loads from elsewhere, and a failed guide
 
 	expect(outside).toEqual([]);
 });
+
+test('on the Guide, w and the quiet options hide and show quiet changes in its diffs', async ({ page }) => {
+	await signIn(page);
+	await page.goto('/pr/team/guide/1?tab=guide');
+	// Alone, it writes its own guide; after the tests above, it finds the last one's.
+	const setup = page.getByRole('form', { name: 'Guide setup' });
+	const guide = page.getByTestId('guide');
+	await expect(setup.or(guide.getByTestId('guide-section').first())).toBeVisible({ timeout: 15_000 });
+	if (await setup.isVisible()) {
+		await expect(combobox(page, 'Model')).toBeEnabled();
+		await choose(page, 'Model', /^Fast/);
+		await setup.getByRole('button', { name: 'Generate' }).click();
+	}
+	const fmt = guide.getByLabel('src/fmt.ts', { exact: true });
+	const chip = guide.getByTestId('quiet-chip');
+	const hidden = async (on: boolean) => {
+		await expect(fmt.getByTestId('quiet-file')).toHaveCount(on ? 1 : 0);
+		await expect(fmt.getByTestId('diff-hunk')).toHaveCount(on ? 0 : 1);
+	};
+	await expect(fmt).toBeVisible({ timeout: 15_000 });
+	await hidden(true);
+	// The Changes tab is mounted too, hidden: only the Guide's control answers the key.
+	await page.keyboard.press('w');
+	await expect(chip.locator('summary')).toHaveText(/Quiet · off/);
+	await hidden(false);
+	await page.keyboard.press('w');
+	await hidden(true);
+
+	await chip.locator('summary').click();
+	const set = (kind: string) => chip.getByText(`Hide ${kind}-only changes`).click();
+	await set('formatting');
+	await hidden(true);
+	await set('whitespace');
+	await hidden(false);
+	await set('whitespace');
+	await hidden(true);
+	await set('whitespace');
+	await set('formatting');
+	await hidden(true);
+	await page.keyboard.press('w');
+	await hidden(false);
+});
