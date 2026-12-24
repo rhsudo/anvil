@@ -142,6 +142,36 @@ async function command(page: Page, wb: ReturnType<Page['frameLocator']>, name: s
 	await wb.locator('.quick-input-list .monaco-list-row', { hasText: name }).first().click();
 }
 
+// The browser's half of ANVIL-173: the app's window also has to leave drags to the page (packages/workbench/src/shell/window.test.ts).
+test('drag a tab to the right half: the drop overlay shows there, the drop splits the editor and no window opens', async ({ page }) => {
+	test.setTimeout(120_000);
+	const dir = repo();
+	writeFileSync(join(dir, 'b.txt'), 'b\n');
+	const wb = await openWorkbench(page, dir);
+	for (const name of ['README.md', 'b.txt']) await wb.getByRole('treeitem', { name }).dblclick();
+	const groups = wb.locator('.editor-group-container');
+	const tab = wb.locator('.tabs-container .tab', { hasText: 'b.txt' });
+	await expect(tab).toBeVisible();
+	await expect(groups).toHaveCount(1);
+	const from = (await tab.boundingBox())!;
+	const area = (await groups.boundingBox())!;
+
+	await page.mouse.move(from.x + 20, from.y + 10);
+	await page.mouse.down();
+	await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2, { steps: 5 });
+	await page.mouse.move(area.x + area.width - 20, area.y + area.height / 2, { steps: 5 });
+	const overlay = wb.locator('.editor-group-overlay-indicator');
+	await expect(overlay).toHaveCSS('opacity', '1');
+	await expect.poll(async () => Math.round((await overlay.boundingBox())!.x - area.x - area.width / 2)).toBe(0);
+
+	await page.mouse.up();
+	await expect(groups).toHaveCount(2);
+	await expect(groups.last().locator('.tab', { hasText: 'b.txt' })).toBeVisible();
+	// A torn-off tab's window opens right after the drop.
+	await page.waitForTimeout(1_000);
+	expect(page.context().pages()).toHaveLength(1);
+});
+
 test('search: a word across the folder lists the file it is in', async ({ page }) => {
 	test.setTimeout(120_000);
 	const wb = await openWorkbench(page, repo());

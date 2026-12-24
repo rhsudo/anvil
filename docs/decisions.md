@@ -644,6 +644,10 @@ workspace is `vscode-remote`.
   - **Only the workbench moves.** Anvil's window stays on `tauri://` with IPC. The Workbench sub-tab's iframe loads
     `/workbench` from the loopback origin (`http_origin`) and runs exactly as in a browser tab; IPC is the top window's
     only (`inTauri`). Anvil's pages allow framing by `tauri://localhost` (and the dev server in a debug build).
+  - **The window leaves drags to the page** (`dragDropEnabled: false` in `tauri.conf.json`; decided 2026-12-24,
+    ANVIL-173). Tauri's own drop handler is on by default and takes every drag, so the page gets no `dragover` or
+    `drop`: a tab dragged in the workbench never split the editor and opened a new window. The cost is Tauri's
+    `DragDrop` events (a dropped file's path), which nothing in Anvil uses.
   - **Webviews on a second port** (`anvil_server::webview_host`, started on first use; `StartWorkbench` returns its
     origin), serving only the UI build's static assets. Another port is another origin, so an extension's webview
     can't reach Anvil's pages; the same host is the same site, so WebKit renders it. In a browser tab too.
