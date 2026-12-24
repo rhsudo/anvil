@@ -25,7 +25,12 @@ design-build:
 # Build the desktop app and open the fresh build. Stop the :7878 server first: two Anvils can't share the database.
 app:
     npx tauri build --bundles app
+    scripts/sign-app.sh "${CARGO_TARGET_DIR:-target}/release/bundle/macos/Anvil.app"
     open --stderr ~/Library/Logs/Anvil.log "${CARGO_TARGET_DIR:-target}/release/bundle/macos/Anvil.app"
+
+# Make the certificate `app` and `update` sign with, once per Mac, so macOS keeps its privacy answers across builds
+signing-cert:
+    scripts/sign-app.sh --make-cert
 
 # Anvil's terminals live in the detached helper, so this runs from a Shell session inside Anvil and outlives the restart.
 # Pull main, build the app, then quit the running app and open the new build
@@ -39,6 +44,7 @@ update:
       if [ ! -d "$d/node_modules" ] || ! git diff --quiet "$before" HEAD -- "$d/package-lock.json"; then (cd "$d" && npm ci); fi
     done
     npx tauri build --bundles app
+    scripts/sign-app.sh "${CARGO_TARGET_DIR:-target}/release/bundle/macos/Anvil.app"
     osascript -e 'quit app "Anvil"' || true
     sleep 2
     open --stderr ~/Library/Logs/Anvil.log "${CARGO_TARGET_DIR:-target}/release/bundle/macos/Anvil.app"
