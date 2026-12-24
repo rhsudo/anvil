@@ -13,18 +13,24 @@ stub=$(mktemp -d "$PWD/.scratch/stub.XXXXXX")
 trap 'rm -rf "$stub"; rm -f e2e/zz-in-container-probe.spec.ts .scratch/stamp .scratch/ran-on-host "$out" target/.mac-probe packages/web/node_modules/.mac-probe' EXIT
 
 # Stand-ins for docker, act, colima and df, first on PATH: each but df logs its call. $stub/gone: a volume of a gone
-# worktree exists. $stub/free: the Mac's free GB, which a trim replaces with $stub/trimmed when that exists.
+# worktree exists. $stub/noimage: the image isn't built yet, and a build keeps its ci-setup.sh as $stub/built.
+# $stub/unseeded: the cache volume lacks the workbench tarball, and what is piped into it is kept as $stub/seeded. $stub/free: the Mac's free GB, which a trim replaces with $stub/trimmed when that exists.
 cat >"$stub/docker" <<EOF
 #!/bin/sh
 echo "docker \$*" >>"$stub/log"
 case "\$1 \$2" in
   "volume ls") [ ! -e "$stub/gone" ] || echo gone-vol ;;
   "volume inspect") echo /nonexistent/worktree ;;
+  "image inspect") [ ! -e "$stub/noimage" ] ;;
+  "run --rm") [ ! -e "$stub/unseeded" ] ;;
+  "run -i") cat >"$stub/seeded" ;;
+  "build -q") for ctx; do :; done; cp -p "\$ctx/ci-setup.sh" "$stub/built" ;;
 esac
 EOF
 cat >"$stub/act" <<EOF
 #!/bin/sh
 echo "act \$*" >>"$stub/log"
+if [ -e .actrc ]; then cat .actrc; fi
 EOF
 cat >"$stub/colima" <<EOF
 #!/bin/sh
@@ -37,7 +43,8 @@ cat >"$stub/df" <<EOF
 echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
 echo "/dev/disk 971350180 1 \$((\$(cat "$stub/free") * 1048576)) 1% /"
 EOF
-chmod +x "$stub/docker" "$stub/act" "$stub/colima" "$stub/df"
+printf '#!/bin/sh\necho arm64\n' >"$stub/uname"
+chmod +x "$stub/uname" "$stub/docker" "$stub/act" "$stub/colima" "$stub/df"
 echo 500 >"$stub/free"
 # Runs the wrapper on the stand-ins, with input the trim must leave alone.
 stubbed() { : >"$stub/log"; echo input | PATH="$stub:/usr/bin:/bin" scripts/in-container.sh "$@" >"$out" 2>&1; }
@@ -80,6 +87,100 @@ starts | grep -q '^act ' || bad "a run whose trim freed enough space never reach
 stubbed true || { cat "$out"; bad "a run with 60 GB free failed"; }
 starts | grep -q '^act ' || bad "a run with 60 GB free never reached act"
 [ "$(trims)" = 0 ] || bad "a trim with 60 GB free"
+
+# A small worktree of its own, whose files a session could have swapped, run as Anvil does: this wrapper's text, with
+# $0 in that worktree, and stopped after 60 s: reading a named pipe never ends. $stub/private stands for a file the sandbox hides.
+wt="$stub/wt"
+echo 'PRIVATE "version": "PRIVATE"' >"$stub/private"
+fixture() {
+  rm -rf "$wt"
+  mkdir -p "$wt/scripts" "$wt/packages/workbench"
+  git init -q "$wt"
+  for src in scripts/ci-setup.sh package-lock.json packages/workbench/server.json; do cp -p "$src" "$wt/$src"; done
+}
+swapped() {
+  : >"$stub/log"
+  ANVIL_BUILD_CACHE="$stub/cache" PATH="$stub:/usr/bin:/bin" perl -e 'alarm 60; exec @ARGV' bash -c "$(cat scripts/in-container.sh)" "$wt/scripts/in-container.sh" true >"$out" 2>&1
+}
+# refused <what> <reason>: exit 1 (3 would mean no container) with the reason, no container, none of the private text.
+refused() {
+  status=0
+  swapped || status=$?
+  [ "$status" = 1 ] || { cat "$out"; bad "$1: want exit 1, got $status"; }
+  grep -q "$2" "$out" || { cat "$out"; bad "$1: the message lacks '$2'"; }
+  # Looking whether the volume has the tarball is a container too, but gives it nothing.
+  [ -z "$(starts | grep -v ' test -f ')" ] || bad "$1: a container started: $(starts)"
+  if grep -q PRIVATE "$out"; then bad "$1: the output shows the private file"; fi
+}
+fixture
+touch "$stub/noimage"
+swapped || { cat "$out"; bad "a run in an untouched worktree failed"; }
+starts | grep -q '^act ' || bad "a run in an untouched worktree never reached act"
+cmp -s scripts/ci-setup.sh "$stub/built" && [ -x "$stub/built" ] || bad "the image was built without a runnable ci-setup.sh"
+for f in scripts/ci-setup.sh package-lock.json packages/workbench/server.json; do
+  fixture
+  ln -sf "$stub/private" "$wt/$f"
+  refused "$f, a link" "$f: it is a link"
+done
+fixture
+ln -f "$stub/private" "$wt/scripts/ci-setup.sh"
+refused "ci-setup.sh, a hard link" "scripts/ci-setup.sh: it is not a regular file with one name"
+fixture
+rm "$wt/scripts/ci-setup.sh"
+mkfifo "$wt/scripts/ci-setup.sh"
+refused "ci-setup.sh, a named pipe" "scripts/ci-setup.sh: it is not a regular file with one name"
+fixture
+mv "$wt/scripts" "$stub/elsewhere"
+ln -s "$stub/elsewhere" "$wt/scripts"
+refused "scripts/, a link" "scripts: it is a link"
+rm "$stub/noimage"
+
+# The workbench tarball reaches the shared volume only as a regular file with the pinned checksum.
+fixture
+mkdir "$stub/cache"
+touch "$stub/unseeded"
+tarball="$stub/cache/vscode-reh-linux-arm64-1.0.0.tar.gz"
+echo workbench >"$stub/good"
+echo "PRIVATE, not the pinned tarball" >"$stub/other"
+pin() { printf '{\n  "version": "1.0.0",\n  "linux-arm64": "%s"\n}\n' "$(shasum -a 256 <"$1" | cut -d' ' -f1)" >"$wt/packages/workbench/server.json"; }
+pin "$stub/private"
+ln -s "$stub/private" "$tarball"
+refused "the tarball, a link whose target has the pinned checksum" "1.0.0.tar.gz: it is a link"
+rm "$tarball"
+pin "$stub/good"
+cp "$stub/other" "$tarball"
+refused "the tarball, wrong checksum" "doesn't match the checksum in packages/workbench/server.json: delete it"
+if grep -q "$(shasum -a 256 <"$stub/other" | cut -d' ' -f1)" "$out"; then bad "the output names the checksum found"; fi
+[ ! -e "$stub/seeded" ] || bad "a refused tarball reached the volume"
+cp "$stub/good" "$tarball"
+swapped || { cat "$out"; bad "a run with the pinned tarball failed"; }
+cmp -s "$stub/good" "$stub/seeded" || bad "the pinned tarball didn't reach the volume"
+# With no tarball on the Mac the run goes on, and with one in the volume already the Mac's isn't even read.
+rm "$tarball" "$stub/seeded"
+swapped || { cat "$out"; bad "a run with no tarball on the Mac failed"; }
+[ ! -e "$stub/seeded" ] || bad "a run with no tarball on the Mac wrote one to the volume"
+rm "$stub/unseeded"
+cp "$stub/other" "$tarball"
+swapped || { cat "$out"; bad "a run whose volume has the tarball read the Mac's"; }
+[ ! -e "$stub/seeded" ] || bad "a run whose volume has the tarball copied it again"
+
+# act prints the .actrc of the folder it starts from, so that is never the worktree, which it still binds.
+fixture
+ln -s "$stub/private" "$wt/.actrc"
+swapped || { cat "$out"; bad "a run with an .actrc failed"; }
+if grep -q PRIVATE "$out"; then bad "act read the worktree's .actrc"; fi
+grep -qF "act workflow_dispatch -C $wt " "$stub/log" || { cat "$stub/log"; bad "act doesn't bind the worktree"; }
+
+# A git dir whose path could add a volume of its own to the workflow: each character that could is refused.
+for c in '"' '\' ':' '$' '
+'; do
+  fixture
+  evil="$stub/x${c}y"
+  git init -q --bare "$evil"
+  rm -rf "$wt/.git"
+  ln -s "$evil" "$wt/.git"
+  refused "a git dir with '$c' in its path" "refused to bind the git dir"
+done
 
 if [ -n "${ANVIL_IN_CONTAINER:-}" ]; then
   echo "not tested locally (macOS only): in-container.sh against a real Docker and act" >>"$ANVIL_SKIPPED"

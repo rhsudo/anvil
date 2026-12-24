@@ -47,6 +47,8 @@ bash scripts/forge-guard.test.sh
 bash scripts/pr-workflow.test.sh
 # The Mac app's local signing, on stand-ins for macOS's tools.
 bash scripts/sign-app.test.sh
+# The container wrapper refuses files swapped for links, on stand-ins for Docker and act.
+ANVIL_IN_CONTAINER=1 ANVIL_SKIPPED="${ANVIL_SKIPPED:-/dev/null}" sh scripts/in-container.test.sh
 
 cargo test -p anvil-core -p anvil-server
 
