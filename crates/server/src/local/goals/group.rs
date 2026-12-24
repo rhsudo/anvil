@@ -35,7 +35,7 @@ pub(super) fn group_change<'a>(
 
 /// How long a verify command may run before it is stopped and counts as failed.
 pub(super) const VERIFY_LIMIT: Duration = Duration::from_secs(60 * 60);
-/// How long a group's `scripts/prepare-worktree.sh` may run as it starts: a cold `npm ci` takes minutes.
+/// How long a new worktree's `scripts/prepare-worktree.sh` may run: a cold `npm ci` takes minutes.
 const PREPARE_LIMIT: Duration = Duration::from_secs(10 * 60);
 /// The repository's script that installs a worktree's packages and fetches the workbench server.
 const PREPARE: &str = "scripts/prepare-worktree.sh";
@@ -620,15 +620,16 @@ pub(super) struct WorkJob {
 
 impl WorkJob {
     /// The goal's worktree on its new branch from the default branch (fetched), and its work session in it: the
-    /// session's id. The prepare script is left to group 1's start. A session that can't start takes the worktree and
-    /// branch with it, so the issue can be set up again.
+    /// session's id. The worktree is prepared before the session, which can write there, exists ([`prepare`]). A
+    /// session that can't start takes the worktree and branch with it, so the issue can be set up again.
     pub(super) async fn run(
-        self,
+        mut self,
         pool: SqlitePool,
         terminals: Terminals,
     ) -> Result<String, AppError> {
         let (base, _) = start_branch(&pool, &self.goal, &self.cwd).await?;
         add_worktree(&self.cwd, &self.path, &self.branch, &base).await?;
+        self.prompt += &prepare(&pool, &self.goal, 1, &self.path).await;
         let started = terminals
             .start_session(StartSession {
                 kind: self.kind.as_str().to_owned(),
@@ -741,6 +742,31 @@ pub(super) async fn remove_setup_worktree(
     }
 }
 
+/// Runs the repository's [`PREPARE`] on this machine, outside any session's sandbox (which can't unpack the workbench
+/// server). Only for a worktree just cut from the default branch, before any session starts there: afterwards a session
+/// could have changed the script, or what it runs (`npm ci`'s own scripts). A failure is a span and the note returned
+/// for the session, never a failed start; "" when it passed, or the repository has no such script.
+async fn prepare(pool: &SqlitePool, goal: &str, n: i64, path: &Path) -> String {
+    if !path.join(PREPARE).is_file() {
+        return String::new();
+    }
+    let started = spans::now_ms();
+    let (ran, output) = run_shell(&path.to_string_lossy(), PREPARE, PREPARE_LIMIT, None).await;
+    let passed = ran.passed();
+    spans::ran(pool, spans::Span::Prepare { passed }, goal, n, "", started).await;
+    if passed {
+        return String::new();
+    }
+    // The last lines only: the note may go into a session's prompt, a command-line argument.
+    let output = tail(&output);
+    format!(
+        "\n\n## Before the steps: the worktree isn't prepared\n\nAnvil ran `{PREPARE}` here as it made the worktree, \
+         and it failed:\n\n````\n{output}\n````\n\nDon't rerun it in your sandbox: it can't unpack the workbench \
+         server there. If a build needs it, send the reader an inbox thread (`inbox_send`) with the error, and wait \
+         for their answer.\n"
+    )
+}
+
 impl StartJob {
     /// The group's worktree: `<data>/worktrees/<goal>/<n>/<repo>`; the one the goal was set up in, group 1's, while it is
     /// there, since the goal's session works in that one (group 1 may be done without a start).
@@ -767,6 +793,8 @@ impl StartJob {
             None if reused => git_text(&path_s, &["rev-parse", "--abbrev-ref", "HEAD"]).await?,
             None => format!("{}{}-{}", self.prefix, self.slug, self.n),
         };
+        // Its files are the default branch's alone: no session has written there, nor any commit it is cut from.
+        let untouched = shared.is_none() && !reused && self.base.is_none();
         let base = match (&shared, self.base.clone()) {
             (Some(_), _) => self.merge_default(&pool, &path_s, &branch).await?,
             (None, Some(b)) => b,
@@ -788,7 +816,9 @@ impl StartJob {
             // A reused worktree (the setup's) gets what the main checkout built since: `seed` skips what it has.
             eprintln!("anvil: seeding worktree {path_s} from {}: {e:?}", self.cwd);
         }
-        self.prepare(&pool, &path).await;
+        if untouched {
+            self.brief += &prepare(&pool, &self.goal, self.n, &path).await;
+        }
         self.write_copy(&path).await?;
         // One session plans and builds the group: the live one given, or a work session Anvil starts for it.
         let fresh = self.driver.is_none();
@@ -889,35 +919,6 @@ impl StartJob {
              (`inbox_send`) naming the files, and wait for their answer.\n"
         );
         Ok(false)
-    }
-
-    /// Runs the repository's [`PREPARE`] on this machine, outside any session's sandbox (which can't unpack the
-    /// workbench server), on every start: it does nothing once the worktree is ready. A failure is a span and a note in
-    /// the brief, never a failed start; a repository without the script is left alone.
-    async fn prepare(&mut self, pool: &SqlitePool, path: &Path) {
-        if !path.join(PREPARE).is_file() {
-            return;
-        }
-        let started = spans::now_ms();
-        let (ran, output) = run_shell(&path.to_string_lossy(), PREPARE, PREPARE_LIMIT, None).await;
-        let passed = ran.passed();
-        spans::ran(
-            pool,
-            spans::Span::Prepare { passed },
-            &self.goal,
-            self.n,
-            "",
-            started,
-        )
-        .await;
-        if !passed {
-            self.brief += &format!(
-                "\n## Before the steps: the worktree isn't prepared\n\nAnvil ran `{PREPARE}` here as the group \
-                 started, and it failed:\n\n````\n{output}\n````\n\nDon't rerun it in your sandbox: it can't \
-                 unpack the workbench server there. If a build needs it, send the reader an inbox thread \
-                 (`inbox_send`) with the error, and wait for their answer.\n"
-            );
-        }
     }
 
     /// `.anvil-goals/<slug>/` in the worktree: the brief and the setup stages, kept out of Git by the repository's

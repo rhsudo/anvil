@@ -4095,7 +4095,10 @@ async fn a_new_worktree_starts_with_the_main_checkouts_packages_and_debug_build(
     assert_eq!(read("secret.env"), None);
 }
 
-/// Commits `body` as the repository's `scripts/prepare-worktree.sh` and pushes it, so a group's worktree has it.
+/// A prepare script's body that notes each run in the worktree.
+const PREPARED: &str = "mkdir -p .scratch && echo prepared >> .scratch/prepared\n";
+
+/// Commits `body` as the repository's `scripts/prepare-worktree.sh` and pushes it, so a goal's new worktree has it.
 fn prepare_script(a: &Anvil, body: &str) {
     let work = a.work.path();
     let script = work.join("scripts/prepare-worktree.sh");
@@ -4133,45 +4136,109 @@ async fn prepare_span(a: &Anvil, goal: &str, session: &str) -> Value {
         .unwrap_or_else(|| panic!("no prepare span in {t}"))
 }
 
-/// A group's worktree is prepared on the Mac, outside any sandbox, before its first session starts (issue 5b16928c),
-/// and the run is a span in the goal's timings.
+/// A goal's worktree is prepared on the Mac, outside any sandbox, as Anvil makes it (issue 5b16928c), and never again
+/// once a session works there. The run is a span in the goal's timings.
 #[tokio::test]
-async fn a_group_start_prepares_its_worktree() {
+async fn a_goal_start_prepares_its_worktree_once() {
     let a = setup().await;
-    let (goal, _) = ready_groups(&a).await;
-    prepare_script(
-        &a,
-        "mkdir -p .scratch && echo prepared > .scratch/prepared\n",
-    );
+    repository(&a);
+    prepare_script(&a, PREPARED);
+    let issue = issue(&a, true).await;
+    let (goal, session) = start_setup(&a, &issue).await;
+    let prepared = worktree(&a, &goal, 1).join(".scratch/prepared");
+    let runs = || std::fs::read_to_string(&prepared).ok();
+    assert_eq!(runs().as_deref(), Some("prepared\n"));
+    through_plan_with(&a, &session, "DECISION_APPROVE", GROUPS).await;
     let session = start_group_planning(&a, &goal, 1).await;
-    let wt = worktree(&a, &goal, 1);
     assert_eq!(
-        std::fs::read_to_string(wt.join(".scratch/prepared"))
-            .ok()
-            .as_deref(),
-        Some("prepared\n")
+        runs().as_deref(),
+        Some("prepared\n"),
+        "group 1 ran it again"
     );
     assert_eq!(prepare_span(&a, &goal, &session).await["outcome"], "passed");
 }
 
-/// A prepare that fails is noted in the brief, with its output, and the plan session starts anyway. It runs without the
-/// session's secrets through `verify_command`, which `verify_runs_without_the_sessions_environment` guards.
+/// A one-shot has no setup: its group's start makes the worktree, and prepares it.
 #[tokio::test]
-async fn a_failing_prepare_is_noted_in_the_brief_and_the_start_goes_on() {
+async fn a_one_shot_start_prepares_its_worktree() {
     let a = setup().await;
-    let (goal, slug) = ready_groups(&a).await;
+    repository(&a);
+    prepare_script(&a, PREPARED);
+    let issue = issue(&a, true).await;
+    let (goal, session) = one_shot(&a, &issue, false).await;
+    let prepared = worktree(&a, &goal, 1).join(".scratch/prepared");
+    assert_eq!(std::fs::read_to_string(prepared).unwrap(), "prepared\n");
+    assert_eq!(prepare_span(&a, &goal, &session).await["outcome"], "passed");
+}
+
+/// A prepare that fails is told to the session, with its output, and the session starts anyway: a setup's in its
+/// prompt, a one-shot's in its brief. It runs without the session's secrets through `verify_command`, which
+/// `verify_runs_without_the_sessions_environment` guards.
+#[tokio::test]
+async fn a_failing_prepare_is_noted_and_the_start_goes_on() {
+    let a = setup().await;
+    repository(&a);
     prepare_script(&a, "echo npm ci failed here\nexit 1\n");
-    let session = start_group_planning(&a, &goal, 1).await;
-    session_until(&a.base, &session, |s| s["purpose"] == "work").await;
-    let brief = std::fs::read_to_string(
-        worktree(&a, &goal, 1)
-            .join(".anvil-goals")
-            .join(&slug)
-            .join("brief.md"),
-    )
-    .unwrap();
+    let first = issue(&a, true).await;
+    let (goal, session) = start_setup(&a, &first).await;
+    let prompt: String = sqlx::query_scalar("SELECT prompt FROM terminals WHERE id = ?")
+        .bind(&session)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    assert!(prompt.contains("npm ci failed here"), "{prompt}");
+    assert_eq!(prepare_span(&a, &goal, &session).await["outcome"], "failed");
+
+    let second = issue(&a, true).await;
+    let (goal, session) = one_shot(&a, &second, false).await;
+    let slug = get_goal(&a, &goal).await["goal"]["slug"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let brief = worktree(&a, &goal, 1).join(format!(".anvil-goals/{slug}/brief.md"));
+    let brief = std::fs::read_to_string(brief).unwrap();
     assert!(brief.contains("npm ci failed here"), "{brief}");
     assert_eq!(prepare_span(&a, &goal, &session).await["outcome"], "failed");
+}
+
+/// A session can write its worktree and commit to its branch, so its prepare script never runs on the Mac: not at group
+/// 1's start (the setup session was there), nor a later group's in the same worktree, nor in a new worktree cut from a
+/// closed group's branch.
+#[tokio::test]
+async fn a_session_cannot_get_its_prepare_script_run() {
+    let a = setup().await;
+    repository(&a);
+    let _shared = on_forgejo(&a).await;
+    prepare_script(&a, "true\n");
+    let (goal, _) = ready_here(&a, GROUPS).await;
+    let wt = worktree(&a, &goal, 1);
+    let swapped = a.dir.path().join("swapped");
+    std::fs::write(
+        wt.join("scripts/prepare-worktree.sh"),
+        format!("#!/bin/sh\ntouch '{}'\n", swapped.display()),
+    )
+    .unwrap();
+    git(&wt, &["commit", "-q", "-am", "Swap"]);
+    let session = start_group(&a, &goal, 1).await;
+    assert!(!swapped.exists(), "ran at group 1's start");
+
+    group_one_done(&a, &goal, &session, "a\n").await;
+    finished(&a, &session).await;
+    let two = group(&get_goal(&a, &goal).await, 2);
+    assert_eq!(two["state"], "running", "{two}");
+    assert!(!swapped.exists(), "ran at group 2's start");
+
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+    git(
+        a.work.path(),
+        &["worktree", "remove", "--force", wt.to_str().unwrap()],
+    );
+    start_group_planning(&a, &goal, 2).await;
+    let wt2 = group_worktree(&a, &goal, 2).await;
+    let script = std::fs::read_to_string(wt2.join("scripts/prepare-worktree.sh")).unwrap();
+    assert!(script.contains("swapped"), "not cut from group 1's branch");
+    assert!(!swapped.exists(), "ran in a worktree cut from its branch");
 }
 
 #[tokio::test]

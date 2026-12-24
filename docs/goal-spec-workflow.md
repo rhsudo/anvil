@@ -93,6 +93,11 @@ stateDiagram-v2
    Anvil makes the goal's worktree and branch when the goal starts, and the work session runs there from setup on,
    committing nothing until its first group. When the goal plan is approved, the session stays and waits for group
    1's plan, and Anvil opens the PR as `WIP:` with the goal plan as its description.
+
+   Anvil runs the repository's `scripts/prepare-worktree.sh` on the Mac, outside any sandbox, once: in a worktree it has
+   just cut from the default branch, before any session starts there. It never runs it at a later group's start, nor in
+   a worktree cut from an earlier group's branch: a session could have changed the script, or what it runs. A failure is
+   noted in the session's first message (a one-shot's brief), and the start goes on.
 2. **Group plan.** The session writes each group's plan against the code as it now is, and proposes it with
    `propose_steps`. Anvil compares its steps and facts with the goal plan's for that group:
    - **the same:** the group is approved at once, recorded on the goal page;

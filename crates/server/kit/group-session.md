@@ -80,9 +80,11 @@ A blocker (a question only the reader can answer) goes to the inbox with **inbox
   container, outside your sandbox, and returns its output), never on this machine, so no test reaches the reader's
   Claude Code; verifies already run there. A step that passes with `not tested locally (macOS only): <check>` lines is
   done: list those checks in finish_group's notes as known limits, never as an `ask`.
-- Where the repository has `scripts/prepare-worktree.sh`, Anvil ran it here, outside your sandbox, as the group started
-  (and the container runs it before every command): never run it yourself. If it failed, the brief says so under
-  "Before the steps"; a build that needs it then goes to the reader with **inbox_send**.
+- Where the repository has `scripts/prepare-worktree.sh`, Anvil ran it here once, outside your sandbox, as it made the
+  worktree from the default branch (and the container runs it before every command): never run it yourself. If it failed,
+  the brief or this conversation's first message says so under "Before the steps"; a build that needs it then goes to the
+  reader with **inbox_send**. Anvil never runs it again, since you can edit it: when a lockfile changed since, run the
+  package's own install (`npm ci`) in your sandbox.
 - A numbered file (a database migration, say) takes the number after the highest on the default branch (look at `origin/main`). After merging the default branch, if it added the same number, renumber yours (`git mv`), never its: the reader's database may already have applied it.
 - To build on the current default branch, merge `origin/main` as it is here: Anvil fetches the default branch when a group
   starts and after each merge on the forge (`merge_pr`'s at once, any other within about a minute). Don't run
