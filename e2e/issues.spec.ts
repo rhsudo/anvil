@@ -535,8 +535,8 @@ test('Save as written keeps the reader’s own issue and opens it', async ({ pag
 		// No session, so no transcript to read.
 		await expect(page.getByText("The conversation is read from the session's transcript")).toHaveCount(0);
 		await expect(page.getByRole('group', { name: 'Issue actions' }).getByRole('combobox', { name: 'Type' })).toHaveText('Work');
-		await page.getByRole('link', { name: '← Issues' }).click();
-		await expect(page).toHaveURL(/\/issues$/);
+		await page.getByRole('link', { name: '← Local' }).click();
+		await expect(page).toHaveURL(/\/local$/);
 		// Local's "1 open issue" lands on the repository's lane in Goals, scrolled into view: here below another
 		// repository's lane that is taller than the window.
 		const above = scratch('a-');

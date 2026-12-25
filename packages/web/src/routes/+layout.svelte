@@ -245,7 +245,7 @@
 	afterNavigate(({ type }) => {
 		// The window's first load at `/` while the restore runs is not a visit: the restore's own navigation is.
 		if (bare || (type === 'enter' && restoring)) return;
-		visit(here(), held);
+		visit(here(), held, type === 'enter');
 	});
 	onMount(() => {
 		if (bare) return;

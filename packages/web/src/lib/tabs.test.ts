@@ -11,7 +11,7 @@ void test('a visit changes the tab showing, and its title waits for the new page
 	const list = [t('a', '/issues'), t('b', '/goals')];
 	const r = visited(list, 'a', '/local/issue?id=1', never, 'n');
 	assert.equal(r.active, 'a');
-	assert.deepEqual(r.list[0], { id: 'a', url: '/local/issue?id=1', title: '' });
+	assert.deepEqual(r.list[0], { id: 'a', url: '/local/issue?id=1', title: '', trail: [{ url: '/issues', name: 'Issues' }] });
 	const pr = [t('p', '/pr/rh/anvil/6')];
 	assert.equal(visited(pr, 'p', '/pr/rh/anvil/6?tab=review', never, 'n').list[0].title, 'p');
 	assert.equal(visited(list, 'a', '/issues', never, 'n').list, list);
@@ -29,6 +29,43 @@ void test('a held tab keeps its page: a visit away opens beside it, after the pi
 	const busy = visited(list, 'a', '/inbox', (x) => x.id === 'a', 'n');
 	assert.deepEqual(ids(busy.list), ['p', 'q', 'a', 'n']);
 	assert.deepEqual(ids(openedBeside(list, 'p', '/inbox', 'm')), ['p', 'q', 'm', 'a']);
+});
+
+void test('a tab keeps the pages it came through: leaving one adds it, returning to it takes it off', () => {
+	const go = (list: Tab[], url: string, entered = false) => visited(list, 'a', url, never, 'n', entered).list;
+	const work = { url: '/work?x=1', name: 'Work queue' };
+	const goal = { url: '/local/goal?id=g', name: 'Faster reviews' };
+	// A listed page goes by its own name, whatever title the tab had; a goal by its title.
+	const onGoal = go([{ id: 'a', url: '/work?x=1', title: 'stale' }], '/local/goal?id=g').map((x) => ({ ...x, title: 'Faster reviews' }));
+	assert.deepEqual(onGoal[0].trail, [work]);
+	const onIssue = go(onGoal, '/local/issue?id=1');
+	assert.deepEqual(onIssue[0].trail, [work, goal]);
+	// Another view of the page, and a reload, keep the trail.
+	assert.deepEqual(go(onIssue, '/local/issue?id=1&view=x')[0].trail, [work, goal]);
+	assert.equal(go(onIssue, '/local/issue?id=1', true), onIssue);
+	// Back on the goal, the way back is the Work queue again, not the issue.
+	assert.deepEqual(go(onIssue, '/local/goal?id=g')[0].trail, [work]);
+	// Another page opened fresh, and a new tab, came from nowhere.
+	assert.deepEqual(go(onIssue, '/local/issue?id=2', true)[0].trail, []);
+	assert.equal(visited(onIssue, 'a', '/inbox', () => true, 'n').list[1].trail, undefined);
+	let long = [t('a', '/work')];
+	for (let i = 0; i < 30; i++) long = go(long, `/local/issue?id=${i}`);
+	assert.equal(long[0].trail?.length, 20);
+});
+
+void test('a saved trail loads without its damaged entries; a tab saved before trails has none', () => {
+	const kept = { url: '/work', name: 'Work queue' };
+	const trail = [kept, { url: '//evil', name: 'x' }, { url: 'javascript:alert(1)', name: 'x' }, { url: '/inbox' }, null];
+	assert.deepEqual(parseTabs([{ id: 'x', url: '/issues', title: '', trail }], () => ''), [{ id: 'x', url: '/issues', title: '', trail: [kept] }]);
+	assert.deepEqual(parseTabs([{ id: 'x', url: '/issues', title: '' }], () => ''), [{ id: 'x', url: '/issues', title: '' }]);
+	assert.deepEqual(parseTabs([{ id: 'x', url: '/issues', title: '', trail: 7 }], () => ''), [{ id: 'x', url: '/issues', title: '' }]);
+});
+
+void test('a saved address a browser would read as another site is dropped, as a tab and in a trail', () => {
+	for (const url of ['//evil', '/\\evil', '/\t/evil', '/\n\\evil', '/\r/evil', 'https://evil', '']) {
+		assert.deepEqual(parseTabs([{ id: 'x', url, title: '' }], () => ''), [], JSON.stringify(url));
+		assert.deepEqual(parseTabs([{ id: 'x', url: '/', title: '', trail: [{ url, name: 'x' }] }], () => '')[0].trail, [], JSON.stringify(url));
+	}
 });
 
 void test('the same page is the same path and the same issue, goal, folder or project; a view may differ', () => {
