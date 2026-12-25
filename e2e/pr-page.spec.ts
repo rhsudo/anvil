@@ -314,3 +314,51 @@ test('the shell: a page taller than the window keeps its bottom space when scrol
 	});
 	expect(gap).toBeGreaterThanOrEqual(20);
 });
+
+test('the shell: Review comes before Work in the sidebar', async ({ page }) => {
+	await signIn(page);
+	const nav = page.getByRole('navigation', { name: 'Anvil' });
+	const y = async (name: string) => (await nav.getByRole('link', { name, exact: true }).boundingBox())!.y;
+	expect(await y('Overview')).toBeLessThan(await y('Pull requests'));
+	expect(await y('Pull requests')).toBeLessThan(await y('Issues'));
+});
+
+test('the shell: in the app, Settings › Appearance scales the window and remembers it; a browser tab has no such section', async ({ page }) => {
+	await signIn(page);
+	await page.goto('/inbox');
+	const nav = page.getByRole('navigation', { name: 'Anvil' });
+	const sections = page.getByRole('navigation', { name: 'Settings sections' });
+	const settings = nav.getByRole('link', { name: 'Settings', exact: true });
+	await settings.click();
+	await expect(sections.getByRole('link', { name: 'Adapters' })).toBeVisible();
+	await expect(sections.getByRole('link', { name: 'Appearance' })).toHaveCount(0);
+
+	// The app's window, as far as this page asks it: put in place after the load, so the API stays on HTTP.
+	await nav.getByRole('link', { name: 'Inbox' }).click();
+	await page.evaluate(() => {
+		const zooms: unknown[] = [];
+		Object.assign(window, {
+			zooms,
+			__TAURI_INTERNALS__: {
+				metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main', windowLabel: 'main' } },
+				invoke: async (cmd: string, args: { value?: number }) => {
+					if (cmd === 'plugin:webview|set_webview_zoom') zooms.push(args.value);
+				}
+			}
+		});
+	});
+	await settings.click();
+	await sections.getByRole('link', { name: 'Appearance' }).click();
+	const scale = page.getByRole('group', { name: 'Scale' });
+	await expect(scale.getByRole('status')).toHaveText('100%');
+	await scale.getByRole('button', { name: 'Larger' }).click();
+	await expect(scale.getByRole('status')).toHaveText('110%');
+	await scale.getByRole('button', { name: 'Larger' }).click();
+	await expect(scale.getByRole('status')).toHaveText('125%');
+	expect(await page.evaluate(() => localStorage.getItem('anvil.scale'))).toBe('125');
+	await scale.getByRole('button', { name: 'Reset' }).click();
+	await expect(scale.getByRole('status')).toHaveText('100%');
+	await scale.getByRole('button', { name: 'Smaller' }).click();
+	await expect(scale.getByRole('status')).toHaveText('90%');
+	expect(await page.evaluate(() => (window as unknown as { zooms: number[] }).zooms)).toEqual([1.1, 1.25, 1, 0.9]);
+});
