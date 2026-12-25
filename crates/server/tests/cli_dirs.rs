@@ -770,8 +770,7 @@ fn a_review_session_is_fenced_and_gets_no_build_folders() {
 }
 
 /// A work session sets its goal up and builds its groups in the goal's worktree: Claude Code keeps its file tools, and
-/// its shell commands may write that worktree and the repository's .git (a worktree commits there), never the main
-/// checkout. pi gets the same sandbox through its environment.
+/// its shell commands may write that worktree, never the main checkout or the repository's .git (Anvil commits for it). pi gets the same sandbox through its environment.
 #[test]
 fn a_work_session_writes_its_worktree_and_not_the_checkout() {
     home();
@@ -805,7 +804,7 @@ fn a_work_session_writes_its_worktree_and_not_the_checkout() {
     let sandbox: Value = serde_json::from_str(&var("ANVIL_SANDBOX").unwrap()).unwrap();
     let writable = sandbox["filesystem"]["allowWrite"].as_array().unwrap();
     assert!(writable.contains(&json!(tree)), "{sandbox}");
-    assert!(writable.contains(&json!(repo.join(".git"))), "{sandbox}");
+    assert!(!writable.contains(&json!(repo.join(".git"))), "{sandbox}");
     assert!(!writable.contains(&json!(repo)), "{sandbox}");
 }
 

@@ -217,15 +217,16 @@ test('a denyWrite path is refused to write and edit', async () => {
 	mkdirSync(join(git, 'refs/heads'), { recursive: true });
 	writeFileSync(join(git, 'config'), '');
 	symlinkSync(git, join(root, 'link'));
-	const denied = [join(git, 'config'), join(git, 'refs/heads/main'), join(git, 'refs/heads/[mM][aA][iI][nN]'), join(git, 'hooks'), join(git, 'worktrees/*/commondir')];
-	assert.equal(unwritablePath(join(git, 'refs/heads/main'), '/x', denied), denied[1]);
-	assert.equal(unwritablePath('../.git/config', join(root, 'repo/src'), denied), denied[0]);
-	assert.equal(unwritablePath(join(root, 'link/config'), '/x', denied), denied[0], 'through a link');
-	assert.ok(unwritablePath(join(git, 'refs/heads/MAIN'), '/x', denied), 'macOS disks take MAIN for main');
-	assert.ok(unwritablePath(join(git, 'hooks/pre-commit'), '/x', denied));
-	assert.ok(unwritablePath(join(git, 'worktrees/later/commondir'), '/x', denied), 'any worktree');
-	assert.equal(unwritablePath(join(git, 'worktrees/later/HEAD'), '/x', denied), null);
-	assert.equal(unwritablePath(join(git, 'refs/heads/work'), '/x', denied), null);
+	const pointer = join(root, 'tree/.git');
+	mkdirSync(join(root, 'tree'));
+	writeFileSync(pointer, `gitdir: ${git}/worktrees/tree\n`);
+	const denied = [git, pointer];
+	assert.equal(unwritablePath(join(git, 'refs/heads/main'), '/x', denied), git);
+	assert.equal(unwritablePath('../.git/config', join(root, 'repo/src'), denied), git);
+	assert.equal(unwritablePath(join(root, 'link/config'), '/x', denied), git, 'through a link');
+	assert.equal(unwritablePath(join(root, 'repo/.GIT/config'), '/x', denied), git, 'macOS disks take .GIT for .git');
+	assert.equal(unwritablePath('.git', join(root, 'tree'), denied), pointer);
+	assert.equal(unwritablePath(join(root, 'repo/.gitignore'), '/x', denied), null);
 
 	const handlers: ((e: { toolName: string; input?: { path?: string } }) => Promise<unknown>)[] = [];
 	const pi = { on: (_: string, h: (typeof handlers)[number]) => handlers.push(h), registerTool: () => {} };
@@ -242,33 +243,41 @@ test('a denyWrite path is refused to write and edit', async () => {
 	assert.equal(await call('write', join(root, 'repo/src/a.ts')), undefined);
 });
 
-test('a sandboxed command commits, but moves no denied ref, in any letter case', { skip }, async () => {
+test('a sandboxed command reads git, writes nothing in .git and cannot move the folder holding it', { skip }, async () => {
 	await SandboxManager.reset();
 	const repo = join(allowed, 'repo');
 	mkdirSync(repo);
 	const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args], { cwd: repo, encoding: 'utf8' }).trim();
 	git('init', '-q', '-b', 'main');
-	git('commit', '-q', '--allow-empty', '-m', 'First');
-	git('checkout', '-q', '-b', 'work');
-	const main = git('rev-parse', 'refs/heads/main');
-	const ref = join(repo, '.git/refs/heads');
-	const denied = [join(ref, 'main'), ...(process.platform === 'darwin' ? [join(ref, '[mM][aA][iI][nN]'), join(repo, '.git/commondir'), join(repo, '.git/worktrees/*/commondir')] : [])];
-	const sandbox = start(config(denied));
-	const commit = await run(sandbox, `cd '${repo}' && git -c user.name=T -c user.email=t@example.com commit -q --allow-empty -m Second`);
-	assert.equal(commit.code, 0, commit.out);
-	const moved = await run(sandbox, `cd '${repo}' && git update-ref refs/heads/main work`);
-	assert.notEqual(moved.code, 0, 'main was moved');
-	const renamed = await run(sandbox, `mv '${ref}' '${ref}2'`);
-	assert.notEqual(renamed.code, 0, 'its folder was moved');
-	assert.equal(git('rev-parse', 'refs/heads/main'), main);
-	if (process.platform !== 'darwin') return;
-	// Packed, main has no file: neither it nor another spelling of it may be made.
-	git('pack-refs', '--all');
-	mkdirSync(join(repo, '.git/worktrees/later'), { recursive: true });
-	for (const name of ['refs/heads/main', 'refs/heads/MAIN', 'commondir', 'worktrees/later/commondir']) {
-		const made = await run(sandbox, `echo x > '${join(repo, '.git', name)}'`);
-		assert.notEqual(made.code, 0, `${name} was made`);
+	writeFileSync(join(repo, 'a.txt'), 'a\n');
+	git('add', 'a.txt');
+	git('commit', '-q', '-m', 'First');
+	const tree = join(allowed, 'tree');
+	git('worktree', 'add', '-q', '-b', 'work', tree);
+	const head = git('rev-parse', 'work');
+	const sandbox = start(config([join(repo, '.git'), join(tree, '.git')]));
+	const inTree = (command: string) => run(sandbox, `cd '${tree}' && ${command}`);
+
+	const reads = await inTree('echo b > a.txt && git status --short && git diff --stat && git log --oneline && git checkout-index -f -- a.txt && cat a.txt');
+	assert.equal(reads.code, 0, reads.out);
+	assert.ok(reads.out.endsWith('a\n'), reads.out);
+	for (const command of [
+		'git add -A',
+		'git -c user.name=T -c user.email=t@example.com commit -q --allow-empty -m Second',
+		'git update-ref refs/heads/new HEAD',
+		'echo x | git hash-object -w --stdin',
+		`echo x >> '${join(repo, '.git/config')}'`,
+		`echo x > '${join(repo, '.git/worktrees/later')}'`,
+		'echo x > .git',
+		...(process.platform === 'darwin' ? ['echo x > .GIT', `echo x >> '${join(repo, '.GIT/config')}'`] : []),
+		`mv '${tree}' '${tree}2'`,
+		`mv '${repo}' '${repo}2'`
+	]) {
+		const { code } = await inTree(command);
+		assert.notEqual(code, 0, command);
 	}
+	assert.equal(git('rev-parse', 'work'), head);
+	assert.equal(git('branch', '--list', 'new'), '');
 });
 
 test('a denied path is refused through a symlink, a file URL or a grep of its parent', async () => {

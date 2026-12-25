@@ -12,6 +12,7 @@ use crate::local::inbox::Inbox;
 use crate::local::issues::{PrHome, StoredPr};
 use crate::local::terminals::{Driver, Purpose, SessionState, StartSession};
 
+mod commit;
 pub(super) mod finish;
 
 /// A change to a goal's group `n`, for the ledger.
@@ -935,25 +936,18 @@ impl StartJob {
     /// The default branch merged into the worktree's branch: false when it doesn't merge, which is undone, with a note in the brief.
     async fn merge_main(&mut self, worktree: &str, start: &Start) -> Result<bool, AppError> {
         let main = &start.name;
-        let message = format!("Merge {main}");
-        let merge = ["merge", "--quiet", "-m", &message, &start.commit];
-        if crate::local::git(worktree, &merge).await.is_ok() {
-            return Ok(true);
-        }
-        let files = git_text(worktree, &["diff", "--name-only", "--diff-filter=U"])
-            .await
-            .unwrap_or_default();
-        let why = if files.is_empty() {
+        let why = match commit::merge(worktree, start).await? {
+            commit::Merged::Clean => return Ok(true),
             // Refused before it began (uncommitted files in the way): there is nothing to undo.
-            "is refused (uncommitted files in the way?)".to_owned()
-        } else {
-            crate::local::git(worktree, &["merge", "--abort"]).await?;
-            let named: Vec<String> = files.lines().map(|f| format!("`{f}`")).collect();
-            format!("conflicts in {}", named.join(", "))
+            commit::Merged::Refused(_) => "is refused (uncommitted files in the way?)".to_owned(),
+            commit::Merged::Conflicts(files) => {
+                crate::local::git(worktree, &["merge", "--abort"]).await?;
+                format!("conflicts in {files}")
+            }
         };
         self.brief += &format!(
-            "\n## Before the steps: merge {main}\n\nMerging {main} into this branch {why}. Run \
-             `git merge {main}`, resolve it and commit. If you can't resolve it, send the reader an inbox thread \
+            "\n## Before the steps: merge {main}\n\nMerging {main} into this branch {why}. Call \
+             merge_main, resolve it in the files, then call commit. If you can't resolve it, send the reader an inbox thread \
              (`inbox_send`) naming the files, and wait for their answer.\n"
         );
         Ok(false)
@@ -1140,7 +1134,7 @@ fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64, comments: 
             refuses until then. group_status shows the decision and its feedback.\n";
 
     out += "\n## How to finish\n\n\
-            1. Work the steps in order. Commit as yourself, with no Co-Authored-By trailers.\n\
+            1. Work the steps in order. Commit with the commit tool: your sandbox can't write the repository's .git.\n\
             2. After each step, call complete_step with its id: Anvil runs its verify command here. A failing verify \
             returns its output; fix the cause and call complete_step again.\n\
             3. A step with no command (evidence): check it yourself and call complete_step with `evidence`, what you \
@@ -1238,8 +1232,16 @@ pub(super) async fn on_branch(worktree: &str, branch: &str, tool: &str) -> Resul
         return Ok(());
     }
     Err(AppError::Precondition(format!(
-        "The worktree isn't on branch {branch}: check it out (git checkout {branch}), then call {tool} again."
+        "The worktree isn't on branch {branch}: only the reader can check it out (git checkout {branch}). Ask \
+         with inbox_send, then call {tool} again."
     )))
+}
+
+/// Whether a commit's message has a `Co-Authored-By` trailer: the commits are the reader's alone.
+fn co_authored(message: &str) -> bool {
+    message
+        .lines()
+        .any(|l| l.trim().to_ascii_lowercase().starts_with("co-authored-by:"))
 }
 
 pub(super) async fn check_commits(worktree: &str, base: &str) -> Result<(), AppError> {
@@ -1281,16 +1283,13 @@ pub(super) async fn check_commits(worktree: &str, base: &str) -> Result<(), AppE
         if !email.eq_ignore_ascii_case(&me) {
             problems.push(format!("{short}: authored by {email}, not {me}"));
         }
-        if body
-            .lines()
-            .any(|l| l.trim().to_ascii_lowercase().starts_with("co-authored-by:"))
-        {
+        if co_authored(body) {
             problems.push(format!("{short}: has a Co-Authored-By trailer"));
         }
     }
     if !problems.is_empty() {
         return Err(AppError::Precondition(format!(
-            "Refused: rewrite these commits, then call this again.\n- {}",
+            "Refused: rewrite these commits, which only the reader can do: ask with inbox_send, then call this again.\n- {}",
             problems.join("\n- ")
         )));
     }

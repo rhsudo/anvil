@@ -116,25 +116,20 @@ function spellings(path: string): string[] {
 	});
 }
 
-/** Whether `p` is `dir` or in it; a last `*` in `dir` is any text, a whole part `*` (`worktrees/*\/commondir`) any one name. */
-const inside = (p: string, dir: string): boolean => {
-	if (dir.endsWith("*")) return p.startsWith(dir.slice(0, -1));
-	const parts = p.split("/");
-	const filled = dir.split("/").map((d, i) => (d === "*" ? (parts[i] ?? d) : d)).join("/");
-	return p === filled || p.startsWith(filled.endsWith("/") ? filled : filled + "/");
-};
+/** Whether `p` is `dir` or in it; a last `*` in `dir` is any text. */
+const inside = (p: string, dir: string): boolean =>
+	dir.endsWith("*") ? p.startsWith(dir.slice(0, -1)) : p === dir || p.startsWith(dir.endsWith("/") ? dir : dir + "/");
 
-/** The paths ANVIL_SANDBOX's `filesystem.denyWrite` names (cli_dirs.rs, `start_paths`). */
+/** The paths ANVIL_SANDBOX's `filesystem.denyWrite` names (cli_dirs.rs, `git_paths`). */
 export function unwritable(config: unknown): string[] {
 	const v = (config as { filesystem?: { denyWrite?: unknown } } | undefined)?.filesystem?.denyWrite;
 	return Array.isArray(v) ? v.filter((p): p is string => typeof p === "string") : [];
 }
 
-/** The denied path a write or edit of `path` falls in, or null: these tools run outside the sandbox too. In any letter case, as macOS disks take
- * them (`[mM]`, how cli_dirs.rs writes that for the sandbox, is `m` here). */
+/** The denied path a write or edit of `path` falls in, or null: these tools run outside the sandbox too. In any letter case,
+ * as macOS disks take them. */
 export function unwritablePath(path: string, cwd: string, denied: string[]): string | null {
-	const fold = (p: string) => p.replace(/\[(\w)\w\]/g, "$1").toLowerCase();
-	return unreadablePath(path, cwd, denied, false, fold);
+	return unreadablePath(path, cwd, denied, false, (p) => p.toLowerCase());
 }
 
 /** The denied path (a last `*` is any text) a file tool's `path` (relative to `cwd`, `~/…` or a file URL) falls in, or null: pi's read, grep, find
@@ -198,7 +193,7 @@ export async function register(
 		const writes = event.toolName === "write" || event.toolName === "edit";
 		const kept = writes && typeof path === "string" ? unwritablePath(path, process.cwd(), fixed) : null;
 		if (kept !== null)
-			return { block: true, reason: `Refused: no session writes ${kept}. Anvil and the reader's git trust it: the default branch, or git's own settings.` };
+			return { block: true, reason: `Refused: no session writes ${kept}: Anvil's git trusts it. Commit with the commit tool, and merge the default branch with merge_main.` };
 	});
 	if (!raw) return;
 	const sandbox = config === undefined ? Promise.resolve<Sandbox>({ error: "ANVIL_SANDBOX is not JSON" }) : start(config);

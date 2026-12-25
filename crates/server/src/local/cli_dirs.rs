@@ -706,90 +706,29 @@ fn denied(cwd: &Path, setup: bool, sandboxed: bool) -> Vec<String> {
             deny.push("Bash".to_owned());
         }
     } else {
-        for p in start_paths(cwd, cfg!(target_os = "macos")) {
-            let p = p.to_string_lossy();
-            deny.extend([format!("Edit(/{p})"), format!("Edit(/{p}/**)")]);
+        for p in git_paths(cwd) {
+            // macOS disks take `.GIT` for `.git`, and a rule doesn't.
+            let dir = p.parent().unwrap_or(&p).to_string_lossy();
+            for name in [".git", ".[gG][iI][tT]"] {
+                deny.extend([
+                    format!("Edit(/{dir}/{name})"),
+                    format!("Edit(/{dir}/{name}/**)"),
+                ]);
+            }
         }
     }
     deny
 }
 
-/// What in the repository holding `cwd` picks the commit the next goal starts from, and where its git reads settings and
-/// programs. Anvil runs that commit's prepare script and that git outside any sandbox, so no session writes these
-/// (ANVIL-414): the default branch (Local starts from it), `packed-refs`, which may hold it, each remote's HEAD, the
-/// config and hooks. And what would move them all to another folder: a `commondir`, the shared one or a worktree's, and
-/// the `.git` file of a worktree the session runs in.
-///
-/// On macOS a path that doesn't exist yet is refused too, and each path also in any letter case: its disks take `MAIN`
-/// for `main`. Elsewhere only the ones there: bubblewrap holds an absent path's place with an empty file, which would
-/// break the repository.
-// shortcut: on Linux a session can create an absent one (a loose ref over a packed main), until bubblewrap can refuse
-// a path without making it.
-// shortcut: a worktree made after the session started has its files refused by name (macOS), but its whole folder in
-// `.git/worktrees` can be swapped for a prepared one, until a session can write its own folder there only.
-fn start_paths(cwd: &Path, macos: bool) -> Vec<PathBuf> {
-    let root = repo_root(cwd);
-    let git = root.join(".git");
-    let own = cwd.join(".git");
-    let own = own.is_file().then_some(own);
-    if !git.is_dir() {
-        return own.into_iter().collect();
-    }
-    let mut names: Vec<String> = [
-        "config",
-        "config.worktree",
-        "hooks",
-        "commondir",
-        "packed-refs",
-    ]
-    .map(str::to_owned)
-    .into();
-    // `*`: each worktree made later.
-    let later = macos.then(|| "*".to_owned());
-    let worktrees = entries(&git.join("worktrees"))
-        .filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned()));
-    for id in worktrees.chain(later) {
-        names.extend(["commondir", "config.worktree"].map(|f| format!("worktrees/{id}/{f}")));
-    }
-    let mut branches = crate::local::DEFAULT_BRANCHES.map(str::to_owned).to_vec();
-    let remotes = std::process::Command::new("git")
-        .arg("remote")
-        .current_dir(&root)
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
-    for remote in remotes.lines() {
-        let head = format!("refs/remotes/{remote}/HEAD");
-        // A symbolic ref is always a file of its own, never packed.
-        let named = std::fs::read_to_string(git.join(&head)).unwrap_or_default();
-        let of = format!("ref: refs/remotes/{remote}/");
-        branches.extend(named.trim().strip_prefix(&of).map(str::to_owned));
-        names.push(head);
-    }
-    branches.sort();
-    branches.dedup();
-    names.extend(branches.iter().map(|b| format!("refs/heads/{b}")));
-    if !macos {
-        let mut there: Vec<PathBuf> = names.iter().map(|n| git.join(n)).collect();
-        there.retain(|p| p.exists());
-        there.extend(own);
-        return there;
-    }
-    names
-        .iter()
-        .flat_map(|n| [git.join(n), git.join(any_case(n))])
-        .chain(own)
-        .collect()
-}
-
-/// `name` as a pattern that matches it in any letter case: `[mM][aA][iI][nN]`.
-fn any_case(name: &str) -> String {
-    name.chars()
-        .map(|c| match c.is_ascii_alphabetic() {
-            true => format!("[{}{}]", c.to_ascii_lowercase(), c.to_ascii_uppercase()),
-            false => c.to_string(),
-        })
-        .collect()
+/// What no session writes (ANVIL-421): the `.git` of the repository holding `cwd`, which its worktrees share, and the
+/// `.git` file of a worktree, which names the folder git reads. Anvil runs git, and a new worktree's prepare script,
+/// outside any sandbox and trusts what these say, so it alone writes them (`goals/group/commit.rs`). Only those there:
+/// bubblewrap would make an absent one.
+fn git_paths(cwd: &Path) -> Vec<PathBuf> {
+    let mut paths = vec![repo_root(cwd).join(".git"), cwd.join(".git")];
+    paths.dedup();
+    paths.retain(|p| p.exists());
+    paths
 }
 
 /// What no purpose session may read (issue 087b41f0): the reader's Forgejo token where tea and git keep it, gh's, and
@@ -967,11 +906,10 @@ fn repo_root(cwd: &Path) -> PathBuf {
 }
 
 /// A purpose session's sandbox, as Factree's lanes run (MIT, factree-dev/factree at e00aed9, `runtime/claude.ts`):
-/// shell commands run unasked because the OS holds them to the session's folder, plus the repository's git directory
-/// (a worktree commits there; `start_paths` in it stay read-only) and the sessions' own build caches (`SESSION_CACHE`), never the reader's: those hold
-/// programs, shell lines and sources their Mac runs unconfined. Local ports stay open for tests; the package registries and
+/// shell commands run unasked because the OS holds them to the session's folder, never its `.git` (`git_paths`), plus the
+/// sessions' own build caches (`SESSION_CACHE`), never the reader's: those hold programs, shell lines and sources their Mac runs unconfined. Local ports stay open for tests; the package registries and
 /// the forge are reachable. Never unconfined by accident: without a sandbox the session doesn't start. A setup session
-/// (`read_only`) writes neither the checkout nor .git: only the temp folder and the caches. One value, rendered for
+/// (`read_only`) doesn't write the checkout: only the temp folder and the caches. One value, rendered for
 /// Claude Code's `--settings` (`claude`) and for sandbox-runtime, which runs pi's commands (`runtime`).
 #[derive(Debug)]
 pub struct Sandbox {
@@ -996,16 +934,11 @@ impl Sandbox {
     pub fn new(cwd: &Path, read_only: bool) -> Self {
         let home = dirs::home_dir().unwrap_or_default();
         let root = repo_root(cwd);
-        let mut writable = if read_only {
-            vec![]
-        } else {
-            vec![root.join(".git")]
-        };
-        writable.push(home.join(SESSION_CACHE));
+        let writable = vec![home.join(SESSION_CACHE)];
         let denied = if read_only {
             vec![cwd.to_owned(), root]
         } else {
-            start_paths(cwd, cfg!(target_os = "macos"))
+            git_paths(cwd)
         };
         let mut domains: Vec<String> = [
             "crates.io",
@@ -1253,6 +1186,29 @@ mod tests {
         assert!(!text.contains("PR description session"));
     }
 
+    /// ANVIL-421: the skill names the tools, and tells the session to run no git command its sandbox refuses.
+    #[test]
+    fn the_group_session_skill_commits_through_anvil() {
+        let (_, text) = SKILLS.iter().find(|(n, _)| *n == "group-session").unwrap();
+        for said in [
+            "**commit**",
+            "**merge_main**",
+            "`git apply -R .scratch/fix.patch`",
+            "`git checkout-index -f -- <file>`",
+        ] {
+            assert!(text.contains(said), "{said}");
+        }
+        for stale in [
+            "the session only commits",
+            "`git mv`",
+            "merge `origin/main`",
+        ] {
+            for (name, text) in SKILLS {
+                assert!(!text.contains(stale), "{name}: {stale}");
+            }
+        }
+    }
+
     /// Both places the skill handles findings: a group's review and the final gate.
     #[test]
     fn the_group_session_skill_fixes_the_whole_kind_of_bug() {
@@ -1370,93 +1326,47 @@ mod tests {
             let git = json!(dir.path().join(".git"));
             assert_eq!(denied.contains(&json!(cwd)), setup, "setup={setup}");
             let writes = claude["filesystem"]["allowWrite"].as_array().unwrap();
-            assert_eq!(writes.contains(&git), !setup, "setup={setup}");
+            assert!(!writes.contains(&git), "setup={setup}");
         }
     }
 
-    /// ANVIL-414: neither CLI's commands or file tools may move the default branch, or change where `origin` points or
-    /// what git runs, from the checkout or a linked worktree. The session still writes its own branch.
+    /// ANVIL-421: neither CLI's commands or file tools write the repository's `.git` or a worktree's `.git` file, from
+    /// the checkout or a linked worktree.
     #[test]
-    fn a_session_cannot_write_what_picks_the_default_branch() {
+    fn a_session_writes_nothing_in_the_shared_git_folder() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap().join("repo");
-        std::fs::create_dir(&root).unwrap();
-        let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
-                .args(args)
-                .current_dir(&root)
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{args:?}: {out:?}");
-        };
-        git(&["init", "-q", "-b", "stable"]);
-        git(&["commit", "-q", "--allow-empty", "-m", "First"]);
-        git(&["remote", "add", "origin", "https://forge.test/rh/a.git"]);
-        git(&["remote", "add", "other", "https://forge.test/rh/b.git"]);
-        git(&["update-ref", "refs/remotes/origin/stable", "HEAD"]);
-        git(&["remote", "set-head", "origin", "stable"]);
-        git(&["branch", "main"]);
-        let hooks = root.join(".git/hooks");
-        std::fs::create_dir_all(&hooks).unwrap();
-        for file in ["config.worktree", "packed-refs"] {
-            std::fs::write(root.join(".git").join(file), "").unwrap();
-        }
-        git(&["worktree", "add", "-q", "-b", "work", "../tree"]);
+        let tree = root.with_file_name("tree");
+        std::fs::create_dir_all(root.join(".git/worktrees/tree")).unwrap();
+        std::fs::create_dir(&tree).unwrap();
+        let shared = root.join(".git");
+        let pointer = format!("gitdir: {}/worktrees/tree\n", shared.display());
+        std::fs::write(tree.join(".git"), pointer).unwrap();
 
-        let there = [
-            "config",
-            "config.worktree",
-            "hooks",
-            "packed-refs",
-            "refs/heads/main",
-            "refs/heads/stable",
-            "refs/remotes/origin/HEAD",
-            "worktrees/tree/commondir",
-        ];
-        let absent = [
-            "commondir",
-            "refs/heads/master",
-            "refs/remotes/other/HEAD",
-            "worktrees/tree/config.worktree",
-            "worktrees/*/commondir",
-        ];
-        let named = |paths: &[PathBuf], name: &str| paths.contains(&root.join(".git").join(name));
-        let (mac, linux) = (start_paths(&root, true), start_paths(&root, false));
-        for name in there {
-            assert!(named(&mac, name) && named(&linux, name), "{name}");
-        }
-        for name in absent {
-            assert!(named(&mac, name), "{name}");
-            assert!(!named(&linux, name), "{name}: bubblewrap would create it");
-        }
-        assert!(named(&mac, "[cC][oO][mM][mM][oO][nN][dD][iI][rR]"));
-
-        for cwd in [root.clone(), root.with_file_name("tree")] {
-            let s = Sandbox::new(&cwd, false);
-            let rules = denied(&cwd, false, true);
-            for name in there {
-                let path = root.join(".git").join(name);
-                for sandbox in [s.claude(), s.runtime()] {
-                    let denied = sandbox["filesystem"]["denyWrite"].as_array().unwrap();
-                    assert!(denied.contains(&json!(path)), "{name} from {cwd:?}");
+        for (cwd, kept) in [
+            (&root, vec![shared.clone()]),
+            (&tree, vec![shared.clone(), tree.join(".git")]),
+        ] {
+            let s = Sandbox::new(cwd, false);
+            for sandbox in [s.claude(), s.runtime()] {
+                let fs = &sandbox["filesystem"];
+                assert_eq!(fs["denyWrite"], json!(kept), "{cwd:?}");
+                let writes = fs["allowWrite"].as_array().unwrap();
+                let inside = |w: &Value| Path::new(w.as_str().unwrap()).starts_with(&shared);
+                assert!(!writes.iter().any(inside), "{cwd:?}: {writes:?}");
+            }
+            let rules = denied(cwd, false, true);
+            for path in &kept {
+                let in_any_case = path.with_file_name(".[gG][iI][tT]");
+                for p in [path, &in_any_case] {
+                    for rule in [
+                        format!("Edit(/{})", p.display()),
+                        format!("Edit(/{}/**)", p.display()),
+                    ] {
+                        assert!(rules.contains(&rule), "{rule}");
+                    }
                 }
-                let rule = format!("Edit(/{})", path.display());
-                assert!(rules.contains(&rule), "{rule}");
             }
-            for own in [
-                "refs/heads/work",
-                "worktrees/tree/HEAD",
-                "worktrees/tree/index",
-            ] {
-                let own = root.join(".git").join(own);
-                assert!(!s.denied.iter().any(|d| own.starts_with(d)), "{own:?}");
-            }
-            // A worktree's `.git` file names the folder git reads; a checkout's is that folder.
-            let pointer = cwd.join(".git");
-            let rule = format!("Edit(/{})", pointer.display());
-            assert_eq!(s.denied.contains(&pointer), pointer.is_file(), "{cwd:?}");
-            assert_eq!(rules.contains(&rule), pointer.is_file(), "{cwd:?}");
         }
     }
 
