@@ -7,6 +7,13 @@ export function short(ms: number): string {
 	return `${s}s`;
 }
 
+/** Time spent, precise enough to compare: `short`, with the next unit down from an hour on: 2h13m, 1d4h, 12m. */
+export function spent(ms: number): string {
+	const m = Math.floor(ms / 60_000);
+	const rest = m >= 1_440 ? `${Math.floor((m % 1_440) / 60)}h` : m >= 60 ? `${m % 60}m` : '0';
+	return parseInt(rest) ? `${short(ms)}${rest}` : short(ms);
+}
+
 /** When something happened (ISO-8601): its clock time, with the date when it isn't today, and its age: 9:47 PM · 12m ago. */
 export function clock(at: string, now: number): string {
 	const then = new Date(at);

@@ -6,7 +6,7 @@
 <script lang="ts">
 	import { link, toneText, type Tone } from '@anvil/design-system';
 	import type { Stats } from '../client/anvil/v1/issue_pb.ts';
-	import { short } from './duration.ts';
+	import { spent } from './duration.ts';
 
 	let {
 		stats,
@@ -38,7 +38,7 @@
 	{#each totals as t (t.state)}
 		<span class="flex items-center gap-1.5 {label}" data-testid="stats-total"
 			><span class="{swatch(t.state)} size-2 rounded-sm" aria-hidden="true"></span>{word(t.state)}
-			<b class="font-semibold text-foreground">{short(Number(t.ms))}</b></span
+			<b class="font-semibold text-foreground">{spent(Number(t.ms))}</b></span
 		>
 	{/each}
 {/snippet}
@@ -58,8 +58,8 @@
 		<div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1">
 			{@render each()}
 			<span class="ml-auto flex gap-4 {label}">
-				{#if stats.leadMs}<span data-testid="stats-lead" title="From the first state to the last">Lead time <b class="font-semibold text-foreground">{short(Number(stats.leadMs))}</b></span>{/if}
-				{#if stats.cycleMs}<span data-testid="stats-cycle" title="From the first working state to the last">Cycle time <b class="font-semibold text-foreground">{short(Number(stats.cycleMs))}</b></span>{/if}
+				{#if stats.leadMs}<span data-testid="stats-lead" title="From the first state to the last">Lead time <b class="font-semibold text-foreground">{spent(Number(stats.leadMs))}</b></span>{/if}
+				{#if stats.cycleMs}<span data-testid="stats-cycle" title="From the first working state to the last">Cycle time <b class="font-semibold text-foreground">{spent(Number(stats.cycleMs))}</b></span>{/if}
 			</span>
 		</div>
 		{#if timeline}

@@ -1,11 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clock, compact, short } from './duration.ts';
+import { clock, compact, short, spent } from './duration.ts';
 
 void test('a duration shows its largest whole unit', () => {
 	assert.deepEqual(
 		[0, 40_000, 12 * 60_000, 5 * 3_600_000 + 59 * 60_000, 2 * 86_400_000 + 3_600_000, -5].map(short),
 		['0s', '40s', '12m', '5h', '2d', '0s']
+	);
+});
+
+void test('time spent keeps the minutes past an hour and the hours past a day', () => {
+	const m = 60_000;
+	assert.deepEqual(
+		[40_000, 59 * m, 60 * m, 133 * m, 179 * m, 1_440 * m, 1_470 * m, 1_680 * m].map(spent),
+		['40s', '59m', '1h', '2h13m', '2h59m', '1d', '1d', '1d4h']
 	);
 });
 
