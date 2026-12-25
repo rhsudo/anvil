@@ -1233,16 +1233,18 @@ impl Goals {
         self.server.send(msg).await.map_err(down)?
     }
 
-    /// `run_tests`: runs `command` in the worktree's container until it ends or the reader stops it; passed, and its
-    /// output.
+    /// `run_tests`: runs `command` in the worktree's container until it ends, the reader stops it or `cancelled`
+    /// resolves; passed, and its output.
     pub async fn run_tests(
         &self,
         session: &str,
         command: &str,
+        cancelled: impl Future<Output = ()> + Send + 'static,
     ) -> Result<(bool, String), AppError> {
         let msg = goal::RunTests {
             session: session.to_owned(),
             command: command.to_owned(),
+            cancelled: Box::pin(cancelled),
         };
         self.server.send(msg).await.map_err(down)?
     }
@@ -2011,6 +2013,8 @@ pub mod goal {
     pub struct RunTests {
         pub session: String,
         pub command: String,
+        /// Resolves when the session cancels the call.
+        pub cancelled: futures::future::BoxFuture<'static, ()>,
     }
     pub struct PrCommented {
         pub session: String,

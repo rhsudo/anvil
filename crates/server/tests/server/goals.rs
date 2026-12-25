@@ -9325,6 +9325,154 @@ async fn run_tests_runs_only_through_the_worktrees_container_and_the_reader_can_
     assert!(r.starts_with("passed") && r.contains("again"), "{r}");
 }
 
+/// A tool call's request, always with the id `cancel_call` cancels.
+fn call_body(name: &str, args: Value, progress: bool) -> Value {
+    let mut meta = json!({ "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                           "io.modelcontextprotocol/clientCapabilities": {} });
+    if progress {
+        meta["progressToken"] = json!("p-1");
+    }
+    json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+        "params": { "name": name, "arguments": args, "_meta": meta } })
+}
+
+/// A tool call whose relay the test holds, as a CLI does: it can cancel the call, or drop the connection.
+async fn open_call(
+    a: &Anvil,
+    session: &str,
+    name: &str,
+    args: Value,
+    progress: bool,
+) -> (tokio::process::Child, tokio::process::ChildStdin) {
+    let body = call_body(name, args, progress);
+    let (child, stdin, _) = support::mcp_relay_open(&a.socket(), &a.token(), session, &body).await;
+    (child, stdin)
+}
+
+async fn cancel_call(stdin: &mut tokio::process::ChildStdin) {
+    use tokio::io::AsyncWriteExt;
+    let cancel = json!({ "jsonrpc": "2.0", "method": "notifications/cancelled",
+        "params": { "requestId": 7, "reason": "Aborted" } });
+    stdin
+        .write_all(format!("{cancel}\n").as_bytes())
+        .await
+        .unwrap();
+}
+
+/// A session that cancels its own run_tests ends the run, as the reader's Stop does, whether or not its client asked
+/// for progress.
+#[tokio::test]
+async fn cancelling_run_tests_stops_the_run_and_frees_the_group() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    fake_container(a.work.path(), "exec \"$@\"");
+    for progress in [true, false] {
+        std::fs::remove_file(wt.join("pid")).ok();
+        let args = json!({ "command": "sleep 600 & echo $! > pid.part; mv pid.part pid; wait" });
+        let (_child, mut stdin) = open_call(&a, &session, "run_tests", args, progress).await;
+        let started = async {
+            while !wt.join("pid").exists() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(30), started)
+            .await
+            .expect("the run never started");
+        session_until(&a.base, &session, |s| s["finishing"] == "tests").await;
+        cancel_call(&mut stdin).await;
+        session_until(&a.base, &session, |s| s["finishing"].is_null()).await;
+        let pid = std::fs::read_to_string(wt.join("pid")).unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            !running_pid(pid.trim()),
+            "the cancelled run's sleep is still running (progress: {progress})"
+        );
+        let r = a
+            .tool(&session, "run_tests", json!({ "command": "echo again" }))
+            .await
+            .unwrap();
+        assert!(r.starts_with("passed") && r.contains("again"), "{r}");
+    }
+}
+
+/// MCP lets a client use an id again once its request is over: an earlier cancel of that id ends no later run.
+#[tokio::test]
+async fn a_run_that_reuses_a_cancelled_calls_id_is_not_cancelled() {
+    use tokio::io::AsyncWriteExt;
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    fake_container(a.work.path(), "exec \"$@\"");
+    let args = json!({ "command": "sleep 600" });
+    let (_child, mut stdin) = open_call(&a, &session, "run_tests", args, true).await;
+    session_until(&a.base, &session, |s| s["finishing"] == "tests").await;
+    cancel_call(&mut stdin).await;
+    session_until(&a.base, &session, |s| s["finishing"].is_null()).await;
+    let again = call_body(
+        "run_tests",
+        json!({ "command": "sleep 1; touch ran" }),
+        true,
+    );
+    stdin
+        .write_all(format!("{again}\n").as_bytes())
+        .await
+        .unwrap();
+    let ran = async {
+        while !wt.join("ran").exists() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(15), ran)
+        .await
+        .expect("the earlier cancel ended the later run");
+}
+
+/// finish_group runs on when its call is cancelled: the review still ends it, and the group closes.
+#[tokio::test]
+async fn a_cancelled_finish_group_still_finishes() {
+    let a = setup().await;
+    a.review_reply(SILENT);
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let args = json!({ "notes": "" });
+    let (_child, mut stdin) = open_call(&a, &session, "finish_group", args, true).await;
+    session_until(&a.base, &session, |s| s["finishing"] == "review").await;
+    cancel_call(&mut stdin).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let s = session_until(&a.base, &session, |_| true).await;
+    assert_eq!(s["finishing"], "review", "{s}");
+    a.answer_review(0, CLEAN).await;
+    let closed = async {
+        while group(&get_goal(&a, &goal).await, 1)["state"] == "running" {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), closed)
+        .await
+        .expect("the cancelled finish_group never closed its group");
+}
+
+/// A connection that goes away is not a cancel. The run outlasts the 5 s after which rmcp gives up on a closed
+/// connection's calls and cancels their tokens.
+#[tokio::test]
+async fn a_dropped_connection_leaves_run_tests_running() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    fake_container(a.work.path(), "exec \"$@\"");
+    let args = json!({ "command": "sleep 9; touch ran" });
+    let (mut child, _stdin) = open_call(&a, &session, "run_tests", args, true).await;
+    session_until(&a.base, &session, |s| s["finishing"] == "tests").await;
+    child.kill().await.unwrap();
+    session_until(&a.base, &session, |s| s["finishing"].is_null()).await;
+    assert!(wt.join("ran").exists(), "the run ended with its connection");
+}
+
 /// A session can write its worktree, so an edited or deleted wrapper there changes nothing: a verify and run_tests go
 /// through the main checkout's.
 #[tokio::test]

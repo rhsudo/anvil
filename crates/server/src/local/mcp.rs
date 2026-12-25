@@ -11,10 +11,11 @@ use rmcp::ErrorData as McpError;
 use rmcp::ServerHandler;
 use rmcp::ServiceExt;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult,
-    PaginatedRequestParams, ProgressNotificationParam, ServerCapabilities, ServerConfig, Tool,
+    CallToolRequestParams, CallToolResponse, CallToolResult, CancelledNotificationParam,
+    ContentBlock, ListToolsResult, PaginatedRequestParams, ProgressNotificationParam, RequestId,
+    ServerCapabilities, ServerConfig, Tool,
 };
-use rmcp::service::{RequestContext, RoleServer};
+use rmcp::service::{NotificationContext, RequestContext, RoleServer};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -66,6 +67,8 @@ pub struct Mcp {
     pair: crate::ai::pair::Pair,
     /// Settings › Agents' contact switches, for contact_status.
     settings: Handle<crate::actors::SettingsActor>,
+    /// The calls this connection's client cancelled. A call's own `ct` also ends when the connection drops.
+    cancelled: tokio::sync::watch::Sender<Vec<RequestId>>,
 }
 
 /// The hello's limits: it comes before the token is checked.
@@ -137,6 +140,7 @@ pub fn serve(path: &Path, actors: &crate::Actors) -> std::io::Result<()> {
         cli: actors.terminals.cli().clone(),
         pair: actors.pair.clone(),
         settings: actors.settings.clone(),
+        cancelled: tokio::sync::watch::Sender::default(),
     };
     tokio::spawn(async move {
         loop {
@@ -195,6 +199,8 @@ async fn connection(stream: UnixStream, mut mcp: Mcp) {
     // The token is made from the session's id, so a hello can only speak for the session its CLI was started as.
     mcp.session = hello.session;
     mcp.token = Secret(hello.token);
+    // Its own: request ids repeat between connections, and a clone would share the list.
+    mcp.cancelled = tokio::sync::watch::Sender::default();
     if !mcp.token_opens() {
         let refused = json!({ "error": WRONG_TOKEN });
         return write
@@ -765,10 +771,10 @@ fn group_tools() -> Vec<Tool> {
         tool(
             "run_tests",
             "Run a test command in this worktree's container (scripts/in-container.sh: CI's Linux image, never this \
-             machine), outside your sandbox, so terminal-backed tests and Playwright work. Up to 60 minutes; the \
-             reader can stop it from the session page. Returns its output (the last lines): passed, or failed with \
-             it. One at a time per goal, never during a verify or finish_group. A repository without the wrapper \
-             refuses it.",
+             machine), outside your sandbox, so terminal-backed tests and Playwright work. Up to 60 minutes; \
+             cancelling the call ends the run, and the reader can stop it from the session page. Returns its output \
+             (the last lines): passed, or failed with it. One at a time per goal, never during a verify or \
+             finish_group. A repository without the wrapper refuses it.",
             json!({
                 "type": "object",
                 "properties": { "command": { "type": "string", "description": "The command, run with bash in the worktree's root inside the container (e.g. `scripts/test-changed.sh`)." } },
@@ -1263,6 +1269,15 @@ impl ServerHandler for Mcp {
         Ok(ListToolsResult::with_all_items(tools_for(purpose)))
     }
 
+    async fn on_cancelled(
+        &self,
+        cancelled: CancelledNotificationParam,
+        _: NotificationContext<RoleServer>,
+    ) {
+        self.cancelled
+            .send_modify(|ids| ids.extend(cancelled.request_id));
+    }
+
     /// Every call, and while it works, a progress notification at once and then every `PROGRESS_EVERY`, when the client
     /// asked for progress (a `progressToken`).
     async fn call_tool(
@@ -1284,7 +1299,8 @@ impl ServerHandler for Mcp {
         loop {
             tokio::select! {
                 done = &mut call => return done,
-                // The client cancelled: a tool that runs on regardless (finish_group) is no longer reported.
+                // The client cancelled or left: a tool that runs on regardless (finish_group) is no longer reported.
+                // run_tests hears a cancel itself (`Mcp::cancel_of`).
                 () = cancelled.cancelled() => return call.await,
                 _ = every.tick() => {
                     n += 1.0;
@@ -1341,7 +1357,7 @@ impl Mcp {
                 | "group_close"
                 | "record_verdicts"
         ) {
-            return self.call_group_tool(&name, request, session).await;
+            return self.call_group_tool(&name, request, session, context).await;
         }
         if name == "write_pr_description" {
             let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
@@ -1802,6 +1818,22 @@ impl Mcp {
 }
 
 impl Mcp {
+    /// Resolves once the client cancels this call. The call's token alone also ends when the connection drops, and its
+    /// id alone may be an earlier call's: a client may use one again.
+    fn cancel_of(
+        &self,
+        context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = ()> + Send + 'static {
+        let mut cancelled = self.cancelled.subscribe();
+        let (ct, id) = (context.ct, context.id);
+        async move {
+            ct.cancelled().await;
+            if cancelled.wait_for(|ids| ids.contains(&id)).await.is_err() {
+                std::future::pending().await
+            }
+        }
+    }
+
     /// The group tools answer at once (a verify waits for its command, finish_group for its tests and review):
     /// nothing waits on the reader.
     async fn call_group_tool(
@@ -1809,6 +1841,7 @@ impl Mcp {
         name: &str,
         request: CallToolRequestParams,
         session: String,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         if !self
             .is_one_of(&session, &[crate::local::terminals::Purpose::Work])
@@ -1846,7 +1879,11 @@ impl Mcp {
                 }
                 Err(e) => Err(e),
             },
-            "run_tests" => match self.goals.run_tests(&session, &field("command")).await {
+            "run_tests" => match self
+                .goals
+                .run_tests(&session, &field("command"), self.cancel_of(context))
+                .await
+            {
                 Ok((true, output)) => Ok(format!("passed: the command exited 0.\n\n{output}")),
                 Ok((false, output)) => {
                     let failed = format!("failed: the command did not pass.\n\n{output}");
