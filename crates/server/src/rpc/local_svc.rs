@@ -21,7 +21,7 @@ impl LocalSvc {
             r.always_sync = synced.contains(&r.path);
             // A repository Git can't read has no home to name.
             if let Ok(crate::local::issues::PrHome::Forgejo(repo)) =
-                crate::local::issues::pr_home(&self.pool, &r.path).await
+                crate::local::issues::pr_home(&self.forges, &r.path).await
             {
                 r.forgejo_repo = repo;
             }

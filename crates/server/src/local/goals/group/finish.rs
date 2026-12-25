@@ -682,7 +682,7 @@ impl GoalsServer {
         let head = git_text(&r.worktree, &["rev-parse", "HEAD"]).await?;
         // A conflict at start left the merge of the default branch to the session: its merge commit, not the start,
         // is where the group's own work begins, so what the default branch brought in is neither tested nor reviewed.
-        let main = base_branch(self.pool(), &r.goal, &r.cwd).await?;
+        let main = base_branch(self.pool(), &self.forges, &r.goal, &r.cwd).await?;
         let moved = synced_base(&r.worktree, &r.base, &main).await?;
         let reviews = match self.review_stage(&r.goal, r.n, session).await? {
             None => true,

@@ -524,7 +524,7 @@
 				/>
 				<div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] items-center gap-x-8 py-3.5">
 					<p class="m-0 font-sans text-[13px] text-muted-foreground"
-						><span data-testid="auth" aria-live="polite">{authLine}</span>{#if authStatus?.hasToken}<span class="block text-[12px]">Sign out also revokes agents' access to Anvil.</span>{/if}</p
+						><span data-testid="auth" aria-live="polite">{authLine}</span>{#if authStatus?.hasToken}<span class="block text-[12px]">Sign out also revokes agents' access to Anvil.</span>{/if}<span class="block text-[12px]">Signing out removes the token from Anvil. The token itself works until you revoke it in Forgejo.</span></p
 					>
 					<span class="flex gap-2 justify-self-end">
 						{#if authStatus?.hasToken}

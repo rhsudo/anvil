@@ -3128,7 +3128,10 @@ async fn keys_given_to_a_straggler_by_linking_again() {
 }
 
 /// A database in `dir` with the migrations before `end` applied, as an older Anvil left it.
-async fn migrated_before(dir: &Path, end: &str) -> (std::path::PathBuf, sqlx::SqlitePool) {
+pub(crate) async fn migrated_before(
+    dir: &Path,
+    end: &str,
+) -> (std::path::PathBuf, sqlx::SqlitePool) {
     let old = dir.join("migrations");
     std::fs::create_dir(&old).unwrap();
     let all = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");

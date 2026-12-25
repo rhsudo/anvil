@@ -12,6 +12,7 @@ pub mod review;
 pub mod rpc;
 pub mod search;
 pub mod startup;
+pub mod state_file;
 pub mod workbench;
 
 pub mod proto {
@@ -262,7 +263,7 @@ pub async fn start_actors_with_search(
                 &forges,
                 (settings.clone(), local_prs.clone(), local_checks.clone()),
             ),
-            ChildSpec::worker("auth", &auth, pool.clone()),
+            ChildSpec::worker("auth", &auth, settings.clone()),
             // Built-in web search: cache and engine health in one server; engine work runs off its loop.
             ChildSpec::worker("search", &search_actor, (engines, fetcher, now.clone())),
             // Before Local PRs, whose merge gate asks it. It posts to the inbox, which starts later, only off the loop.

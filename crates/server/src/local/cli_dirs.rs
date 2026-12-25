@@ -731,10 +731,10 @@ fn git_paths(cwd: &Path) -> Vec<PathBuf> {
     paths
 }
 
-/// What no purpose session may read (issue 087b41f0): the reader's Forgejo token where tea and git keep it, gh's, and
-/// Anvil's database, which holds the Forgejo token. And the key every session's MCP
-/// token is made from: with it, a session could speak for any other. Anvil writes to Forgejo for its sessions. Nor what
-/// the reader typed in shells, REPLs and database clients, pi's folder (their conversations, memories and sign-ins) and
+/// What no purpose session may read (issue 087b41f0): the reader's Forgejo token where tea and git keep it, gh's, where
+/// Anvil keeps it (`state_file`), and Anvil's database, whose backups from before that file hold it too. And the key
+/// every session's MCP token is made from: with it, a session could speak for any other. Anvil writes to Forgejo for
+/// its sessions. Nor what the reader typed in shells, REPLs and database clients, pi's folder (their conversations, memories and sign-ins) and
 /// Claude Code's config, which can hold MCP servers' keys. Claude Code's folder has exceptions: `beside_memory` for
 /// file tools, `Sandbox` for commands.
 pub(crate) fn private_paths() -> Vec<PathBuf> {
@@ -764,10 +764,13 @@ pub(crate) fn private_paths() -> Vec<PathBuf> {
     ]
     .map(|p| home.join(p))
     .into();
-    for suffix in ["", "-wal", "-shm"] {
+    for suffix in ["", "-wal", "-shm", ".bak-*"] {
         let mut name = db.clone().into_os_string();
         name.push(suffix);
         paths.push(name.into());
+    }
+    for name in [crate::state_file::FILE, crate::state_file::UNFINISHED] {
+        paths.push(db.with_file_name(name));
     }
     paths.push(db.with_file_name("cli").join("mcp-key"));
     paths

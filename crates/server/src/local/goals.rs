@@ -3089,7 +3089,11 @@ impl GoalsServer {
         };
         // Busy in the loop: End and a closed issue wait for the start, which `link_session` then refuses.
         self.busy.insert(id.clone());
-        let task = tokio::spawn(job.run(self.pool.clone(), self.terminals.clone()));
+        let task = tokio::spawn(job.run(
+            self.pool.clone(),
+            self.forges.clone(),
+            self.terminals.clone(),
+        ));
         let waited = id.clone();
         me.monitor(task, move |got| work::Info::WorkStarted {
             goal: waited,

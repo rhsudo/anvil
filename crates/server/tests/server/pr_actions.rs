@@ -459,6 +459,7 @@ async fn the_contacts_merge_is_refused_until_every_gate_passes() {
     let check = async || {
         anvil_server::local::merge::check(
             pool,
+            &a.actors.forges,
             &a.actors.goals,
             &a.actors.pr,
             &a.actors.local_prs,

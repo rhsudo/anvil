@@ -514,11 +514,8 @@ async fn a_signed_out_forgejo_pr_is_skipped_quietly() {
 
     a.ok("AuthService/ClearToken", json!({})).await;
     // Sign-out keeps the base url and drops the token: the PR is out of reach, not Local.
-    use anvil_server::local::issues::{StoredPr, stored_pr};
-    assert_eq!(
-        stored_pr(&a.pool().await, &url).await.unwrap(),
-        StoredPr::SignedOut
-    );
+    let r = mcp(&a.socket(), &a.token(), &session, "pr_comments", json!({})).await;
+    assert!(r.contains(&format!("{url} is on Forgejo: sign in")), "{r}");
     let got = get_goal(&a, &goal).await;
     a.notify.check().await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;

@@ -30,11 +30,15 @@ pub struct ForRepo(pub String);
 /// always.
 pub struct Configured;
 
+/// Forgejo's base URL while signed in (a base and a token kept); sign-out clears only the token.
+pub struct SignedInBase;
+
 pub mod msg {
     use super::*;
     requests!(Forges, Call {
         ForRepo => Result<Vec<RepoForge>, AppError>;
         Configured => Result<Vec<RepoForge>, AppError>;
+        SignedInBase => Result<Option<String>, AppError>;
     });
     casts!(Forges, Cast {});
 }
@@ -67,12 +71,14 @@ impl Forges {
         }
     }
 
+    async fn access(&self) -> Result<Option<(String, Secret)>, AppError> {
+        let access = self.settings.send(ForgejoAccess).await;
+        Ok(access
+            .map_err(|_| AppError::Precondition("Anvil's settings are not running.".into()))??)
+    }
+
     async fn resolve(&mut self) -> Result<Vec<RepoForge>, AppError> {
-        let access =
-            self.settings.send(ForgejoAccess).await.map_err(|_| {
-                AppError::Precondition("Anvil's settings are not running.".into())
-            })??;
-        let Some((base, token)) = access else {
+        let Some((base, token)) = self.access().await? else {
             self.held = None;
             return Ok(vec![]);
         };
@@ -105,6 +111,20 @@ impl HandleCall<Configured> for Forges {
             set
         }))
     }
+}
+
+impl HandleCall<SignedInBase> for Forges {
+    async fn handle_call(&mut self, _: SignedInBase, _: &Ctx<Self>) -> Reply<Self, SignedInBase> {
+        Reply::now(self.access().await.map(|a| a.map(|(base, _)| base)))
+    }
+}
+
+/// `SignedInBase`, asked.
+pub async fn forgejo_signed_in(forges: &Handle<Forges>) -> Result<Option<String>, AppError> {
+    forges
+        .send(SignedInBase)
+        .await
+        .map_err(|_| AppError::Precondition("Anvil's forges are not running.".into()))?
 }
 
 /// The forge `repo` is on, or the sign-in precondition when there is none.
@@ -177,13 +197,11 @@ mod tests {
 
     #[tokio::test]
     async fn forgejo_configured_resolves_one() {
-        let (_dir, pool, mut root, forges) = start().await;
+        let (dir, pool, mut root, forges) = start().await;
         crate::actors::put(&pool, "forgejo_base_url", "https://forge.example")
             .await
             .unwrap();
-        crate::actors::put(&pool, "forgejo_token", "t0k3n")
-            .await
-            .unwrap();
+        std::fs::write(dir.path().join(crate::state_file::FILE), "t0k3n").unwrap();
         let set = configured(&forges).await;
         assert_eq!(set.len(), 2, "Forgejo, then Local");
         assert!(matches!(set[1], RepoForge::Local(_)));
@@ -197,18 +215,13 @@ mod tests {
 
     #[tokio::test]
     async fn cleared_token_resolves_none() {
-        let (_dir, pool, mut root, forges) = start().await;
+        let (dir, pool, mut root, forges) = start().await;
         crate::actors::put(&pool, "forgejo_base_url", "https://forge.example")
             .await
             .unwrap();
-        crate::actors::put(&pool, "forgejo_token", "t0k3n")
-            .await
-            .unwrap();
+        std::fs::write(dir.path().join(crate::state_file::FILE), "t0k3n").unwrap();
         assert_eq!(configured(&forges).await.len(), 2);
-        sqlx::query("DELETE FROM settings WHERE key = 'forgejo_token'")
-            .execute(&pool)
-            .await
-            .unwrap();
+        std::fs::remove_file(dir.path().join(crate::state_file::FILE)).unwrap();
         assert!(matches!(
             configured(&forges).await[..],
             [RepoForge::Local(_)]

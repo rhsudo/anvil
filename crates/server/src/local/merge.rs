@@ -8,6 +8,7 @@
 use sqlx::SqlitePool;
 
 use crate::actors::AppError;
+use crate::forge::Forges;
 use crate::local::goals::Goals;
 use crate::local::issues::{PrHome, StoredPr};
 use crate::local::prs::{self, LocalPrs};
@@ -48,6 +49,7 @@ pub type Synced = Option<Vec<(String, Result<(), String>)>>;
 /// Every gate, in order; the first that holds the merge says why.
 pub async fn check(
     pool: &SqlitePool,
+    forges: &Handle<Forges>,
     goals: &Goals,
     pr: &Handle<PrActor>,
     local_prs: &Handle<LocalPrs>,
@@ -67,7 +69,7 @@ pub async fn check(
     if target.unanswered {
         return refuse("an important review finding has no verdict yet");
     }
-    let (home, number) = match crate::local::issues::stored_pr(pool, &target.pr_url).await? {
+    let (home, number) = match crate::local::issues::stored_pr(forges, &target.pr_url).await? {
         StoredPr::Found(home, n) => (home, n),
         StoredPr::SignedOut => return refuse("its PR is on Forgejo: sign in to Forgejo first"),
     };

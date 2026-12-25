@@ -816,6 +816,7 @@ impl NotifyServer {
         for issue in self.goals.merge_candidates().await? {
             let ready = match crate::local::merge::check(
                 &self.pool,
+                &self.forges,
                 &self.goals,
                 &self.pr,
                 &self.local_prs,
@@ -1062,7 +1063,7 @@ impl NotifyServer {
             });
         }
         // The PR is read where its url says; a Forgejo one is skipped quietly while signed out.
-        let repo = match crate::local::issues::stored_pr(&self.pool, &g.pr_url).await? {
+        let repo = match crate::local::issues::stored_pr(&self.forges, &g.pr_url).await? {
             crate::local::issues::StoredPr::Found(home, _) => home.key(),
             crate::local::issues::StoredPr::SignedOut => return Ok(found),
         };

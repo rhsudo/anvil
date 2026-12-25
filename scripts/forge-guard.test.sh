@@ -11,5 +11,10 @@ if out=$(scripts/forge-guard.sh 2>&1); then
   echo "the guard passes with $probe using crate::forgejo::host" >&2
   fail=1
 fi
+echo 'use crate::state_file::StateFile;' >"$probe"
+if scripts/forge-guard.sh >/dev/null 2>&1; then
+  echo "the guard passes with $probe reading the token's file" >&2
+  fail=1
+fi
 grep -q "$probe" <<<"$out" || { echo "the guard's output doesn't name $probe: $out" >&2; fail=1; }
 exit $fail

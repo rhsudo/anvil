@@ -13,15 +13,15 @@ use anvil_core::local::terminal::Kind;
 use anvil_core::queue::pr_inactivity;
 
 use crate::forge::Secret;
-use crate::otp::{Ctx, Flow, GenServer, HandleCall, HandleCast, INFINITY, Reply};
+use crate::otp::{Ctx, Flow, GenServer, Handle, HandleCall, HandleCast, INFINITY, Reply};
 use crate::proto::anvil::v1::{
     Agent, AgentKind, Agents, Ai, AuthStatus, CodeIntelligence, JobLogs, ModelCalls, PairSettings,
     QueueSnapshot, ReviewLimit, Settings, StallLimit, Terminals,
 };
+use crate::state_file::StateFile;
 use crate::{casts, requests};
 
 const FORGEJO_BASE_URL: &str = "forgejo_base_url";
-const FORGEJO_TOKEN: &str = "forgejo_token";
 const WATCHED_REPOS: &str = "watched_repos";
 const PR_INACTIVITY_DAYS: &str = "pr_inactivity_days";
 const CODE_INTELLIGENCE: &str = "code_intelligence";
@@ -37,6 +37,10 @@ const AGENTS: &str = "agents";
 const CONTACT: &str = "contact";
 const MODE: &str = "mode";
 const PAIR: &str = "pair";
+/// Where the Forgejo token was kept until it moved to its own file (`StateFile`).
+const OLD_TOKEN: &str = "forgejo_token";
+/// Set once no old copy of a token is left in the database's files (`wipe`).
+const WIPED: &str = "old_copies_wiped";
 
 /// Assistant keeps every AI surface; Pair shows only Pair and hides the rest; Quiet starts no AI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -143,9 +147,11 @@ pub(crate) async fn put(pool: &SqlitePool, key: &str, value: &str) -> Result<(),
     .map(drop)
 }
 
-/// Owns settings persistence: one writer, so updates never interleave.
+/// Owns settings persistence, and the Forgejo token's file: one writer, so updates never interleave, and a token never
+/// outlives the base URL that accepted it.
 pub struct SettingsActor {
-    pub pool: SqlitePool,
+    pool: SqlitePool,
+    token: StateFile,
     /// The mode's pushed copy, for the agent and the terminals; only `SetMode` sends on it, after the row is written.
     mode: tokio::sync::watch::Sender<Mode>,
 }
@@ -158,6 +164,17 @@ pub struct GetSettings;
 /// Forgejo's base URL and token, when both are set. Answered only to `forge::Forges`.
 pub struct ForgejoAccess;
 
+/// Forgejo's base URL and token, each when set. Answered only to `AuthActor`.
+pub struct SignIn;
+
+/// Keeps a token that the Forgejo at `base` accepted. Refused when the base URL changed meanwhile.
+pub struct KeepToken {
+    pub base: String,
+    pub token: Secret,
+}
+
+pub struct DropToken;
+
 /// Boxed: `Settings` is large, and a message is as large as its server's largest.
 pub struct UpdateSettings(pub Box<Settings>);
 
@@ -169,6 +186,9 @@ pub mod settings {
     requests!(SettingsActor, Call {
         GetSettings => Result<Settings, sqlx::Error>;
         ForgejoAccess => Result<Option<(String, Secret)>, sqlx::Error>;
+        SignIn => Result<(Option<String>, Option<Secret>), sqlx::Error>;
+        KeepToken => Result<(), AppError>;
+        DropToken => Result<(), AppError>;
         UpdateSettings => Result<Settings, AppError>;
         SetMode => Result<(Settings, Mode), AppError>;
         GetContact => Result<Option<Contact>, sqlx::Error>;
@@ -183,8 +203,52 @@ impl GenServer for SettingsActor {
     type Info = ();
 
     async fn init((pool, mode): Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
-        Ok(Self { pool, mode })
+        let token = StateFile::open(pool.connect_options().get_filename())
+            .map_err(|e| format!("the sign-in file beside the database: {e}"))?;
+        move_token(&pool, &token)
+            .await
+            .map_err(|e| format!("moving the sign-in out of the database: {e}"))?;
+        // Not worth stopping Anvil for: the token is in its file, and the next start tries again.
+        if let Err(e) = wipe(&pool).await {
+            eprintln!(
+                "anvil: wiping old sign-ins from the database failed, next start retries: {e}"
+            );
+        }
+        Ok(Self { pool, token, mode })
     }
+}
+
+/// Moves the token an older Anvil kept in `settings` to its file: on the disk there before its row goes, so a crash at
+/// any point keeps it. The row wins over the file: it is the same token, or an older Anvil ran since and saved a newer.
+async fn move_token(pool: &SqlitePool, file: &StateFile) -> Result<(), sqlx::Error> {
+    let Some(token) = get(pool, OLD_TOKEN).await? else {
+        return Ok(());
+    };
+    file.write(&Secret(token))?;
+    // Both in one statement: a database that held a token again needs wiping again.
+    sqlx::query("DELETE FROM settings WHERE key IN (?, ?)")
+        .bind(OLD_TOKEN)
+        .bind(WIPED)
+        .execute(pool)
+        .await
+        .map(drop)
+}
+
+/// Once: rewrites the database without its free pages, where SQLite leaves deleted values (the Forgejo tokens, and the
+/// itsaplan key 0087 deleted), and empties the `-wal`, which holds the pages as they were.
+async fn wipe(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    if get(pool, WIPED).await?.is_some() {
+        return Ok(());
+    }
+    sqlx::query("VACUUM").execute(pool).await?;
+    // Held up by a reader, it answers 1 in its first column and is no error.
+    let (busy, _, _): (i64, i64, i64) = sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")
+        .fetch_one(pool)
+        .await?;
+    if busy != 0 {
+        return Err(sqlx::Error::Protocol("the database is in use".into()));
+    }
+    put(pool, WIPED, "1").await
 }
 
 impl HandleCall<SetMode> for SettingsActor {
@@ -213,17 +277,37 @@ impl HandleCall<GetContact> for SettingsActor {
 impl HandleCall<ForgejoAccess> for SettingsActor {
     async fn handle_call(&mut self, _: ForgejoAccess, _: &Ctx<Self>) -> Reply<Self, ForgejoAccess> {
         let read = async {
-            Ok(
-                match (
-                    base(&self.pool).await?,
-                    get(&self.pool, FORGEJO_TOKEN).await?,
-                ) {
-                    (Some(base), Some(token)) => Some((base, Secret(token))),
-                    _ => None,
-                },
-            )
+            let base = base(&self.pool).await?;
+            Ok(base.zip(self.token.read()?))
         };
         Reply::now(read.await)
+    }
+}
+
+impl HandleCall<SignIn> for SettingsActor {
+    async fn handle_call(&mut self, _: SignIn, _: &Ctx<Self>) -> Reply<Self, SignIn> {
+        let read = async { Ok((base(&self.pool).await?, self.token.read()?)) };
+        Reply::now(read.await)
+    }
+}
+
+impl HandleCall<KeepToken> for SettingsActor {
+    async fn handle_call(&mut self, m: KeepToken, _: &Ctx<Self>) -> Reply<Self, KeepToken> {
+        let keep = async {
+            if base(&self.pool).await?.as_deref() != Some(m.base.as_str()) {
+                return Err(AppError::Precondition(
+                    "The Forgejo base URL changed meanwhile: sign in again.".into(),
+                ));
+            }
+            Ok(self.token.write(&m.token).map_err(sqlx::Error::from)?)
+        };
+        Reply::now(keep.await)
+    }
+}
+
+impl HandleCall<DropToken> for SettingsActor {
+    async fn handle_call(&mut self, _: DropToken, _: &Ctx<Self>) -> Reply<Self, DropToken> {
+        Reply::now(self.token.clear().map_err(|e| sqlx::Error::from(e).into()))
     }
 }
 
@@ -233,11 +317,11 @@ impl HandleCall<UpdateSettings> for SettingsActor {
         UpdateSettings(s): UpdateSettings,
         _: &Ctx<Self>,
     ) -> Reply<Self, UpdateSettings> {
-        Reply::now(update(&self.pool, *s).await)
+        Reply::now(update(&self.pool, &self.token, *s).await)
     }
 }
 
-/// Reads only the settings the UI may see; the token row is never loaded here.
+/// Reads only the settings the UI may see; the token is never loaded here.
 pub(crate) async fn load(pool: &SqlitePool) -> Result<Settings, sqlx::Error> {
     let url = get(pool, FORGEJO_BASE_URL).await?;
     let watched = get(pool, WATCHED_REPOS).await?;
@@ -578,7 +662,7 @@ fn watched_repos(raw: &[String]) -> Result<Vec<String>, AppError> {
     Ok(out)
 }
 
-async fn update(pool: &SqlitePool, s: Settings) -> Result<Settings, AppError> {
+async fn update(pool: &SqlitePool, token: &StateFile, s: Settings) -> Result<Settings, AppError> {
     // Empty clears the setting; anything else must be an http(s) URL.
     let url = match s.forgejo_base_url.trim() {
         "" => String::new(),
@@ -735,20 +819,18 @@ async fn update(pool: &SqlitePool, s: Settings) -> Result<Settings, AppError> {
     .bind(&url)
     .execute(&mut *tx)
     .await?;
-    // A token belongs to the host that issued it: never send it to a different one.
+    // A token belongs to the host that issued it: never send it to a different one. Gone before the new URL is saved, so
+    // a failure in between signs the reader out.
     if old.as_deref().unwrap_or_default() != url {
-        sqlx::query("DELETE FROM settings WHERE key = ?")
-            .bind(FORGEJO_TOKEN)
-            .execute(&mut *tx)
-            .await?;
+        token.clear().map_err(sqlx::Error::from)?;
     }
     tx.commit().await?;
     Ok(load(pool).await?)
 }
 
-/// Owns the Forgejo token: stores it only after Forgejo accepts it, and never hands it out.
+/// Signs in to Forgejo: has a token kept (by `SettingsActor`) only after Forgejo accepts it, and never hands it out.
 pub struct AuthActor {
-    pub pool: SqlitePool,
+    settings: Handle<SettingsActor>,
 }
 
 pub struct GetAuth;
@@ -769,21 +851,21 @@ pub mod auth {
 }
 
 impl GenServer for AuthActor {
-    type Args = SqlitePool;
+    type Args = Handle<SettingsActor>;
     type Call = auth::Call;
     type Cast = auth::Cast;
     type Info = ();
 
-    async fn init(pool: SqlitePool, _: &Ctx<Self>) -> Result<Self, String> {
-        Ok(Self { pool })
+    async fn init(settings: Handle<SettingsActor>, _: &Ctx<Self>) -> Result<Self, String> {
+        Ok(Self { settings })
     }
 }
 
 // Nothing here is state: a worker asks Forgejo and answers, so a slow Forgejo never holds the mailbox.
 impl HandleCall<GetAuth> for AuthActor {
     async fn handle_call(&mut self, _: GetAuth, _: &Ctx<Self>) -> Reply<Self, GetAuth> {
-        let pool = self.pool.clone();
-        Reply::off(async move { get_auth(&pool).await })
+        let settings = self.settings.clone();
+        Reply::off(async move { get_auth(&settings).await })
     }
 }
 
@@ -793,27 +875,24 @@ impl HandleCall<SetToken> for AuthActor {
         SetToken(token): SetToken,
         _: &Ctx<Self>,
     ) -> Reply<Self, SetToken> {
-        let pool = self.pool.clone();
-        Reply::off(async move { set_token(&pool, token).await })
+        let settings = self.settings.clone();
+        Reply::off(async move { set_token(&settings, token).await })
     }
 }
 
 impl HandleCall<ClearToken> for AuthActor {
     async fn handle_call(&mut self, _: ClearToken, _: &Ctx<Self>) -> Reply<Self, ClearToken> {
-        Reply::now(clear_token(&self.pool).await)
+        let cleared = self
+            .settings
+            .send(DropToken)
+            .await
+            .unwrap_or_else(|_| Err(settings_down()));
+        Reply::now(cleared.map(|()| AuthStatus::default()))
     }
 }
 
 pub(crate) async fn base(pool: &SqlitePool) -> Result<Option<String>, sqlx::Error> {
     Ok(get(pool, FORGEJO_BASE_URL).await?.filter(|u| !u.is_empty()))
-}
-
-/// The Forgejo base url while signed in (a base and a token kept); sign-out clears only the token.
-pub(crate) async fn signed_in_base(pool: &SqlitePool) -> Result<Option<String>, sqlx::Error> {
-    let token = get(pool, FORGEJO_TOKEN)
-        .await?
-        .is_some_and(|t| !t.is_empty());
-    Ok(base(pool).await?.filter(|_| token))
 }
 
 /// Sign-in calls only `/user` and `/version`: a 404 there means the base URL is wrong, not that a PR is missing.
@@ -834,11 +913,16 @@ async fn probe(base: &str, token: &Secret) -> Result<AuthStatus, HostFailure> {
     })
 }
 
-async fn get_auth(pool: &SqlitePool) -> Result<AuthStatus, AppError> {
-    let Some(token) = get(pool, FORGEJO_TOKEN).await?.map(Secret) else {
+fn settings_down() -> AppError {
+    AppError::Precondition("Anvil's settings are not running.".into())
+}
+
+async fn get_auth(settings: &Handle<SettingsActor>) -> Result<AuthStatus, AppError> {
+    let (base, token) = settings.send(SignIn).await.map_err(|_| settings_down())??;
+    let Some(token) = token else {
         return Ok(AuthStatus::default());
     };
-    let problem = match base(pool).await? {
+    let problem = match base {
         None => "Set the Forgejo base URL to use the stored token.".to_owned(),
         Some(url) => match probe(&url, &token).await {
             Ok(status) => return Ok(status),
@@ -852,29 +936,28 @@ async fn get_auth(pool: &SqlitePool) -> Result<AuthStatus, AppError> {
     })
 }
 
-async fn set_token(pool: &SqlitePool, token: Secret) -> Result<AuthStatus, AppError> {
+async fn set_token(
+    settings: &Handle<SettingsActor>,
+    token: Secret,
+) -> Result<AuthStatus, AppError> {
     let token = Secret(token.0.trim().to_owned());
     if token.0.is_empty() {
         return Err(AppError::Invalid("Enter an access token.".into()));
     }
-    let Some(url) = base(pool).await? else {
+    let (base, _) = settings.send(SignIn).await.map_err(|_| settings_down())??;
+    let Some(base) = base else {
         return Err(AppError::Precondition(
             "Set the Forgejo base URL before entering a token.".into(),
         ));
     };
-    let status = probe(&url, &token)
+    let status = probe(&base, &token)
         .await
         .map_err(|f| AppError::Host(auth_message(&f), f))?;
-    put(pool, FORGEJO_TOKEN, &token.0).await?;
+    settings
+        .send(KeepToken { base, token })
+        .await
+        .map_err(|_| settings_down())??;
     Ok(status)
-}
-
-async fn clear_token(pool: &SqlitePool) -> Result<AuthStatus, AppError> {
-    sqlx::query("DELETE FROM settings WHERE key = ?")
-        .bind(FORGEJO_TOKEN)
-        .execute(pool)
-        .await?;
-    Ok(AuthStatus::default())
 }
 
 /// Events pushed to the UI.
