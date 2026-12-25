@@ -52,8 +52,12 @@ test('sign in with a token, survive a reload, sign out', async ({ page }) => {
 	await expect(field).toHaveValue('');
 	expect(await page.content()).not.toContain(TOKEN);
 
+	// Said before the sign-out and after it: Anvil forgets the token, Forgejo doesn't.
+	const revoke = page.getByText('The token itself works until you revoke it in Forgejo.');
+	await expect(revoke).toBeVisible();
 	await page.getByRole('button', { name: 'Sign out' }).click();
 	await expect(auth).toHaveText('Not signed in');
+	await expect(revoke).toBeVisible();
 });
 
 test('saving a different base URL signs out', async ({ page }) => {

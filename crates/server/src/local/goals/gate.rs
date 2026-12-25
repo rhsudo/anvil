@@ -935,7 +935,7 @@ impl GoalsServer {
             )));
         }
         let head = git_text(&worktree, &["rev-parse", "HEAD"]).await?;
-        let into = pr_target(self.pool(), &goal, &cwd, &group_base).await?;
+        let into = pr_target(self.pool(), &self.forges, &goal, &cwd, &group_base).await?;
         let now = self.gate_facts(session, &goal, &head).await?;
         // One whose review never ended starts over on another head: nothing of it was answered.
         let kept = self.gate(&goal).await?;
@@ -958,7 +958,7 @@ impl GoalsServer {
         let pr = url.is_some();
         let push = match url {
             None => false,
-            Some(url) => match crate::local::issues::stored_pr(self.pool(), &url).await? {
+            Some(url) => match crate::local::issues::stored_pr(&self.forges, &url).await? {
                 StoredPr::Found(home, _) => matches!(home, PrHome::Forgejo(_)),
                 StoredPr::SignedOut => return Err(crate::local::issues::sign_in_for(&url)),
             },
@@ -1214,7 +1214,7 @@ impl GoalsServer {
         let Some(url) = self.goal_pr(&r.goal).await? else {
             return refuse("The goal has no pull request to describe: stop here.");
         };
-        let (home, number) = match crate::local::issues::stored_pr(self.pool(), &url).await? {
+        let (home, number) = match crate::local::issues::stored_pr(&self.forges, &url).await? {
             StoredPr::Found(home, number) => (home.key(), number),
             StoredPr::SignedOut => return Err(crate::local::issues::sign_in_for(&url)),
         };

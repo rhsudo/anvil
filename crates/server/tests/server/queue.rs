@@ -484,17 +484,12 @@ async fn a_failing_forgejo_leaves_local_prs_listed_with_its_failure_as_a_warning
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         format!("http://{}", l.local_addr().unwrap())
     };
-    for (k, v) in [
-        ("forgejo_base_url", dead.as_str()),
-        ("forgejo_token", TOKEN),
-    ] {
-        sqlx::query("INSERT INTO settings (key, value) VALUES (?, ?)")
-            .bind(k)
-            .bind(v)
-            .execute(&a.actors.pool)
-            .await
-            .unwrap();
-    }
+    sqlx::query("INSERT INTO settings (key, value) VALUES ('forgejo_base_url', ?)")
+        .bind(dead)
+        .execute(&a.actors.pool)
+        .await
+        .unwrap();
+    std::fs::write(dir.path().join("state.dat"), TOKEN).unwrap();
     let (_, url) = local_pr(&a, dir.path()).await;
     let s = a
         .snapshot(|s| rows(s).contains(&url) && s["sync"]["status"] == "error")

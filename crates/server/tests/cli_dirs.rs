@@ -5,7 +5,7 @@
 mod container;
 
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anvil_core::local::terminal::Kind;
 use anvil_server::local::cli_dirs::CliDirs;
@@ -1410,5 +1410,57 @@ fn a_council_session_is_fenced_like_a_review() {
             skill.contains("name: council") && skill.contains("record_council"),
             "{kind}"
         );
+    }
+}
+
+/// No purpose session reads the file that holds the Forgejo token, the one it is written as first, or the database's
+/// backups, which held the token before: for Claude Code's file tools and commands, and for pi. Named here as they are
+/// on the disk, so a renamed file must be denied under its new name.
+#[test]
+fn no_purpose_session_reads_the_private_file() {
+    home();
+    let data = tempfile::tempdir().unwrap();
+    let cli = CliDirs::open(data.path()).unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let db = anvil_server::startup::db_path(std::env::var_os("ANVIL_DB"));
+    let files = [
+        db.with_file_name("state.dat"),
+        db.with_file_name("state.dat.new"),
+        PathBuf::from(format!("{}.bak-*", db.display())),
+    ];
+    for purpose in [
+        Purpose::Issue,
+        Purpose::Work,
+        Purpose::Review,
+        Purpose::Council,
+    ] {
+        let args = cli.purpose_args(Kind::Claude, purpose, Driver::Unattended, repo.path());
+        let claude: Value = serde_json::from_str(&args[1]).unwrap();
+        let env = cli.env(Kind::Pi, purpose, Driver::Unattended, repo.path(), "s1");
+        let raw = &env.iter().find(|(k, _)| k == "ANVIL_SANDBOX").unwrap().1;
+        let pi: Value = serde_json::from_str(raw).unwrap();
+        let listed = |v: &Value, item: String| v.as_array().unwrap().contains(&json!(item));
+        for file in &files {
+            let file = file.display().to_string();
+            let what = format!("{purpose:?}: {file}");
+            assert!(
+                listed(&claude["permissions"]["deny"], format!("Read(/{file})")),
+                "{what}"
+            );
+            assert!(
+                listed(&pi["filesystem"]["denyRead"], file.clone()),
+                "{what}"
+            );
+            if cli.purpose_ready(Kind::Claude).is_ok() {
+                assert!(
+                    listed(&claude["sandbox"]["filesystem"]["denyRead"], file),
+                    "{what}"
+                );
+            } else {
+                container::macos_only(
+                    "Claude Code's sandbox denies reading the Forgejo token's file",
+                );
+            }
+        }
     }
 }

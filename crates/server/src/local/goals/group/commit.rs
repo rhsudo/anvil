@@ -78,7 +78,11 @@ fn refused<T>(why: impl Into<String>) -> Result<T, AppError> {
 }
 
 /// The default branch merged into the group's branch.
-async fn merge_main(pool: &SqlitePool, r: &Running) -> Result<String, AppError> {
+async fn merge_main(
+    pool: &SqlitePool,
+    forges: &Handle<Forges>,
+    r: &Running,
+) -> Result<String, AppError> {
     let wt = r.worktree.as_str();
     on_branch(wt, &r.branch, "merge_main").await?;
     if commit_of(wt, "MERGE_HEAD").await.is_some() {
@@ -88,7 +92,7 @@ async fn merge_main(pool: &SqlitePool, r: &Running) -> Result<String, AppError> 
     if !status.is_empty() {
         return refused(format!("Commit or remove these first.\n\n{status}"));
     }
-    let start = start_branch(pool, &r.goal, &r.cwd).await?;
+    let start = start_branch(pool, forges, &r.goal, &r.cwd).await?;
     let before = git_text(wt, &["rev-parse", "HEAD"]).await?;
     let main = &start.name;
     let done = match merge(wt, &start).await? {
@@ -254,9 +258,9 @@ impl HandleCall<goal::MergeMain> for GoalsServer {
             Ok(r) => r,
             Err(e) => return Reply::now(Err(e)),
         };
-        let pool = self.pool.clone();
+        let (pool, forges) = (self.pool.clone(), self.forges.clone());
         Reply::then(async move {
-            let done = merge_main(&pool, &r).await;
+            let done = merge_main(&pool, &forges, &r).await;
             move |s: &mut GoalsServer| {
                 s.busy.remove(&r.goal);
                 done

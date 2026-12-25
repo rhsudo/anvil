@@ -142,7 +142,7 @@ impl NotifyServer {
         let mut out = vec![];
         for (cwd, number, url) in prs {
             // Where the PR's url says; a Forgejo PR is skipped quietly while signed out.
-            let found = crate::local::issues::stored_pr(&self.pool, &url).await;
+            let found = crate::local::issues::stored_pr(&self.forges, &url).await;
             if let Ok(crate::local::issues::StoredPr::Found(home, _)) = found {
                 out.push(Target {
                     cwd,

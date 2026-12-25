@@ -2220,7 +2220,7 @@ impl Mcp {
                 "This session works on no goal with a pull request yet.".into(),
             ));
         };
-        match crate::local::issues::stored_pr(&self.pool, &url).await? {
+        match crate::local::issues::stored_pr(&self.forges, &url).await? {
             crate::local::issues::StoredPr::Found(home, n) => Ok((goal, url, home.key(), n)),
             crate::local::issues::StoredPr::SignedOut => {
                 Err(crate::local::issues::sign_in_for(&url))
@@ -3188,9 +3188,15 @@ impl Mcp {
         let issue = self
             .resolve_issue(args["issue"].as_str().unwrap_or_default())
             .await?;
-        let ready =
-            crate::local::merge::check(&self.pool, &self.goals, &self.pr, &self.local_prs, &issue)
-                .await?;
+        let ready = crate::local::merge::check(
+            &self.pool,
+            &self.forges,
+            &self.goals,
+            &self.pr,
+            &self.local_prs,
+            &issue,
+        )
+        .await?;
         let repo = crate::local::main_checkout(&cwd).await?;
         if !crate::local::terminals::same_folder(&ready.target.cwd, &repo) {
             return Err(AppError::Invalid(

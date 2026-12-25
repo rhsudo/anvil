@@ -31,9 +31,20 @@ The crate exposes response headers only for paginated lists (as typed `…ListHe
 
 `forgejo-api` joins absolute `/api/v1/…` paths onto the base URL, so a Forgejo served under a sub-path (`https://host/forgejo`) is not reachable. It also appends `?` to every request URL. Mocks must match on the path, not the full URL.
 
-## Token storage (G1)
+## Token storage (G1; a private file since 2026-12-25)
 
-The token is a row `forgejo_token` in the `settings` key–value table (no new migration). `SetToken` calls `GET /user` and `GET /version` first and stores the token only if Forgejo accepts it. No response message carries it, and `load()` for `GetSettings` reads only the base-URL key. In Rust it lives in `host::Secret`, whose `Debug` prints `Secret(***)` and which has no `Display`. `forgejo-api` marks the `Authorization` header sensitive. A stored token that stops working is kept, and `GetAuth` reports why it can't be used in `AuthStatus.problem`. Saving a different base URL deletes the token in the same transaction: a token is only ever sent to the host that accepted it.
+The Forgejo token is the whole content of `state.dat`, a file beside the database (`crates/server/src/state_file.rs`). **Never delete it (that signs the reader out) or leave it out of the sessions' `denyRead`.** It was a row in `settings`, where SQLite kept old tokens in free pages and the `-wal`.
+
+- **Private:** mode 0600 from its creation. A new token is written to `state.dat.new`, synced, and renamed over the old one, so a crash leaves one or the other. What an interrupted write left is cleared by the next write, sign-out, host change or start.
+- **It doesn't say what it is:** no label, service or host in its name or content, so a search for the obvious words finds nothing. That is not protection, and nothing in it is encoded: the mode and `denyRead` protect it.
+- **One owner:** `SettingsActor`, which owns the base URL the token belongs to. A different base URL drops the token before the URL is saved, and a token is kept only while the base URL is the one that accepted it: it is only ever sent to that host. `Forges` and `AuthActor` ask by message; other components ask `Forges` whether Forgejo is signed in.
+- **What it protects against:** a copy of the database, SQLite's leftover pages, and agent sessions (`cli_dirs.rs`, `private_paths`: `state.dat`, `state.dat.new` and the database's `.bak-*` copies).
+- **What it doesn't:** another program running as the reader, a repository session or an ordinary terminal (they run the reader's own setup, unsandboxed), and a backup of the file itself.
+- **No Keychain, no encryption** (the reader, 2026-12-23): Anvil must never ask for a password. The app is signed ad hoc, so each build looks like a new app to the Keychain, which would likely ask again after every update. Encryption needs a key kept on the same machine. Look at the Keychain again once releases are signed.
+- **Moving over:** at its start, `SettingsActor` writes an old row's token to the file, deletes the row, then once runs `VACUUM` and `wal_checkpoint(TRUNCATE)`, which also wipe the retired itsaplan key's bytes. The row `old_copies_wiped` records it; without it the next start wipes again. `VACUUM` keeps the implicit rowids of a table that has an index, which Pair's archive search needs (`pair_turns`). A test holds it.
+- **Sign-out** removes the token from Anvil only. It works until it is revoked in Forgejo, and the page says so. Database copies from before this still hold the old token.
+
+`SetToken` calls `GET /user` and `GET /version` first and has the token kept only if Forgejo accepts it. No response message carries it. In Rust it lives in `forge::Secret`, whose `Debug` prints `Secret(***)` and which has no `Display`. `forgejo-api` marks the `Authorization` header sensitive. A stored token that stops working is kept, and `GetAuth` reports why it can't be used in `AuthStatus.problem`.
 
 ## UI styling: Tailwind v4 on the donor's tokens (G2a)
 
@@ -845,7 +856,7 @@ council session the extension also refuses pi's write and edit, as Claude Code's
   Anvil's AI pi directory at each spawn) with the same list. A review's `find /` read every mounted disk and set off
   macOS's prompts (ANVI-9).
 - **No session reads the reader's credentials** (issue 087b41f0, 2026-12-13): tea's config, gh's, `~/.netrc`, git's
-  credentials and Anvil's database (it holds the Forgejo token) are in the sandbox's `denyRead`,
+  credentials, the Forgejo token's file (`state.dat`, Token storage) and Anvil's database with its `.bak-*` copies are in the sandbox's `denyRead`,
   and Claude Code's file tools get `Read(...)` deny rules for them; pi's read, grep, find and ls refuse them
   (`anvil-sandbox.ts`). Anvil writes to Forgejo for the sessions; no session can edit a PR as the reader.
   Sessions have no unsandboxed escape: Claude Code's sandbox settings set `allowUnsandboxedCommands` to false for
