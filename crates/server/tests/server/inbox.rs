@@ -547,6 +547,36 @@ async fn post_tool_use_hands_over_waiting_messages() {
     assert_eq!(delivered, 2);
 }
 
+/// A hand-over slower than a call's default 5 s still reaches the agent: it marks the message delivered, so giving up on
+/// it would lose the message.
+#[tokio::test]
+async fn a_slow_hand_over_still_reaches_the_agent() {
+    let a = setup().await;
+    let repo = repo(&a);
+    let s = session(&a, &repo).await;
+    let other = session(&a, &repo).await;
+    a.ok(
+        "InboxService/StartThread",
+        json!({ "repo": repo, "subject": "Slow", "body": "Still here.", "tags": [s] }),
+    )
+    .await;
+
+    // The write lock is held for 7 s. SQLite waits 5 s for it, so the other session's hand-over, first in line, fails;
+    // this session's starts only then, and succeeds once the lock is free, almost 7 s after it was asked for.
+    let lock = anvil_server::begin(&a.pool().await).await.unwrap();
+    let (first, out, ()) = tokio::join!(
+        // Polled first, so it is in the inbox's mailbox before the hook's process starts.
+        a.inbox.take(&other),
+        inbox_hook(&a, &s, "PostToolUse"),
+        async {
+            tokio::time::sleep(Duration::from_secs(7)).await;
+            lock.rollback().await.unwrap();
+        }
+    );
+    assert!(first.is_err(), "the lock held the first one up");
+    assert!(out.to_string().contains("Still here."), "{out}");
+}
+
 #[tokio::test]
 async fn a_stop_continues_with_a_waiting_message() {
     let a = setup().await;

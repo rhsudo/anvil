@@ -762,7 +762,10 @@ workspace is `vscode-remote`.
   given to it and marks it delivered (a ledger `deliver` event each). Claude Code asks through `anvil hook inbox`
   after each tool (PostToolUse: context) and at Stop (block, with the messages as the reason). A purpose session's Stop
   stays `hook stop`: the group's open steps come first, then the inbox. pi asks through `anvil-inbox.ts` after each
-  tool and before settling. The message's text is never typed into a terminal.
+  tool and before settling. The message's text is never typed into a terminal. The call has no timeout: the inbox marks
+  the messages delivered whether or not its caller still waits. It hands over and marks in one transaction, so hooks
+  running in parallel never get the same message twice. Known limit: a hook killed while it waits, or whose answer
+  can't be written, still loses what was marked.
 - **The idle wake line.** A tagged session idle at its prompt (5 s without output or input, as Notify) gets one fixed
   line naming its threads: "A message waits for you in Anvil's inbox: thread <subject>" (one line for several, so
   typed lines never run into each other). Its hook then hands the message over.
