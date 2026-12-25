@@ -1296,11 +1296,18 @@ pub(super) async fn check_commits(worktree: &str, base: &str) -> Result<(), AppE
     Ok(())
 }
 
+/// The worktree's own index file.
+async fn own_index(worktree: &str) -> Result<PathBuf, AppError> {
+    let args = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
+    Ok(git_text(worktree, &args).await?.into())
+}
+
 /// Cancel's patch: the group's work since its base, committed and not, untracked files included. Empty: nothing to
 /// save, and no file.
 async fn save_patch(r: &Running, data: &Path) -> Result<String, AppError> {
     let wt = r.worktree.as_str();
-    crate::local::git(wt, &["add", "--all", "--intent-to-add"]).await?;
+    let index = own_index(wt).await?;
+    crate::local::add_all(wt, &index, &["--intent-to-add"], &[], &[]).await?;
     let from = match git_text(wt, &["merge-base", "HEAD", &r.base]).await {
         Ok(sha) if !sha.is_empty() => sha,
         _ => r.base.clone(),

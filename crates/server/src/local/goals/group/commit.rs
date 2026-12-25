@@ -2,7 +2,7 @@
 //! trusts it outside any sandbox. The session writes files, and Anvil makes its commits and merges.
 
 use super::*;
-use crate::local::{commit_of, git, git_output, git_with_index};
+use crate::local::{REPOSITORY, add_all, commit_of, git, git_output, git_with_index};
 
 /// How a merge of the default branch went.
 pub(super) enum Merged {
@@ -13,18 +13,47 @@ pub(super) enum Merged {
     Refused(AppError),
 }
 
-/// Merges `start`'s commit into the worktree's branch.
+/// Merges `start`'s commit into the worktree's branch. Never with `git merge`, but for a fast-forward: it stashes first,
+/// which runs git inside a nested repository, with the programs its own config names, when `.gitmodules` asks for it.
 pub(super) async fn merge(worktree: &str, start: &Start) -> Result<Merged, AppError> {
-    let message = format!("Merge {}", start.name);
-    let args = ["merge", "--quiet", "-m", &message, &start.commit];
-    let Err(why) = git(worktree, &args).await else {
+    let theirs = start.commit.as_str();
+    let forward = ["merge", "--ff-only", "--quiet", theirs];
+    if git(worktree, &forward).await.is_ok() {
         return Ok(Merged::Clean);
+    }
+    let bases = match git_text(worktree, &["merge-base", "--all", "HEAD", theirs]).await {
+        Ok(bases) => bases,
+        Err(why) => return Ok(Merged::Refused(why)),
     };
+    let mut args = vec!["merge-recursive"];
+    args.extend(bases.lines());
+    args.extend(["--", "HEAD", theirs]);
+    let out = git_output(worktree, &args).await?;
     let files = unmerged(worktree).await?;
-    Ok(match files.is_empty() {
-        true => Merged::Refused(why),
-        false => Merged::Conflicts(named(&files)),
-    })
+    // 0 is clean and 1 a conflict, which lists its files. Anything else didn't merge, and is never committed as if it had.
+    if !matches!(
+        (out.status.code(), files.is_empty()),
+        (Some(0), true) | (Some(1), false)
+    ) {
+        let why = crate::local::git_failed(&args, &out.stderr);
+        return Ok(Merged::Refused(why));
+    }
+    // What makes it a merge under way, as `git merge` writes it (`update-ref` refuses the name).
+    let path = ["rev-parse", "--path-format=absolute", "--git-path"];
+    let head = git_text(worktree, &[&path[..], &["MERGE_HEAD"]].concat()).await?;
+    tokio::fs::write(&head, format!("{theirs}\n"))
+        .await
+        .map_err(|e| AppError::Precondition(format!("Cannot write {head}: {e}")))?;
+    if !files.is_empty() {
+        return Ok(Merged::Conflicts(named(&files)));
+    }
+    let message = format!("Merge {}", start.name);
+    Ok(
+        match git(worktree, &["commit", "--quiet", "-m", &message]).await {
+            Ok(_) => Merged::Clean,
+            Err(why) => Merged::Refused(why),
+        },
+    )
 }
 
 /// The files a merge under way left in conflict.
@@ -97,8 +126,7 @@ async fn commit(r: &Running, message: &str, paths: &[String]) -> Result<String, 
         return refused(format!("Refused: conflict markers are left in {files}."));
     }
 
-    let args = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
-    let own = PathBuf::from(git_text(wt, &args).await?);
+    let own = own_index(wt).await?;
     // Beside it, where no session writes. One is enough: the goal is busy meanwhile. A lock is a killed git's.
     let index = own.with_file_name("anvil-index");
     let _ = tokio::fs::remove_file(index.with_extension("lock")).await;
@@ -126,9 +154,8 @@ async fn commit_from(
         // What was staged before is none of this commit's.
         git_with_index(wt, index, &["reset", "--quiet"], &[]).await?;
     }
-    let mut add = vec!["add", "--all", "--"];
-    add.extend(paths.iter().map(String::as_str));
-    git_with_index(wt, index, &add, &[]).await?;
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    add_all(wt, index, &[], &paths, &[]).await?;
     let nested = nested(wt, index, merging).await?;
     if !nested.is_empty() {
         return refused(format!(
@@ -161,8 +188,8 @@ async fn marked(worktree: &str, files: &[String]) -> Result<Vec<String>, AppErro
     }
 }
 
-/// The git repositories staged in `index` that neither the branch nor the commit it merges has. Anvil's own `git status`
-/// would run git inside one, outside the sandbox, with settings the session wrote.
+/// The git repositories staged in `index` that neither the branch nor the commit it merges has. A commit would hold only
+/// such a repository's commit id, never its files.
 async fn nested(worktree: &str, index: &Path, merging: bool) -> Result<Vec<String>, AppError> {
     let staged = git_with_index(worktree, index, &["ls-files", "--stage", "-z"], &[]).await?;
     let mut found = vec![];
@@ -186,9 +213,6 @@ async fn nested(worktree: &str, index: &Path, merging: bool) -> Result<Vec<Strin
     }
     Ok(found)
 }
-
-/// Git's mode for a repository inside another.
-const REPOSITORY: &str = "160000 ";
 
 impl GoalsServer {
     /// The group `session` works on, marked busy: nothing else runs in its worktree meanwhile.

@@ -127,12 +127,16 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    when files change on disk.
 
 14. **Git** runs only through `local::git`: a subprocess (no libgit2) with `-c core.fsmonitor=false`,
-   `-c core.hooksPath=/dev/null`, `--no-optional-locks`, `--literal-pathspecs`, `core.quotePath=false`,
-   `GIT_TERMINAL_PROMPT=0`, SSH `BatchMode` unless the reader set their own command, and `GIT_DIR` and its kin
-   dropped. Diffs add `--no-ext-diff --no-textconv` and explicit `a/` `b/` prefixes; blobs are read with
+   `-c core.hooksPath=/dev/null`, `-c submodule.recurse=false`, `-c diff.submodule=short`, `-c merge.autoStash=false`,
+   `--ignore-submodules=dirty` on every `status` and `diff` (their name comes first in the arguments),
+   `--no-optional-locks`, `--literal-pathspecs`, `core.quotePath=false`, `GIT_TERMINAL_PROMPT=0`,
+   SSH `BatchMode` unless the reader set their own command, and `GIT_DIR` and its kin dropped. Diffs add `--no-ext-diff --no-textconv` and explicit `a/` `b/` prefixes; blobs are read with
    `cat-file blob`, which runs no filter. A repository's own config must never run a command: the server test
    `a_repositorys_config_never_runs_a_command` sets each hook and checks nothing ran. Tests point the repository at
    an empty `core.excludesFile`, so the reader's global ignores (`.env*` is common) cannot change what they see.
+   A repository nested in a worktree has a config a session can write, and git obeys it when it looks for changes inside:
+   stage with `local::add_all`, never `git add`, and never run `git merge` but with `--ff-only`, nor `git stash` (the
+   `a_nested_repository_runs_nothing_*` tests).
 
 15. **What pi is sent** about local work goes through `local::review_context` (a `ReviewContext`: comparison, files
    with patches, `left_out` with reasons, `trimmed`, a `key` that moves with the review). Secret filtering lives

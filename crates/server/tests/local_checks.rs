@@ -1133,6 +1133,52 @@ async fn folder_checks(base: &str, s: &S) -> Value {
     v
 }
 
+/// The snapshot, for a run and for the stale check, runs nothing a nested repository's own config names, and records that
+/// repository's current commit.
+#[tokio::test]
+async fn local_changes_run_nothing_from_a_nested_repository() {
+    let s = setup().await;
+    let (sub, swapped) = (s.repo.join("sub"), s.dir.path().join("swapped"));
+    std::fs::create_dir(&sub).unwrap();
+    git(&sub, &["init", "-q"]);
+    let commit = |name: &str| {
+        std::fs::write(sub.join(name), "x\n").unwrap();
+        git(&sub, &["add", "."]);
+        let me = ["-c", "user.name=N", "-c", "user.email=n@example.com"];
+        git(&sub, &[&me[..], &["commit", "-qm", name]].concat());
+    };
+    std::fs::write(sub.join(".gitattributes"), "* filter=x\n").unwrap();
+    commit("f");
+    s.commit(&[WORKFLOW]);
+    std::fs::write(s.repo.join(".fake-act"), BUILD_PASSES).unwrap();
+    let clean = format!("touch '{}'; cat", swapped.display());
+    git(&sub, &["config", "filter.x.clean", &clean]);
+    std::fs::write(sub.join("f"), "changed\n").unwrap();
+
+    let base = s.serve().await;
+    assert!(run_folder(&base, &s).await);
+    let (sha, _) = s.latest().await.unwrap();
+    s.settle(&sha).await;
+    assert!(!swapped.exists(), "the run's snapshot ran the program");
+    let checks = folder_checks(&base, &s).await;
+    assert!(!swapped.exists(), "the stale check ran the program");
+    assert!(!checks["stale"].as_bool().unwrap_or(false), "{checks}");
+
+    // A new commit there is a change here.
+    commit("g");
+    let _ = std::fs::remove_file(&swapped);
+    let checks = folder_checks(&base, &s).await;
+    assert_eq!(checks["stale"], true, "{checks}");
+    assert!(run_folder(&base, &s).await);
+    let (sha, _) = s.latest().await.unwrap();
+    s.settle(&sha).await;
+    assert!(!swapped.exists(), "the second run ran the program");
+    assert_eq!(
+        git(&s.repo, &["rev-parse", &format!("{sha}:sub")]),
+        git(&sub, &["rev-parse", "HEAD"])
+    );
+}
+
 #[tokio::test]
 async fn local_changes_reads_the_latest_run_and_marks_it_stale() {
     let s = setup().await;

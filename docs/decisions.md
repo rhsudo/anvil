@@ -800,16 +800,21 @@ goal's session commits and merges through Anvil's `commit` and `merge_main` tool
   `anvil-sandbox.ts` for pi's, since those tools run outside the sandbox.
 - **A refused command names its replacement:** the guard (`anvil-git.ts`, `anvil hook git`) refuses git commands that
   write, before the sandbox does with only "Operation not permitted".
-- **`commit` stages in a copy of the index**, so a refusal leaves no trace and a nested repository never reaches the real
-  one: Anvil's own `git status` would run git inside it, with the session's settings.
+- **`commit` stages in a copy of the index**, so a refusal leaves no trace. It refuses a new nested repository: the commit
+  would hold its commit id, never its files.
+- **Anvil's git never looks inside a nested repository,** whose own config a session can write and could name a program:
+  uncommitted changes in one don't show, only its new commit (`docs/adding-a-group.md`, item 14).
+- **A merge is `merge --ff-only`, else `merge-recursive` and `commit`:** `git merge` makes a stash first, which looks inside
+  a nested repository when `.gitmodules` says `ignore = none`. Overriding that setting by name would leave a gap: a session
+  can rewrite the file between the read and the merge.
 - **No commit hooks run.** Anvil's git turns them off: outside the sandbox, a hook could run a script the session wrote.
 - **Costs:** no committing part of a file, no `rebase`, `reset` or `revert` (pull requests merge by squash), no way to
   abandon a merge but to resolve it, and Anvil must be running for a session to commit.
 - **Not a copy of the repository per goal:** the session would own that copy's git settings, which Anvil's git would obey.
 - **Unproven where the tests run:** the container has no OS sandbox, so the tests that run git under one
   (`anvil-sandbox.test.ts`) are skipped there and in CI. A live Claude Code session was tried on the Mac on 2026-12-24.
-- **Still open:** pi's file tools aren't held to the writable folders (ANVIL-418); a submodule's settings can run a program
-  in Anvil's git (ANVIL-420).
+- **Still open:** pi's file tools aren't held to the writable folders (ANVIL-418); the workbench's own Git extension
+  may run a nested repository's program (ANVIL-422).
 
 *Amended 2026-12-13: pi's purpose sessions are sandboxed too.* pi has no sandbox of its own, so Anvil's pi extension
 `anvil-sandbox.ts` runs each of their bash commands under @anthropic-ai/sandbox-runtime (Seatbelt on macOS, bubblewrap
