@@ -76,6 +76,12 @@ stateDiagram-v2
    question at a time, until no open question would change the direction. Then it proposes the interview (the
    independent questions left, all at once; skipped when there are none), the facts and the goal plan, each a card only
    the reader decides. A goal can be queued for an automated build only after this.
+   - **The goal does the whole issue** (a lane's goal: every lane issue not closed or running separately). The setup
+     never asks whether to do all of it or a part, and asks about scope only where the issue contradicts itself or
+     leaves a boundary open. A part the reader takes out themselves is named in the plan as their word.
+   - **The design is settled here**, in the grill, the facts and the goal plan. No group's product is a plan, a design or a
+     proposal for the reader to approve: a design doc or diagram the issue asks for goes into the goal plan, and a
+     group only writes down, as documentation, what was approved.
    - **The grill is never nudged:** the Stop hook sends a setup session back for its next proposal only once it made its
      first.
    - **Each fact names the test that will prove it**: a test in any existing suite (Rust, Playwright, unit), by file
@@ -83,7 +89,9 @@ stateDiagram-v2
      writes the names; the reader approves the facts, not the names. Anvil and the reviews hold the names to account.
    - **The plan council** reads the goal plan before the reader does: a read-only session on the review-session
      setting (pick a model other than the builder's there) tries to break it (a missed requirement, a wrong assumption
-     about the code, a fact no step proves, a test name that can't prove its fact). Its challenges are `propose_plan`'s
+     about the code, a fact no step proves, a test name that can't prove its fact, a part of the issue left out without
+     the reader's word, a group that makes a design for approval). Its first message names the goal's issues, which it
+     reads itself. Its challenges are `propose_plan`'s
      answer, like a refusal; the session revises the plan and proposes it again with a resolution for each, and the
      plan reaches the reader with both. Design is where goals go wrong; this is its gate.
    - **It never holds the plan** once its turn on its model has come (below). A council that is stopped, keeps exiting, stays silent through two stall retries, passes the
