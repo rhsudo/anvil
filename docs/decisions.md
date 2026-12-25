@@ -813,8 +813,19 @@ goal's session commits and merges through Anvil's `commit` and `merge_main` tool
 - **Not a copy of the repository per goal:** the session would own that copy's git settings, which Anvil's git would obey.
 - **Unproven where the tests run:** the container has no OS sandbox, so the tests that run git under one
   (`anvil-sandbox.test.ts`) are skipped there and in CI. A live Claude Code session was tried on the Mac on 2026-12-24.
-- **Still open:** pi's file tools aren't held to the writable folders (ANVIL-418); the workbench's own Git extension
-  may run a nested repository's program (ANVIL-422).
+- **Still open:** the workbench's own Git extension may run a nested repository's program (ANVIL-422).
+
+*Amended 2026-12-24: pi's `write` and `edit` stay in the sandbox's writable folders* (ANVIL-418). They run in pi, outside
+the sandbox, and were held only to `denyWrite`. `anvil-sandbox.ts` now refuses both unless the file lands, links followed,
+in an `allowWrite` folder and outside `denyWrite`. With no such list, or one it can't read, it refuses every write.
+- **Every place pi may open must pass**, since pi's versions read a path differently. Read from the source of pi 0.78.0 and
+  1.11.0: 0.78.0 drops a leading `@` and makes Unicode spaces plain; 1.11.0's `write` takes both as written, and its
+  `edit` opens the first of several spellings that exists. The `denyRead` and `denyWrite` checks cover the same readings.
+  After a pi upgrade, compare `utils/paths.js` and `core/tools/path-utils.js` with `readings` and `spellings`.
+- **Refused though harmless:** a link that leads nowhere, and an allowed folder that is itself a link, since a session's
+  shell can swap a shared one (the temp folder, the caches) for a link to the home folder.
+- **Known limit:** the check runs before pi opens the file, so a background command that swaps a folder for a link in
+  between can still win. Closing that means writing from inside the sandbox.
 
 *Amended 2026-12-13: pi's purpose sessions are sandboxed too.* pi has no sandbox of its own, so Anvil's pi extension
 `anvil-sandbox.ts` runs each of their bash commands under @anthropic-ai/sandbox-runtime (Seatbelt on macOS, bubblewrap
