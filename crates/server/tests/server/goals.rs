@@ -13152,3 +13152,154 @@ async fn merge_pr_on_forgejo_moves_origin_main_before_it_answers() {
         assert_eq!(now, if reachable { merge } else { old });
     }
 }
+
+/// A goal's session never writes the repository's `.git` (ANVIL-421): Anvil makes its commits, as the repository's git
+/// identity, and a refusal leaves the index as it was.
+#[tokio::test]
+async fn a_session_commits_through_anvil() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    let commit = async |args: Value| a.tool(&session, "commit", args).await.unwrap();
+    let head = || git(&wt, &["rev-parse", "HEAD"]);
+    let write = |name: &str, text: &str| std::fs::write(wt.join(name), text).unwrap();
+    let status = || git(&wt, &["status", "--porcelain"]);
+
+    // Everything: new, changed and deleted files, with the message as given.
+    write("a.txt", "a\n");
+    std::fs::remove_file(wt.join("README")).unwrap();
+    let r = commit(json!({ "message": "Add a\n\n# Why\nIt was missing." })).await;
+    assert!(r.starts_with("committed"), "{r}");
+    assert_eq!(
+        git(&wt, &["log", "-1", "--format=%an <%ae>|%cn <%ce>|%B"]),
+        format!("Me <{ME}>|Me <{ME}>|Add a\n\n# Why\nIt was missing.")
+    );
+    let changed = || git(&wt, &["show", "--name-status", "--format=", "HEAD"]);
+    assert_eq!(changed(), "D\tREADME\nA\ta.txt");
+    assert_eq!(status(), "");
+
+    // Chosen paths: only they go in, whatever was staged before. Text like a conflict's markers is no conflict.
+    write("b.txt", "<<<<<<< ours\n=======\n>>>>>>> theirs\n");
+    write("c.txt", "c\n");
+    git(&wt, &["add", "c.txt"]);
+    let r = commit(json!({ "message": "Add b", "paths": ["b.txt"] })).await;
+    assert!(r.starts_with("committed"), "{r}");
+    assert_eq!(changed(), "A\tb.txt");
+    assert_eq!(status(), "?? c.txt");
+
+    // Each refusal commits and stages nothing.
+    let at = head();
+    let nested = wt.join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    git(&nested, &["init", "-q"]);
+    let me = ["-c", "user.name=N", "-c", "user.email=n@example.com"];
+    let first = ["commit", "-q", "--allow-empty", "-m", "Nested"];
+    git(&nested, &[&me[..], &first[..]].concat());
+    for (args, why) in [
+        (json!({ "message": "Add all" }), "nested"),
+        (json!({ "message": " " }), "message"),
+        (json!({ "message": "X", "paths": "c.txt" }), "paths"),
+        (json!({ "message": "X", "paths": ["gone.txt"] }), "gone.txt"),
+        (
+            json!({ "message": "X", "paths": ["a.txt"] }),
+            "Nothing to commit",
+        ),
+        (
+            json!({ "message": "X\n\nco-authored-by: Bot <bot@example.com>", "paths": ["c.txt"] }),
+            "Co-Authored-By",
+        ),
+    ] {
+        let r = commit(args).await;
+        assert!(r.contains(why) && !r.starts_with("committed"), "{why}: {r}");
+        assert_eq!(
+            (head(), status()),
+            (at.clone(), "?? c.txt\n?? nested/".into())
+        );
+    }
+    std::fs::remove_dir_all(&nested).unwrap();
+
+    // While Anvil works in the worktree (finish_group, final_gate and run_tests hold the goal alike).
+    fake_container(a.work.path(), "exec \"$@\"");
+    let running = a.tool(&session, "run_tests", json!({ "command": "sleep 600" }));
+    session_until(&a.base, &session, |s| s["finishing"] == "tests").await;
+    for tool in ["commit", "merge_main"] {
+        let args = json!({ "message": "Add c" });
+        let r = a.tool(&session, tool, args).await.unwrap();
+        assert!(r.contains("busy"), "{tool}: {r}");
+    }
+    assert_eq!(head(), at);
+    a.ok("GoalService/StopFinish", json!({ "goalId": goal }))
+        .await;
+    running.await.unwrap();
+    let r = commit(json!({ "message": "Add c" })).await;
+    assert!(r.starts_with("committed"), "{r}");
+}
+
+/// `merge_main` merges the default branch as origin has it (on Local, the local one), never a ref only named like it.
+/// A conflict stays in the files; `commit` ends the merge once no marker is left.
+#[tokio::test]
+async fn merge_main_leaves_a_conflict_for_the_session_to_resolve() {
+    for forgejo in [true, false] {
+        let a = setup().await;
+        repository(&a);
+        let _shared = match forgejo {
+            true => Some(on_forgejo(&a).await),
+            false => None,
+        };
+        let (goal, _) = ready_here(&a, GROUPS).await;
+        let session = start_group(&a, &goal, 1).await;
+        let (work, wt) = (a.work.path(), worktree(&a, &goal, 1));
+        let tool = async |name: &str, args: Value| a.tool(&session, name, args).await.unwrap();
+        let merge = async || tool("merge_main", json!({})).await;
+        let commit = async |args: Value| tool("commit", args).await;
+        let on_main = |name: &str, text: &str| {
+            std::fs::write(work.join(name), text).unwrap();
+            git(work, &["add", name]);
+            git(work, &["commit", "-q", "-m", "On main"]);
+            if forgejo {
+                git(work, &["push", "-q", "origin", "refs/heads/main"]);
+            }
+        };
+        let parents = || git(&wt, &["log", "-1", "--format=%P"]).split(' ').count();
+
+        let r = merge().await;
+        assert!(r.contains("up to date"), "{r}");
+
+        // A tag with the branch's name is another commit: the merge takes the branch's.
+        git(work, &["tag", "main"]);
+        git(work, &["tag", "origin/main"]);
+        on_main("m.txt", "m\n");
+        std::fs::write(wt.join("a.txt"), "ours\n").unwrap();
+        let r = merge().await;
+        assert!(r.contains("a.txt") && !wt.join("m.txt").exists(), "{r}");
+        commit(json!({ "message": "Add a" })).await;
+        let r = merge().await;
+        assert!(r.starts_with("merged"), "{r}");
+        assert!(wt.join("m.txt").exists());
+        assert_eq!(parents(), 2);
+
+        // A file with text like markers merges cleanly beside the conflict: only a.txt holds the commit back.
+        on_main("marked.txt", "<<<<<<< ours\n=======\n>>>>>>> theirs\n");
+        on_main("a.txt", "theirs\n");
+        let r = merge().await;
+        assert!(r.contains("onflict") && r.contains("a.txt"), "{r}");
+        let text = std::fs::read_to_string(wt.join("a.txt")).unwrap();
+        assert!(text.contains("ours") && text.contains("theirs"), "{text}");
+        let r = merge().await;
+        assert!(r.contains("under way"), "{r}");
+        let message = json!({ "message": "Merge main" });
+        let r = commit(message.clone()).await;
+        assert!(r.contains("conflict markers") && r.contains("a.txt"), "{r}");
+        assert!(!r.contains("marked.txt"), "{r}");
+        std::fs::write(wt.join("a.txt"), "both\n").unwrap();
+        let r = commit(json!({ "message": "Merge main", "paths": ["a.txt"] })).await;
+        assert!(r.contains("whole"), "{r}");
+        let r = commit(message).await;
+        assert!(r.starts_with("committed"), "{r}");
+        assert_eq!(parents(), 2);
+        assert_eq!(git(&wt, &["status", "--porcelain"]), "");
+        let r = merge().await;
+        assert!(r.contains("up to date"), "{r}");
+    }
+}

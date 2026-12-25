@@ -1249,6 +1249,29 @@ impl Goals {
         self.server.send(msg).await.map_err(down)?
     }
 
+    /// `commit`: the worktree's changes (only `paths`, when any are given) as a commit of the session's branch.
+    pub async fn commit(
+        &self,
+        session: &str,
+        message: &str,
+        paths: Vec<String>,
+    ) -> Result<String, AppError> {
+        let msg = goal::Commit {
+            session: session.to_owned(),
+            message: message.to_owned(),
+            paths,
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// `merge_main`: the default branch merged into the session's branch, a conflict left in its files.
+    pub async fn merge_main(&self, session: &str) -> Result<String, AppError> {
+        let msg = goal::MergeMain {
+            session: session.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
     /// A correction's steps, added to group `n` after its own: `finish_group` refuses until they pass. The new ids.
     pub async fn add_steps(
         &self,
@@ -2016,6 +2039,16 @@ pub mod goal {
         /// Resolves when the session cancels the call.
         pub cancelled: futures::future::BoxFuture<'static, ()>,
     }
+    /// `commit`: a goal's session writes its files, and Anvil its commits.
+    pub struct Commit {
+        pub session: String,
+        pub message: String,
+        /// None: every change in the worktree.
+        pub paths: Vec<String>,
+    }
+    pub struct MergeMain {
+        pub session: String,
+    }
     pub struct PrCommented {
         pub session: String,
         pub goal: String,
@@ -2241,6 +2274,8 @@ pub mod goal {
         StopDecision => Result<crate::local::goals::StopOutcome, AppError>;
         CompleteStep => Result<(bool, String), AppError>, timeout = INFINITY;
         RunTests => Result<(bool, String), AppError>, timeout = INFINITY;
+        Commit => Result<String, AppError>, timeout = INFINITY;
+        MergeMain => Result<String, AppError>, timeout = INFINITY;
         PrCommented => Result<(), AppError>, timeout = INFINITY;
         RecordDeviation => Result<(), AppError>, timeout = INFINITY;
         AddSteps => Result<Vec<String>, AppError>, timeout = INFINITY;

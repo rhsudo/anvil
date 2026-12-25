@@ -1366,7 +1366,7 @@ async fn a_purpose_session_gets_the_readers_memory_and_the_os_sandbox() {
         memory.to_string_lossy().as_ref(),
         "{settings}"
     );
-    // Its shell commands run unasked in the OS sandbox: the worktree, plus the repository's .git to commit. Where the
+    // Its shell commands run unasked in the OS sandbox: the worktree, never the repository's .git. Where the
     // OS has none (Linux without bubblewrap, as CI), no sandbox is asked for: Claude Code would refuse to start.
     let sandbox = &settings["sandbox"];
     let available = cfg!(target_os = "macos")
@@ -1396,7 +1396,7 @@ async fn a_purpose_session_gets_the_readers_memory_and_the_os_sandbox() {
         "{settings}"
     );
     assert!(
-        sandbox["filesystem"]["allowWrite"]
+        sandbox["filesystem"]["denyWrite"]
             .as_array()
             .unwrap()
             .contains(&json!(repo.join(".git"))),

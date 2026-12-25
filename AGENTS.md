@@ -22,7 +22,9 @@ Plans and progress notes for each goal are local and not in this repository (`/g
 The rules above and below are the hard limits. Inside them, act; the reader follows along and says so when they
 disagree. Don't ask first, and don't explain why something is safe before doing it:
 
-- **Your branch:** commit, push, open its PR with `tea`, merge `origin/main` into it or rebase onto it.
+- **Your branch:** commit, push, open its PR with `tea`, merge `origin/main` into it or rebase onto it. A goal's session
+  can't write `.git`: it uses the `commit` and `merge_main` tools, and Anvil pushes (`docs/goal-spec-workflow.md`, Who
+  writes git).
 - **Red CI on a PR:** read the job log, fix it, push, then report. On a PR set to merge on success, a push that isn't
   a CI fix needs the reader first.
 - **What the tests need:** `scripts/prepare-worktree.sh` (each package's `npm ci`, the workbench server), cargo builds,
@@ -76,7 +78,8 @@ you wrote or changed. Never the whole Playwright suite: it runs on `main` every 
   container: never wrap it again.
 - A check only macOS can make is skipped in the container with `not tested locally (macOS only): <check>`, listed at the
   end of the run; a run that passes with such lines passes, and they go in the PR's known limits.
-- A new test must fail without the change: check it by stashing the source.
+- A new test must fail without the change: check it by setting the source aside (`git diff > .scratch/fix.patch`,
+  `git apply -R`, later `git apply`).
 - Each Playwright spec file runs on its own server and database (`e2e/anvil.ts`): import `test` and `expect` from `./anvil.ts`. Tests inside a file share it, in order: give each its own repository or head sha, and wait for `Saved` after every settings save (sign-in included).
 - To prove a negative, wait as long as the thing would take, then look, and check the test fails with the guard removed.
 - More in `docs/adding-a-group.md`, section 4.

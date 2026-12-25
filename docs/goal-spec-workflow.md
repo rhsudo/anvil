@@ -99,10 +99,9 @@ stateDiagram-v2
    a worktree cut from an earlier group's branch: a session could have changed the script, or what it runs. A failure is
    noted in the session's first message (a one-shot's brief), and the start goes on.
 
-   A session can write most of the repository's refs, so a start never takes its commit from a ref's short name. On a
-   forge it asks origin for its default branch and that branch's commit (`git ls-remote --symref origin HEAD`), fetches,
-   and starts from that commit. On Local it starts from the local default branch's commit, which no session can move
-   (`docs/decisions.md`, "Agent sessions run their shell commands in the OS sandbox").
+   A start never takes its commit from a ref's short name. On a forge it asks origin for its default branch and that
+   branch's commit (`git ls-remote --symref origin HEAD`), fetches, and starts from that commit. On Local it starts from
+   the local default branch's commit. No session can move either ([Who writes git](#who-writes-git)).
 2. **Group plan.** The session writes each group's plan against the code as it now is, and proposes it with
    `propose_steps`. Anvil compares its steps and facts with the goal plan's for that group:
    - **the same:** the group is approved at once, recorded on the goal page;
@@ -113,11 +112,45 @@ stateDiagram-v2
    A one-shot has no goal plan, so its group plan always waits. It has no accepted facts either: facts its plan names
    are its own words, and the reader or the contact decides it. A one-shot's brief has the issue's comments too, read
    when its group starts: they win over the issue's text.
-3. **Build.** Each step through `complete_step`: Anvil runs its verify. A departure is recorded with
+3. **Build.** The session edits files and commits with `commit`. Each step goes through `complete_step`: Anvil runs its
+   verify. A departure is recorded with
    `record_deviation`.
 4. **Finish.** `finish_group` (below), until clean. Then the next group's plan, in the same session and worktree.
 5. **Final gate**, after the last group (below).
 6. **Ready, at rest, woken** (below). The PR waits on CI and the reader, and the session waits with it.
+
+### Who writes git
+
+**A goal's session reads the repository's `.git` and never writes it, nor its worktree's `.git` file.** Every worktree
+shares that folder, and Anvil's git and the next goal's prepare script trust it on the Mac, outside any sandbox. Steered
+and unattended sessions work the same way.
+
+```mermaid
+flowchart LR
+    subgraph box [Session's sandbox]
+        S[Work session]
+    end
+    W[Goal's worktree]
+    G[(Shared .git)]
+    subgraph mac [The Mac, no sandbox]
+        A[Anvil's git]
+        P[Next goal's prepare script]
+    end
+    S -->|edits| W
+    S -.->|reads only| G
+    S -->|commit, merge_main tools| A
+    W -->|files| A
+    A -->|the only writer| G
+    G --> P
+```
+
+- **`commit`** takes a message, and paths or everything, and commits as the repository's git identity. It refuses a
+  `Co-Authored-By` trailer, conflict markers left by a merge, and a nested git repository the branch doesn't have. A
+  refusal changes nothing, the index included.
+- **`merge_main`** merges the commit a start would take now. It wants every change committed first. A conflict stays in
+  the files: the session resolves it, and `commit` ends the merge.
+- **Neither runs** while a verify, `run_tests`, `finish_group` or `final_gate` does: what they test must not change.
+- **Other git commands that write** are refused, and the refusal names what to use (`kit/pi/anvil-git.ts`).
 
 ### What a goal says it is
 
@@ -157,7 +190,7 @@ stored `progress` stays "ready" from the plan's approval to the merge; the state
   own text. CI that passed, a review with no findings and its own comments don't wake it.
 - **The limit:** two work sessions of a CLI work at once. One at rest doesn't count. A wake over the limit waits until
   one of them rests or ends, the longest at rest first, and the dock says "waiting to wake". Resume starts it at once.
-- **What it does then:** reads the cause, fixes, commits, calls `final_gate` again (a new commit owes it) and stops.
+- **What it does then:** reads the cause, fixes (a conflict: `merge_main`), commits, calls `final_gate` again (a new commit owes it) and stops.
 - **A session the reader paused**, or one that keeps exiting, isn't woken: the line, an inbox message's too, waits for its
   Resume. In Pair and Quiet mode nothing wakes.
 - **Resume always brings it back while its goal goes on**, also after Cancel ended it or it kept exiting: the final gate and

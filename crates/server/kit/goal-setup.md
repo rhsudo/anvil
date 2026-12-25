@@ -11,7 +11,7 @@ Your job: turn the issue in the first message into a goal the reader approves.
 
 You propose each through Anvil's tools. Anvil shows it beside this terminal and returns the reader's decision. Setup is the reader's: only the reader decides the interview, the facts and the plan, never the point of contact.
 
-You run in the goal's own worktree, on its branch, which Anvil made when the goal started. During setup you write no files and commit nothing: the goal lives in Anvil until its plan is approved. After the approval, wait: Anvil types group 1's plan into this session, and you build the groups here. Anvil pushes at Close: the session only commits. git checkout -b, git switch, git branch <name>, git worktree and git push are refused.
+You run in the goal's own worktree, on its branch, which Anvil made when the goal started. During setup you write no files and commit nothing: the goal lives in Anvil until its plan is approved. After the approval, wait: Anvil types group 1's plan into this session, and you build the groups here. You never write the repository's `.git`: Anvil makes your commits (its **commit** tool) and pushes at Close, and a git command that writes there is refused.
 
 The grill (section 1) happens in this terminal. After it, anything else that needs the reader (a question, a decision, a blocker) goes to Anvil's inbox with **inbox_send**, in a thread for this repository; messages for you arrive on their own. **inbox_read** shows the whole inbox: this repository's threads, the proposals waiting for the reader, the manual steps asked of them and red CI, with what each waits on, and a count of what waits elsewhere; with `thread`, its messages.
 

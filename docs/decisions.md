@@ -238,7 +238,7 @@ client sent a `progressToken` gets a `notifications/progress` at once and then e
 - *A plan comes before the build.* `propose_steps` is the only gate ("One session plans and builds", below). Leaving a CLI's plan mode gates nothing (`mcp::plan`): Anvil answers `approved` to a work, review or council session, whose CLI would otherwise ask in a terminal nobody watches, and leaves the reader's own sessions their CLI's dialog.
 - *Steps are proved by Anvil, not claimed.* `complete_step(id)` accepts only the next open step. It runs the step's verify command with the reader's login shell in the worktree, up to an hour, keeps the last 200 lines of output, and ticks the step only on exit 0. A failing verify is the agent's tool result, with the output. A `verify: evidence` step has no command: the session completes it with what it saw. A verify step whose command can't pass can be ticked by the reader with a reason, or by the point of contact with a corrected command (`TickStep`). `group_status`, `record_deviation` and `finish_group(notes)` complete the tools, for work sessions only.
 - *The steps ride `WatchTerminals`* (`TerminalSession.steps`, `goal_id`), so the aside beside the terminal is live with no new stream. `can_close` is true once every step of the session's group is done.
-- *Close* refuses a dirty tree, listing the files, and any commit since the base by another author than `git config user.email` or with a Co-Authored-By trailer, listing each. The group is then `closed` and keeps its worktree, on its branch and with its build, so a fix for a red CI is made and tested there (issue 8ef0803e; it used to go at Close). It goes, forced, when the group is done (*Group done*, or its PR merged, before the merged branch is deleted, as git won't delete a branch a worktree has checked out), its PR is closed without a merge (the branch stays then) or its goal ends. Uncommitted work there is a slip in the workflow, not lost: it is saved first as a patch, as Cancel's is, shown on the goal page and commented on the goal's issue; a patch that can't be saved keeps the worktree. Failing to remove it is logged and changes nothing else. *Group done* takes a closed group to `done` (`done_by = reader`), with a warning that nothing is merged.
+- *Close* refuses a dirty tree, listing the files, and any commit since the base by another author than `git config user.email` or with a Co-Authored-By trailer, listing each (Anvil's `commit` makes neither; the reader's own commits can). The group is then `closed` and keeps its worktree, on its branch and with its build, so a fix for a red CI is made and tested there (issue 8ef0803e; it used to go at Close). It goes, forced, when the group is done (*Group done*, or its PR merged, before the merged branch is deleted, as git won't delete a branch a worktree has checked out), its PR is closed without a merge (the branch stays then) or its goal ends. Uncommitted work there is a slip in the workflow, not lost: it is saved first as a patch, as Cancel's is, shown on the goal page and commented on the goal's issue; a patch that can't be saved keeps the worktree. Failing to remove it is logged and changes nothing else. *Group done* takes a closed group to `done` (`done_by = reader`), with a warning that nothing is merged.
 - *Cancel* saves the group's work as `<data>/patches/<goal>-<n>-<sha>.patch`, a diff from the merge base with the group's base: committed and uncommitted work and untracked files. Then it removes the worktree and deletes the branch, so a restart starts clean, and resets the group and its steps. Work that can't be saved as a patch keeps its worktree. (The plan said `git diff HEAD`, which would lose committed work once the branch went.)
 - *The PR (3b).* When origin is on the configured Forgejo, Close (after its checks) pushes the branch with Anvil's git (hooks off, so the reader's pre-push hooks don't run) to the goal's one PR, opened as `WIP:` when the goal plan was approved. A group with no commits since its base (only manual steps) closes with no push. Forgejo's refusal leaves the group running with the branch pushed. Cancel after such a Close deletes the branch on origin and forgets the PR (saying it is still open on Forgejo, to close there), so a restart from the base can push and open its own. Which repository origin names is read from the URL as configured (`git config remote.origin.url`, shared with New issue), before `insteadOf` rewrites, so a mirror for fetching still names its Forgejo repository.
 - *The merge (3b).* `GetGoal` first asks Forgejo about each closed group's PR (`CheckMerged`, off the server's loop). A merged one makes the group `done` (`done_by = merge`) and deletes its branch in the main checkout with `-D` (a squash merge is invisible to git locally); the last group done makes the goal done. The goal page reads the goal every minute while a group waits on its PR, and a watcher looks at every goal's PR each minute ("Anvil tells it what changed", below). Forgejo unreachable leaves the groups as they are and the page still shows; one unreadable PR (deleted, a renamed repository) is skipped, not holding up the others.
@@ -760,7 +760,7 @@ workspace is `vscode-remote`.
 The Claude Code sessions Anvil starts for a purpose (New issue, work, review, council) get Claude Code's own sandbox through
 their `--settings` (`cli_dirs.rs`, `sandbox`), as Factree's lanes do (MIT at 0.20.0, `THIRD_PARTY_NOTICES.md`):
 - **Unasked:** a shell command runs without a permission prompt because the OS holds it (`autoAllowBashIfSandboxed`).
-- **Writes:** the session's folder, the repository's `.git` (a worktree commits there) and the sessions' own build caches
+- **Writes:** the session's folder, never the repository's `.git` (amended 2026-12-24, below), and the sessions' own build caches
   (`~/.cache/anvil-sessions`; amended 2026-12-24, below).
 - **Network:** local ports, the package registries and the forge's host. A new domain asks the reader.
 - **Never unconfined by accident:** `failIfUnavailable`; without Seatbelt (macOS) or bubblewrap (Linux) no sandbox is set.
@@ -789,24 +789,27 @@ points cargo, npm, node-gyp, Go and whatever follows `XDG_CACHE_HOME` (Zig, buf,
 - **Costs:** about 1 GB, and each crate and package downloaded once more. Sessions can still spoil each other's cache;
   what that runs stays in a sandbox.
 
-*Amended 2026-12-24: sessions don't write what picks the next goal's commit.* Anvil runs a new worktree's
-`scripts/prepare-worktree.sh` outside the sandbox, and a session could move the local `main` to a commit of its own.
-In the repository's `.git`, these are now read-only to a session (`cli_dirs.rs`, `start_paths`): the default branch's
-ref (main, master, trunk, develop, and whatever each remote's HEAD names), each remote's HEAD, `packed-refs`,
-`config`, `config.worktree`, `hooks` and `commondir`. So are each linked worktree's `commondir` and `config.worktree`,
-and the session's own `.git` file: git follows them to another folder's config and refs. Commits need none of them;
-`git pack-refs` fails in a session.
+*Amended 2026-12-24: sessions write nothing in `.git`; Anvil makes their commits* (ANVIL-421). A goal's worktree shares the
+repository's `.git`, and Anvil runs git and a new worktree's `scripts/prepare-worktree.sh` outside the sandbox, trusting it.
+While a session could write there to commit, each fix closed one way in and the next was found: moving `main`
+(ANVIL-414), overwriting a stored object (ANVIL-417), swapping another worktree's folder (ANVIL-419). Now the whole
+folder and the worktree's `.git` file are read-only to every sandboxed session (`cli_dirs.rs`, `git_paths`), and a
+goal's session commits and merges through Anvil's `commit` and `merge_main` tools (`goals/group/commit.rs`;
+`docs/goal-spec-workflow.md`, Who writes git).
 - **Both ways in:** the sandbox's `denyWrite` for shell commands; `Edit` rules for Claude Code's file tools, and
   `anvil-sandbox.ts` for pi's, since those tools run outside the sandbox.
-- **Not a recorded commit:** Anvil can't see the reader commit to `main` in a terminal, so starting only from commits it
-  recorded would refuse the next goal after each one.
-- **On macOS, absent paths and any letter case too:** `MAIN` is `main` on its disks. On Linux only the paths there when
-  the session starts: bubblewrap holds an absent path's place with an empty file, which would break the repository.
-- **Unproven where the tests run:** the container has no OS sandbox, so the test that runs git under one
-  (`anvil-sandbox.test.ts`) is skipped there and in CI. It runs on a Mac.
-- **Still open:** a session can overwrite a Git object's file, so the right commit checks out other files (ANVIL-417);
-  pi's file tools aren't held to the writable folders (ANVIL-418); a session can swap the whole `.git/worktrees/<id>`
-  of a worktree made after it started (ANVIL-419).
+- **A refused command names its replacement:** the guard (`anvil-git.ts`, `anvil hook git`) refuses git commands that
+  write, before the sandbox does with only "Operation not permitted".
+- **`commit` stages in a copy of the index**, so a refusal leaves no trace and a nested repository never reaches the real
+  one: Anvil's own `git status` would run git inside it, with the session's settings.
+- **No commit hooks run.** Anvil's git turns them off: outside the sandbox, a hook could run a script the session wrote.
+- **Costs:** no committing part of a file, no `rebase`, `reset` or `revert` (pull requests merge by squash), no way to
+  abandon a merge but to resolve it, and Anvil must be running for a session to commit.
+- **Not a copy of the repository per goal:** the session would own that copy's git settings, which Anvil's git would obey.
+- **Unproven where the tests run:** the container has no OS sandbox, so the tests that run git under one
+  (`anvil-sandbox.test.ts`) are skipped there and in CI. A live Claude Code session was tried on the Mac on 2026-12-24.
+- **Still open:** pi's file tools aren't held to the writable folders (ANVIL-418); a submodule's settings can run a program
+  in Anvil's git (ANVIL-420).
 
 *Amended 2026-12-13: pi's purpose sessions are sandboxed too.* pi has no sandbox of its own, so Anvil's pi extension
 `anvil-sandbox.ts` runs each of their bash commands under @anthropic-ai/sandbox-runtime (Seatbelt on macOS, bubblewrap

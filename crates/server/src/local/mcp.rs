@@ -782,6 +782,28 @@ fn group_tools() -> Vec<Tool> {
             }),
         ),
         tool(
+            "commit",
+            "Commit your work: your sandbox can't write the repository's `.git`, so Anvil makes the commit, as the \
+             repository's git identity. Every change in the worktree, deleted files too, or only `paths`. It also ends \
+             a merge whose conflicts you resolved (never with `paths`). Refused, with nothing changed: a \
+             Co-Authored-By trailer, conflict markers left, a nested git repository, and while finish_group, \
+             final_gate, a verify or run_tests runs.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "message": { "type": "string", "description": "The commit's message." },
+                    "paths": { "type": "array", "items": { "type": "string" }, "description": "Files or folders, from the worktree's root. Leave out to commit everything." }
+                },
+                "required": ["message"]
+            }),
+        ),
+        tool(
+            "merge_main",
+            "Merge the default branch, as the forge has it now (on a Local PR, the local one), into your branch. Commit \
+             your changes first. A conflict stays in the files: resolve it, then call commit.",
+            json!({ "type": "object", "properties": {} }),
+        ),
+        tool(
             "record_deviation",
             "Record where the work departs from the plan, and why. Kept with the goal and shown to later groups. To \
              resolve an approval condition (a step with `condition: true` in group_status, or under `## Approval \
@@ -1351,6 +1373,8 @@ impl Mcp {
             "group_status"
                 | "complete_step"
                 | "run_tests"
+                | "commit"
+                | "merge_main"
                 | "record_deviation"
                 | "finish_group"
                 | "final_gate"
@@ -1891,6 +1915,17 @@ impl Mcp {
                 }
                 Err(e) => Err(e),
             },
+            // A wrong `paths` is refused: read as none, it would commit everything.
+            "commit" => match serde_json::from_value::<Option<Vec<String>>>(args["paths"].clone()) {
+                Ok(paths) => {
+                    let paths = paths.unwrap_or_default();
+                    self.goals.commit(&session, &field("message"), paths).await
+                }
+                Err(_) => Err(AppError::Invalid(
+                    "`paths` is a list of file paths. Leave it out to commit everything.".into(),
+                )),
+            },
+            "merge_main" => self.goals.merge_main(&session).await,
             "record_deviation" => {
                 let condition = field("condition");
                 let condition = condition.trim();

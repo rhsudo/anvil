@@ -2,7 +2,7 @@
 //! runtime or window starts: the terminal helper, and the agent CLIs' way to Anvil's socket (goals/tauri, group 5).
 //! `mcp` is an MCP server over stdio for Claude Code and pi; `hook stop` is Claude Code's Stop hook. Both name the
 //! session and its MCP token from their environment (`cli_dirs::CliDirs::env`) and never print the token. `hook git`
-//! is the branch guard: Anvil makes branches and worktrees and pushes, so a session's Bash may not.
+//! is the git guard: Anvil alone writes the repository's `.git`, so a session's Bash may not.
 
 use std::io::{self, BufRead, BufReader, Stdout, Write};
 use std::net::Shutdown;
@@ -324,8 +324,8 @@ fn plan_hook_output(answer: Option<&Value>, tool_input: Value) -> Value {
     }
 }
 
-/// `hook git <socket>`: Claude Code's `PreToolUse` hook on `Bash`. Denies a command that creates or switches a
-/// branch, adds a worktree or pushes (`git_refused`); `{}` lets anything else run.
+/// `hook git <socket>`: Claude Code's `PreToolUse` hook on `Bash`. Denies a git command that writes the repository's
+/// `.git`, naming what to use instead (`git_refused`); `{}` lets anything else run.
 fn git() {
     let input = io::read_to_string(io::stdin())
         .ok()
@@ -337,7 +337,7 @@ fn git() {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
             "permissionDecisionReason": format!(
-                "Anvil makes the worktree and branch, and pushes at Close: this session only commits. Refused: {found}"
+                "This session never writes the repository's .git: Anvil does. {found}"
             ),
         } }),
         None => json!({}),
@@ -350,11 +350,12 @@ fn git() {
 struct GitRule {
     git: String,
     #[serde(default)]
-    flags: Vec<String>,
-    #[serde(default)]
     named: bool,
     #[serde(default)]
     unless: Vec<String>,
+    /// What to do instead.
+    #[serde(rename = "use")]
+    instead: String,
 }
 
 /// The rule list, read from pi's extension so both CLIs refuse the same commands.
@@ -480,7 +481,7 @@ fn shell_segments(command: &str) -> Vec<Vec<String>> {
     segments
 }
 
-/// The first simple command in `command` that runs a git subcommand `GIT_RULES` refuses, as written.
+/// The first simple command in `command` that runs a git subcommand `GIT_RULES` refuses, as written, and what to use instead.
 fn git_refused(command: &str) -> Option<String> {
     shell_segments(command).into_iter().find_map(|words| {
         // Only the program a command runs: after `NAME=value` assignments, keywords and wrappers. `git` as an
@@ -522,23 +523,17 @@ fn git_refused(command: &str) -> Option<String> {
             }
         };
         let args: Vec<&String> = rest.collect();
-        let refused = GIT_RULES.iter().filter(|r| r.git == *sub).any(|r| {
-            if !r.flags.is_empty() {
-                // A short flag may carry its value attached (`-bname`).
-                args.iter().any(|a| {
-                    r.flags.iter().any(|f| {
-                        a == &f
-                            || (f.len() == 2 && !f.starts_with("--") && a.starts_with(f.as_str()))
-                    })
-                })
-            } else if r.named {
-                args.iter().any(|a| !a.starts_with('-'))
-                    && !args.iter().any(|a| r.unless.contains(a))
-            } else {
-                true
-            }
-        });
-        refused.then(|| words.join(" "))
+        let rule = GIT_RULES.iter().find(|r| {
+            r.git == *sub
+                && (!r.named
+                    || args.iter().any(|a| !a.starts_with('-'))
+                        && !args.iter().any(|a| r.unless.contains(a)))
+        })?;
+        Some(format!(
+            "Refused: {}. Instead: {}.",
+            words.join(" "),
+            rule.instead
+        ))
     })
 }
 
@@ -547,10 +542,27 @@ mod git_guard {
     use super::git_refused;
 
     #[test]
-    fn refuses_branching_worktrees_and_pushes_anywhere_in_a_command() {
+    fn refuses_git_writes_anywhere_in_a_command() {
         for c in [
             "git checkout -b feature",
             "git checkout -B feature origin/main",
+            "git add -A",
+            "git commit -m x",
+            "git merge origin/main",
+            "git pull",
+            "git fetch origin",
+            "git checkout main",
+            "git checkout -- src/main.rs",
+            "git restore a.txt",
+            "git stash",
+            "git mv a b",
+            "git rm a",
+            "git rebase main",
+            "git reset --hard",
+            "git revert HEAD",
+            "git cherry-pick abc",
+            "git branch -D old",
+            "git diff HEAD~1 && git add -A",
             "git switch main",
             "git switch -c feature",
             "git branch feature",
@@ -587,22 +599,23 @@ mod git_guard {
     fn lets_other_git_commands_pass() {
         for c in [
             "git status",
-            "git commit -m \"push; it, then git push\"",
-            "git commit -m 'git switch'",
-            "git checkout main",
-            "git checkout -- src/main.rs",
+            "git diff > .scratch/fix.patch",
+            "git apply -R .scratch/fix.patch",
+            "git checkout-index -f -- src/main.rs",
+            "git merge-base main HEAD",
+            "git show HEAD:a.txt > a.txt",
+            "git log --grep \"push; it, then git push\"",
+            "git log --grep 'git switch'",
             "git branch",
             "git branch -a",
             "git branch --show-current",
-            "git branch -D old",
             "git branch --contains HEAD",
             "git log --oneline -5",
-            "git diff HEAD~1 && git add -A",
             "echo git",
             "cargo test -p anvil-server git_guard",
             "",
             "echo git push",
-            "git commit -m \"$(cat <<'EOF'\nMake Close push\n\nThe session never runs git push; Anvil pushes at Close.\nEOF\n)\"",
+            "git log --grep \"$(cat <<'EOF'\nMake Close push\n\nThe session never runs git push; Anvil pushes at Close.\nEOF\n)\"",
             "cat > f.md <<'EOF'\ngit push is refused\nEOF",
             "cat <<-END > f\n\tgit switch main\n\tEND",
             "grep -c x <<< \"git push\"",
@@ -611,8 +624,22 @@ mod git_guard {
         }
     }
 
+    /// The rules are read from the pi extension.
     #[test]
-    fn reads_the_rules_from_the_pi_extension() {
-        assert_eq!(super::GIT_RULES.len(), 5);
+    fn refusals_name_the_replacement() {
+        for (c, instead) in [
+            ("git add . && git commit -m x", "`commit` tool"),
+            ("git merge origin/main", "`merge_main` tool"),
+            ("git checkout -- a.txt", "git checkout-index -f -- <file>"),
+            ("git stash", "git apply -R .scratch/fix.patch"),
+            ("git mv a b", "`mv`"),
+            ("git push", "Anvil fetches, and pushes"),
+        ] {
+            let why = git_refused(c).unwrap();
+            assert!(
+                why.starts_with("Refused: git ") && why.contains(instead),
+                "{c}: {why}"
+            );
+        }
     }
 }

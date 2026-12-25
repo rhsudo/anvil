@@ -1,25 +1,39 @@
-// Anvil's branch guard for pi: Anvil makes the worktree and branch and pushes at Close, so a session's bash never
-// creates or switches branches, adds worktrees or pushes. Claude Code's `anvil hook git` (relay.rs) reads the same
-// RULES from this file. Installed by Anvil; edits are overwritten.
+// Anvil's git guard for pi: a goal's session reads the repository's .git and never writes it. Anvil makes its commits,
+// merges, branches and pushes, so a git command that writes there is refused, naming what to do instead (the sandbox
+// refuses it too, without saying). Claude Code's `anvil hook git` (relay.rs) reads the same RULES from this file.
+// Installed by Anvil; edits are overwritten.
 //
 // shortcut: best-effort, like plan mode's filter. A command hidden in a quoted string (`sh -c "git push"`), a git
 // alias, or behind a wrapper option that takes a value (`sudo -u x git push`) passes; upgrade if sessions are seen
 // doing that.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-/** A git subcommand refused: always, when an arg is one of `flags`, or (`named`) when it names something and no arg is in `unless`. */
-type Rule = { git: string; flags?: string[]; named?: boolean; unless?: string[] };
+/** A git subcommand refused, and what to `use` instead: always, or (`named`) when it names something and no arg is in `unless`. */
+type Rule = { git: string; named?: boolean; unless?: string[]; use: string };
 
 // JSON, one list: relay.rs parses this list, from `export const` to the closing bracket.
 export const RULES: Rule[] = [
-	{ "git": "checkout", "flags": ["-b", "-B", "--orphan"] },
-	{ "git": "switch" },
-	{ "git": "branch", "named": true, "unless": ["-d", "-D", "--delete", "-l", "--list", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at"] },
-	{ "git": "worktree" },
-	{ "git": "push" }
+	{ "git": "add", "use": "the `commit` tool, with a message and the paths, or everything" },
+	{ "git": "commit", "use": "the `commit` tool, with a message and the paths, or everything" },
+	{ "git": "merge", "use": "the `merge_main` tool; resolve a conflict in the files, then call `commit`" },
+	{ "git": "pull", "use": "the `merge_main` tool; resolve a conflict in the files, then call `commit`" },
+	{ "git": "fetch", "use": "nothing: Anvil fetches, and pushes when the group closes" },
+	{ "git": "push", "use": "nothing: Anvil fetches, and pushes when the group closes" },
+	{ "git": "checkout", "use": "`git checkout-index -f -- <file>` puts a file back as last committed, `git show <commit>:<file> > <file>` as an older commit has it. Anvil makes the branch" },
+	{ "git": "restore", "use": "`git checkout-index -f -- <file>` puts a file back as last committed, `git show <commit>:<file> > <file>` as an older commit has it. Anvil makes the branch" },
+	{ "git": "switch", "use": "nothing: Anvil makes the worktree and its branch" },
+	{ "git": "branch", "named": true, "unless": ["-l", "--list", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at"], "use": "nothing: Anvil makes the worktree and its branch" },
+	{ "git": "worktree", "use": "nothing: Anvil makes the worktree and its branch" },
+	{ "git": "stash", "use": "`git diff > .scratch/fix.patch`, then `git apply -R .scratch/fix.patch`, and later `git apply .scratch/fix.patch`" },
+	{ "git": "mv", "use": "`mv`; the `commit` tool sees the move" },
+	{ "git": "rm", "use": "`rm`; the `commit` tool sees it is gone" },
+	{ "git": "rebase", "use": "the `merge_main` tool; resolve a conflict in the files, then call `commit`" },
+	{ "git": "reset", "use": "undo it in the files, then call the `commit` tool. Pull requests merge by squash, so the history needs no tidying" },
+	{ "git": "revert", "use": "undo it in the files, then call the `commit` tool. Pull requests merge by squash, so the history needs no tidying" },
+	{ "git": "cherry-pick", "use": "undo it in the files, then call the `commit` tool. Pull requests merge by squash, so the history needs no tidying" }
 ];
 
-const REASON = "Anvil makes the worktree and branch, and pushes at Close: this session only commits. Refused: ";
+const REASON = "This session never writes the repository's .git: Anvil does. ";
 
 /** Words a command may start with before the program it runs: shell keywords and wrappers (their options skipped; `timeout` also its duration). */
 const WRAPPERS = ["!", "{", "if", "then", "else", "elif", "do", "while", "until", "sudo", "env", "command", "nohup", "time", "timeout"];
@@ -103,7 +117,7 @@ function segments(command: string): string[][] {
 	return out;
 }
 
-/** The first simple command in `command` that runs a git subcommand RULES refuses, as written; `null` when none. */
+/** The first simple command in `command` that runs a git subcommand RULES refuses, as written, and what to use instead; `null` when none. */
 export function refused(command: string): string | null {
 	for (const words of segments(command)) {
 		// Only the program a command runs: after `NAME=value` assignments, keywords and wrappers. `git` as an argument
@@ -126,14 +140,10 @@ export function refused(command: string): string | null {
 		}
 		if (i >= words.length) continue;
 		const [sub, args] = [words[i], words.slice(i + 1)];
-		const hit = RULES.some((r) => {
-			if (r.git !== sub) return false;
-			// A short flag may carry its value attached (`-bname`).
-			if (r.flags?.length) return args.some((a) => r.flags!.some((f) => a === f || (/^-[^-]$/.test(f) && a.startsWith(f))));
-			if (r.named) return args.some((a) => !a.startsWith("-")) && !args.some((a) => r.unless?.includes(a));
-			return true;
-		});
-		if (hit) return words.join(" ");
+		const hit = RULES.find(
+			(r) => r.git === sub && (!r.named || (args.some((a) => !a.startsWith("-")) && !args.some((a) => r.unless?.includes(a))))
+		);
+		if (hit) return `Refused: ${words.join(" ")}. Instead: ${hit.use}.`;
 	}
 	return null;
 }
