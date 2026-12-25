@@ -5,6 +5,7 @@
 use pulldown_cmark::{CowStr, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd, html};
 use regex::Regex;
 use std::sync::LazyLock;
+use url::Url;
 
 /// Where a PR's relative links point: `{base}/{repo}` at commit `head`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -166,7 +167,7 @@ fn escape(text: &str) -> String {
 }
 
 fn sanitize(html: &str, links: &Links) -> String {
-    let links = links.clone();
+    let filter_links = links.clone();
     let clean = ammonia::Builder::default()
         .add_tags(["input"])
         .add_tag_attributes("input", ["checked", "aria-label"])
@@ -187,19 +188,74 @@ fn sanitize(html: &str, links: &Links) -> String {
                 ("blockquote", "class") => {
                     value.starts_with("markdown-alert-").then(|| value.into())
                 }
-                ("a", "href") => Some(resolve(value, false, &links).into()),
-                ("img", "src") => loadable(resolve(value, true, &links)).map(Into::into),
+                ("a", "href") => Some(resolve(value, false, &filter_links).into()),
+                ("img", "src") => loadable(resolve(value, true, &filter_links)).map(Into::into),
                 _ => Some(value.into()),
             },
         )
         .clean(html)
         .to_string();
-    new_tab(&clean)
+    new_tab(&outside_images_as_links(&clean, &links.base))
 }
 
 static A_TAG: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"<a((?:\s+[^\s="'>/]+(?:="[^"]*")?)*)>"#).unwrap());
-static HREF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\shref="([^"]*)""#).unwrap());
+static ATTR: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"\s([^\s="'>/]+)="([^"]*)""#).unwrap());
+
+/// An attribute of a tag ammonia wrote, and its value (still escaped). Attributes are read in order from the first, so
+/// text inside a value (`title=" href="`) is never taken for an attribute.
+fn attribute<'a>(attrs: &'a str, name: &str) -> Option<(regex::Match<'a>, &'a str)> {
+    ATTR.captures_iter(attrs)
+        .find(|a| &a[1] == name)
+        .map(|a| (a.get(0).unwrap(), a.get(2).unwrap().as_str()))
+}
+
+static LINK_OR_IMG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"<a[\s>]|</a>|<img((?:\s+[^\s="'>/]+(?:="[^"]*")?)*)>"#).unwrap()
+});
+
+/// An image from outside the forge becomes a link, so opening a page never tells its host who reads what
+/// (docs/decisions.md, "Remote images in Markdown are links"). Inside a link, only its name is left. It runs on
+/// ammonia's output, so it escapes what it writes.
+fn outside_images_as_links(html: &str, base: &str) -> String {
+    let mut in_link = false;
+    LINK_OR_IMG
+        .replace_all(html, |tag: &regex::Captures| {
+            let Some(attrs) = tag.get(1).map(|a| a.as_str()) else {
+                in_link = &tag[0] != "</a>";
+                return tag[0].to_string();
+            };
+            let Some((_, src)) = attribute(attrs, "src").filter(|(_, src)| !own(src, base)) else {
+                return tag[0].to_string();
+            };
+            let alt = attribute(attrs, "alt").map_or("", |(_, alt)| alt);
+            let name = if alt.trim().is_empty() { src } else { alt };
+            // The value's `&` and `"` are escaped already; `<` and `>` may not be.
+            let name = name.replace('<', "&lt;").replace('>', "&gt;");
+            if in_link {
+                format!("Image: {name}")
+            } else {
+                format!("<a href=\"{src}\" rel=\"noopener noreferrer\">Image: {name}</a>")
+            }
+        })
+        .into_owned()
+}
+
+/// Whether the browser would load `src` from the forge or, with none to resolve against, from the app itself. `Url`
+/// reads an address as browsers do (`/\host`, a tab between slashes, `user@host`). `src` is still escaped, which adds
+/// no character that could change its host.
+fn own(src: &str, base: &str) -> bool {
+    let base = if base.is_empty() {
+        "http://app.invalid"
+    } else {
+        base
+    };
+    Url::parse(base).is_ok_and(|page| {
+        page.join(src)
+            .is_ok_and(|url| url.origin() == page.origin())
+    })
+}
 
 /// Every link opens a new tab except an in-page `#` anchor, as the donor's `Markdown.tsx`. ammonia can only set an
 /// attribute on every `<a>`, so this runs on its output, where attribute values are always double-quoted.
@@ -207,9 +263,8 @@ fn new_tab(html: &str) -> String {
     A_TAG
         .replace_all(html, |tag: &regex::Captures| {
             let attrs = &tag[1];
-            match HREF.captures(attrs) {
-                Some(href) if !href[1].starts_with('#') => {
-                    let at = href.get(0).unwrap();
+            match attribute(attrs, "href") {
+                Some((at, href)) if !href.starts_with('#') => {
                     format!(
                         "<a{}{} target=\"_blank\"{}>",
                         &attrs[..at.start()],
@@ -223,9 +278,9 @@ fn new_tab(html: &str) -> String {
         .into_owned()
 }
 
-/// An image source the page may load: a web address with a host, or a path; never another scheme (`mailto:`, `irc:`,
-/// which ammonia allows on links) or an in-page anchor, as the donor's image URL rule. A protocol-relative address
-/// loads over https, as the donor's does.
+/// An image source that may be shown (`outside_images_as_links` then keeps only the forge's own): a web address with a
+/// host, or a path; never another scheme (`mailto:`, `irc:`, which ammonia allows on links) or an in-page anchor, as
+/// the donor's image URL rule. A protocol-relative address gets https, as the donor's does.
 fn loadable(src: String) -> Option<String> {
     let host = |rest: &str| rest.split('/').next().is_some_and(|h| !h.is_empty());
     if let Some(rest) = src.strip_prefix("//") {
