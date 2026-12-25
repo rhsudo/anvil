@@ -146,6 +146,53 @@ test("a run queued behind another shows Stop and Queued, then Stopped", async ({
   }
 });
 
+test("a Local PR's run queued behind another shows Stop and Queued, then Stopped", async ({
+  page,
+}) => {
+  const dir = repo(PASSES);
+  git(dir, "branch", "feature");
+  const wt = join(scratch("feature-"), "wt");
+  git(dir, "worktree", "add", "-q", wt, "feature");
+  writeFileSync(join(wt, "b.txt"), "b\n");
+  git(wt, "add", "b.txt");
+  git(wt, "commit", "-qm", "feature");
+  writeFileSync(join(dir, ".fake-act"), SLOW);
+  const folder = { path: dir, number: 0 };
+  expect((await api(page, "LocalService/AddRepo", { path: dir })).ok()).toBe(
+    true,
+  );
+  expect((await api(page, "LocalService/RunLocalChecks", folder)).ok()).toBe(
+    true,
+  );
+  try {
+    // Opening the PR queues its head's run behind the folder's.
+    const res = await api(page, "LocalService/CreateLocalPr", {
+      path: dir,
+      head: "feature",
+      base: "main",
+      title: "Feature",
+    });
+    expect(res.ok()).toBe(true);
+    await page.goto(
+      `/local/pr?path=${encodeURIComponent(dir)}&n=1&tab=checks`,
+    );
+    await expect(page.getByTestId("run-state")).toContainText("Queued", {
+      timeout: 20_000,
+    });
+    await expect(page.getByTestId("check-row")).toHaveCount(0);
+    await page
+      .getByTestId("checks")
+      .getByRole("button", { name: "Stop" })
+      .click();
+    await expect(page.getByTestId("run-state")).toContainText("Stopped");
+    await expect(
+      page.getByRole("button", { name: "Run checks" }),
+    ).toBeVisible();
+  } finally {
+    await api(page, "LocalService/StopLocalChecks", folder);
+  }
+});
+
 test("a folder without workflows has nothing to run", async ({ page }) => {
   await open(page, repo(PASSES, false));
   await page.getByRole("button", { name: "Run checks" }).click();

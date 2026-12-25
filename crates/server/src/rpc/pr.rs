@@ -1,5 +1,4 @@
 use super::*;
-use anvil_core::local::checks::RunState;
 
 /// How often a stream reads again: while something runs, and otherwise.
 const LIVE_EVERY: Duration = Duration::from_secs(2);
@@ -26,21 +25,6 @@ struct ChecksAt {
     number: u64,
     sha: String,
     stale: bool,
-    /// A folder run's state; none for a PR.
-    state: Option<RunState>,
-}
-
-/// The wire's state for a folder run's.
-fn run_state_wire(s: Option<RunState>) -> LocalRunState {
-    match s {
-        None => LocalRunState::LOCAL_RUN_STATE_UNSPECIFIED,
-        Some(RunState::Queued) => LocalRunState::LOCAL_RUN_STATE_QUEUED,
-        Some(RunState::Running) => LocalRunState::LOCAL_RUN_STATE_RUNNING,
-        Some(RunState::Finished) => LocalRunState::LOCAL_RUN_STATE_FINISHED,
-        Some(RunState::Stopped) => LocalRunState::LOCAL_RUN_STATE_STOPPED,
-        Some(RunState::Interrupted) => LocalRunState::LOCAL_RUN_STATE_INTERRUPTED,
-        Some(RunState::NoJobs) => LocalRunState::LOCAL_RUN_STATE_NO_JOBS,
-    }
 }
 
 /// A PR's checks, or a local review's (index 0): the folder's newest working-tree run, read through the Local forge.
@@ -59,7 +43,6 @@ async fn checks_at(
             number,
             sha: String::new(),
             stale: false,
-            state: None,
         }));
     };
     local_pr_key(l)?;
@@ -82,7 +65,6 @@ async fn checks_at(
         number: 0,
         sha: l.sha,
         stale: l.stale,
-        state: Some(l.state),
     }))
 }
 
@@ -104,7 +86,6 @@ async fn read_checks(
         .map_err(unavailable)?
         .map_err(app_error)?;
     checks.stale = at.stale;
-    checks.run_state = run_state_wire(at.state).into();
     Ok(checks)
 }
 
@@ -407,7 +388,7 @@ impl PrService for PrSvc {
                 };
                 Some(match read {
                     Ok(checks) => {
-                        // A folder run queued behind another has no job yet, and is live all the same.
+                        // A local run queued behind another has no job yet, and is live all the same.
                         let live = checks.run_state.as_known().is_some_and(|s| {
                             matches!(
                                 s,

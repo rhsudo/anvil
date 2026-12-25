@@ -813,6 +813,39 @@ async fn forge_get_checks_and_job_log_read_a_local_pr() {
     assert!(log.to_string().contains("lint broke"), "{log}");
 }
 
+#[tokio::test]
+async fn forge_checks_say_queued_then_stopped() {
+    let s = setup().await;
+    let slow = s.act_branch("slow", SLOW);
+    let waits = s.act_branch("waits", BUILD_PASSES);
+    let first = s.open("slow").await;
+    s.wait_job(&slow).await;
+    let second = s.open("waits").await;
+    s.runs_reach(&waits, 1).await;
+    let base = s.serve().await;
+    let checks = async |number: u64| {
+        let pr = serde_json::json!({"local": {"path": s.repo()}, "index": number});
+        let (status, v) = post(
+            &base,
+            "PrService/GetChecks",
+            serde_json::json!({ "pr": pr }),
+        )
+        .await;
+        assert_eq!(status, 200, "{v}");
+        v
+    };
+    assert_eq!(checks(first).await["runState"], "LOCAL_RUN_STATE_RUNNING");
+    // The second PR's run waits behind the first's: no job yet, and the tab still learns it is queued.
+    let queued = checks(second).await;
+    assert_eq!(queued["headSha"], waits.as_str());
+    assert!(queued["checks"].is_null(), "{queued}");
+    assert_eq!(queued["runState"], "LOCAL_RUN_STATE_QUEUED", "{queued}");
+    s.stop(second).await;
+    let stopped = checks(second).await;
+    assert_eq!(stopped["runState"], "LOCAL_RUN_STATE_STOPPED", "{stopped}");
+    s.stop(first).await;
+}
+
 // The session tools: `ci_status` and `job_log` read local checks in a folder with no Forgejo origin.
 
 #[path = "support/mod.rs"]

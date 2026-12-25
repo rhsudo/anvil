@@ -1912,7 +1912,7 @@ export type GetChecksResponse = Message<"anvil.v1.GetChecksResponse"> & {
   stale: boolean;
 
   /**
-   * a local review's run; UNSPECIFIED for a PR, or a folder with no run
+   * the newest local run at the head; UNSPECIFIED on Forgejo, or with no run
    *
    * @generated from field: anvil.v1.LocalRunState run_state = 10;
    */
@@ -3261,7 +3261,7 @@ export const EditPrPeopleResponseSchema: GenMessage<EditPrPeopleResponse> = /*@_
   messageDesc(file_anvil_v1_pr, 81);
 
 /**
- * A local check run's state (a folder's working tree on Local changes).
+ * A local check run's state (a Local PR's head, or a folder's working tree on Local changes).
  *
  * @generated from enum anvil.v1.LocalRunState
  */
@@ -3298,7 +3298,7 @@ export enum LocalRunState {
   STOPPED = 4,
 
   /**
-   * Anvil stopped while it was queued or running
+   * Anvil stopped, or the PR closed, while it was queued or running
    *
    * @generated from enum value: LOCAL_RUN_STATE_INTERRUPTED = 5;
    */
