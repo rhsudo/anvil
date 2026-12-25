@@ -4,7 +4,9 @@
 	import type { Project } from '../client/anvil/v1/issue_pb.ts';
 	import type { LocalRepo } from '../client/anvil/v1/local_pb.ts';
 	import { ai, loadAi } from '#lib/ai.svelte.ts';
+	import { nextScale, savedScale, setScale } from '#lib/appScale.ts';
 	import { server, watchHealth } from '#lib/health.svelte.ts';
+	import { inTauri } from '#lib/ipc.ts';
 	import { ConnectError } from '@connectrpc/connect';
 	import type { AuthStatus } from '../client/anvil/v1/auth_pb.ts';
 	import { AgentKind, type CodeIntelligence, type Settings, type WatchSessionToolsResponse } from '../client/anvil/v1/settings_pb.ts';
@@ -159,8 +161,22 @@
 		if (current.title === 'Projects') untrack(() => void projectCall(async () => {}));
 	});
 
+	let scale = $state(savedScale());
+	let scaleError = $state('');
+	async function rescale(to: number | undefined) {
+		if (!to) return;
+		try {
+			await setScale(to);
+			scale = to;
+			scaleError = '';
+		} catch (e) {
+			scaleError = `Not changed: ${e instanceof Error ? e.message : String(e)}`;
+		}
+	}
+
 	const allSections: SettingsSection[] = [
 		{ title: 'Adapters', description: 'Each adds a service to Anvil. Anvil works with none of them: issues, Local PRs, checks, goals and the editor live on this machine.' },
+		{ title: 'Appearance', description: 'Saved as you change it, on this Mac.' },
 		{ title: 'Projects', description: "Anvil's own: each issue in a linked repository gets a key, PREFIX-N. No forge needed." },
 		{ title: 'Forgejo', description: 'Optional. Your pull requests and their reviews on a Forgejo server, beside Local PRs.' },
 		{
@@ -195,6 +211,8 @@
 	const sections = $derived(
 		allSections.filter((x) => {
 			if (x.title === 'Pair') return pairAvailable();
+			// A browser tab has its browser's own zoom.
+			if (x.title === 'Appearance') return inTauri();
 			if (AI_SECTIONS.includes(x.title)) return assistant();
 			return true;
 		})
@@ -441,6 +459,18 @@
 						</li>
 					{/each}
 				</ul>
+			{:else if section.title === 'Appearance'}
+				<div role="group" aria-label="Scale" class="flex items-center gap-3 py-3.5 font-sans">
+					<span class="mr-auto grid gap-0.5">
+						<span class="text-[13px] font-medium text-foreground">Scale</span>
+						<span class="text-[12px] leading-[1.45] text-muted-foreground">The size of all text and controls, the editor and terminals included.</span>
+						{#if scaleError}<span role="alert" class="text-[12px] text-[var(--ds-danger)]">{scaleError}</span>{/if}
+					</span>
+					<button type="button" class={btn()} aria-label="Smaller" disabled={!nextScale(scale, -1)} onclick={() => rescale(nextScale(scale, -1))}>−</button>
+					<output class="w-12 text-center font-mono text-[13px] text-foreground">{scale}%</output>
+					<button type="button" class={btn()} aria-label="Larger" disabled={!nextScale(scale, 1)} onclick={() => rescale(nextScale(scale, 1))}>+</button>
+					<button type="button" class={btn('ghost')} disabled={scale === 100} onclick={() => rescale(100)}>Reset</button>
+				</div>
 			{:else if section.title === 'Projects'}
 				<div role="group" aria-label="New project" class="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-3 border-b border-[var(--ds-line)] py-3.5">
 					<TextField id="project-name" label="Project name" bind:value={projectName} />

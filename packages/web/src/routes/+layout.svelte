@@ -20,6 +20,7 @@
 	import { listen } from '@tauri-apps/api/event';
 	import TerminalDock from '#lib/TerminalDock.svelte';
 	import { goal, issue, local, pr, settings, terminal } from '#lib/api.ts';
+	import { applyScale, savedScale } from '#lib/appScale.ts';
 	import { SCREEN_KEY, checkFor, parseSaved, reopenTo, shouldSave } from '#lib/screen.ts';
 	import { aiSessions, type Stop } from '#lib/aiSessions.ts';
 	import { assistant, mode, pairAvailable, setMode } from '#lib/mode.svelte.ts';
@@ -81,6 +82,7 @@
 	// polled: a stream here would hold one of the browser's six connections on every page).
 	onMount(() => {
 		if (bare) return;
+		if (inTauri() && savedScale() !== 100) void applyScale(savedScale()).catch((e: unknown) => console.error('The saved scale was not applied:', e));
 		const abort = new AbortController();
 		void watchTerminals(abort.signal);
 		void watchModelQueue(abort.signal);
@@ -107,7 +109,7 @@
 	// The inbox first, its badge live: everything that waits for the reader there: threads, proposals and manual steps.
 	// Quiet mode hides proposals and manual steps, so they don't count.
 	const waiting = $derived(inboxList.waiting + (assistant() ? proposals.list.length + inboxList.steps.length : 0) + inboxList.ci.length);
-	// The inbox and the overview first, uncaptioned; then the work, then review.
+	// The inbox and the overview first, uncaptioned; then review, then the work.
 	const top: NavGroupData = $derived({
 		caption: '',
 		items: [
@@ -134,7 +136,7 @@
 		]
 	});
 	const review: NavGroupData = { caption: 'Review', items: [{ id: resolve('/queue'), label: 'Pull requests', icon: 'queue', href: resolve('/queue') }] };
-	const groups: NavGroupData[] = $derived([top, work, review]);
+	const groups: NavGroupData[] = $derived([top, review, work]);
 	const pinned: NavItemData[] = [{ id: resolve('/'), label: 'Settings', icon: 'settings', href: resolve('/') }];
 
 	// The terminal dock beside every page, about the repository this page is about (a review's folder, an issue, a
@@ -504,7 +506,7 @@
 			{#snippet corner()}
 				<!-- In the app the traffic lights sit first in the corner (main.rs places them at x 14). The bar stays as it is
 				     when the sidebar collapses. -->
-				{#if inTauri()}<div class="h-full w-[66px] flex-none" data-tauri-drag-region></div>{/if}
+				{#if inTauri()}<div class="h-full w-[calc(66px/var(--app-scale,1))] flex-none" data-tauri-drag-region></div>{/if}
 				<Brand />
 			{/snippet}
 			{#snippet sidebar()}
