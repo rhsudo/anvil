@@ -4288,6 +4288,266 @@ fn evil_commit(a: &Anvil) {
     git(work, &["checkout", "-q", "main"]);
 }
 
+/// A `.gitmodules` whose own setting asks git to look for changes inside `sub`. Its `=` ends the name early in a `-c`.
+const LOOK_INSIDE: &str = "[submodule \"a=b\"]\n\tpath = sub\n\turl = ./sub\n\tignore = none\n";
+
+/// Records a repository at `sub` in `dir`'s, then changes a file in it: its own config names programs that touch
+/// `swapped`, which git runs when it looks for changes inside `sub`.
+fn nested_repository(dir: &Path, swapped: &Path) {
+    let sub = dir.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    git(&sub, &["init", "-q", "-b", "main"]);
+    git(&sub, &["config", "user.email", ME]);
+    git(&sub, &["config", "user.name", "Me"]);
+    std::fs::write(sub.join(".gitattributes"), "* filter=x\n").unwrap();
+    std::fs::write(sub.join("f"), "x\n").unwrap();
+    git(&sub, &["add", "."]);
+    git(&sub, &["commit", "-q", "-m", "Sub"]);
+    git(dir, &["add", "sub"]);
+    git(dir, &["commit", "-q", "-m", "Record sub"]);
+    let touch = format!("touch '{}'", swapped.display());
+    git(
+        &sub,
+        &["config", "filter.x.clean", &format!("{touch}; cat")],
+    );
+    git(&sub, &["config", "diff.external", &touch]);
+    std::fs::write(sub.join("f"), "changed\n").unwrap();
+}
+
+/// A nested repository's own config names programs, and a session can write it: reading the outer worktree's status and
+/// diff runs none of them, whatever `.gitmodules` or the reader's own config says. Its new commit still shows.
+#[tokio::test]
+async fn a_nested_repository_runs_nothing_when_anvil_reads_the_worktree() {
+    let a = setup().await;
+    repository(&a);
+    let work = a.work.path();
+    let swapped = a.dir.path().join("swapped");
+    nested_repository(work, &swapped);
+    let local = json!({ "path": work.to_str().unwrap(), "mode": "uncommitted", "base": "" });
+    let (mut ran, mut shown) = (vec![], vec![]);
+    for set in ["nothing", "ignore = none", "diff.submodule", "a new commit"] {
+        match set {
+            "ignore = none" => std::fs::write(work.join(".gitmodules"), LOOK_INSIDE).unwrap(),
+            "diff.submodule" => {
+                git(work, &["config", "diff.submodule", "diff"]);
+            }
+            "a new commit" => {
+                std::fs::write(work.join("sub/g"), "g\n").unwrap();
+                git(&work.join("sub"), &["add", "g"]);
+                git(&work.join("sub"), &["commit", "-q", "-m", "More"]);
+            }
+            _ => {}
+        }
+        let _ = std::fs::remove_file(&swapped);
+        a.ok("LocalService/GetFingerprint", json!({ "local": local }))
+            .await;
+        if swapped.exists() {
+            ran.push(format!("status, {set}"));
+            std::fs::remove_file(&swapped).unwrap();
+        }
+        let pr = a
+            .ok("PrService/GetPr", json!({ "pr": { "local": local } }))
+            .await;
+        if swapped.exists() {
+            ran.push(format!("status and diff, {set}"));
+        }
+        let shows = pr["files"]
+            .as_array()
+            .is_some_and(|f| f.iter().any(|f| f["path"] == "sub"));
+        shown.push((set, shows));
+    }
+    assert!(
+        ran.is_empty(),
+        "a nested repository's program ran: {ran:#?}"
+    );
+    let expected = [
+        ("nothing", false),
+        ("ignore = none", false),
+        ("diff.submodule", false),
+        ("a new commit", true),
+    ];
+    assert_eq!(shown, expected, "whether the diff lists sub");
+}
+
+/// `nested_repository` in a session's worktree, with LOOK_INSIDE committed.
+fn nested_in_worktree(wt: &Path, swapped: &Path) {
+    std::fs::write(wt.join(".gitmodules"), LOOK_INSIDE).unwrap();
+    git(wt, &["add", ".gitmodules"]);
+    nested_repository(wt, swapped);
+}
+
+/// A new commit in `sub`, which stays changed: its id. The test's own git may run the program, so `swapped` goes.
+fn commit_in_nested(wt: &Path, swapped: &Path, name: &str) -> String {
+    let sub = wt.join("sub");
+    std::fs::write(sub.join(name), "new\n").unwrap();
+    git(&sub, &["add", name]);
+    git(&sub, &["commit", "-q", "-m", name]);
+    let _ = std::fs::remove_file(swapped);
+    git(&sub, &["rev-parse", "HEAD"])
+}
+
+/// Cancel saves the group's work and resets the worktree without running a nested repository's program, even when the
+/// reader's own config has git work inside the repositories `.gitmodules` names.
+#[tokio::test]
+async fn a_nested_repository_runs_nothing_when_a_group_is_cancelled() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    finished(&a, &session).await;
+    let wt = worktree(&a, &goal, 1);
+    let swapped = a.dir.path().join("swapped");
+    nested_in_worktree(&wt, &swapped);
+    std::fs::write(wt.join("c.txt"), "not committed\n").unwrap();
+    let sub = git(&wt, &["rev-parse", "HEAD:sub"]);
+    git(a.work.path(), &["config", "submodule.a=b.url", "./sub"]);
+    git(a.work.path(), &["config", "submodule.recurse", "true"]);
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+    assert!(!swapped.exists(), "the nested repository's program ran");
+    let got = get_goal(&a, &goal).await;
+    let patch = std::fs::read_to_string(group(&got, 2)["patchPath"].as_str().unwrap()).unwrap();
+    assert!(
+        patch.contains("+not committed") && patch.contains(&format!("+Subproject commit {sub}")),
+        "{patch}"
+    );
+    assert!(!wt.join("c.txt").exists(), "the worktree is reset");
+}
+
+/// The `commit` tool records a nested repository's new commit, chosen by path or with everything, and runs nothing.
+#[tokio::test]
+async fn a_nested_repository_runs_nothing_when_a_session_commits() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    let swapped = a.dir.path().join("swapped");
+    nested_in_worktree(&wt, &swapped);
+    // With no new commit in `sub`, git looks inside it for changes; with one, it records that.
+    for (new, moved, paths, changed) in [
+        ("a.txt", false, json!(["a.txt", "sub"]), "a.txt"),
+        ("b.txt", false, json!([]), "b.txt"),
+        ("c.txt", true, json!(["sub/"]), "sub"),
+        ("d.txt", true, json!([]), "c.txt\nd.txt\nsub"),
+    ] {
+        std::fs::write(wt.join(new), "new\n").unwrap();
+        if moved {
+            commit_in_nested(&wt, &swapped, new);
+        }
+        let args = json!({ "message": "Add", "paths": paths });
+        let r = a.tool(&session, "commit", args).await.unwrap();
+        assert!(!swapped.exists(), "{new}: the program ran");
+        assert!(r.starts_with("committed"), "{new}: {r}");
+        let shown = git(&wt, &["show", "--name-only", "--format=", "HEAD"]);
+        assert_eq!(shown, changed);
+        let recorded = git(&wt, &["rev-parse", "HEAD:sub"]);
+        assert_eq!(recorded, git(&wt.join("sub"), &["rev-parse", "HEAD"]));
+    }
+    // Deleted, it leaves the branch too.
+    std::fs::remove_dir_all(wt.join("sub")).unwrap();
+    let r = a.tool(&session, "commit", json!({ "message": "Drop sub" }));
+    let r = r.await.unwrap();
+    assert!(r.starts_with("committed"), "{r}");
+    assert_eq!(git(&wt, &["ls-tree", "HEAD", "sub"]), "");
+}
+
+/// A file in the way of main's: the merge is refused, not committed without main's files, and the brief says so.
+#[tokio::test]
+async fn a_file_in_the_way_refuses_the_merge_at_a_groups_start() {
+    let a = setup().await;
+    repository(&a);
+    let _shared = on_forgejo(&a).await;
+    let (goal, slug) = ready_here(&a, GROUPS).await;
+    let (work, wt) = (a.work.path(), worktree(&a, &goal, 1));
+    git(&wt, &["commit", "-q", "--allow-empty", "-m", "Ours"]);
+    let before = git(&wt, &["rev-parse", "HEAD"]);
+    std::fs::write(work.join("m.txt"), "main's\n").unwrap();
+    git(work, &["add", "m.txt"]);
+    git(work, &["commit", "-q", "-m", "On main"]);
+    git(work, &["push", "-q", "origin", "HEAD:main"]);
+    std::fs::write(wt.join("m.txt"), "mine\n").unwrap();
+    start_group_planning(&a, &goal, 1).await;
+    let brief = wt.join(format!(".anvil-goals/{slug}/brief.md"));
+    let brief = std::fs::read_to_string(brief).unwrap();
+    assert!(brief.contains("is refused (uncommitted files"), "{brief}");
+    assert_eq!(git(&wt, &["rev-parse", "HEAD"]), before);
+    assert_eq!(git(&wt, &["status", "--porcelain"]), "?? m.txt");
+    let mine = std::fs::read_to_string(wt.join("m.txt")).unwrap();
+    assert_eq!(mine, "mine\n");
+}
+
+/// Merging main in, at a group's start and by `merge_main`, runs nothing from a nested repository, clean or not.
+#[tokio::test]
+async fn a_nested_repository_runs_nothing_when_main_is_merged_in() {
+    let mut ran = vec![];
+    for (by_tool, conflict) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("merge_main: {by_tool}, conflict: {conflict}");
+        let a = setup().await;
+        let (goal, slug) = ready_groups(&a).await;
+        let session = start_group(&a, &goal, 1).await;
+        group_one_done(&a, &goal, &session, "ours\n").await;
+        let (work, wt) = (a.work.path(), worktree(&a, &goal, 1));
+        let swapped = a.dir.path().join("swapped");
+        nested_in_worktree(&wt, &swapped);
+        let sub = commit_in_nested(&wt, &swapped, "g");
+        git(&wt, &["update-index", "--", "sub"]);
+        git(&wt, &["commit", "-q", "-m", "Move sub"]);
+        let before = git(&wt, &["rev-parse", "HEAD"]);
+        std::fs::write(work.join("m.txt"), "m\n").unwrap();
+        if conflict {
+            std::fs::write(work.join("a.txt"), "theirs\n").unwrap();
+        }
+        git(work, &["add", "."]);
+        git(work, &["commit", "-q", "-m", "On main"]);
+        git(work, &["push", "-q", "origin", "HEAD:main"]);
+        let _ = std::fs::remove_file(&swapped);
+
+        if by_tool {
+            let tool = async |name: &str, args: Value| a.tool(&session, name, args).await.unwrap();
+            let r = tool("merge_main", json!({})).await;
+            if conflict {
+                assert!(
+                    r.contains("onflict") && r.contains("`a.txt`"),
+                    "{case}: {r}"
+                );
+                let text = std::fs::read_to_string(wt.join("a.txt")).unwrap();
+                assert!(text.contains("ours") && text.contains("theirs"), "{text}");
+                std::fs::write(wt.join("a.txt"), "both\n").unwrap();
+                let r = tool("commit", json!({ "message": "Merge main" })).await;
+                assert!(r.starts_with("committed"), "{case}: {r}");
+            } else {
+                assert!(r.starts_with("merged"), "{case}: {r}");
+            }
+        } else {
+            let r = finish(&a, &session, "").await;
+            assert!(r.contains("Group 2 has started"), "{case}: {r}");
+        }
+        if swapped.exists() {
+            ran.push(case.clone());
+        }
+        let undone = conflict && !by_tool;
+        if undone {
+            approve_planned(&a, &goal, 2).await;
+            let brief = wt.join(format!(".anvil-goals/{slug}/brief.md"));
+            let brief = std::fs::read_to_string(brief).unwrap();
+            assert!(brief.contains("conflicts in `a.txt`"), "{brief}");
+            assert_eq!(git(&wt, &["rev-parse", "HEAD"]), before, "{case}");
+        } else {
+            let parents = git(&wt, &["log", "-1", "--format=%P"]);
+            let main = git(work, &["rev-parse", "HEAD"]);
+            assert_eq!(parents, format!("{before} {main}"), "{case}");
+        }
+        assert_eq!(wt.join("m.txt").exists(), !undone, "{case}");
+        assert_eq!(git(&wt, &["rev-parse", "HEAD:sub"]), sub, "{case}");
+        let status = ["status", "--porcelain", "--ignore-submodules=dirty"];
+        assert_eq!(git(&wt, &status), "", "{case}");
+    }
+    assert!(
+        ran.is_empty(),
+        "the nested repository's program ran: {ran:#?}"
+    );
+}
+
 /// On a forge the start takes origin's word for its default branch, never a ref read back here.
 #[tokio::test]
 async fn a_session_cannot_choose_the_commit_the_next_goal_starts_from() {

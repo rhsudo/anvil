@@ -129,13 +129,14 @@ pub(crate) fn git_failed(args: &[&str], stderr: &[u8]) -> AppError {
     let line = anvil_core::local::remote::git_reason(&String::from_utf8_lossy(stderr));
     AppError::Precondition(format!(
         "git {} failed: {line}",
-        args.first().unwrap_or(&"")
+        args.iter().find(|a| !a.starts_with('-')).unwrap_or(&"")
     ))
 }
 
 /// Runs `git` in `cwd` with settings that keep a repository's config from running anything: no fsmonitor, no
-/// hooks, no prompts, no optional locks, pathspecs taken literally, paths unquoted. An inherited `GIT_DIR` and its
-/// kin are dropped so the folder decides the repository.
+/// hooks, no prompts, no optional locks, pathspecs taken literally, paths unquoted. `status` and `diff` (always the
+/// first argument) never look for changes inside a nested repository, whose own config could name a program. An
+/// inherited `GIT_DIR` and its kin are dropped so the folder decides the repository.
 pub(crate) async fn git(cwd: &str, args: &[&str]) -> Result<Vec<u8>, AppError> {
     let out = git_output(cwd, args).await?;
     if !out.status.success() {
@@ -169,11 +170,64 @@ pub(crate) async fn git_with_index(
     Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
 }
 
+/// Git's mode for a repository inside another, as `ls-files --stage` and `ls-tree` print it.
+pub(crate) const REPOSITORY: &str = "160000 ";
+
+/// `git add --all` in `index`, with these flags, of `paths` (none: everything). For a nested repository the index already
+/// has, `add` would run git inside it, with the programs its own config names: here only its current commit is recorded.
+pub(crate) async fn add_all(
+    cwd: &str,
+    index: &std::path::Path,
+    flags: &[&str],
+    paths: &[&str],
+    env: &[(&str, &str)],
+) -> Result<(), AppError> {
+    let list = [&["ls-files", "--stage", "-z", "--"], paths].concat();
+    let staged = git_with_index(cwd, index, &list, env).await?;
+    let nested: Vec<&str> = staged
+        .split('\0')
+        .filter(|e| e.starts_with(REPOSITORY))
+        .filter_map(|e| Some(e.split_once('\t')?.1))
+        .collect();
+    let add = [&["add", "--all"], flags, &["--"]].concat();
+    if nested.is_empty() {
+        git_with_index(cwd, index, &[&add, paths].concat(), env).await?;
+        return Ok(());
+    }
+    // Git's answer was read as UTF-8: a name that isn't would not be left out below.
+    if nested
+        .iter()
+        .any(|p| p.contains(char::REPLACEMENT_CHARACTER))
+    {
+        return Err(AppError::Precondition(
+            "A nested repository's path is not UTF-8.".into(),
+        ));
+    }
+    let mut specs: Vec<String> = paths.iter().map(|p| format!(":(literal){p}")).collect();
+    if paths.is_empty() {
+        specs.push(":/".into());
+    }
+    specs.extend(nested.iter().map(|p| format!(":(top,exclude,literal){p}")));
+    let mut args = vec!["--no-literal-pathspecs"];
+    args.extend(add);
+    args.extend(specs.iter().map(String::as_str));
+    git_with_index(cwd, index, &args, env).await?;
+    let record = [&["update-index", "--add", "--remove", "--"], &nested[..]].concat();
+    git_with_index(cwd, index, &record, env).await?;
+    Ok(())
+}
+
 async fn git_output_env(
     cwd: &str,
     args: &[&str],
     env: &[(&str, &str)],
 ) -> Result<std::process::Output, AppError> {
+    // A flag, not `-c diff.ignoreSubmodules`, which a session's `.gitmodules` overrides.
+    let (sub, rest) = args.split_at(args.len().min(1));
+    let ignore: &[&str] = match sub {
+        ["status" | "diff"] => &["--ignore-submodules=dirty"],
+        _ => &[],
+    };
     let mut cmd = Command::new("git");
     cmd.current_dir(cwd)
         .args([
@@ -183,10 +237,18 @@ async fn git_output_env(
             "core.quotePath=false",
             "-c",
             "core.hooksPath=/dev/null",
+            "-c",
+            "submodule.recurse=false",
+            "-c",
+            "diff.submodule=short",
+            "-c",
+            "merge.autoStash=false",
             "--no-optional-locks",
             "--literal-pathspecs",
         ])
-        .args(args)
+        .args(sub)
+        .args(ignore)
+        .args(rest)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         // A session can write `refs/replace`, which gives a commit's id another commit's files.

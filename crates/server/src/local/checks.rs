@@ -444,7 +444,7 @@ async fn snapshot_with(
     index: &Path,
     objects: Option<&Path>,
 ) -> Result<Snapshot, AppError> {
-    use crate::local::{commit_of, git_text, git_with_index};
+    use crate::local::{add_all, commit_of, git_text, git_with_index};
     let head = commit_of(folder, "HEAD").await;
     let (own_objects, temp_objects);
     let env: &[(&str, &str)] = match objects {
@@ -477,16 +477,12 @@ async fn snapshot_with(
     // A copy of the folder's index keeps `add` to the changed files; one it can't read (a split or sparse index) is
     // rebuilt from HEAD instead, slower but the same tree.
     let copied = tokio::fs::copy(&own, index).await.is_ok();
-    if !copied
-        || git_with_index(folder, index, &["add", "-A"], env)
-            .await
-            .is_err()
-    {
+    if !copied || add_all(folder, index, &[], &[], env).await.is_err() {
         let _ = tokio::fs::remove_file(index).await;
         if head.is_some() {
             git_with_index(folder, index, &["read-tree", "HEAD"], env).await?;
         }
-        git_with_index(folder, index, &["add", "-A"], env).await?;
+        add_all(folder, index, &[], &[], env).await?;
     }
     let tree = git_with_index(folder, index, &["write-tree"], env).await?;
     let listed = git_with_index(
