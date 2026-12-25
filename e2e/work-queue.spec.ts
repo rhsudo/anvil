@@ -568,3 +568,45 @@ test("the open-PR limit holding a started queue shows the server's status on the
 	await expect(status.getByRole('link', { name: '#7' })).toHaveAttribute('href', 'http://forge/o/r/pulls/7');
 	await page.unroute('**/anvil.v1.WorkService/WatchWork');
 });
+
+test("the back link on an issue and a goal names the page the tab came from and returns to it; opened fresh, their list", async ({ page }) => {
+	test.setTimeout(120_000);
+	await setCommands(page, fake);
+	const dir = repo();
+	const id = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'bug', title: 'Go back to the queue', body: 'x' })).json()).issue.id as string;
+	await ready(page, id);
+	await api(page, 'WorkService/AddWork', { issueId: id, oneShot: true });
+	const back = page.getByRole('link', { name: /^← / });
+
+	await page.goto(`/local/issue?id=${id}`);
+	await expect(page.getByRole('heading', { name: 'Go back to the queue' })).toBeVisible();
+	await expect(back).toHaveText('← Issues');
+	await expect(back).toHaveAttribute('href', '/issues');
+
+	await page.goto('/work');
+	await page.getByRole('link', { name: 'Go back to the queue' }).click();
+	await expect(back).toHaveText('← Work queue');
+	await page.reload();
+	await expect(page.getByRole('heading', { name: 'Go back to the queue' })).toBeVisible();
+	await expect(back).toHaveText('← Work queue');
+	await back.click();
+	await expect(page).toHaveURL(/\/work$/);
+	await api(page, 'WorkService/RemoveWork', { issueId: id });
+
+	await setUpGoal(page, dir, []);
+	const goal = page.url();
+	await page.goto('/inbox');
+	// The tab has moved to the Inbox, so the goal's address is a page opened fresh, not a reload.
+	await expect(page.getByRole('tablist', { name: 'Open tabs' }).getByRole('tab', { selected: true })).toHaveText('Inbox');
+	await page.goto(goal);
+	await expect(page.getByTestId('goal-state')).toBeVisible();
+	await expect(back).toHaveText('← Goals');
+	const title = (await page.title()).replace(/ · Anvil$/, '');
+	await page.getByRole('link', { name: /^Issue: / }).click();
+	await expect(page).toHaveURL(/\/local\/issue\?id=/);
+	await expect(back).toHaveText(`← ${title}`);
+	await back.click();
+	await expect(page).toHaveURL(goal);
+	// Returning is not a visit from the issue: the goal's link doesn't point back at it.
+	await expect(back).toHaveText('← Goals');
+});

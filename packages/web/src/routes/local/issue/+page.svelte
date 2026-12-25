@@ -24,6 +24,7 @@
 	import { goalWords } from '#lib/board.ts';
 	import { compact, short } from '#lib/duration.ts';
 	import { btn, Checkbox, Copyable, Icon, IconButton, input, PanelSection, PRTabs, SelectField, SplitButton, tag, toneText, toolbar, toolbarSpacer, type IconName, type Tone } from '@anvil/design-system';
+	import BackLink from '#lib/BackLink.svelte';
 	import Editor from '#lib/Editor.svelte';
 	import { fences } from '#lib/diagrams/fences.ts';
 	import { IssueGrooming, TicketDecision, type GetIssueResponse, type Issue, type IssueEvent } from '../../../client/anvil/v1/issue_pb.ts';
@@ -410,7 +411,7 @@
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
 	<!-- A breadcrumb bar: the title is the page's own heading, below; the issue's actions at its right. -->
 	<div class={toolbar}>
-		<a class="whitespace-nowrap text-[13px] text-muted-foreground hover:text-foreground" href={resolve('/issues')}>← Issues</a>
+		<BackLink list="/issues" />
 		{#if got?.issue?.key}<span class="text-muted-foreground" aria-hidden="true">/</span><span class="font-mono text-[13px]" data-testid="issue-key">{got.issue.key}</span>{/if}
 		<span class={toolbarSpacer}></span>
 		{#if got?.issue}

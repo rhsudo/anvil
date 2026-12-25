@@ -33,8 +33,8 @@ function set(list: Tab[], active = tabs.active) {
 }
 
 /** The page showing is now `url`: the tab showing follows, or a new one opens when it is held (see `visited`). */
-export function visit(url: string, held: (t: Tab) => boolean) {
-	const r = visited(tabs.list, tabs.active, url, held, newId());
+export function visit(url: string, held: (t: Tab) => boolean, entered: boolean) {
+	const r = visited(tabs.list, tabs.active, url, held, newId(), entered);
 	set(r.list, r.active);
 }
 

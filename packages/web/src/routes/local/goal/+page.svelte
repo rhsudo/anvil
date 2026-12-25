@@ -22,6 +22,7 @@
 	import { stallLabel } from '#lib/stall.ts';
 	import { finishingText } from '#lib/finishing.ts';
 	import { btn, Copyable, EmptyState, fieldLabel, IconButton, PanelSection, pill, PRTabs, SegmentedControl, SplitButton, tag, toneText, toolbar, toolbarSpacer, type Tone } from '@anvil/design-system';
+	import BackLink from '#lib/BackLink.svelte';
 	import Editor from '#lib/Editor.svelte';
 	import { assistant, mode } from '#lib/mode.svelte.ts';
 	import { Mode } from '../../../client/anvil/v1/settings_pb.ts';
@@ -255,7 +256,7 @@
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
 	<!-- A breadcrumb bar, as on the issue page: the title is the page's own heading, below; the goal's actions at its right. -->
 	<div class={toolbar}>
-		<a class="whitespace-nowrap text-[13px] text-muted-foreground hover:text-foreground" href={resolve('/goals')}>← Goals</a>
+		<BackLink list="/goals" />
 		{#if issueKey}<span class="text-muted-foreground" aria-hidden="true">/</span><span class="font-mono text-[13px]">{issueKey}</span>{/if}
 		<span class={toolbarSpacer}></span>
 		{#if g?.progress === 'ready' || g?.progress === 'done'}

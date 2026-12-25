@@ -11,7 +11,18 @@ export interface Tab {
 	pinned?: boolean;
 	/** Work finished here while another tab showed (a guide or a review); cleared when the tab shows. */
 	fresh?: boolean;
+	/** The pages this tab came through, the last one last: where a page's back link goes. */
+	trail?: Place[];
 }
+
+/** A page left behind: its address as it was, and its name. */
+export interface Place {
+	url: string;
+	name: string;
+}
+
+/** How many pages a tab's trail keeps. */
+const TRAIL = 20;
 
 const ORIGIN = 'http://x';
 
@@ -57,6 +68,16 @@ export function pageName(url: string): string {
 	return NAMES[pathname] ?? pathname.split('/').filter(Boolean).pop() ?? 'Anvil';
 }
 
+/** The trail of `tab` once it shows `url`, another page: the page it leaves joins it, or, returning to the trail's last
+ * page, that one goes. A listed page goes by its own name: some set no title, so the tab's may be the page's before. */
+function trailTo(tab: Tab, url: string): Place[] {
+	const trail = tab.trail ?? [];
+	const last = trail.at(-1);
+	if (last && samePage(last.url, url)) return trail.slice(0, -1);
+	const name = NAMES[new URL(tab.url, ORIGIN).pathname] ?? (tab.title || pageName(tab.url));
+	return [...trail, { url: tab.url, name }].slice(-TRAIL);
+}
+
 /** Where a new tab beside the one at `at` goes: right after it, or after the pinned ones when it is pinned. */
 const besideAt = (list: Tab[], at: number) => (at < 0 ? list.length : list[at].pinned ? list.filter((t) => t.pinned).length : at + 1);
 
@@ -65,15 +86,15 @@ const inserted = (list: Tab[], where: number, tab: Tab) => [...list.slice(0, whe
 /**
  * The reader visited `url` while `active` showed. The tab showing follows the visit, unless it is held (pinned, or a
  * review runs in it) and the visit leaves its page: then the visit opens in a new tab beside it. Returns the list and
- * the tab now showing.
+ * the tab now showing. `entered`: the window opened on `url` (a link from outside, a typed address), so it came from no page.
  */
-export function visited(list: Tab[], active: string, url: string, held: (t: Tab) => boolean, newId: string): { list: Tab[]; active: string } {
+export function visited(list: Tab[], active: string, url: string, held: (t: Tab) => boolean, newId: string, entered = false): { list: Tab[]; active: string } {
 	const at = list.findIndex((t) => t.id === active);
 	const tab = at < 0 ? undefined : list[at];
 	if (tab?.url === url) return { list, active };
 	if (tab && (samePage(tab.url, url) || !held(tab))) {
-		const title = samePage(tab.url, url) ? tab.title : '';
-		return { list: list.map((t, i) => (i === at ? { ...t, url, title } : t)), active };
+		const change = samePage(tab.url, url) ? { url } : { url, title: '', trail: entered ? [] : trailTo(tab, url) };
+		return { list: list.map((t, i) => (i === at ? { ...t, ...change } : t)), active };
 	}
 	return { list: inserted(list, besideAt(list, at), { id: newId, url, title: '' }), active: newId };
 }
@@ -133,6 +154,9 @@ export function closed(list: Tab[], close: (t: Tab) => boolean, active: string):
 	return { list: rest, next: (after ?? before ?? rest.findLast((t) => t.pinned))?.id ?? null };
 }
 
+/** Whether a saved address is a path of this app. A browser reads `/\host` as `//host`, and drops a tab or newline first. */
+const isPath = (url: unknown): url is string => typeof url === 'string' && /^\/(?![/\\\t\n\r])/.test(url);
+
 /** A saved list (this shape, or the older pull request and local review tabs), cleaned: a damaged entry is dropped,
  * and the pinned tabs come first. */
 export function parseTabs(raw: unknown, newId: () => string): Tab[] {
@@ -141,8 +165,12 @@ export function parseTabs(raw: unknown, newId: () => string): Tab[] {
 		if (typeof t !== 'object' || t === null) return [];
 		const o = t as Record<string, unknown>;
 		const title = typeof o.title === 'string' ? o.title : '';
-		if (typeof o.id === 'string' && typeof o.url === 'string' && o.url.startsWith('/') && !o.url.startsWith('//'))
-			return [{ id: o.id, url: o.url, title, ...(o.pinned === true ? { pinned: true } : {}) }];
+		if (typeof o.id === 'string' && isPath(o.url)) {
+			const trail = Array.isArray(o.trail)
+				? o.trail.flatMap((p: Partial<Place> | null): Place[] => (isPath(p?.url) && typeof p.name === 'string' ? [{ url: p.url, name: p.name }] : []))
+				: undefined;
+			return [{ id: o.id, url: o.url, title, ...(o.pinned === true ? { pinned: true } : {}), ...(trail ? { trail } : {}) }];
+		}
 		// Before every page had a tab: a local review by its folder, a PR by its repository and number.
 		const query = typeof o.query === 'string' && o.query ? `?${o.query}` : '';
 		if (typeof o.path === 'string') return [{ id: newId(), url: `/local/review${query}`, title }];
