@@ -1437,3 +1437,17 @@ default, FULL.
     empty commit (ANVIL-398).
   - **doesn't notice a worktree path left on a group already done,** nor a merged PR of a group whose Close was lost:
     that group stays running until `group_adopt` (ANVIL-399).
+
+## Remote images in Markdown are links (ANVIL-86, decided 2026-12-25)
+
+`anvil_core::markdown::render` shows an image from outside the forge's origin (scheme, host and port) as a link that
+opens in a new tab. Loading it on its own told its host the reader's IP address and, by an address unique to the PR,
+which PR they opened. Images uploaded to the forge or committed to the repository load as before; with no forge, only
+the app's own do.
+
+- *Not a proxy.* Anvil's server runs on the reader's machine, so its request leaves from the same IP address, and a PR's
+  text could make the server send requests.
+- *Not `referrerpolicy="no-referrer"`.* It drops a header; the host still gets the IP address and the request.
+- *What it costs.* A screenshot or badge hosted elsewhere takes a click, and so does one on the forge when its author
+  pasted another address of it than the one in Settings.
+- *Not covered.* Mermaid's image shape loads a remote image as it draws (ANVIL-425).

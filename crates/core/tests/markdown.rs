@@ -261,22 +261,126 @@ fn executable_local_and_malformed_image_urls_are_never_loaded() {
         let html = render(&format!("![x]({url})"), &links(), 3);
         assert!(!html.contains(" src="), "{url}: {html}");
     }
-    // Web images load: a plain one, a scheme in capitals, and a protocol-relative one over https, as the donor's rule.
-    for (url, src) in [
-        (
-            "https://example.com/demo.gif",
-            "https://example.com/demo.gif",
-        ),
-        (
-            "HTTPS://example.com/demo.gif",
-            "HTTPS://example.com/demo.gif",
-        ),
-        ("//cdn.example/i.png", "https://cdn.example/i.png"),
-    ] {
-        let html = render(&format!("![x]({url})"), &links(), 3);
-        assert!(html.contains(&format!(r#"src="{src}""#)), "{url}: {html}");
-    }
     // A protocol-relative address needs a host too.
     let html = render("![x](///etc/passwd)", &links(), 3);
     assert!(!html.contains(" src="), "{html}");
+}
+
+#[test]
+fn an_image_from_another_host_is_a_link_never_a_request() {
+    let link = |url: &str, text: &str| {
+        format!(r#"<a href="{url}" target="_blank" rel="noopener noreferrer">Image: {text}</a>"#)
+    };
+    let e = "https://evil.example/i.png";
+    for (markdown, expected) in [
+        (format!("![shot]({e})"), link(e, "shot")),
+        (
+            format!("![]({e}?a&b)"),
+            link(&format!("{e}?a&amp;b"), &format!("{e}?a&amp;b")),
+        ),
+        (format!("<img alt=\"raw\" src=\"{e}\">"), link(e, "raw")),
+        ("![x](//evil.example/i.png)".into(), link(e, "x")),
+        (
+            "![x](HTTPS://evil.example/i.png)".into(),
+            link("HTTPS://evil.example/i.png", "x"),
+        ),
+        // Not the forge: another port, another scheme, a lookalike host.
+        (
+            "![x](https://git.example:8443/i)".into(),
+            link("https://git.example:8443/i", "x"),
+        ),
+        (
+            "![x](http://git.example/i)".into(),
+            link("http://git.example/i", "x"),
+        ),
+        (
+            "![x](https://git.example.evil.example/i)".into(),
+            link("https://git.example.evil.example/i", "x"),
+        ),
+        (
+            "![x](https://git.example@evil.example/i)".into(),
+            link("https://git.example@evil.example/i", "x"),
+        ),
+        // The end of one attribute's value never reads as the start of `src`.
+        (format!("<img alt=\" src=\" src=\"{e}\">"), link(e, " src=")),
+    ] {
+        let html = render(&markdown, &links(), 3);
+        assert!(html.contains(&expected), "{markdown}: {html}");
+        assert!(!html.contains("<img"), "{markdown}: {html}");
+    }
+    // Without a PR: nothing remote loads, however the browser would read the address.
+    for src in [
+        e,
+        "//evil.example/i",
+        "/\\evil.example/i",
+        "/&#9;/evil.example/i",
+    ] {
+        let html = render(&format!("<img src=\"{src}\">"), &Links::default(), 3);
+        assert!(
+            !html.contains("<img") && html.contains("<a href="),
+            "{src}: {html}"
+        );
+    }
+}
+
+#[test]
+fn an_image_on_the_forge_loads() {
+    for url in [
+        "https://git.example/attachments/1",
+        "HTTPS://GIT.example:443/i.png",
+        "/attachments/1",
+    ] {
+        let html = render(&format!("![x]({url})"), &links(), 3);
+        assert!(html.contains("<img src="), "{url}: {html}");
+    }
+}
+
+#[test]
+fn an_outside_image_in_a_link_is_text_in_that_link() {
+    let html = render(
+        "[![build](https://ci.example/b.svg)](https://ci.example/run) ![after](https://ci.example/c.svg)",
+        &links(),
+        3,
+    );
+    assert!(
+        html.contains(r#"<a href="https://ci.example/run" target="_blank" rel="noopener noreferrer">Image: build</a>"#),
+        "{html}"
+    );
+    assert!(html.contains(r#">Image: after</a>"#), "{html}");
+    assert_eq!(html.matches("<a ").count(), 2, "{html}");
+}
+
+#[test]
+fn an_outside_images_name_is_text_never_markup() {
+    for alt in [
+        "<script>alert(1)</script>",
+        "<img src=https://evil.example/x>",
+    ] {
+        let image = format!("<img alt=\"{alt}\" src=\"https://evil.example/i\">");
+        let text = alt.replace('<', "&lt;").replace('>', "&gt;");
+        for markdown in [
+            image.clone(),
+            format!("<a href=\"https://e.com\">{image}</a>"),
+        ] {
+            let html = render(&markdown, &links(), 3);
+            assert!(html.contains(&format!(">Image: {text}</a>")), "{html}");
+            assert!(
+                !html.contains("<script") && !html.contains("<img"),
+                "{html}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_links_title_never_breaks_its_attributes() {
+    let html = render(
+        "<a title=\" href=\" href=\"x onmouseover=alert(1) y\">t</a>",
+        &links(),
+        3,
+    );
+    assert!(
+        html.contains(r#"<a title=" href=" href="https://git.example/rh/anvil/src/commit/abc123/x onmouseover=alert(1) y" target="_blank" rel="noopener noreferrer">"#),
+        "{html}"
+    );
 }
