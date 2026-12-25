@@ -339,6 +339,9 @@ type GroupStepRow = (
     String,
     String,
     String,
+    String,
+    bool,
+    String,
 );
 
 /// A purpose session's supervisor gives up on its third exit within `CRASH_PERIOD` (two restarts are allowed), and
@@ -2292,7 +2295,7 @@ impl TerminalsServer {
         // session runs every group of a goal.
         let steps: Vec<GroupStepRow> = match sqlx::query_as(
                 "SELECT gg.session_id, gg.goal_id, st.id, st.text, st.verify, st.done_ms, st.output, gg.finishing, \
-                 COALESCE(gg.worktree, ''), gg.verifying \
+                 COALESCE(gg.worktree, ''), gg.verifying, st.run_command, st.run_passed, st.run_output \
                  FROM goal_groups gg JOIN goal_steps st ON st.goal_id = gg.goal_id AND st.group_n = gg.n \
                  AND st.replaced_ms IS NULL \
                  WHERE gg.session_id IS NOT NULL AND (gg.state = 'running' OR NOT EXISTS (\
@@ -2393,6 +2396,7 @@ impl TerminalsServer {
                             verify: st.4.clone().unwrap_or_default(),
                             done_ms: st.5.unwrap_or_default(),
                             output: st.6.clone(),
+                            run: super::goals::step_run(&st.10, st.11, &st.12).into(),
                             ..Default::default()
                         })
                         .collect();

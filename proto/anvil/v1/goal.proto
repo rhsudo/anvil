@@ -97,6 +97,7 @@ message GoalStep {
   string verify = 3;
   bool manual = 4;
   int64 done_ms = 5;
+  // The verify's output; on a manual step, the session's report.
   string output = 6;
   // Set when the reader ticked a step that has a verify command, instead of running it: their reason.
   string ticked_reason = 7;
@@ -104,6 +105,15 @@ message GoalStep {
   string ticked_by = 8;
   // The corrected command the point of contact ran before it ticked the step.
   string ticked_command = 9;
+  // A manual step: the last run_tests its session made for it. Unset: none.
+  StepRun run = 10;
+}
+
+message StepRun {
+  string command = 1;
+  bool passed = 2;
+  // Its last lines.
+  string output = 3;
 }
 
 message GoalGroup {

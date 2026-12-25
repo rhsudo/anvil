@@ -921,6 +921,11 @@ impl HandleCall<goal::FinishEnd> for GoalsServer {
         m: goal::FinishEnd,
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::FinishEnd> {
+        if let Some((step, run)) = &m.run
+            && let Err(e) = self.keep_run(&m.session, &m.goal, m.n, step, run).await
+        {
+            eprintln!("anvil: keeping step {step}'s test run failed: {e:?}");
+        }
         self.finish_end(&m.session, &m.goal, m.n).await;
         Reply::now(())
     }
@@ -1016,6 +1021,7 @@ impl Goals {
             session: session.to_owned(),
             goal: goal.to_owned(),
             n,
+            run: None,
         };
         if let Err(e) = self.server.send(msg).await {
             eprintln!("anvil: ending finish_group failed: {e}");

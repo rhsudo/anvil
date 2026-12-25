@@ -2291,6 +2291,40 @@ impl GoalsServer {
         self.ledger.commit(tx).await
     }
 
+    /// The last run_tests made for a manual step, kept with it unless it was ticked meanwhile.
+    pub(super) async fn keep_run(
+        &self,
+        session: &str,
+        goal: &str,
+        n: i64,
+        step: &str,
+        run: &StepRun,
+    ) -> Result<(), AppError> {
+        let mut tx = crate::begin(self.pool()).await?;
+        let kept = sqlx::query(
+            "UPDATE goal_steps SET run_command = ?, run_passed = ?, run_output = ? \
+             WHERE goal_id = ? AND id = ? AND done_ms IS NULL AND replaced_ms IS NULL",
+        )
+        .bind(&run.command)
+        .bind(run.passed)
+        .bind(&run.output)
+        .bind(goal)
+        .bind(step)
+        .execute(&mut *tx)
+        .await?;
+        if kept.rows_affected() > 0 {
+            let change = group_change(
+                goal,
+                n,
+                "step_run",
+                Value::Null,
+                json!({ "step": step, "command": run.command, "passed": run.passed }),
+            );
+            ledger::record(&mut tx, &Actor::Session(session.to_owned()), change).await?;
+        }
+        self.ledger.commit(tx).await
+    }
+
     /// A repository session ticks its group's next manual step, with its evidence as the step's output.
     async fn tick_manual(
         &self,
@@ -4258,6 +4292,18 @@ impl HandleCall<goal::RunTests> for GoalsServer {
                     .into(),
             )));
         }
+        // The manual step this run is for: the next one as it starts. A run made while planning is for none.
+        let next = match self.building(&m.session).await {
+            Ok(_) => self.next_step(&r.goal, r.n).await,
+            Err(_) => Ok(None),
+        };
+        let step = match next {
+            Ok(next) => next.and_then(|(id, verify)| verify.is_none().then_some(id)),
+            Err(e) => {
+                self.busy.remove(&r.goal);
+                return Reply::now(Err(e));
+            }
+        };
         // The page shows it with finish_group's Stop, which group cancel presses too.
         let actor = Actor::Session(m.session.clone());
         if let Err(e) = self
@@ -4283,10 +4329,18 @@ impl HandleCall<goal::RunTests> for GoalsServer {
                     "Cancelled by the session: run_tests ended.".into(),
                 )),
             };
+            let run = match (&ran, step) {
+                // Without its container nothing ran.
+                (Ok((how, output)), Some(id)) if *how != Ran::NoContainer => {
+                    super::step_run(m.command.trim(), how.passed(), output).map(|run| (id, run))
+                }
+                _ => None,
+            };
             let end = goal::FinishEnd {
                 session,
                 goal: r.goal.clone(),
                 n: r.n,
+                run,
             };
             if let Err(e) = server.send(end).await {
                 eprintln!("anvil: ending run_tests failed: {e:?}");

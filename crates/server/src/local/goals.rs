@@ -36,6 +36,7 @@ use crate::otp::{
 use crate::proto::anvil::v1::{
     Decision, GetGoalResponse, GetIssueResponse, GetLaneGoalResponse, Goal, GoalCorrection,
     GoalDeviation, GoalGroup, GoalHistoryLine, GoalStage, GoalStep, LaneIssueMark, Proposal,
+    StepRun,
 };
 use crate::review::queue::Clock;
 use crate::{casts, requests};
@@ -2088,6 +2089,8 @@ pub mod goal {
         pub session: String,
         pub goal: String,
         pub n: i64,
+        /// A run_tests that ended, with the manual step it was made for.
+        pub run: Option<(String, StepRun)>,
     }
     pub struct GateBegin {
         pub session: String,
@@ -2928,7 +2931,20 @@ type StepRow = (
     String,
     String,
     String,
+    String,
+    bool,
+    String,
 );
+
+/// A step's run as its row keeps it: no command, no run.
+pub(super) fn step_run(command: &str, passed: bool, output: &str) -> Option<StepRun> {
+    (!command.is_empty()).then(|| StepRun {
+        command: command.to_owned(),
+        passed,
+        output: output.to_owned(),
+        ..Default::default()
+    })
+}
 
 const COLUMNS: &str = "id, issue_id, lane_id, continues_id, session_id, slug, title, cwd, kind, model, progress, \
                        ended_reason, created_ms, updated_ms";
@@ -4976,7 +4992,8 @@ impl GoalsServer {
         .fetch_all(self.pool())
         .await?;
         let steps: Vec<StepRow> = sqlx::query_as(
-            "SELECT group_n, id, text, verify, done_ms, output, ticked_reason, ticked_by, ticked_command FROM goal_steps WHERE goal_id = ? \
+            "SELECT group_n, id, text, verify, done_ms, output, ticked_reason, ticked_by, ticked_command, \
+             run_command, run_passed, run_output FROM goal_steps WHERE goal_id = ? \
              AND replaced_ms IS NULL ORDER BY group_n, CAST(substr(id, instr(id, '.') + 1) AS INTEGER)",
         )
         .bind(id)
@@ -5052,6 +5069,7 @@ impl GoalsServer {
                                 ticked_reason: s.6.clone(),
                                 ticked_by: s.7.clone(),
                                 ticked_command: s.8.clone(),
+                                run: step_run(&s.9, s.10, &s.11).into(),
                                 ..Default::default()
                             })
                             .collect(),

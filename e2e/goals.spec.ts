@@ -5,8 +5,9 @@ import { choose, combobox } from './combobox.ts';
 import type { Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
-import { basename } from 'node:path';
+import { basename, join } from 'node:path';
 import { scratch } from './scratch.ts';
 import { acceptedFacts, api, buildApprovedPlan, fake, FACT_TESTS, finishThroughAnvil, goalOf, groupPlan, repo, say, screen, sessionId, setCommands, setUpGoal, startGoal, VERDICTS } from './goal.ts';
 
@@ -813,6 +814,47 @@ test('with origin on Forgejo, one PR and one session run both groups, each with 
 		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
 		await api(page, 'LocalService/RemoveRepo', { path: dir });
 		await api(page, 'AuthService/ClearToken', {});
+		await setCommands(page, '');
+	}
+});
+
+// The session's words are its report, never "Output": that is a run Anvil made, and a step without one says so.
+test('a step ticked with evidence shows the run behind it', async ({ page }) => {
+	test.setTimeout(150_000);
+	await setCommands(page, fake);
+	const dir = repo(GROUPS);
+	mkdirSync(join(dir, 'scripts'));
+	writeFileSync(join(dir, 'scripts/in-container.sh'), '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
+	const sessions: string[] = [];
+	try {
+		await setUpGoal(page, dir, sessions);
+		await startGoal(page, sessions);
+		await buildApprovedPlan(page, 1, ['1'], ['- [ ] Try it — verify: evidence', '- [ ] Look at it — verify: evidence', '- [ ] Make made.txt — verify: `echo verified`']);
+		await say(page, 'tool run_tests {"command":"echo it-$((1 + 1))-ran"}');
+		await expect(screen(page)).toContainText('it-2-ran');
+		await say(page, 'tool complete_step {"id":"1.1","evidence":"I tried it."}');
+		await expect(screen(page)).toContainText('step 1.1 is ticked');
+		await say(page, 'tool complete_step {"id":"1.2","evidence":"I looked."}');
+		await expect(screen(page)).toContainText('step 1.2 is ticked');
+		await say(page, 'step 1.3');
+		await expect(screen(page)).toContainText('step 1.3 is ticked');
+
+		await page.getByRole('link', { name: 'Open the goal' }).click();
+		const steps = (await pickGroup(page, 0)).getByTestId('step');
+		const [tried, looked, made] = [steps.nth(0), steps.nth(1), steps.nth(2)];
+		await expect(tried.locator('summary')).toHaveText(["The session's report", 'Output']);
+		await expect(tried).toContainText('echo it-$((1 + 1))-ran passed');
+		await expect(tried).not.toContainText('No test run recorded');
+		await tried.getByText('Output', { exact: true }).click();
+		await expect(tried.locator('pre').nth(1)).toContainText('it-2-ran');
+		await expect(looked.locator('summary')).toHaveText(["The session's report"]);
+		await expect(looked).toContainText('No test run recorded');
+		await expect(made.locator('summary')).toHaveText(['Output']);
+		await expect(made).not.toContainText('No test run recorded');
+	} finally {
+		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });
+		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
 		await setCommands(page, '');
 	}
 });

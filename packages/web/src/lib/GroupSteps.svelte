@@ -1,6 +1,7 @@
 <!--
 	A group's steps (goals/group-sessions): ✓ once its verify command passed or the reader ticked it, the next step as a
 	checkbox while the group runs when it is manual (the reader checks it; Anvil decides), and each verify's last output.
+	A manual step shows the session's report, then the test run Anvil kept for it, or that there was none.
 	A next step with a verify command can be ticked too, only with a reason (its verify can't pass); the PR says so.
 	While the agent runs a step's verify, that step says "Checking…" and can't be ticked.
 	On the goal page and beside a group session's terminal.
@@ -42,6 +43,13 @@
 		}
 	}
 </script>
+
+{#snippet box(label: string, text: string)}
+	<details class="pl-[26px] text-[13px]">
+		<summary class="cursor-pointer text-muted-foreground">{label}</summary>
+		<pre class="max-h-60 overflow-auto rounded-md bg-muted p-2 font-code text-[12px] whitespace-pre-wrap">{text}</pre>
+	</details>
+{/snippet}
 
 <!-- A checklist: each step its own line, its verify command (or "evidence") on a quiet mono line under it. -->
 <ul class="m-0 flex list-none flex-col gap-3.5 pl-0 text-[14px]">
@@ -85,11 +93,12 @@
 				</form>
 			{/if}
 			{#if tickedLabel(st)}<span class="pl-[26px] text-[13px] text-muted-foreground">{tickedLabel(st)}</span>{/if}
-			{#if st.output}
-				<details class="pl-[26px] text-[13px]">
-					<summary class="cursor-pointer text-muted-foreground">Output</summary>
-					<pre class="max-h-60 overflow-auto rounded-md bg-muted p-2 font-code text-[12px] whitespace-pre-wrap">{st.output}</pre>
-				</details>
+			{#if st.output}{@render box(st.manual ? "The session's report" : 'Output', st.output)}{/if}
+			{#if st.run}
+				<p class="m-0 pl-[26px] text-[13px] text-muted-foreground"><code class="font-mono text-[12px] break-all">{st.run.command}</code> {st.run.passed ? 'passed' : 'failed'}</p>
+				{@render box('Output', st.run.output)}
+			{:else if st.manual && st.doneMs && st.output}
+				<span class="pl-[26px] text-[13px] text-muted-foreground">No test run recorded</span>
 			{/if}
 		</li>
 	{/each}

@@ -113,7 +113,8 @@ stateDiagram-v2
    are its own words, and the reader or the contact decides it. A one-shot's brief has the issue's comments too, read
    when its group starts: they win over the issue's text.
 3. **Build.** The session edits files and commits with `commit`. Each step goes through `complete_step`: Anvil runs its
-   verify. A departure is recorded with
+   verify. A step with no command is ticked with the session's report, and Anvil keeps the last `run_tests` made for it
+   (started while it was the next step) with its command, result and output; with none, the page says "No test run recorded". A departure is recorded with
    `record_deviation`.
 4. **Finish.** `finish_group` (below), until clean. Then the next group's plan, in the same session and worktree.
 5. **Final gate**, after the last group (below).
