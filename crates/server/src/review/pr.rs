@@ -44,6 +44,7 @@ use anvil_core::diff::show_scope::{
     SCOPE_CONTEXT_BUDGET, SCOPE_JOIN_LINES, ShownScope, show_scope_plan,
 };
 use anvil_core::host_access::access_message;
+use anvil_core::local::checks::RunState;
 use anvil_core::markdown::Links;
 use anvil_core::pr::commits::{
     PrCommit, commit_mark, commit_viewed_mark, commits_from_forgejo, selected_commit,
@@ -2044,6 +2045,19 @@ impl HandleCall<GetCommit> for PrActor {
     }
 }
 
+/// The wire's state for a local run's.
+fn run_state_wire(s: Option<RunState>) -> pb::LocalRunState {
+    match s {
+        None => pb::LocalRunState::LOCAL_RUN_STATE_UNSPECIFIED,
+        Some(RunState::Queued) => pb::LocalRunState::LOCAL_RUN_STATE_QUEUED,
+        Some(RunState::Running) => pb::LocalRunState::LOCAL_RUN_STATE_RUNNING,
+        Some(RunState::Finished) => pb::LocalRunState::LOCAL_RUN_STATE_FINISHED,
+        Some(RunState::Stopped) => pb::LocalRunState::LOCAL_RUN_STATE_STOPPED,
+        Some(RunState::Interrupted) => pb::LocalRunState::LOCAL_RUN_STATE_INTERRUPTED,
+        Some(RunState::NoJobs) => pb::LocalRunState::LOCAL_RUN_STATE_NO_JOBS,
+    }
+}
+
 /// The PR's head checks, read fresh each time: the tab re-reads while jobs run, as the donor's list does.
 impl HandleCall<GetChecks> for PrActor {
     async fn handle_call(&mut self, msg: GetChecks, _: &Ctx<Self>) -> Reply<Self, GetChecks> {
@@ -2069,6 +2083,10 @@ impl HandleCall<GetChecks> for PrActor {
             let (runs, statuses) =
                 futures::try_join!(f.action_runs(&repo, &sha), f.commit_statuses(&repo, &sha),)
                     .map_err(host_error(&repo))?;
+            // The newest run's state, for a local repository only: a Forgejo run's `status` means something else. A run
+            // queued behind another has no job yet, so the jobs alone would hide it.
+            let run_state = local::parse_key(&repo)
+                .and_then(|_| RunState::parse(runs.first()?.get("status")?.as_str()?));
             let id = |v: &serde_json::Value, k: &str| v.get(k).and_then(serde_json::Value::as_i64);
             let run_ids: Vec<i64> = runs.iter().filter_map(|r| id(r, "id")).collect();
             let jobs = f
@@ -2106,6 +2124,7 @@ impl HandleCall<GetChecks> for PrActor {
                 attention: counts.attention as u32,
                 cancelled: counts.cancelled as u32,
                 running: counts.running as u32,
+                run_state: run_state_wire(run_state).into(),
                 checks: ordered_checks(&current, CheckFilter::All)
                     .iter()
                     .map(|c| check_proto(c, now))

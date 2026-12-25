@@ -95,12 +95,12 @@
 	const runState = $derived(checks?.runState ?? LocalRunState.UNSPECIFIED);
 	/** Stop while a run is queued (no job yet) or running. */
 	const live = $derived(!!checks && (checks.running > 0 || runState === LocalRunState.QUEUED || runState === LocalRunState.RUNNING));
-	const runLine: Partial<Record<LocalRunState, string>> = {
+	const runLine: Partial<Record<LocalRunState, string>> = $derived({
 		[LocalRunState.QUEUED]: 'Queued: it starts when the run ahead of it ends.',
 		[LocalRunState.STOPPED]: 'Stopped: this run was stopped before it finished.',
-		[LocalRunState.INTERRUPTED]: 'Interrupted: Anvil stopped while this run was queued or running.',
+		[LocalRunState.INTERRUPTED]: `Interrupted: Anvil stopped${folder ? '' : ', or the pull request closed,'} while this run was queued or running.`,
 		[LocalRunState.NO_JOBS]: 'No jobs: the workflows have none for this event.'
-	};
+	});
 
 	// No filters: the server lists failing checks first, then running ones (crates/core/src/pr/checks.rs).
 	const listed = $derived(checks?.checks ?? []);

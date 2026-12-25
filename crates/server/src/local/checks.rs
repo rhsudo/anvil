@@ -66,12 +66,11 @@ pub struct Latest {
     pub repo: String,
     pub folder: String,
 }
-/// `Latest`'s answer: the run's commit, whether the files have changed since (stale), and its state.
+/// `Latest`'s answer: the run's commit, and whether the files have changed since (stale).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LatestRun {
     pub sha: String,
     pub stale: bool,
-    pub state: RunState,
 }
 /// What the checks at `sha` mean for a merge.
 pub struct AtHead {
@@ -1251,14 +1250,14 @@ impl HandleCall<Stop> for LocalChecks {
 
 impl HandleCall<Latest> for LocalChecks {
     async fn handle_call(&mut self, l: Latest, _: &Ctx<Self>) -> Reply<Self, Latest> {
-        let row: Result<Option<(String, String, String)>, _> = sqlx::query_as(
-            "SELECT sha, tree, state FROM local_check_runs WHERE repo_path = ? AND folder = ? ORDER BY id DESC LIMIT 1",
+        let row: Result<Option<(String, String)>, _> = sqlx::query_as(
+            "SELECT sha, tree FROM local_check_runs WHERE repo_path = ? AND folder = ? ORDER BY id DESC LIMIT 1",
         )
         .bind(&l.repo)
         .bind(&l.folder)
         .fetch_optional(&self.pool)
         .await;
-        let (sha, tree, state) = match row {
+        let (sha, tree) = match row {
             Ok(Some(r)) => r,
             Ok(None) => return Reply::now(Ok(None)),
             Err(e) => return Reply::now(Err(e.into())),
@@ -1269,8 +1268,6 @@ impl HandleCall<Latest> for LocalChecks {
             Ok(Some(LatestRun {
                 sha,
                 stale: now.tree != tree,
-                // The table holds only what `as_str` wrote.
-                state: RunState::parse(&state).unwrap_or(RunState::Interrupted),
             }))
         })
     }
