@@ -1,10 +1,11 @@
 <!--
 	The Issues page, as a list by lane (tabs: Open, Ready for work, In progress, Done, Parked) or as a board, the reader's
-	pick, remembered; each lane (or a lane's column) shows three cards, then three more or all. The board: every issue on its way from inbox to done (issue → goal → groups → pull requests), placed
+	pick, remembered; each lane (or a lane's column) shows three cards, then three more or all. The board: every open issue on its way from inbox to review (issue → goal → groups → pull requests), placed
 	by what Anvil recorded (lib/board.ts), never dragged. A card says where its work is and what waits on the reader; an
 	issue filed on Forgejo before Anvil stopped filing links there. Its corrections are a count on it. Done
-	shows the last 14 days unless asked for all; an open idea is in the first column, parked issues wait in a folded row. A card opens its goal,
-	else its issue.
+	issues are only in the list: its Done tab shows the last 14 days, the latest first, unless asked for all or searched,
+	and a board search that matches some links there. An open idea is in the first column, parked issues wait behind the
+	lane's "n parked", and a lane with nothing in a column is only its row. A card opens its goal, else its issue.
 	Each repository folds, and in it each lane (Anvil's own, in the reader's order, empty ones too, no lane last); folds are
 	remembered. A lane's row shows its goal's first line, done of total, its age and its lead time; its menu renames it,
 	edits its goal or archives it, and it moves by drag or Alt+Up/Down. Archived lanes wait in a fold with Restore. In a
@@ -65,8 +66,7 @@
 		{ lane: 'inbox', title: 'Inbox' },
 		{ lane: 'shaping', title: 'Shaping' },
 		{ lane: 'building', title: 'Building' },
-		{ lane: 'review', title: 'In review' },
-		{ lane: 'done', title: 'Done' }
+		{ lane: 'review', title: 'In review' }
 	];
 	// Search: every word in the card's title, key, id, initiative, type or state.
 	let query = $state('');
@@ -75,7 +75,7 @@
 	const shown = $derived(
 		cards.filter((c) => !archivedLane(c) && matches([c.title, c.issue?.key ?? '', c.key, c.initiative, c.issue?.type ?? '', c.issue?.state ?? '', c.priority], query))
 	);
-	// What waits on the reader first, then by priority, then the newest.
+	// What waits on the reader first, then by priority, then the newest; done ones only the newest first.
 	const inLane = (lane: Lane, repo?: string, initiative?: string) =>
 		shown
 			.filter(
@@ -83,9 +83,12 @@
 					c.lane === lane &&
 					(repo === undefined || c.repo === repo) &&
 					(initiative === undefined || c.initiative === initiative) &&
-					(lane !== 'done' || allDone || Date.now() - c.updated < 14 * DAY)
+					(lane !== 'done' || allDone || !!query.trim() || Date.now() - c.updated < 14 * DAY)
 			)
-			.sort((a, b) => Number(!!b.needs) - Number(!!a.needs) || priorityRank(a.priority) - priorityRank(b.priority) || b.updated - a.updated);
+			.sort(
+				(a, b) =>
+					(lane === 'done' ? 0 : Number(!!b.needs) - Number(!!a.needs) || priorityRank(a.priority) - priorityRank(b.priority)) || b.updated - a.updated
+			);
 	/** An initiative's done cards older than 14 days: its own Show all counts only those. */
 	const olderDone = (repo: string, initiative: string) =>
 		shown.filter((c) => c.lane === 'done' && c.repo === repo && c.initiative === initiative && Date.now() - c.updated >= 14 * DAY).length;
@@ -238,8 +241,9 @@
 	const tabItems = $derived(
 		TABS.map((t) => ({ id: t.id, label: t.label, count: shown.filter((c) => t.lanes.some((l) => l === c.lane) && fits(t, c)).length }))
 	);
-	/** The board's five columns, even, each wide enough for a card: the board scrolls sideways when the window is narrower. */
-	const columnsTemplate = 'repeat(5, minmax(280px, 1fr))';
+	const doneCount = $derived(tabItems.find((t) => t.id === 'done')?.count ?? 0);
+	/** The board's four columns, even, each wide enough for a card: the board scrolls sideways when the window is narrower. */
+	const columnsTemplate = 'repeat(4, minmax(280px, 1fr))';
 	// Three cards a lane (a list lane, or a lane's column on the board) until the reader asks for more.
 	const FIRST = 3;
 	/** The lanes whose parked cards the reader opened on the board. */
@@ -285,7 +289,7 @@
 
 {#snippet card(c: Card)}
 	<li
-		class="grid min-w-0 gap-1.5 rounded-[var(--ds-radius)] border border-border bg-card p-2.5 [overflow-wrap:anywhere] {c.needs ? 'shadow-[inset_2px_0_0_var(--primary)]' : ''} {c.lane === 'done' ? 'opacity-70' : ''}"
+		class="grid min-w-0 gap-1.5 rounded-[var(--ds-radius)] border border-border bg-card p-2.5 [overflow-wrap:anywhere] {c.needs ? 'shadow-[inset_2px_0_0_var(--primary)]' : ''}"
 		data-testid="board-card"
 	>
 		<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- href() resolves the route; only the query differs -->
@@ -365,6 +369,17 @@
 	</Toolbar>
 	<div>
 		{#if error}<Banner tone="danger" icon="alert">{error}</Banner>{/if}
+		{#if view === 'board' && query.trim() && doneCount}
+			<!-- Done has no column: a search says what it found there, and goes to it. -->
+			<button
+				type="button"
+				class="mx-3 my-2 text-[12px] text-muted-foreground underline hover:text-foreground"
+				onclick={() => {
+					setView('list');
+					tab = 'done';
+				}}>{doneCount} more in Done</button
+			>
+		{/if}
 		{#if view === 'list'}<div class="px-3 pt-2"><PRTabs label="Issue states" bind:value={tab} items={tabItems} /></div>{/if}
 	</div>
 	{#if loaded && !cards.length}
@@ -374,7 +389,7 @@
 	{:else}
 		<!-- The columns head the board once; each repository is a swimlane under them, folded on its name. -->
 		<div class="@container min-h-0 overflow-auto">
-			<div class={view === 'board' ? 'min-w-[1400px]' : 'pb-3'}>
+			<div class={view === 'board' ? 'min-w-[1120px]' : 'pb-3'}>
 				{#if view === 'board'}
 					<div class="sticky top-0 z-[1] grid bg-background" style:grid-template-columns={columnsTemplate}>
 						{#each COLUMNS as col, i (col.lane)}
@@ -404,7 +419,7 @@
 							<!-- Down while open, right while folded: the row says it folds. -->
 							<Icon name="chevron-down" size={14} class="flex-none text-muted-foreground transition-transform group-[:not([open])]:-rotate-90" />
 						</summary>
-						<!-- An initiative per group, folded on its name; its cards in the same five columns. -->
+						<!-- An initiative per group, folded on its name; its cards in the same four columns. -->
 						{@render editor(repo)}
 						{#each initiativesOf(repo) as initiative (initiative)}
 							{@const key = initiativeKey(repo, initiative)}
@@ -470,10 +485,11 @@
 										</ul>
 										{@render more(k, all.length)}
 									{/if}
-									{#if tab === 'done' && olderDone(repo, initiative)}
+									{#if tab === 'done' && !query.trim() && olderDone(repo, initiative)}
 										<button type="button" class="{btn('ghost')} mb-2 ml-4" onclick={() => (allDone = !allDone)}>{allDone ? 'Last 14 days' : `Show all (${olderDone(repo, initiative)} older)`}</button>
 									{/if}
 								{:else}
+								{#if openIn(repo, initiative)}
 								<div class="grid" style:grid-template-columns={columnsTemplate}>
 									{#each COLUMNS as col, i (col.lane)}
 										{@const all = inLane(col.lane, repo, initiative)}
@@ -483,14 +499,10 @@
 												{#each all.slice(0, limitOf(k)) as c (c.key)}{@render card(c)}{/each}
 											</ul>
 											{@render more(k, all.length)}
-											{#if col.lane === 'done' && olderDone(repo, initiative)}
-												<button type="button" class="{btn('ghost')} mx-2 mb-2 self-start" onclick={() => (allDone = !allDone)}
-													>{allDone ? 'Last 14 days' : `Show all (${olderDone(repo, initiative)} older)`}</button
-												>
-											{/if}
 										</section>
 									{/each}
 								</div>
+								{/if}
 								{@render parkedCards(repo, initiative, key)}
 								{/if}
 							</details>

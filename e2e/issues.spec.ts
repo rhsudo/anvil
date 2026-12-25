@@ -618,3 +618,81 @@ test('a lane made on an unlinked repository is its own fold on the board', async
 		await api(page, 'LocalService/RemoveRepo', { path: dir });
 	}
 });
+
+// Done issues have no column on the board: they are all under the list's Done tab.
+const closedIssue = async (page: Page, cwd: string, title: string, priority = '') => {
+	const id = (await (await api(page, 'IssueService/CreateIssue', { cwd, type: 'work', title, body: 'x' })).json()).issue.id as string;
+	if (priority) expect((await api(page, 'IssueService/SetIssueLane', { id, priority, laneId: 0 })).ok()).toBe(true);
+	expect((await api(page, 'IssueService/SetIssueState', { id, state: 'closed', evidenceKind: 'note', evidence: 'Done.' })).ok()).toBe(true);
+	return id;
+};
+
+test('the Done tab lists the last closed first, whatever its priority', async ({ page }) => {
+	const dir = repo();
+	const made: string[] = [];
+	try {
+		const added = await (await api(page, 'LocalService/AddRepo', { path: dir })).json();
+		made.push(await closedIssue(page, added.path, 'Closed earlier', 'high'));
+		made.push(await closedIssue(page, added.path, 'Closed last', 'low'));
+		await page.goto('/issues');
+		await page.getByRole('tab', { name: /^Done/ }).click();
+		await expect(page.locator(`[id="${dir}"]`).getByTestId('board-card')).toHaveText([/Closed last/, /Closed earlier/]);
+	} finally {
+		for (const id of made) await api(page, 'IssueService/ArchiveIssue', { id });
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+	}
+});
+
+test('the board has no Done column, and a lane with only closed issues is just its header', async ({ page }) => {
+	const dir = repo();
+	const made: string[] = [];
+	try {
+		const added = await (await api(page, 'LocalService/AddRepo', { path: dir })).json();
+		made.push(await closedIssue(page, added.path, 'Finished and gone'));
+		await page.goto('/issues');
+		await page.getByRole('button', { name: 'Board', exact: true }).click();
+		await expect(page.getByRole('heading', { level: 2 })).toHaveText([/^Inbox/, /^Shaping/, /^Building/, /^In review/]);
+		const lane = page.locator(`[id="${dir}"]`).getByTestId('initiative');
+		await expect(lane.getByTestId('lane-row')).toContainText('0 open');
+		await expect(lane).toHaveAttribute('open');
+		await expect(lane.getByTestId('board-card')).toHaveCount(0);
+		await expect(lane.locator('section')).toHaveCount(0);
+
+		await page.getByRole('button', { name: 'List', exact: true }).click();
+		await page.getByRole('tab', { name: /^Done/ }).click();
+		await expect(lane.getByTestId('board-card')).toHaveText([/Finished and gone/]);
+	} finally {
+		for (const id of made) await api(page, 'IssueService/ArchiveIssue', { id });
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+	}
+});
+
+test('a board search that matches only a closed issue links to it under Done', async ({ page }) => {
+	const dir = repo();
+	const made: string[] = [];
+	try {
+		const added = await (await api(page, 'LocalService/AddRepo', { path: dir })).json();
+		made.push(await closedIssue(page, added.path, 'Zeppelin moored'));
+		const search = page.getByLabel('Search issues');
+		const link = page.getByRole('button', { name: '1 more in Done' });
+		const find = async () => {
+			await page.goto('/issues');
+			await page.getByRole('button', { name: 'Board', exact: true }).click();
+			await expect(page.getByRole('heading', { name: /^Inbox/ })).toBeVisible();
+			await expect(page.getByRole('button', { name: /more in Done$/ })).toHaveCount(0);
+			await search.fill('zeppelin');
+			await link.click();
+			await expect(page.getByRole('tab', { name: /^Done/ })).toHaveAttribute('aria-selected', 'true');
+			await expect(search).toHaveValue('zeppelin');
+			await expect(page.getByTestId('board-card')).toHaveText([/Zeppelin moored/]);
+		};
+		await find();
+		// Three weeks on, past the Done tab's 14 days: a search still shows it.
+		await page.clock.install({ time: new Date(Date.now() + 21 * 86_400_000) });
+		await find();
+		await expect(page.getByRole('button', { name: /^Show all/ })).toHaveCount(0);
+	} finally {
+		for (const id of made) await api(page, 'IssueService/ArchiveIssue', { id });
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+	}
+});
