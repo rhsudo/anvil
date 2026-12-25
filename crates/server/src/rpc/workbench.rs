@@ -3,6 +3,8 @@ use crate::workbench::user_data;
 
 pub struct WorkbenchSvc {
     pub workbench: crate::workbench::Workbench,
+    /// Anvil's data folder, where goals' worktrees live.
+    pub data: std::path::PathBuf,
 }
 
 /// A user-data failure as the code VS Code's file service needs: a missing file is NOT_FOUND (it then seeds
@@ -23,7 +25,7 @@ impl WorkbenchService for WorkbenchSvc {
     async fn start_workbench(
         &self,
         _: RequestContext,
-        _: ServiceRequest<'_, StartWorkbenchRequest>,
+        request: ServiceRequest<'_, StartWorkbenchRequest>,
     ) -> ServiceResult<StartWorkbenchResponse> {
         self.workbench
             .socket()
@@ -37,6 +39,10 @@ impl WorkbenchService for WorkbenchSvc {
         Response::ok(StartWorkbenchResponse {
             token: self.workbench.token().to_owned(),
             webview_origin,
+            trusted: crate::local::goals::trusted(
+                &self.data,
+                std::path::Path::new(&request.to_owned_message().folder),
+            ),
             ..Default::default()
         })
     }

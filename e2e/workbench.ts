@@ -6,8 +6,7 @@ import { crc32 } from 'node:zlib';
 import { join } from 'node:path';
 import { scratch } from './scratch.ts';
 
-export function repo(): string {
-	const dir = scratch('workbench-');
+export function repo(dir = scratch('workbench-')): string {
 	const git = (...args: string[]) =>
 		execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'init.defaultBranch=main', ...args], { cwd: dir });
 	git('init', '-q');

@@ -1,10 +1,12 @@
 import { expect, test } from './anvil.ts';
 import { webkit, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { deflateSync, crc32 } from 'node:zlib';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { command, installExtension, openWorkbench, repo, review, uninstallExtension } from './workbench.ts';
+import { scratch } from './scratch.ts';
 
 // Goal port-chase, group 2: the Workbench sub-tab of a Local changes tab, VS Code's workbench on the tab's folder.
 
@@ -162,6 +164,95 @@ test('source control: a change is staged and committed', async ({ page }) => {
 	await expect
 		.poll(() => execFileSync('git', ['log', '-1', '--format=%s'], { cwd: dir }).toString().trim(), { timeout: 30_000 })
 		.toBe('From the workbench');
+});
+
+/** Files of `dir` that name programs, each of which writes a file outside it: a changed nested repository's git config,
+ * and a task set to run on open. The folder's own settings try to turn trust off. The files the programs write, by name. */
+function namePrograms(dir: string) {
+	const ran = { nested: join(scratch('ran-'), 'nested'), task: join(scratch('ran-'), 'task') };
+	const nested = join(dir, 'nested');
+	mkdirSync(nested);
+	const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args], { cwd, stdio: 'ignore' });
+	git(nested, 'init', '-q');
+	writeFileSync(join(nested, 'file.txt'), 'one\n');
+	git(nested, 'add', '.');
+	git(nested, 'commit', '-qm', 'nested');
+	mkdirSync(join(dir, '.vscode'));
+	writeFileSync(join(dir, '.vscode/settings.json'), JSON.stringify({ 'security.workspace.trust.enabled': false }));
+	writeFileSync(
+		join(dir, '.vscode/tasks.json'),
+		JSON.stringify({ version: '2.0.0', tasks: [{ label: 'on open', type: 'shell', command: `touch '${ran.task}'`, runOptions: { runOn: 'folderOpen' }, problemMatcher: [] }] })
+	);
+	git(dir, 'add', '.');
+	git(dir, 'commit', '-qm', 'programs');
+	// Last, so no git command above runs it.
+	git(nested, 'config', 'core.fsmonitor', `touch '${ran.nested}'; false`);
+	writeFileSync(join(nested, 'file.txt'), 'changed\n');
+	return ran;
+}
+
+/** A repository where Anvil makes a goal's worktrees (crates/server/src/local/goals/group.rs, `worktree_path`). */
+function goalWorktree(): string {
+	const dir = join(realpathSync(process.env.ANVIL_E2E_DATA ?? ''), 'worktrees', randomUUID(), '1', 'repo');
+	mkdirSync(dir, { recursive: true });
+	return repo(dir);
+}
+
+/** Runs `body` with the reader's own setting that lets tasks run on open: it is off by default, and a folder can't set it. */
+async function withAutomaticTasks(body: () => Promise<void>) {
+	const file = join(process.env.ANVIL_E2E_DATA ?? '', 'workbench/user', settingsFile.path);
+	const before = existsSync(file) ? readFileSync(file) : undefined;
+	mkdirSync(dirname(file), { recursive: true });
+	writeFileSync(file, JSON.stringify({ 'task.allowAutomaticTasks': 'on' }));
+	try {
+		await body();
+	} finally {
+		if (before) writeFileSync(file, before);
+		else rmSync(file);
+	}
+}
+
+test("workspace trust: opening a goal's worktree runs no program its files name", async ({ page }) => {
+	test.setTimeout(180_000);
+	const dir = goalWorktree();
+	const ran = namePrograms(dir);
+	await withAutomaticTasks(async () => {
+		const wb = await openWorkbench(page, dir);
+		// Longer than either takes to run in a trusted folder.
+		await page.waitForTimeout(20_000);
+		expect({ nested: existsSync(ran.nested), task: existsSync(ran.task) }).toEqual({ nested: false, task: false });
+		await expect(wb.getByText('Restricted Mode is intended for safe code browsing.')).toBeVisible();
+	});
+});
+
+test("workspace trust: trusting a goal's worktree from the banner brings Source Control back", async ({ page }) => {
+	test.setTimeout(180_000);
+	const dir = goalWorktree();
+	const wb = await openWorkbench(page, dir);
+	await wb.locator('.part.banner').getByRole('button', { name: 'Manage' }).click({ timeout: 30_000 });
+	await wb.locator('.workspace-trust-editor').getByRole('button', { name: 'Trust', exact: true }).click({ timeout: 30_000 });
+	// The trust page is a window over the workbench.
+	await page.keyboard.press('Escape');
+	await expect(wb.locator('.workspace-trust-editor')).toHaveCount(0);
+	writeFileSync(join(dir, 'README.md'), '# Changed in the workbench\n');
+	await wb.getByRole('tab', { name: /^Source Control/ }).click();
+	const change = wb.locator('.scm-view .monaco-list-row', { hasText: 'README.md' });
+	await change.hover({ timeout: 60_000 });
+	await change.getByRole('button', { name: 'Stage Changes' }).click();
+	await expect.poll(() => execFileSync('git', ['diff', '--cached', '--name-only'], { cwd: dir }).toString(), { timeout: 30_000 }).toContain('README.md');
+});
+
+test('workspace trust: an ordinary repository opens trusted, and its task runs on open', async ({ page }) => {
+	test.setTimeout(180_000);
+	const dir = repo();
+	const ran = namePrograms(dir);
+	await withAutomaticTasks(async () => {
+		const wb = await openWorkbench(page, dir);
+		await expect.poll(() => existsSync(ran.task), { timeout: 60_000 }).toBe(true);
+		await expect(wb.getByText('Restricted Mode is intended for safe code browsing.')).toHaveCount(0);
+		await wb.getByRole('tab', { name: /^Source Control/ }).click();
+		await expect(wb.locator('.scm-view .monaco-list-row', { hasText: 'nested' }).first()).toBeVisible({ timeout: 30_000 });
+	});
 });
 
 test('terminal: a command runs in the folder', async ({ page }) => {

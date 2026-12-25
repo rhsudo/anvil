@@ -658,6 +658,22 @@ workspace is `vscode-remote`.
   (`Workbench::resource`).
   `GET /workbench/resource?path=`, in the app too. An `<img>` can carry no token, and the files are no secret (any
   program of the reader's can read them), so the guard is `Sec-Fetch-Site`: another site's page is refused.
+- **A goal's worktree opens in Restricted Mode** (decided 2026-12-25, ANVIL-422). Its sessions write its files, and VS Code
+  runs programs a trusted folder's files name, as the reader and outside every sandbox. Opening a worktree ran the
+  program that a nested repository's git config named (`core.fsmonitor`), through the Git extension's own `git status`.
+  - **VS Code's Workspace Trust** does the holding back. `StartWorkbench` takes the folder and answers `trusted`
+    (`goals::trusted`, by path: anything under `<data>/worktrees` but `issues/`, whose worktrees the reader works by
+    hand; a folder it can't resolve isn't trusted either). `start.ts` turns trust on (`enableWorkspaceTrust`) for an
+    untrusted folder only. Without that option VS Code trusts every folder, whatever `workspaceProvider.trusted` says.
+  - **Off until the reader trusts the folder:** Source Control, tasks, tests, debugging, TypeScript's and JavaScript's
+    language features, the folder's own settings that name programs, and every installed extension that doesn't declare
+    support for untrusted folders. Reading, editing and searching work.
+  - **To trust it:** Manage in the Restricted Mode banner, then Trust. The programs its files name can then run as the
+    reader, some at once. VS Code remembers it for that folder, so it covers what the goal's sessions write there later.
+  - **A folder can't trust itself:** `security.workspace.trust.*` and `task.allowAutomaticTasks` (tasks that run on open,
+    off by default) are read from the reader's own settings only.
+  - **Not `git.*` defaults,** which the worktree's `.vscode/settings.json` overrides, and not a wrapper around git: it
+    would follow git's arguments for one way in and leave the others open.
 - **Settings on disk** (decided 2026-12-11, ANVI-140). The workbench's user data (`vscode-userdata:`: settings,
   keybindings, snippets) is kept in `<data>/workbench/user/` through `WorkbenchService`'s user-data calls, every path
   confined to that folder; the page's IndexedDB is not kept by the app's window. Anvil's defaults are written only
@@ -824,7 +840,8 @@ goal's session commits and merges through Anvil's `commit` and `merge_main` tool
 - **Not a copy of the repository per goal:** the session would own that copy's git settings, which Anvil's git would obey.
 - **Unproven where the tests run:** the container has no OS sandbox, so the tests that run git under one
   (`anvil-sandbox.test.ts`) are skipped there and in CI. A live Claude Code session was tried on the Mac on 2026-12-24.
-- **Still open:** the workbench's own Git extension may run a nested repository's program (ANVIL-422).
+- **The workbench's own Git extension** would look inside one: a goal's worktree opens there in Restricted Mode, where the
+  extension is off (Workbench relay and page, Workspace Trust).
 
 *Amended 2026-12-24: pi's `write` and `edit` stay in the sandbox's writable folders* (ANVIL-418). They run in pi, outside
 the sandbox, and were held only to `denyWrite`. `anvil-sandbox.ts` now refuses both unless the file lands, links followed,

@@ -15,6 +15,7 @@ pub use council::Resolution;
 pub use gate::{final_gate, gate_passed};
 pub(crate) use group::add_worktree;
 pub use group::finish::finish_group;
+pub use group::trusted;
 pub(crate) use work::OPEN_PR_LIMIT;
 
 use std::collections::{HashMap, HashSet};

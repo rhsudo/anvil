@@ -521,6 +521,13 @@ pub fn app(actors: &Actors) -> Router {
     .register(connect);
     let connect = Arc::new(rpc::WorkbenchSvc {
         workbench: actors.workbench.clone(),
+        data: actors
+            .pool
+            .connect_options()
+            .get_filename()
+            .parent()
+            .unwrap_or(Path::new("."))
+            .to_path_buf(),
     })
     .register(connect);
     let sessions = actors.terminals.clone();

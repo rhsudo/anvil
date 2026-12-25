@@ -23,13 +23,19 @@ service WorkbenchService {
   rpc RenameUserData(RenameUserDataRequest) returns (RenameUserDataResponse);
 }
 
-message StartWorkbenchRequest {}
+message StartWorkbenchRequest {
+  // The folder the page opens, as a path on the reader's machine.
+  string folder = 1;
+}
 
 message StartWorkbenchResponse {
   string token = 1;
   // Where the workbench's webviews load their frame (`http://127.0.0.1:<port>`): another origin than Anvil's pages,
   // so an extension's webview cannot reach them.
   string webview_origin = 2;
+  // Whether VS Code may trust the folder from the start. False for a goal's worktree, whose files its sessions write: it
+  // opens in Restricted Mode until the reader trusts it. False too for a folder that is missing or not named.
+  bool trusted = 3;
 }
 
 message StatUserDataRequest {
