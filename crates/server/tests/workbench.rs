@@ -338,6 +338,56 @@ async fn relay_refuses_foreign_origin_and_bad_token() {
     assert_eq!(echo, b"hello");
 }
 
+/// A goal's sessions write its worktree, and VS Code runs programs a trusted folder's files name: only the reader's own
+/// folders open trusted.
+#[tokio::test]
+async fn a_goals_worktree_is_not_trusted() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let (host, dir) = serve(fake_server()).await;
+    let own = tempfile::tempdir().unwrap();
+    let at = |rel: &str| {
+        let path = dir.path().join("worktrees").join(rel);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    };
+    let goal = at("5f0c/1/repo");
+    let link = |to: &Path, from: std::path::PathBuf| {
+        std::os::unix::fs::symlink(to, &from).unwrap();
+        from
+    };
+    let http = reqwest::Client::new();
+    for (what, folder, trusted) in [
+        ("a goal's worktree", goal.clone(), false),
+        // VS Code's Git extension looks for repositories in the folder's subfolders.
+        ("every goal's worktrees", at(""), false),
+        ("a goal's worktrees", at("5f0c"), false),
+        ("a group's folder", at("5f0c/1"), false),
+        ("a folder in it", at("5f0c/1/repo/src"), false),
+        ("a link to it", link(&goal, own.path().join("in")), false),
+        ("a link in it", link(own.path(), goal.join("out")), false),
+        ("the final gate's base", at("5f0c/base/repo"), false),
+        ("a missing folder", own.path().join("none"), false),
+        ("no folder", "".into(), false),
+        ("an issue's worktree", at("issues/9a1b/repo"), true),
+        ("the reader's folder", own.path().into(), true),
+    ] {
+        let res: serde_json::Value = http
+            .post(format!(
+                "http://{host}/api/anvil.v1.WorkbenchService/StartWorkbench"
+            ))
+            .json(&serde_json::json!({ "folder": folder }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(res["token"].is_string(), "{what}: {res}");
+        // The JSON leaves a false out.
+        assert_eq!(res["trusted"] == true, trusted, "{what}: {res}");
+    }
+}
+
 #[tokio::test]
 async fn no_other_site_frames_the_workbench_page() {
     // A framed /workbench is Anvil's own origin: it would pass the relay's Origin check. Only Anvil and the app's window.

@@ -19,6 +19,9 @@ const REMOTE_AUTHORITY = 'anvil';
 export type WorkbenchOptions = {
 	/** The folder to open, as a path on the reader's machine. */
 	folder: string;
+	/** Whether the folder is the reader's own (`StartWorkbench`). Any other opens in VS Code's Restricted Mode, which runs
+	 * no program its files name until the reader trusts it. */
+	trusted: boolean;
 	relay: Relay;
 	/** Where settings, keybindings and snippets are kept: Anvil's disk, so a reload keeps them. */
 	userData: UserData;
@@ -29,7 +32,7 @@ export type WorkbenchOptions = {
 };
 
 /** Starts VS Code's workbench in `container` on `folder`. Once per page: the services cannot start twice. */
-export async function startWorkbench(container: HTMLElement, { folder, relay, userData, resources, webviewOrigin }: WorkbenchOptions): Promise<void> {
+export async function startWorkbench(container: HTMLElement, { folder, trusted, relay, userData, resources, webviewOrigin }: WorkbenchOptions): Promise<void> {
 	setupWorkers();
 	logMissingServices();
 	explainMissingDebugger();
@@ -56,7 +59,7 @@ export async function startWorkbench(container: HTMLElement, { folder, relay, us
 		container,
 		{
 			workspaceProvider: {
-				trusted: true,
+				trusted,
 				// One folder per tab: Anvil opens another by reloading the page on it.
 				open: () => Promise.resolve(false),
 				workspace: { folderUri: Uri.from({ scheme: 'vscode-remote', authority: REMOTE_AUTHORITY, path: folder }) }
@@ -70,6 +73,8 @@ export async function startWorkbench(container: HTMLElement, { folder, relay, us
 				...WORKBENCH_CONFIGURATION_DEFAULTS,
 				...SAFETY_DEFAULTS
 			},
+			// What decides (nothing reads the provider's `trusted`): off, VS Code trusts every folder.
+			enableWorkspaceTrust: !trusted,
 			remoteAuthority: REMOTE_AUTHORITY,
 			webSocketFactory: relaySocketFactory(relay),
 			// An extension's file on the server (an icon, a theme) by URL: Anvil serves the extension folders' files.

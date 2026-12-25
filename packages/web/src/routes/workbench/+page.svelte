@@ -58,7 +58,7 @@
 			try {
 				if (!folder) throw new Error('No folder to open');
 				// Starts the server (or says why it can't) and gives the browser's relay its token.
-				const { token, webviewOrigin } = await workbench.startWorkbench({});
+				const { token, webviewOrigin, trusted } = await workbench.startWorkbench({ folder });
 				const { runWorkbenchCommand, saveWorkbenchState, startWorkbench, UserDataError } = await import('@anvil/workbench');
 				// The pane asks before it moves to another folder, so this folder's open editors come back.
 				addEventListener('message', (event: MessageEvent<{ type?: string; id?: string } | null>) => {
@@ -74,6 +74,7 @@
 				});
 				await startWorkbench(host, {
 					folder,
+					trusted,
 					// Webviews run an extension's content: another origin than Anvil's pages (the same host, so WebKit renders them).
 					webviewOrigin,
 					userData: userData(UserDataError),

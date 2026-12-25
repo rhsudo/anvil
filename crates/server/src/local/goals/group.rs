@@ -649,6 +649,22 @@ pub(super) fn worktree_path(
         .join(repo)
 }
 
+/// Whether the workbench may open `folder` trusted: VS Code then runs programs the folder's files name, and a goal's
+/// sessions write the files of its worktree. Not for a folder in one ([`worktree_path`]) or above it from `worktrees`
+/// down, by its name or where its links lead, nor for one that can't be resolved. An issue's worktree
+/// (`issues/start.rs`) is the reader's own.
+pub fn trusted(data: &Path, folder: &Path) -> bool {
+    let (Ok(real), Ok(real_data)) = (folder.canonicalize(), data.canonicalize()) else {
+        return false;
+    };
+    let in_goal = |folder: &Path, data: &Path| {
+        folder
+            .strip_prefix(data.join("worktrees"))
+            .is_ok_and(|rest| !rest.starts_with("issues"))
+    };
+    !in_goal(folder, data) && !in_goal(folder, &real_data) && !in_goal(&real, &real_data)
+}
+
 /// A goal's start, gathered in the loop; [`WorkJob::run`] makes its worktree and starts its work session off it.
 pub(super) struct WorkJob {
     pub(super) goal: String,
