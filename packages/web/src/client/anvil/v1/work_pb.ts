@@ -1083,7 +1083,7 @@ export enum WorkControl {
   STARTED = 1,
 
   /**
-   * The runner starts nothing new; a running item carries on.
+   * The runner starts nothing new, and its running item's agent sessions are paused.
    *
    * @generated from enum value: WORK_CONTROL_STOPPED = 2;
    */
@@ -1184,8 +1184,9 @@ export const WorkService: GenService<{
     output: typeof SetWorkMergeResponseSchema;
   },
   /**
-   * Starts or stops a repository's queue, or stops it once its running item leaves the queue. Stopping starts nothing
-   * new; a running item's goal carries on. Stopping either way also turns orchestration off; starting leaves it as it is.
+   * Starts or stops a repository's queue, or stops it once its running item leaves the queue. Stopped, it starts nothing
+   * new, pauses its running item's agent sessions and holds that goal's next group; started again, it reopens what it
+   * paused. Stopping either way also turns orchestration off; starting leaves it as it is.
    *
    * @generated from rpc anvil.v1.WorkService.SetWorkControl
    */

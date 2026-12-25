@@ -126,6 +126,7 @@ async fn quiet_mode_refuses_group_start() {
     );
 
     assert_eq!(set_mode(&a.base, "MODE_ASSISTANT").await.0, 200);
+    crate::support::goals::session_until(&a.base, &repo, |s| s["state"] == "running").await;
     let r = group_start().await;
     assert!(
         r.starts_with("started group 1: the goal's work session"),

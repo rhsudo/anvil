@@ -11,7 +11,7 @@ use support::goals::*;
 use support::stream;
 
 /// Group 1 built in the repository `dir`, ready for finish_group: its goal and work session.
-async fn built(a: &Anvil, dir: &Path) -> (String, String) {
+pub(crate) async fn built(a: &Anvil, dir: &Path) -> (String, String) {
     let issue = issue(a, true).await;
     sqlx::query("UPDATE issues SET cwd = ? WHERE id = ?")
         .bind(dir.to_string_lossy().as_ref())
@@ -34,7 +34,7 @@ fn finish(a: &Anvil, (goal, session): (String, String)) -> Finishing {
 }
 
 /// The goal's one review session as the pages see it, once `ok` holds.
-async fn review_until(a: &Anvil, goal: &str, ok: impl Fn(&Value) -> bool) -> Value {
+pub(crate) async fn review_until(a: &Anvil, goal: &str, ok: impl Fn(&Value) -> bool) -> Value {
     until(a, goal, "review", ok).await
 }
 
@@ -59,7 +59,7 @@ async fn until(a: &Anvil, goal: &str, purpose: &str, ok: impl Fn(&Value) -> bool
         .unwrap_or_else(|_| panic!("the goal's {purpose} never got there"))
 }
 
-fn id(session: &Value) -> String {
+pub(crate) fn id(session: &Value) -> String {
     session["id"].as_str().unwrap().to_owned()
 }
 
@@ -67,7 +67,7 @@ fn waits(s: &Value) -> bool {
     s["state"] == "waiting"
 }
 
-fn runs(s: &Value) -> bool {
+pub(crate) fn runs(s: &Value) -> bool {
     s["state"] == "running" && s["running"] == true
 }
 
@@ -444,4 +444,34 @@ async fn a_stopped_review_resumed_into_the_line_is_told_to_go_on() {
     keys.send(Input::Bytes(b"\r".to_vec())).unwrap();
     shows(&a, &id(&started), "The reader stopped this review").await;
     review_until(&a, &second, |s| runs(s) && s["heldSinceMs"].is_null()).await;
+}
+
+/// ANVIL-318: a pause spends none of a review's time, and its Resume starts the limit again.
+#[tokio::test]
+async fn paused_review_spends_none_of_its_time_limit() {
+    let (a, at) = setup_at(0).await;
+    let dir = tempfile::tempdir().unwrap();
+    let set = |ms| at.store(ms, std::sync::atomic::Ordering::SeqCst);
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "reviewLimit": { "minutes": 1 } } }),
+    )
+    .await;
+    let work = built(&a, dir.path()).await;
+    a.review_reply(SILENT);
+    let (goal, _, call) = finish(&a, work);
+    let review = id(&review_until(&a, &goal, runs).await);
+    a.ok("TerminalService/PauseSession", json!({ "id": review }))
+        .await;
+    set(600_000);
+    a_round().await;
+    review_until(&a, &goal, |s| s["state"] == "paused").await;
+    a.ok("TerminalService/ResumeSession", json!({ "id": review }))
+        .await;
+    set(659_999);
+    a_round().await;
+    review_until(&a, &goal, runs).await;
+    assert!(!call.is_finished());
+    set(660_000);
+    assert!(call.await.unwrap().contains("time limit"));
 }

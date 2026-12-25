@@ -1575,7 +1575,11 @@ impl GoalsServer {
             // A missing or unparseable log is not a stall.
             None => Ok(()),
             // A running tool call or a finished turn is never a stall; new output ends the episode.
-            Some(LastEntry::ToolRunning { .. }) | Some(LastEntry::TurnEnded { .. }) => {
+            Some(
+                LastEntry::ToolRunning { .. }
+                | LastEntry::AsksReader { .. }
+                | LastEntry::TurnEnded { .. },
+            ) => {
                 if state.since_ms.is_some()
                     || state.retries != 0
                     || state.gave_up
@@ -2411,6 +2415,11 @@ impl GenServer for GoalsServer {
             work::Info::Started { goal, n, result } => match result {
                 Ok(_) => {
                     self.starting.remove(&goal);
+                    if let Err(e) = self.pause_late_start(&goal).await {
+                        eprintln!(
+                            "anvil: pausing goal {goal} with its stopped queue failed: {e:?}"
+                        );
+                    }
                 }
                 Err(e) => self.start_failed(&goal, n, &e).await,
             },

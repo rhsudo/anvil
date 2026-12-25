@@ -202,6 +202,32 @@ stored `progress` stays "ready" from the plan's approval to the merge; the state
   them.
 - **Only a work session** rests, wakes or ends this way: a repository session that drives a goal runs on.
 
+### Paused, and reopened
+
+```mermaid
+flowchart TD
+    R[the reader's Pause] --> P1[paused, no mark] --> RR[only the reader's Resume or Start group reopens it: nothing typed]
+    S["the queue's Stop: the running item's work session and reviews"] --> P2[paused, held by the queue]
+    M[Pair or Quiet mode: every agent session] --> P3[paused, held by the mode]
+    P2 -- Start, or Stop after the current goal --> H{does the other still hold it?}
+    P3 -- Assistant mode --> H
+    H -- yes --> W[stays paused until that lets go] --> H
+    H -- no --> O[reopened in its conversation]
+    O --> Q{mid-turn when it was paused?}
+    Q -- yes --> C["`continue` typed once its CLI is ready, then any line that waited"]
+    Q -- no --> N[comes back as it was, and any line that waited is typed]
+```
+
+- **Steered and unattended sessions pause and reopen the same way**, each driven as before. They differ only in who can
+  pause them: the queue's Stop reaches only its running item, which is unattended, so a steered goal goes on.
+- **The reader wins.** Resume brings any paused session back at once, whatever holds it, and a session the reader paused
+  is never reopened by Anvil.
+- **The next group waits for Start** when a group closes while its queue is stopped or a mode pauses AI. A goal outside the
+  queue isn't held by a stopped queue.
+- **Never told to continue:** the repository session, and a session that was idle or had a question dialog open.
+- **While paused** a wake doesn't reopen it, and a review's time limit stands still. The queue's hold also keeps a wake
+  from a session at rest, and its turn from a review that waits for one.
+
 ## `finish_group`: a group's gate
 
 ```mermaid

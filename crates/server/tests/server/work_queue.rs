@@ -1926,17 +1926,6 @@ async fn add(a: &Anvil, issue: &str) {
     .await;
 }
 
-/// Whether a goal's setup session still runs.
-async fn setup_live(a: &Anvil, goal: &str) -> bool {
-    let (session, _) = setup_argv(a, goal).await;
-    sqlx::query_scalar::<_, Option<i64>>("SELECT ended_ms FROM terminals WHERE id = ?")
-        .bind(session)
-        .fetch_one(&a.pool().await)
-        .await
-        .unwrap()
-        .is_none()
-}
-
 #[tokio::test]
 async fn queue_control_stopped_by_default_starts_nothing() {
     let a = setup().await;
@@ -2011,7 +2000,7 @@ async fn running_pair(a: &Anvil) -> (String, String, String) {
 }
 
 #[tokio::test]
-async fn queue_control_stop_leaves_the_running_goal_alone() {
+async fn queue_control_stop_keeps_the_running_item_and_starts_no_other() {
     let a = setup().await;
     let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
     let here = a.work.path().to_string_lossy().into_owned();
@@ -2020,9 +2009,8 @@ async fn queue_control_stop_leaves_the_running_goal_alone() {
     control_until(&mut rx, &here, "WORK_CONTROL_STOPPED").await;
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     assert_eq!(item(&a, &first).await.0, "running");
-    assert!(setup_live(&a, &goal).await, "its setup session runs on");
-
     let (session, _) = setup_argv(&a, &goal).await;
+    session_until(&a.base, &session, |s| s["state"] == "paused").await;
     a.ok("TerminalService/CancelSession", json!({ "id": session }))
         .await;
     assert_eq!(item_until(&a, &first, |i| i.0 == "done").await.0, "done");
@@ -3682,12 +3670,12 @@ async fn the_queue_takes_a_steered_session_over_as_unattended() {
         shows(&a, &work, told).await;
 
         // The queue done with the goal: the reader's Resume steers the session again.
-        control(&a, &first, "WORK_CONTROL_STOPPED").await;
         sqlx::query("UPDATE work_queue SET state = 'done' WHERE issue_id = ?")
             .bind(&first)
             .execute(&a.pool().await)
             .await
             .unwrap();
+        control(&a, &first, "WORK_CONTROL_STOPPED").await;
         a.ok("TerminalService/PauseSession", json!({ "id": work }))
             .await;
         a.ok("TerminalService/ResumeSession", json!({ "id": work }))
@@ -4032,4 +4020,208 @@ async fn settled_when_the_agent_runs_again() {
     queue(&a, &second).await;
     item_until(&a, &second, |i| i.2 == Some(0)).await;
     assert!(notice_closed(&a, "Agent 1 skipped").await);
+}
+
+/// The queue runs a goal whose group 1 is planned and built, ready for finish_group: its issue, goal and work session.
+async fn queued_and_built(a: &Anvil) -> (String, String, String) {
+    crate::goals::repository(a);
+    printing_cli(a).await;
+    let mine = issue(a, true).await;
+    let (goal, session) = start_setup(a, &mine).await;
+    through_plan_with(a, &session, "DECISION_APPROVE", crate::goals::GROUPS).await;
+    queue(a, &mine).await;
+    let work = group_runs(a, &goal, 1).await;
+    shows(a, &work, "[Anvil] Group 1 of").await;
+    let plan = crate::goals::outline_plan(a, &goal, 1).await;
+    crate::goals::approve_group_plan(a, &goal, 1, &work, &plan).await;
+    crate::goals::group_one_done(a, &goal, &work, "a\n").await;
+    (mine, goal, work)
+}
+
+async fn in_state(a: &Anvil, session: &str, state: &str) {
+    session_until(&a.base, session, |s| s["state"] == state).await;
+}
+
+/// Longer than two rounds of the terminals actor: what would reopen has by now.
+async fn stays(a: &Anvil, session: &str, state: &str) {
+    tokio::time::sleep(std::time::Duration::from_millis(4500)).await;
+    let s = session_until(&a.base, session, |_| true).await;
+    assert_eq!(s["state"], state, "{s}");
+}
+
+async fn set_mode(a: &Anvil, mode: &str) {
+    a.ok("SettingsService/SetMode", json!({ "mode": mode }))
+        .await;
+}
+
+async fn group_state(a: &Anvil, goal: &str, n: i64) -> String {
+    sqlx::query_scalar("SELECT state FROM goal_groups WHERE goal_id = ? AND n = ?")
+        .bind(goal)
+        .bind(n)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap()
+}
+
+/// ANVIL-318: Stop pauses the running item's work session, and Start reopens it in its conversation and tells it to
+/// continue. A wake that comes meanwhile (red CI, say) doesn't reopen it.
+#[tokio::test(flavor = "multi_thread")]
+async fn queue_stop_pauses_the_work_session_and_start_types_continue() {
+    let a = setup().await;
+    let (mine, _, work) = queued_and_built(&a).await;
+    let conversation = conversation(&a, &work).await;
+    let now = chrono::Utc::now().timestamp_millis();
+    crate::stalled_model::claude_tool_running(&a, &conversation, now);
+    control(&a, &mine, "WORK_CONTROL_STOPPED").await;
+    in_state(&a, &work, "paused").await;
+    a.terminals.wake(&work, "[Anvil] CI failed.").await.unwrap();
+    stays(&a, &work, "paused").await;
+    assert_eq!(item(&a, &mine).await.0, "running");
+    control(&a, &mine, "WORK_CONTROL_STARTED").await;
+    in_state(&a, &work, "running").await;
+    shows(&a, &work, &format!("--resume|{conversation}|")).await;
+    shows(&a, &work, "continue [Anvil] CI failed.").await;
+}
+
+/// ANVIL-318: Stop pauses a running review too and ends the finish_group that waits for it. After Start the next
+/// finish_group joins the same review.
+#[tokio::test(flavor = "multi_thread")]
+async fn queue_stop_pauses_a_running_review_and_start_reopens_it() {
+    use crate::turns::{id, review_until, runs};
+    let a = setup().await;
+    let (mine, goal, work) = queued_and_built(&a).await;
+    a.review_reply(SILENT);
+    let finish = || a.tool(&work, "finish_group", json!({ "notes": "" }));
+    let call = finish();
+    let review = id(&review_until(&a, &goal, runs).await);
+    control(&a, &mine, "WORK_CONTROL_STOPPED").await;
+    for s in [&review, &work] {
+        in_state(&a, s, "paused").await;
+    }
+    call.await.unwrap();
+    stays(&a, &review, "paused").await;
+    control(&a, &mine, "WORK_CONTROL_STARTED").await;
+    for s in [&review, &work] {
+        in_state(&a, s, "running").await;
+    }
+    let again = finish();
+    review_until(&a, &goal, runs).await;
+    assert!(a.answer_review(0, CLEAN).await.starts_with("recorded"));
+    let r = again.await.unwrap();
+    assert!(r.starts_with("finished"), "{r}");
+    let reviews: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM review_sessions")
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    assert_eq!(reviews, 1);
+}
+
+/// ANVIL-318: Start never reopens a session the reader paused.
+#[tokio::test(flavor = "multi_thread")]
+async fn queue_stop_leaves_a_session_the_reader_paused() {
+    let a = setup().await;
+    let (mine, _, work) = queued_and_built(&a).await;
+    a.ok("TerminalService/PauseSession", json!({ "id": work }))
+        .await;
+    for to in ["WORK_CONTROL_STOPPED", "WORK_CONTROL_STARTED"] {
+        control(&a, &mine, to).await;
+    }
+    stays(&a, &work, "paused").await;
+}
+
+/// ANVIL-318: Assistant mode doesn't reopen what a stopped queue holds, whichever came first, and Start does. Under
+/// Stop after the current goal the running item goes on, so that lets go of it too.
+#[tokio::test(flavor = "multi_thread")]
+async fn queue_stop_and_quiet_mode_never_release_each_other() {
+    let a = setup().await;
+    let (mine, _, work) = queued_and_built(&a).await;
+    control(&a, &mine, "WORK_CONTROL_STOPPED").await;
+    in_state(&a, &work, "paused").await;
+    set_mode(&a, "MODE_QUIET").await;
+    set_mode(&a, "MODE_ASSISTANT").await;
+    stays(&a, &work, "paused").await;
+    control(&a, &mine, "WORK_CONTROL_STARTED").await;
+    in_state(&a, &work, "running").await;
+
+    set_mode(&a, "MODE_QUIET").await;
+    in_state(&a, &work, "paused").await;
+    control(&a, &mine, "WORK_CONTROL_STOPPED").await;
+    set_mode(&a, "MODE_ASSISTANT").await;
+    stays(&a, &work, "paused").await;
+    control(&a, &mine, "WORK_CONTROL_STOPPING").await;
+    in_state(&a, &work, "running").await;
+}
+
+/// ANVIL-318: a group that finishes while the queue is stopped (the reader resumed its session by hand) leaves the next
+/// one to Start.
+#[tokio::test(flavor = "multi_thread")]
+async fn held_group_starts_when_the_queue_starts() {
+    let a = setup().await;
+    let (mine, goal, work) = queued_and_built(&a).await;
+    control(&a, &mine, "WORK_CONTROL_STOPPED").await;
+    in_state(&a, &work, "paused").await;
+    a.ok("TerminalService/ResumeSession", json!({ "id": work }))
+        .await;
+    in_state(&a, &work, "running").await;
+    let r = crate::goals::finish(&a, &work, "").await;
+    assert!(r.contains("Group 2 did not start: the work queue"), "{r}");
+    passes(&a, &mine).await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(group_state(&a, &goal, 2).await, "not_started");
+    assert_eq!(item(&a, &mine).await.0, "running");
+
+    control(&a, &mine, "WORK_CONTROL_STARTED").await;
+    assert_eq!(group_runs(&a, &goal, 2).await, work);
+    shows(&a, &work, "[Anvil] Group 2 of").await;
+    let held: i64 = sqlx::query_scalar("SELECT held FROM work_queue WHERE goal_id = ?")
+        .bind(&goal)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    assert_eq!(held, 0);
+}
+
+/// ANVIL-318: a work session the reader paused while its group's review ran stays paused once the group closes: it is
+/// neither ended nor reopened for the next group.
+#[tokio::test(flavor = "multi_thread")]
+async fn held_group_leaves_a_paused_session_open() {
+    use crate::turns::{built, review_until, runs};
+    let a = setup().await;
+    let (goal, work) = built(&a, a.work.path()).await;
+    a.review_reply(SILENT);
+    let call = a.tool(&work, "finish_group", json!({ "notes": "" }));
+    review_until(&a, &goal, runs).await;
+    a.ok("TerminalService/PauseSession", json!({ "id": work }))
+        .await;
+    assert!(a.answer_review(0, CLEAN).await.starts_with("recorded"));
+    let r = call.await.unwrap();
+    // Not the queue: nothing holds the group for it.
+    assert!(
+        r.contains("Group 2 did not start: the goal's work session is paused")
+            && r.contains("the reader can start it")
+            && !r.contains("queue"),
+        "{r}"
+    );
+    assert_eq!(group_state(&a, &goal, 1).await, "closed");
+    // A session that was over would end 5 s after its last answer.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    stays(&a, &work, "paused").await;
+    assert_eq!(group_state(&a, &goal, 2).await, "not_started");
+}
+
+/// ANVIL-318: a stopped queue holds its own item only: a goal the reader started from its page goes on to its next group.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_goal_outside_the_queue_goes_on_while_it_is_stopped() {
+    let a = setup().await;
+    let (goal, work) = crate::turns::built(&a, a.work.path()).await;
+    let mine: String = sqlx::query_scalar("SELECT issue_id FROM goals WHERE id = ?")
+        .bind(&goal)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    control(&a, &mine, "WORK_CONTROL_STARTED").await;
+    control(&a, &mine, "WORK_CONTROL_STOPPED").await;
+    let r = crate::goals::finish(&a, &work, "").await;
+    assert!(r.contains("Group 2 has started"), "{r}");
+    assert_eq!(group_runs(&a, &goal, 2).await, work);
 }

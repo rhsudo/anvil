@@ -210,7 +210,7 @@ async fn synced_base(worktree: &str, base: &str, main: &str) -> Result<Option<St
     Ok(found)
 }
 
-fn stopped() -> AppError {
+pub(in crate::local::goals) fn stopped() -> AppError {
     AppError::Precondition(
         "Stopped by the reader: finish_group ended. Wait for the reader before calling it again."
             .into(),

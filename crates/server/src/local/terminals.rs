@@ -175,7 +175,8 @@ const ENDED_ROW: &str = "UPDATE terminals SET ended_ms = ?, exit_code = ?, \
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionState {
     Running,
-    /// Stopped by the reader, or by Quiet mode: only a Resume starts it again.
+    /// Stopped by the reader (only a Resume starts it again), or by Anvil for the queue's Stop or Pair and Quiet mode
+    /// (`reopen`), which starts it again once neither holds it.
     Paused,
     /// A work session at rest: nothing to do until its pull request needs it, or a message. A wake starts it again.
     Awaiting,
@@ -348,6 +349,8 @@ const CRASH_PERIOD: Duration = Duration::from_secs(10);
 const LIST_EVERY: Duration = Duration::from_secs(2);
 /// How many sessions of one CLI work at once: the queue starts no more, and a wake waits for one of them to rest or end.
 pub(crate) const CLI_RUNS: usize = 2;
+/// What a session paused mid-turn is told once it is reopened.
+const CONTINUE: &str = "continue";
 /// How long a CLI has printed nothing before a wake's lines are typed into it.
 const WAKE_QUIET: Duration = Duration::from_secs(2);
 /// A line held by a session's unsent text is tried every second. Not tried for this long, it waits no more: a hook
@@ -690,10 +693,11 @@ impl Terminals {
     }
 
     /// When the time limit of a review or plan council asked for at `asked_ms` starts: then, or at its turn when it
-    /// waited for one. `None` when no limit runs: it still waits, or it is over.
+    /// waited for one, or at its Resume. `None` when no limit runs: it still waits, is paused, or is over.
     pub async fn limit_from(&self, id: &str, asked_ms: i64) -> Result<Option<i64>, AppError> {
         match self.purpose_session_state(id).await? {
-            Some((_, state)) if state.live() && state != SessionState::Waiting => {}
+            Some((_, SessionState::Waiting | SessionState::Paused)) => return Ok(None),
+            Some((_, state)) if state.live() => {}
             _ => return Ok(None),
         }
         let turn: Option<i64> = sqlx::query_scalar("SELECT turn_ms FROM terminals WHERE id = ?")
@@ -867,13 +871,25 @@ impl Terminals {
         self.server.send(RestartHelper).await.map_err(down)
     }
 
+    /// The queue's Stop: pauses these sessions of its running item, held until `queue_resume`. One Quiet mode paused is
+    /// held too, and a review that waits its turn doesn't get it; one the reader paused, and a repository session, is
+    /// left as it is.
+    pub async fn queue_pause(&self, ids: Vec<String>) -> Result<(), AppError> {
+        self.server.send(QueuePause(ids)).await.map_err(down)?
+    }
+
+    /// The queue goes on: lets go of these sessions. What Anvil paused reopens, unless Pair or Quiet mode is on.
+    pub async fn queue_resume(&self, ids: Vec<String>) -> Result<(), AppError> {
+        self.server.send(QueueResume(ids)).await.map_err(down)?
+    }
+
     /// Going to Pair or Quiet: pauses every running agent session, marked so `quiet_resume` relaunches it in Assistant.
     /// Shells keep running.
     pub async fn quiet_pause(&self) -> Result<(), AppError> {
         self.server.send(QuietPause).await.map_err(down)?
     }
 
-    /// Back in Assistant mode: relaunches only what `quiet_pause` paused for Pair or Quiet.
+    /// Back in Assistant mode: reopens what `quiet_pause` paused, but for what the queue's Stop holds.
     pub async fn quiet_resume(&self) -> Result<(), AppError> {
         self.server.send(QuietResume).await.map_err(down)?
     }
@@ -1007,6 +1023,8 @@ pub struct RevokeAccess;
 pub struct ActivityOf(pub String);
 pub struct SyncNow;
 pub struct RestartHelper;
+pub struct QueuePause(pub Vec<String>);
+pub struct QueueResume(pub Vec<String>);
 pub struct QuietPause;
 pub struct QuietResume;
 
@@ -1030,6 +1048,8 @@ requests!(TerminalsServer, Call {
     ActivityOf => Option<Activity>, timeout = INFINITY;
     SyncNow => (), timeout = INFINITY;
     RestartHelper => (), timeout = INFINITY;
+    QueuePause => Result<(), AppError>, timeout = INFINITY;
+    QueueResume => Result<(), AppError>, timeout = INFINITY;
     QuietPause => Result<(), AppError>, timeout = INFINITY;
     QuietResume => Result<(), AppError>, timeout = INFINITY;
     StallCandidates => Result<Vec<StallCandidate>, AppError>, timeout = INFINITY;
@@ -1174,7 +1194,11 @@ impl HandleCall<SetConversation> for TerminalsServer {
 
 impl HandleCall<Resume> for TerminalsServer {
     async fn handle_call(&mut self, Resume(id): Resume, _: &Ctx<Self>) -> Reply<Self, Resume> {
-        let r = self.respawn(&id).await;
+        // A `continue` its last CLI ended before is not the reader's Resume's to type.
+        let r = match self.drop_continue(&id).await {
+            Ok(()) => self.respawn(&id).await,
+            Err(e) => Err(e.into()),
+        };
         self.publish().await;
         Reply::now(r)
     }
@@ -1227,6 +1251,30 @@ impl HandleCall<StopAll> for TerminalsServer {
     }
 }
 
+impl HandleCall<QueuePause> for TerminalsServer {
+    async fn handle_call(
+        &mut self,
+        QueuePause(ids): QueuePause,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, QueuePause> {
+        let r = self.queue_pause(&ids).await;
+        self.publish().await;
+        Reply::now(r)
+    }
+}
+
+impl HandleCall<QueueResume> for TerminalsServer {
+    async fn handle_call(
+        &mut self,
+        QueueResume(ids): QueueResume,
+        me: &Ctx<Self>,
+    ) -> Reply<Self, QueueResume> {
+        let r = self.queue_resume(&ids).await;
+        self.sync(me).await;
+        Reply::now(r)
+    }
+}
+
 impl HandleCall<QuietPause> for TerminalsServer {
     async fn handle_call(&mut self, _: QuietPause, _: &Ctx<Self>) -> Reply<Self, QuietPause> {
         let r = self.quiet_pause().await;
@@ -1237,9 +1285,9 @@ impl HandleCall<QuietPause> for TerminalsServer {
 
 impl HandleCall<QuietResume> for TerminalsServer {
     async fn handle_call(&mut self, _: QuietResume, me: &Ctx<Self>) -> Reply<Self, QuietResume> {
-        let r = self.quiet_resume(me).await;
-        self.publish().await;
-        Reply::now(r)
+        // Its round records what has ended since the pause, then reopens it.
+        self.sync(me).await;
+        Reply::now(Ok(()))
     }
 }
 
@@ -1439,9 +1487,10 @@ impl TerminalsServer {
                     if let Err(e) = self.supervise(me).await {
                         eprintln!("anvil: supervising terminal sessions failed: {e}");
                     }
-                    // What a quick Quiet → Assistant switch found still dying is relaunched once its exit is in.
-                    if let Err(e) = self.relaunch_quiet_paused(me).await {
-                        eprintln!("anvil: relaunching sessions after Quiet mode failed: {e:?}");
+                    // What a quick Quiet → Assistant switch or Stop → Start found still dying is reopened once its
+                    // exit is in.
+                    if let Err(e) = self.reopen_due(me).await {
+                        eprintln!("anvil: reopening the sessions Anvil paused failed: {e:?}");
                     }
                     if let Err(e) = self.wake_due(me).await {
                         eprintln!("anvil: waking the sessions at rest failed: {e:?}");
@@ -1603,6 +1652,7 @@ impl TerminalsServer {
 
     async fn end(&mut self, id: &str, state: &str) -> Result<(), AppError> {
         self.set_state(id, state).await?;
+        self.drop_continue(id).await?;
         if self.supervised.remove(id).is_some()
             && let Err(e) = self
                 .sessions
@@ -1679,6 +1729,20 @@ impl TerminalsServer {
         Ok(())
     }
 
+    /// Forgets a `continue` still to be typed: it was for the CLI that ends now. The lines beside it stay.
+    async fn drop_continue(&self, id: &str) -> Result<(), sqlx::Error> {
+        let wake: Option<String> = sqlx::query_scalar("SELECT wake FROM terminals WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.shared.pool)
+            .await?;
+        let wake = wake.unwrap_or_default();
+        let kept: Vec<&str> = wake.lines().filter(|l| *l != CONTINUE).collect();
+        if kept.len() < wake.lines().count() {
+            self.set_wake(id, &kept.join("\n")).await?;
+        }
+        Ok(())
+    }
+
     /// Notes what became of a line typed into `id`: whether its unsent text holds it now. True when that changed.
     fn tried(&mut self, id: &str, typed: TypeOutcome) -> bool {
         let now = now_ms();
@@ -1700,7 +1764,8 @@ impl TerminalsServer {
         }
         // The longest at rest first.
         let rows: Vec<(String, String, String, String, Option<i64>, String)> = sqlx::query_as(
-            "SELECT id, kind, COALESCE(state, ''), cwd, ended_ms, wake FROM terminals WHERE wake != '' ORDER BY ended_ms",
+            "SELECT id, kind, COALESCE(state, ''), cwd, ended_ms, wake FROM terminals WHERE wake != '' \
+             AND queue_held = 0 ORDER BY ended_ms",
         )
         .fetch_all(&self.shared.pool)
         .await?;
@@ -1726,7 +1791,8 @@ impl TerminalsServer {
                     Ok(()) => runs.push(kind),
                     Err(e) => eprintln!("anvil: waking session {id} failed: {e:?}"),
                 },
-                Some(SessionState::Running) => {
+                // An ordinary session has no state: it is typed its line while it runs.
+                Some(SessionState::Running) | None => {
                     let quiet = self.live.get(&id).is_some_and(|a| {
                         a.last_output.is_some()
                             && now_ms() - a.last_output.max(a.last_input).unwrap_or_default()
@@ -1755,8 +1821,7 @@ impl TerminalsServer {
                     | SessionState::Crashing
                     | SessionState::Cancelled
                     | SessionState::Closed,
-                )
-                | None => {}
+                ) => {}
             }
         }
         Ok(())
@@ -1777,14 +1842,14 @@ impl TerminalsServer {
     }
 
     /// Starts each waiting review and plan council whose turn has come, in the order they were asked for. One that
-    /// can't start is left `crashing`. Nothing in Pair or Quiet mode.
+    /// can't start is left `crashing`. Not one the queue's Stop holds, and nothing in Pair or Quiet mode.
     async fn start_due(&mut self, me: &Ctx<Self>) -> Result<(), AppError> {
         if self.shared.pauses_ai() {
             return Ok(());
         }
         let rows: Vec<WaitingRow> = sqlx::query_as(
             "SELECT id, kind, model, cwd, argv, purpose, driver FROM terminals WHERE state = 'waiting' \
-             ORDER BY started_ms, rowid",
+             AND queue_held = 0 ORDER BY started_ms, rowid",
         )
         .fetch_all(&self.shared.pool)
         .await?;
@@ -1861,17 +1926,15 @@ impl TerminalsServer {
             }
         }
         for id in purpose.iter().chain(&ordinary) {
-            sqlx::query("UPDATE terminals SET quiet_paused = 1 WHERE id = ?")
-                .bind(id)
-                .execute(&self.shared.pool)
-                .await?;
+            self.mark_paused(id, false).await?;
         }
         for id in &purpose {
-            if let Err(e) = self.end(id, "paused").await {
+            if let Err(e) = self.end(id, SessionState::Paused.as_str()).await {
                 eprintln!("anvil: pausing session {id} for Quiet mode failed: {e:?}");
             }
         }
         for id in &ordinary {
+            self.drop_continue(id).await?;
             if let Err(e) = self.kill(id).await {
                 eprintln!("anvil: stopping session {id} for Quiet mode failed: {e:?}");
             }
@@ -1879,41 +1942,128 @@ impl TerminalsServer {
         Ok(())
     }
 
-    /// Back in Assistant mode: what Pair or Quiet paused or stopped is relaunched; a session paused, cancelled or
-    /// closed by the reader meanwhile stays as it is.
-    async fn quiet_resume(&mut self, me: &Ctx<Self>) -> Result<(), AppError> {
-        self.relaunch_quiet_paused(me).await
+    /// Marks a running session Anvil is about to pause: reopened later, held by the queue's Stop when `queue`, and told
+    /// to continue then if it is mid-turn now. The reader's own repository session is never told.
+    async fn mark_paused(&self, id: &str, queue: bool) -> Result<(), AppError> {
+        use anvil_core::local::transcript::LastEntry;
+        let pool = &self.shared.pool;
+        let (kind, purpose, conversation): (String, String, String) =
+            sqlx::query_as("SELECT kind, purpose, agent_session_id FROM terminals WHERE id = ?")
+                .bind(id)
+                .fetch_one(pool)
+                .await?;
+        let working = Purpose::parse(&purpose) != Some(Purpose::Repo)
+            && matches!(
+                crate::local::session_log::last_entry(pool, &kind, &conversation),
+                Some(LastEntry::ToolRunning { .. } | LastEntry::AwaitingModel { .. })
+            );
+        sqlx::query(
+            "UPDATE terminals SET reopen = 1, queue_held = ?, was_working = ? WHERE id = ?",
+        )
+        .bind(queue)
+        .bind(working)
+        .bind(id)
+        .execute(pool)
+        .await?;
+        Ok(())
     }
 
-    /// Relaunches each row a pause marked, clearing its mark once handled, only in Assistant mode. An ordinary session
-    /// still dying (its exit not yet recorded by a sync round) keeps the mark: the next round's pass relaunches it.
-    async fn relaunch_quiet_paused(&mut self, me: &Ctx<Self>) -> Result<(), AppError> {
+    async fn queue_pause(&mut self, ids: &[String]) -> Result<(), AppError> {
+        for id in ids {
+            let row: Option<(String, String, bool)> = sqlx::query_as(
+                "SELECT purpose, COALESCE(state, ''), reopen FROM terminals WHERE id = ?",
+            )
+            .bind(id)
+            .fetch_optional(&self.shared.pool)
+            .await?;
+            let Some((purpose, state, reopen)) = row else {
+                continue;
+            };
+            if !matches!(
+                Purpose::parse(&purpose),
+                Some(Purpose::Work | Purpose::Review | Purpose::Council)
+            ) {
+                continue;
+            }
+            match SessionState::parse(&state) {
+                Some(SessionState::Running) => {
+                    self.mark_paused(id, true).await?;
+                    if let Err(e) = self.end(id, SessionState::Paused.as_str()).await {
+                        eprintln!("anvil: pausing session {id} with its queue failed: {e:?}");
+                    }
+                }
+                Some(SessionState::Paused) if !reopen => {}
+                // One at rest stays so: a line for it waits for Start.
+                Some(SessionState::Paused | SessionState::Waiting | SessionState::Awaiting) => {
+                    sqlx::query("UPDATE terminals SET queue_held = 1 WHERE id = ?")
+                        .bind(id)
+                        .execute(&self.shared.pool)
+                        .await?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Lets go of the queue's hold; the caller's `sync` reopens them.
+    async fn queue_resume(&self, ids: &[String]) -> Result<(), AppError> {
+        for id in ids {
+            sqlx::query("UPDATE terminals SET queue_held = 0 WHERE id = ?")
+                .bind(id)
+                .execute(&self.shared.pool)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Reopens each session Anvil paused that nothing holds any more: Assistant mode is on, and the queue's Stop let go.
+    /// One paused mid-turn is told to continue, before the lines that wait for it already. One still dying (its exit
+    /// not yet recorded by a sync round) keeps its marks: the next round's pass reopens it. One the reader cancelled or
+    /// closed meanwhile stays as it is.
+    async fn reopen_due(&mut self, me: &Ctx<Self>) -> Result<(), AppError> {
         if self.shared.mode() != crate::actors::Mode::Assistant {
             return Ok(());
         }
-        let rows: Vec<(String, String, Option<String>, Option<i64>)> = sqlx::query_as(
-            "SELECT id, purpose, state, ended_ms FROM terminals WHERE quiet_paused = 1",
+        let rows: Vec<(String, String, String, Option<i64>, bool, String)> = sqlx::query_as(
+            "SELECT id, purpose, COALESCE(state, ''), ended_ms, was_working, wake FROM terminals \
+             WHERE reopen = 1 AND queue_held = 0",
         )
         .fetch_all(&self.shared.pool)
         .await?;
-        for (id, purpose, state, ended) in rows {
-            let dying = purpose.is_empty() && (ended.is_none() || self.live.contains_key(&id));
-            if dying {
+        for (id, purpose, state, ended, working, wake) in rows {
+            let ordinary = purpose.is_empty();
+            let paused = SessionState::parse(&state) == Some(SessionState::Paused);
+            if (ordinary || paused) && (ended.is_none() || self.live.contains_key(&id)) {
                 continue;
             }
-            sqlx::query("UPDATE terminals SET quiet_paused = 0 WHERE id = ?")
-                .bind(&id)
-                .execute(&self.shared.pool)
-                .await?;
-            let r = match (purpose.is_empty(), state.as_deref()) {
-                (false, Some("paused")) => self.resume_purpose(&id, None, me).await,
-                (true, _) => self.respawn(&id).await,
-                _ => Ok(()),
+            self.clear_marks(&id).await?;
+            if !ordinary && !paused {
+                continue;
+            }
+            if working {
+                self.set_wake(&id, format!("{CONTINUE}\n{wake}").trim_end())
+                    .await?;
+            }
+            let r = match ordinary {
+                true => self.respawn(&id).await,
+                false => self.resume_purpose(&id, None, me).await,
             };
             if let Err(e) = r {
-                eprintln!("anvil: relaunching session {id} after Quiet mode failed: {e:?}");
+                eprintln!("anvil: reopening session {id} failed: {e:?}");
             }
         }
+        Ok(())
+    }
+
+    /// Anvil's pause of `id` is over, so a later one of the reader's is theirs.
+    async fn clear_marks(&self, id: &str) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE terminals SET reopen = 0, queue_held = 0, was_working = 0 WHERE id = ?",
+        )
+        .bind(id)
+        .execute(&self.shared.pool)
+        .await?;
         Ok(())
     }
 
@@ -1935,6 +2085,15 @@ impl TerminalsServer {
                 .execute(&self.shared.pool)
                 .await?;
         }
+        self.clear_marks(id).await?;
+        // The pause spent none of a review's or council's time: its limit starts again.
+        sqlx::query(
+            "UPDATE terminals SET turn_ms = ? WHERE id = ? AND purpose IN ('review', 'council')",
+        )
+        .bind((self.shared.clock)())
+        .bind(id)
+        .execute(&self.shared.pool)
+        .await?;
         self.set_state(id, "running").await?;
         if !self.supervised.contains_key(id) {
             self.supervise_one(id.to_owned(), me).await;
@@ -2602,12 +2761,12 @@ impl TerminalsServer {
     }
 
     /// Running goal-owned sessions whose last log entry the goal actor checks for a stall; ordinary, New issue and
-    /// repository sessions are never checked.
+    /// repository sessions are never checked, nor is one with a line still to be typed: its log is from before.
     async fn stall_candidates(&self) -> Result<Vec<StallCandidate>, AppError> {
         let rows: Vec<StallCandidateRow> = sqlx::query_as(
             "SELECT id, kind, purpose, agent_session_id, stall_since_ms, stall_retries, stall_gave_up, \
              stall_retry_ms FROM terminals WHERE state = 'running' AND ended_ms IS NULL \
-             AND purpose IN ('work', 'review', 'council') ORDER BY started_ms",
+             AND wake = '' AND purpose IN ('work', 'review', 'council') ORDER BY started_ms",
         )
         .fetch_all(&self.shared.pool)
         .await?;

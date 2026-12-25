@@ -58,6 +58,8 @@ pub fn turns(jsonl: &str) -> Vec<Turn> {
 pub enum LastEntry {
     /// The model's last entry is a tool call still running: the tool's own limit applies, never a stall.
     ToolRunning { at_ms: i64 },
+    /// Claude Code's question dialog is open: the session waits on the reader.
+    AsksReader { at_ms: i64 },
     /// A user message or tool result is last: the model owes the next entry until it appears.
     AwaitingModel { at_ms: i64 },
     /// The model finished its turn (a normal stop, or a thinking-only stop).
@@ -117,8 +119,13 @@ pub fn last_entry(jsonl: &str) -> Option<LastEntry> {
             _ => continue,
         };
         let at_ms = timestamp(&d)?;
+        let asks = m["content"]
+            .as_array()
+            .is_some_and(|parts| parts.iter().any(|p| p["name"] == "AskUserQuestion"));
         return Some(if awaiting {
             LastEntry::AwaitingModel { at_ms }
+        } else if asks {
+            LastEntry::AsksReader { at_ms }
         } else if tool_running {
             LastEntry::ToolRunning { at_ms }
         } else {
@@ -200,6 +207,14 @@ mod tests {
         template
             .replace("{ISO}", ISO)
             .replace("{AT}", &AT.to_string())
+    }
+
+    #[test]
+    fn last_entry_asks_the_reader() {
+        let asks = at(
+            r#"{"type":"assistant","timestamp":"{ISO}","message":{"role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use","name":"AskUserQuestion","input":{}}]}}"#,
+        );
+        assert_eq!(last_entry(&asks), Some(LastEntry::AsksReader { at_ms: AT }));
     }
 
     #[test]

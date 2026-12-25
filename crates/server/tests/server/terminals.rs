@@ -2112,3 +2112,221 @@ async fn a_pi_session_resumes_the_conversation_it_was_last_in() {
         "{argv:?}"
     );
 }
+
+/// An Anvil whose sessions run `FAKE`.
+async fn paused_setup() -> support::goals::Anvil {
+    let a = support::goals::setup().await;
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "terminals": { "claudeCommand": FAKE, "piCommand": FAKE } } }),
+    )
+    .await;
+    a
+}
+
+async fn set_mode(a: &support::goals::Anvil, mode: &str) {
+    a.ok("SettingsService/SetMode", json!({ "mode": mode }))
+        .await;
+}
+
+async fn paused(a: &support::goals::Anvil, id: &str) {
+    session_until(&a.base, id, |s| {
+        s["state"] == "paused" && s["endedAt"].is_string()
+    })
+    .await;
+}
+
+/// Longer than two rounds of the terminals actor and a wake's quiet: what would reopen or be typed has been by now.
+async fn rounds() {
+    tokio::time::sleep(Duration::from_millis(6500)).await;
+}
+
+/// Everything session `id` was typed since it started, `rounds` later.
+async fn typed(a: &support::goals::Anvil, id: &str) -> String {
+    rounds().await;
+    let mut s = view(&a.base, id).await;
+    type_in(&mut s, "the-end\r").await;
+    read_until(&mut s, "the-end").await
+}
+
+/// ANVIL-318: back from Quiet mode, only a session that was mid-turn is told to continue, purpose or ordinary, and never
+/// the reader's repository session. A line that waited for a session already is still typed, with `continue` or without.
+#[tokio::test(flavor = "multi_thread")]
+async fn anvil_pause_types_continue_only_into_a_session_that_was_working() {
+    use crate::stalled_model::{claude_awaiting, claude_tool_running};
+    pty_or_skip!();
+    let a = paused_setup().await;
+    let cwd = a.work.path();
+    let git = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(cwd)
+        .status();
+    assert!(git.unwrap().success());
+    let (working, idle) = (
+        start_work(&a.terminals, cwd).await,
+        start_work(&a.terminals, cwd).await,
+    );
+    let ordinary = start(&a.base, cwd, "hello").await;
+    let repo = support::goals::start(&a, cwd, "repo").await;
+    let all = [&working, &idle, &ordinary, &repo];
+    for id in all {
+        read_until(&mut view(&a.base, id).await, "ready").await;
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    claude_tool_running(&a, &working, now);
+    claude_awaiting(&a, &ordinary, now);
+    claude_awaiting(&a, &repo, now);
+
+    // Unsent text holds the line back, so it is still waiting when the pause comes.
+    for id in [&working, &idle] {
+        let mut s = view(&a.base, id).await;
+        type_in(&mut s, "half").await;
+        // Nothing echoes it: time for the text to reach the session.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        a.terminals.wake(id, "[Anvil] kept.").await.unwrap();
+    }
+    set_mode(&a, "MODE_QUIET").await;
+    for id in [&working, &idle] {
+        paused(&a, id).await;
+    }
+    set_mode(&a, "MODE_ASSISTANT").await;
+    for id in all {
+        until_resumed(&a.base, id).await;
+    }
+    let got = typed(&a, &working).await;
+    assert!(got.contains("continue [Anvil] kept."), "{got}");
+    let got = typed(&a, &idle).await;
+    assert!(
+        got.contains("[Anvil] kept.") && !got.contains("continue"),
+        "{got}"
+    );
+    assert!(typed(&a, &ordinary).await.contains("continue"));
+    assert!(!typed(&a, &repo).await.contains("continue"));
+}
+
+/// ANVIL-318: a session the queue's Stop and Quiet mode both hold reopens when the second lets go, whichever that is.
+#[tokio::test(flavor = "multi_thread")]
+async fn anvil_pause_needs_both_the_queue_and_quiet_mode_to_let_go() {
+    pty_or_skip!();
+    let a = paused_setup().await;
+    let id = start_work(&a.terminals, a.work.path()).await;
+    let ids = || vec![id.clone()];
+    let stays = async || {
+        rounds().await;
+        let s = session_until(&a.base, &id, |_| true).await;
+        assert!(s["state"] == "paused" && s.get("running").is_none(), "{s}");
+    };
+    // Quiet mode lets go first.
+    a.terminals.queue_pause(ids()).await.unwrap();
+    paused(&a, &id).await;
+    set_mode(&a, "MODE_QUIET").await;
+    set_mode(&a, "MODE_ASSISTANT").await;
+    stays().await;
+    a.terminals.queue_resume(ids()).await.unwrap();
+    until_resumed(&a.base, &id).await;
+    // The queue lets go first.
+    set_mode(&a, "MODE_QUIET").await;
+    paused(&a, &id).await;
+    a.terminals.queue_pause(ids()).await.unwrap();
+    a.terminals.queue_resume(ids()).await.unwrap();
+    stays().await;
+    set_mode(&a, "MODE_ASSISTANT").await;
+    until_resumed(&a.base, &id).await;
+}
+
+/// ANVIL-318: a line for a session at rest waits while the queue's Stop holds it, and wakes it after Start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resting_session_is_not_woken_while_the_queue_is_stopped() {
+    pty_or_skip!();
+    let a = paused_setup().await;
+    let id = start_work(&a.terminals, a.work.path()).await;
+    read_until(&mut view(&a.base, &id).await, "ready").await;
+    assert!(a.terminals.rest(&id).await.unwrap());
+    a.terminals.queue_pause(vec![id.clone()]).await.unwrap();
+    a.terminals.wake(&id, "[Anvil] CI failed.").await.unwrap();
+    rounds().await;
+    let s = session_until(&a.base, &id, |_| true).await;
+    assert!(
+        s["state"] == "awaiting" && s.get("running").is_none(),
+        "{s}"
+    );
+    a.terminals.queue_resume(vec![id.clone()]).await.unwrap();
+    let got = typed(&a, &id).await;
+    assert!(
+        got.contains("[Anvil] CI failed.") && !got.contains("continue"),
+        "{got}"
+    );
+}
+
+/// ANVIL-318: neither Start nor Assistant mode reopens what the reader paused, before Anvil's pause or after a Resume.
+#[tokio::test(flavor = "multi_thread")]
+async fn anvil_pause_leaves_what_the_reader_paused() {
+    pty_or_skip!();
+    let a = paused_setup().await;
+    let (before, after) = (
+        start_work(&a.terminals, a.work.path()).await,
+        start_work(&a.terminals, a.work.path()).await,
+    );
+    let ids = || vec![before.clone(), after.clone()];
+    let press = async |what: &str, id: &str| {
+        a.ok(&format!("TerminalService/{what}"), json!({ "id": id }))
+            .await;
+    };
+    press("PauseSession", &before).await;
+    a.terminals.queue_pause(ids()).await.unwrap();
+    for id in [&before, &after] {
+        paused(&a, id).await;
+    }
+    press("ResumeSession", &after).await;
+    until_resumed(&a.base, &after).await;
+    press("PauseSession", &after).await;
+    paused(&a, &after).await;
+
+    set_mode(&a, "MODE_QUIET").await;
+    set_mode(&a, "MODE_ASSISTANT").await;
+    a.terminals.queue_resume(ids()).await.unwrap();
+    rounds().await;
+    for id in [&before, &after] {
+        let s = session_until(&a.base, id, |_| true).await;
+        assert!(s["state"] == "paused" && s.get("running").is_none(), "{s}");
+    }
+}
+
+/// ANVIL-318: a review the queue's Stop holds doesn't get its turn when it comes, only once Start lets go.
+#[tokio::test(flavor = "multi_thread")]
+async fn anvil_pause_keeps_a_waiting_review_from_its_turn() {
+    use anvil_server::local::terminals::{Driver, Purpose, StartSession};
+    pty_or_skip!();
+    let a = paused_setup().await;
+    let review = async || {
+        a.terminals
+            .start_session(StartSession {
+                kind: "claude".into(),
+                cwd: a.work.path().display().to_string(),
+                prompt: "review it".into(),
+                command: FAKE.into(),
+                model: String::new(),
+                size: (100, 30),
+                purpose: Purpose::Review,
+                driver: Driver::Unattended,
+                issue_type: String::new(),
+                resume: String::new(),
+            })
+            .await
+            .unwrap()
+            .id
+    };
+    let (first, second) = (review().await, review().await);
+    let waits = |s: &Value| s["state"] == "waiting";
+    session_until(&a.base, &second, waits).await;
+    a.terminals.queue_pause(vec![second.clone()]).await.unwrap();
+    a.terminals.end(&first, "closed").await.unwrap();
+    rounds().await;
+    let s = session_until(&a.base, &second, |_| true).await;
+    assert!(waits(&s), "{s}");
+    a.terminals
+        .queue_resume(vec![second.clone()])
+        .await
+        .unwrap();
+    session_until(&a.base, &second, |s| s["state"] == "running").await;
+}

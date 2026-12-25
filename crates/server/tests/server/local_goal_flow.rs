@@ -1522,6 +1522,7 @@ async fn quiet_mode_during_the_final_review_leaves_it_to_run_again() {
     assert!(r.contains("Quiet mode"), "{r}");
     assert_eq!(gate_of(&a, &goal).await["review"], Value::Null);
     mode("MODE_ASSISTANT").await;
+    session_until(&a.base, &session, |s| s["state"] == "running").await;
     let r = call_tool(&a, &session, "final_gate", json!({})).await;
     assert!(r.contains("The review found nothing."), "{r}");
 }

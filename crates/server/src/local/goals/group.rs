@@ -3411,6 +3411,12 @@ impl HandleCall<goal::StartGroup> for GoalsServer {
         m: goal::StartGroup,
         me: &Ctx<Self>,
     ) -> Reply<Self, goal::StartGroup> {
+        // Only finish_group's start tells nothing: its reply does.
+        if !m.tell
+            && let Err(e) = self.next_group_waits(&m.goal_id).await
+        {
+            return Reply::now(Err(e));
+        }
         let mut job = match self.prepare_start(&m).await {
             Ok(j) => j,
             Err(e) => return Reply::now(Err(e)),
@@ -3801,6 +3807,9 @@ impl GoalsServer {
             Ok(Ok(s)) => match self.start_running(goal, &s).await {
                 Ok(()) => {
                     spans::begin_group(self.pool(), goal, s.n).await;
+                    if let Err(e) = self.clear_held(goal).await {
+                        eprintln!("anvil: clearing goal {goal}'s held group failed: {e}");
+                    }
                     if s.tell {
                         let slug = self.goal(goal).await.map(|g| g.slug).unwrap_or_default();
                         tell(

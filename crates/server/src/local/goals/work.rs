@@ -344,6 +344,107 @@ impl GoalsServer {
         };
         ledger::record(&mut tx, actor, change).await?;
         self.ledger.commit(tx).await?;
+        if to != Control::Stopped {
+            // Every goal of the repository's: an item may have left the queue while it was stopped.
+            let goals: Vec<String> = sqlx::query_scalar(
+                "SELECT id FROM goals WHERE cwd = ?1 \
+                 OR id IN (SELECT goal_id FROM work_queue WHERE cwd = ?1)",
+            )
+            .bind(cwd)
+            .fetch_all(&self.pool)
+            .await?;
+            let sessions = self.sessions_of(&goals).await?;
+            return self.terminals.queue_resume(sessions).await;
+        }
+        let goals: Vec<String> =
+            sqlx::query_scalar("SELECT goal_id FROM work_queue WHERE cwd = ? AND state = ?")
+                .bind(cwd)
+                .bind(Stage::Running.as_str())
+                .fetch_all(&self.pool)
+                .await?;
+        self.pause_goals(&goals).await
+    }
+
+    /// The queue's Stop on its running goals: their sessions are paused until Start, and an open finish_group or
+    /// run_tests ends (the session calls it again, and joins the review it left).
+    async fn pause_goals(&self, goals: &[String]) -> Result<(), AppError> {
+        for goal in goals {
+            if let Some(stop) = self.stops.get(goal) {
+                stop.send_replace(true);
+            }
+        }
+        let sessions = self.sessions_of(goals).await?;
+        self.terminals.queue_pause(sessions).await
+    }
+
+    /// The sessions that work on these goals: their work sessions, their groups' and the groups' reviews.
+    async fn sessions_of(&self, goals: &[String]) -> Result<Vec<String>, sqlx::Error> {
+        sqlx::query_scalar(
+            "WITH ids AS (SELECT value AS id FROM json_each(?)), \
+             all_of AS (SELECT session_id AS s FROM goals WHERE id IN ids \
+               UNION SELECT session_id FROM goal_groups WHERE goal_id IN ids \
+               UNION SELECT plan_session_id FROM goal_groups WHERE goal_id IN ids \
+               UNION SELECT session_id FROM review_sessions WHERE goal_id IN ids) \
+             SELECT s FROM all_of WHERE COALESCE(s, '') != ''",
+        )
+        .bind(json!(goals).to_string())
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// Whether the goal is the running item of a queue that is stopped.
+    async fn stopped_item(&self, goal: &str) -> Result<bool, sqlx::Error> {
+        let cwd: Option<String> =
+            sqlx::query_scalar("SELECT cwd FROM work_queue WHERE goal_id = ? AND state = ?")
+                .bind(goal)
+                .bind(Stage::Running.as_str())
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(match cwd {
+            Some(cwd) => self.control(&cwd).await? == Control::Stopped,
+            None => false,
+        })
+    }
+
+    /// The queue sent this goal's group start, and was stopped before it was over: paused as the others were.
+    pub(super) async fn pause_late_start(&self, goal: &str) -> Result<(), AppError> {
+        if self.stopped_item(goal).await? {
+            self.pause_goals(&[goal.to_owned()]).await?;
+        }
+        Ok(())
+    }
+
+    /// Refuses finish_group's start of the goal's next group while it has to wait. For the running item of a queue that
+    /// is stopped, or while AI is off, the queue starts it once it runs again (`held`). A goal outside the queue is held
+    /// by neither, but no start reopens a work session that is paused.
+    pub(super) async fn next_group_waits(&self, goal: &str) -> Result<(), AppError> {
+        if self.terminals.pauses_ai() || self.stopped_item(goal).await? {
+            let held =
+                sqlx::query("UPDATE work_queue SET held = 1 WHERE goal_id = ? AND state = ?")
+                    .bind(goal)
+                    .bind(Stage::Running.as_str())
+                    .execute(&self.pool)
+                    .await?;
+            if held.rows_affected() > 0 {
+                return Err(AppError::Precondition(
+                    "the work queue is stopped or paused, and starts it once it runs again".into(),
+                ));
+            }
+        }
+        match self.live_work_session(goal).await? {
+            Some((_, crate::local::terminals::SessionState::Paused)) => Err(
+                AppError::Precondition("the goal's work session is paused".into()),
+            ),
+            _ => Ok(()),
+        }
+    }
+
+    /// A group of the goal started: none is held for the queue any more.
+    pub(super) async fn clear_held(&self, goal: &str) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE work_queue SET held = 0 WHERE goal_id = ?")
+            .bind(goal)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -827,7 +928,7 @@ impl GoalsServer {
             "INSERT INTO work_queue (issue_id, lane_id, cwd, position, state, added_ms, one_shot, reader_merges, \
              agent_kind, agent_model) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?) \
              ON CONFLICT ({target}) DO UPDATE SET cwd = excluded.cwd, state = excluded.state, goal_id = '', \
-             added_ms = excluded.added_ms, one_shot = excluded.one_shot, reader_merges = excluded.reader_merges, \
+             added_ms = excluded.added_ms, held = 0, one_shot = excluded.one_shot, reader_merges = excluded.reader_merges, \
              agent_kind = excluded.agent_kind, agent_model = excluded.agent_model"
         ))
         .bind(item.issue())
@@ -2536,13 +2637,15 @@ impl GoalsServer {
 
     /// One running item: done once its goal's last group closed, or the goal stopped, and its next group started while
     /// it waits (an adopted goal's plan is approved; a one-shot's is its issue). After group 1 that is only a goal whose
-    /// groups haven't changed since it was queued: `finish_group` starts the group after one that closes meanwhile.
+    /// groups haven't changed since it was queued: `finish_group` starts the group after one that closes meanwhile, or
+    /// leaves it `held` for the queue. A stopped queue starts nothing and takes nothing over.
     async fn settle(&mut self, r: &Running, me: &Ctx<Self>) -> Result<Settled, AppError> {
         let sql = format!(
             "SELECT g.progress, g.kind, {FINISHED}, \
              (SELECT MIN(x.n) FROM goal_groups x WHERE x.goal_id = g.id AND x.state = 'not_started' \
                AND NOT EXISTS (SELECT 1 FROM goal_groups y WHERE y.goal_id = g.id AND y.state = 'running') \
-               AND (x.n = 1 OR COALESCE((SELECT MAX(e.at_ms) FROM events e WHERE e.subject = 'goal' \
+               AND (x.n = 1 OR EXISTS (SELECT 1 FROM work_queue w WHERE w.goal_id = g.id AND w.held = 1) \
+                 OR COALESCE((SELECT MAX(e.at_ms) FROM events e WHERE e.subject = 'goal' \
                  AND e.subject_id = g.id AND e.action = 'group'), 0) <= \
                  (SELECT MAX(w.added_ms) FROM work_queue w WHERE w.goal_id = g.id))) \
              FROM goals g WHERE g.id = ?"
@@ -2568,7 +2671,9 @@ impl GoalsServer {
             self.starting.remove(&r.goal_id);
             return Ok(Settled::Done);
         }
+        let stopped = self.control(&r.cwd).await? == Control::Stopped;
         if progress == Some(Progress::Ready)
+            && !stopped
             && let Some(n) = next
             // Its PR is still opening: the queue looks again once that is over.
             && !self.busy.contains(&r.goal_id)
@@ -2602,6 +2707,7 @@ impl GoalsServer {
         // A group already under way in a session the reader steered: the queue takes it over once no verify or
         // finish_group runs in it.
         if progress == Some(Progress::Ready)
+            && !stopped
             && !self.busy.contains(&r.goal_id)
             && !self.stops.contains_key(&r.goal_id)
         {
