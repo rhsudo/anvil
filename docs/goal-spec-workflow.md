@@ -98,6 +98,11 @@ stateDiagram-v2
    just cut from the default branch, before any session starts there. It never runs it at a later group's start, nor in
    a worktree cut from an earlier group's branch: a session could have changed the script, or what it runs. A failure is
    noted in the session's first message (a one-shot's brief), and the start goes on.
+
+   A session can write most of the repository's refs, so a start never takes its commit from a ref's short name. On a
+   forge it asks origin for its default branch and that branch's commit (`git ls-remote --symref origin HEAD`), fetches,
+   and starts from that commit. On Local it starts from the local default branch's commit, which no session can move
+   (`docs/decisions.md`, "Agent sessions run their shell commands in the OS sandbox").
 2. **Group plan.** The session writes each group's plan against the code as it now is, and proposes it with
    `propose_steps`. Anvil compares its steps and facts with the goal plan's for that group:
    - **the same:** the group is approved at once, recorded on the goal page;

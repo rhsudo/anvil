@@ -74,6 +74,7 @@ pub async fn start_work(
             crate::local::git(&main, &["worktree", "add", "--quiet", &worktree, &branch]).await?;
         } else {
             let base = crate::local::local_default_branch(&main).await?;
+            let base = crate::local::prs::branch_sha(&main, &base).await?;
             crate::local::goals::add_worktree(&main, path, &branch, &base).await?;
         }
     }

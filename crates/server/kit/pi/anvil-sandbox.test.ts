@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { SandboxManager } from '@anthropic-ai/sandbox-runtime';
-import { confined, deniedCommand, refusedTool, register, start, unreadablePath, type Sandbox } from './anvil-sandbox.ts';
+import { confined, deniedCommand, refusedTool, register, start, unreadablePath, unwritablePath, type Sandbox } from './anvil-sandbox.ts';
 
 /** pi's local exec, as far as the test needs it: `bash -c`, output and exit code. */
 const local = {
@@ -210,6 +210,65 @@ test("pi's file tools are refused on a denyRead path, by absolute, relative or ~
 	assert.match(String(((await call('read', join(root, 'tea', 'config.yml'))) as { reason?: string })?.reason), /credentials/);
 	assert.ok(await call('grep', join(root, 'tea')));
 	assert.equal(await call('read', join(root, 'allowed', 'x.txt')), undefined);
+});
+
+test('a denyWrite path is refused to write and edit', async () => {
+	const git = join(root, 'repo/.git');
+	mkdirSync(join(git, 'refs/heads'), { recursive: true });
+	writeFileSync(join(git, 'config'), '');
+	symlinkSync(git, join(root, 'link'));
+	const denied = [join(git, 'config'), join(git, 'refs/heads/main'), join(git, 'refs/heads/[mM][aA][iI][nN]'), join(git, 'hooks'), join(git, 'worktrees/*/commondir')];
+	assert.equal(unwritablePath(join(git, 'refs/heads/main'), '/x', denied), denied[1]);
+	assert.equal(unwritablePath('../.git/config', join(root, 'repo/src'), denied), denied[0]);
+	assert.equal(unwritablePath(join(root, 'link/config'), '/x', denied), denied[0], 'through a link');
+	assert.ok(unwritablePath(join(git, 'refs/heads/MAIN'), '/x', denied), 'macOS disks take MAIN for main');
+	assert.ok(unwritablePath(join(git, 'hooks/pre-commit'), '/x', denied));
+	assert.ok(unwritablePath(join(git, 'worktrees/later/commondir'), '/x', denied), 'any worktree');
+	assert.equal(unwritablePath(join(git, 'worktrees/later/HEAD'), '/x', denied), null);
+	assert.equal(unwritablePath(join(git, 'refs/heads/work'), '/x', denied), null);
+
+	const handlers: ((e: { toolName: string; input?: { path?: string } }) => Promise<unknown>)[] = [];
+	const pi = { on: (_: string, h: (typeof handlers)[number]) => handlers.push(h), registerTool: () => {} };
+	process.env.ANVIL_SANDBOX = JSON.stringify({ filesystem: { denyRead: [], denyWrite: denied } });
+	try {
+		await register(pi as never, () => Promise.reject(new Error('no pi here')));
+	} finally {
+		delete process.env.ANVIL_SANDBOX;
+	}
+	const call = async (toolName: string, path: string) => (await Promise.all(handlers.map((h) => h({ toolName, input: { path } })))).find(Boolean);
+	assert.ok(await call('write', join(git, 'refs/heads/main')));
+	assert.ok(await call('edit', join(git, 'config')));
+	assert.equal(await call('read', join(git, 'config')), undefined, 'reading it is fine');
+	assert.equal(await call('write', join(root, 'repo/src/a.ts')), undefined);
+});
+
+test('a sandboxed command commits, but moves no denied ref, in any letter case', { skip }, async () => {
+	await SandboxManager.reset();
+	const repo = join(allowed, 'repo');
+	mkdirSync(repo);
+	const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args], { cwd: repo, encoding: 'utf8' }).trim();
+	git('init', '-q', '-b', 'main');
+	git('commit', '-q', '--allow-empty', '-m', 'First');
+	git('checkout', '-q', '-b', 'work');
+	const main = git('rev-parse', 'refs/heads/main');
+	const ref = join(repo, '.git/refs/heads');
+	const denied = [join(ref, 'main'), ...(process.platform === 'darwin' ? [join(ref, '[mM][aA][iI][nN]'), join(repo, '.git/commondir'), join(repo, '.git/worktrees/*/commondir')] : [])];
+	const sandbox = start(config(denied));
+	const commit = await run(sandbox, `cd '${repo}' && git -c user.name=T -c user.email=t@example.com commit -q --allow-empty -m Second`);
+	assert.equal(commit.code, 0, commit.out);
+	const moved = await run(sandbox, `cd '${repo}' && git update-ref refs/heads/main work`);
+	assert.notEqual(moved.code, 0, 'main was moved');
+	const renamed = await run(sandbox, `mv '${ref}' '${ref}2'`);
+	assert.notEqual(renamed.code, 0, 'its folder was moved');
+	assert.equal(git('rev-parse', 'refs/heads/main'), main);
+	if (process.platform !== 'darwin') return;
+	// Packed, main has no file: neither it nor another spelling of it may be made.
+	git('pack-refs', '--all');
+	mkdirSync(join(repo, '.git/worktrees/later'), { recursive: true });
+	for (const name of ['refs/heads/main', 'refs/heads/MAIN', 'commondir', 'worktrees/later/commondir']) {
+		const made = await run(sandbox, `echo x > '${join(repo, '.git', name)}'`);
+		assert.notEqual(made.code, 0, `${name} was made`);
+	}
 });
 
 test('a denied path is refused through a symlink, a file URL or a grep of its parent', async () => {

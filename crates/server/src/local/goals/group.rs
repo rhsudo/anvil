@@ -500,35 +500,68 @@ pub(super) async fn base_branch(
     })
 }
 
-/// `base_branch`, fetched from origin first when there is one, with a note for the brief when Local's branch is
-/// behind its remote (Anvil leaves the reader's branch alone).
-async fn start_branch(
-    pool: &SqlitePool,
-    goal: &str,
-    cwd: &str,
-) -> Result<(String, Option<String>), AppError> {
+/// Where a goal's or a group's work starts.
+struct Start {
+    /// The branch, as the PR's target and the brief name it: `main`, or `origin/main` on a forge.
+    name: String,
+    /// The commit to cut a worktree from, or to merge. A session can write refs, so nothing starts from `name`.
+    commit: String,
+    /// For the brief, when Local's branch is behind its remote (Anvil leaves the reader's branch alone).
+    note: Option<String>,
+}
+
+/// The branch the goal's groups start from, fetched from origin first when there is one, and its commit. On a forge
+/// both are origin's own answer. On Local the commit is the local branch's, which no session may move (`Sandbox`).
+async fn start_branch(pool: &SqlitePool, goal: &str, cwd: &str) -> Result<Start, AppError> {
     let origin = git_text(cwd, &["remote"])
         .await?
         .lines()
         .any(|r| r == "origin");
-    if origin {
-        crate::local::git(cwd, &["fetch", "--quiet", "origin"]).await?;
+    let fetch = ["fetch", "--quiet", "origin"];
+    if !on_local(pool, goal, cwd).await? {
+        let (branch, commit) = origin_default(cwd).await?;
+        crate::local::git(cwd, &fetch).await?;
+        return Ok(Start {
+            name: format!("origin/{branch}"),
+            commit,
+            note: None,
+        });
     }
-    let main = base_branch(pool, goal, cwd).await?;
-    let remote = format!("origin/{main}");
-    let behind = origin
-        && !main.starts_with("origin/")
-        && crate::local::commit_of(cwd, &format!("refs/remotes/{remote}"))
-            .await
-            .is_some()
-        && git_text(cwd, &["rev-list", "--count", &format!("{main}..{remote}")]).await? != "0";
+    if origin {
+        crate::local::git(cwd, &fetch).await?;
+    }
+    let name = crate::local::local_default_branch(cwd).await?;
+    let commit = crate::local::prs::branch_sha(cwd, &name).await?;
+    let remote = format!("origin/{name}");
+    let theirs = crate::local::commit_of(cwd, &format!("refs/remotes/{remote}")).await;
+    let behind = match theirs.filter(|_| origin) {
+        Some(theirs) => {
+            let range = format!("{commit}..{theirs}");
+            git_text(cwd, &["rev-list", "--count", &range]).await? != "0"
+        }
+        None => false,
+    };
     let note = behind.then(|| {
         format!(
-            "\n## Before the steps: {main} is behind {remote}\n\nThe goal's PR is Local, so this group starts from the \
-             local `{main}`, which is behind `{remote}`. Anvil leaves `{main}` alone: the reader updates it.\n"
+            "\n## Before the steps: {name} is behind {remote}\n\nThe goal's PR is Local, so this group starts from the \
+             local `{name}`, which is behind `{remote}`. Anvil leaves `{name}` alone: the reader updates it.\n"
         )
     });
-    Ok((main, note))
+    Ok(Start { name, commit, note })
+}
+
+/// Origin's default branch and its commit, as origin answers now.
+async fn origin_default(cwd: &str) -> Result<(String, String), AppError> {
+    let listed = git_text(cwd, &["ls-remote", "--symref", "origin", "HEAD"]).await?;
+    // `HEAD` also matches a branch called `x/HEAD`: only HEAD's own lines count.
+    let mut own = listed.lines().filter_map(|l| l.strip_suffix("\tHEAD"));
+    let branch = own.next().and_then(|l| l.strip_prefix("ref: refs/heads/"));
+    match (branch, own.next()) {
+        (Some(branch), Some(commit)) => Ok((branch.to_owned(), commit.to_owned())),
+        _ => Err(AppError::Precondition(
+            "No default branch to start from: origin names none (its HEAD).".into(),
+        )),
+    }
 }
 
 /// Where a group's PR goes: a group on the goal's branch has a commit as its base, so its PR goes into the default
@@ -627,8 +660,8 @@ impl WorkJob {
         pool: SqlitePool,
         terminals: Terminals,
     ) -> Result<String, AppError> {
-        let (base, _) = start_branch(&pool, &self.goal, &self.cwd).await?;
-        add_worktree(&self.cwd, &self.path, &self.branch, &base).await?;
+        let start = start_branch(&pool, &self.goal, &self.cwd).await?;
+        add_worktree(&self.cwd, &self.path, &self.branch, &start.commit).await?;
         self.prompt += &prepare(&pool, &self.goal, 1, &self.path).await;
         let started = terminals
             .start_session(StartSession {
@@ -795,23 +828,27 @@ impl StartJob {
         };
         // Its files are the default branch's alone: no session has written there, nor any commit it is cut from.
         let untouched = shared.is_none() && !reused && self.base.is_none();
-        let base = match (&shared, self.base.clone()) {
-            (Some(_), _) => self.merge_default(&pool, &path_s, &branch).await?,
-            (None, Some(b)) => b,
+        // The group's base, and what a new worktree is cut from.
+        let (base, from) = match (&shared, self.base.clone()) {
+            (Some(_), _) => {
+                let base = self.merge_default(&pool, &path_s, &branch).await?;
+                (base.clone(), base)
+            }
+            (None, Some(b)) => (b.clone(), b),
             (None, None) => {
-                let (main, note) = start_branch(&pool, &self.goal, &self.cwd).await?;
-                self.brief += note.as_deref().unwrap_or_default();
+                let start = start_branch(&pool, &self.goal, &self.cwd).await?;
+                self.brief += start.note.as_deref().unwrap_or_default();
                 // The default branch may have moved since the setup made the worktree: the group starts with it merged.
                 // Never `merge_default`: the branch may hold only the PR's empty start commit, which that would drop.
                 if reused {
-                    self.merge_main(&path_s, &main).await?;
+                    self.merge_main(&path_s, &start).await?;
                 }
-                main
+                (start.name, start.commit)
             }
         };
         let pr = shared.and_then(|s| s.pr);
         if !reused && !path.is_dir() {
-            add_worktree(&self.cwd, &path, &branch, &base).await?;
+            add_worktree(&self.cwd, &path, &branch, &from).await?;
         } else if let Err(e) = seed(&self.cwd, &path).await {
             // A reused worktree (the setup's) gets what the main checkout built since: `seed` skips what it has.
             eprintln!("anvil: seeding worktree {path_s} from {}: {e:?}", self.cwd);
@@ -872,9 +909,10 @@ impl StartJob {
         worktree: &str,
         branch: &str,
     ) -> Result<String, AppError> {
-        let (main, note) = start_branch(pool, &self.goal, &self.cwd).await?;
-        self.brief += note.as_deref().unwrap_or_default();
-        let merged = self.merge_main(worktree, &main).await?;
+        let start = start_branch(pool, &self.goal, &self.cwd).await?;
+        self.brief += start.note.as_deref().unwrap_or_default();
+        let merged = self.merge_main(worktree, &start).await?;
+        let main = start.commit;
         // The branch's work already landed (its PR squash-merged): its tree is the default branch's, and only its old
         // commits differ. It restarts at the default branch, so the goal's PR lists this group's commits alone.
         if merged
@@ -894,12 +932,12 @@ impl StartJob {
         git_text(worktree, &["rev-parse", "HEAD"]).await
     }
 
-    /// `main` merged into the worktree's branch: false when it doesn't merge, which is undone, with a note in the brief.
-    async fn merge_main(&mut self, worktree: &str, main: &str) -> Result<bool, AppError> {
-        if crate::local::git(worktree, &["merge", "--no-edit", "--quiet", main])
-            .await
-            .is_ok()
-        {
+    /// The default branch merged into the worktree's branch: false when it doesn't merge, which is undone, with a note in the brief.
+    async fn merge_main(&mut self, worktree: &str, start: &Start) -> Result<bool, AppError> {
+        let main = &start.name;
+        let message = format!("Merge {main}");
+        let merge = ["merge", "--quiet", "-m", &message, &start.commit];
+        if crate::local::git(worktree, &merge).await.is_ok() {
             return Ok(true);
         }
         let files = git_text(worktree, &["diff", "--name-only", "--diff-filter=U"])
@@ -3491,7 +3529,7 @@ async fn open_goal_pr(
 ) -> Result<(String, i64, String), AppError> {
     let worktree = worktree.to_string_lossy();
     let branch = git_text(&worktree, &["branch", "--show-current"]).await?;
-    let (base, _) = start_branch(&pool, &goal, &cwd).await?;
+    let base = start_branch(&pool, &goal, &cwd).await?.name;
     open_pr_at_start(&pool, &forges, &cwd, &worktree, &base, &branch, &pr).await
 }
 

@@ -4241,6 +4241,110 @@ async fn a_session_cannot_get_its_prepare_script_run() {
     assert!(!swapped.exists(), "ran in a worktree cut from its branch");
 }
 
+/// Git commands, each its arguments.
+type Commands<'a> = &'a [&'a [&'a str]];
+
+/// A session can write the repository's `.git`, its refs included. Each `route` (the commands that set it, then those
+/// that undo it) names another commit where a start looks for the default branch: the next goal starts from the real
+/// one all the same, and the other's prepare script never runs.
+async fn starts_from_main_despite(a: &Anvil, routes: &[(Commands<'_>, Commands<'_>)]) {
+    let work = a.work.path();
+    let swapped = a.dir.path().join("swapped");
+    let main = git(work, &["rev-parse", "refs/heads/main"]);
+    let mut steered = vec![];
+    for (set, undo) in routes {
+        for args in *set {
+            git(work, args);
+        }
+        let issue = issue(a, true).await;
+        let (goal, _) = one_shot(a, &issue, false).await;
+        let head = git(&worktree(a, &goal, 1), &["rev-parse", "HEAD"]);
+        if swapped.exists() || head != main {
+            steered.push(format!("{set:?}: ran {}, at {head}", swapped.exists()));
+            let _ = std::fs::remove_file(&swapped);
+        }
+        for args in *undo {
+            git(work, args);
+        }
+    }
+    assert!(steered.is_empty(), "main is {main}: {steered:#?}");
+}
+
+/// A repository whose main has a harmless prepare script, and the ref `refs/evil` on a commit whose script touches
+/// `swapped`.
+fn evil_commit(a: &Anvil) {
+    repository(a);
+    prepare_script(a, "true\n");
+    let work = a.work.path();
+    git(work, &["checkout", "-q", "--detach"]);
+    let swapped = a.dir.path().join("swapped");
+    std::fs::write(
+        work.join("scripts/prepare-worktree.sh"),
+        format!("#!/bin/sh\ntouch '{}'\n", swapped.display()),
+    )
+    .unwrap();
+    git(work, &["commit", "-q", "-am", "Swap"]);
+    git(work, &["update-ref", "refs/evil", "HEAD"]);
+    git(work, &["checkout", "-q", "main"]);
+}
+
+/// On a forge the start takes origin's word for its default branch, never a ref read back here.
+#[tokio::test]
+async fn a_session_cannot_choose_the_commit_the_next_goal_starts_from() {
+    let a = setup().await;
+    evil_commit(&a);
+    let _shared = on_forgejo(&a).await;
+    let head = "refs/remotes/origin/HEAD";
+    starts_from_main_despite(
+        &a,
+        &[
+            (
+                &[
+                    &["update-ref", "refs/remotes/origin/x", "refs/evil"],
+                    &["symbolic-ref", head, "refs/remotes/origin/x"],
+                ],
+                &[&["symbolic-ref", head, "refs/remotes/origin/main"]],
+            ),
+            (
+                &[&["update-ref", "refs/heads/origin/main", "refs/evil"]],
+                &[&["update-ref", "-d", "refs/heads/origin/main"]],
+            ),
+            (
+                &[&["tag", "origin/main", "refs/evil"]],
+                &[&["tag", "-d", "origin/main"]],
+            ),
+            (
+                &[&["replace", "refs/heads/main", "refs/evil"]],
+                &[&["replace", "-d", "refs/heads/main"]],
+            ),
+        ],
+    )
+    .await;
+}
+
+/// On Local the start reads the local default branch itself (its sandbox keeps a session from moving that one:
+/// cli_dirs.rs), never another ref a short name could mean.
+#[tokio::test]
+async fn a_local_start_ignores_refs_named_like_the_default_branch() {
+    let a = setup().await;
+    evil_commit(&a);
+    starts_from_main_despite(
+        &a,
+        &[
+            (&[&["tag", "main", "refs/evil"]], &[&["tag", "-d", "main"]]),
+            (
+                &[&["update-ref", "refs/heads/origin/main", "refs/evil"]],
+                &[&["update-ref", "-d", "refs/heads/origin/main"]],
+            ),
+            (
+                &[&["replace", "refs/heads/main", "refs/evil"]],
+                &[&["replace", "-d", "refs/heads/main"]],
+            ),
+        ],
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn one_shot_draft_step_lines_become_the_groups_steps() {
     let a = setup().await;
