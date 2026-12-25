@@ -4236,11 +4236,14 @@ impl HandleCall<goal::RunTests> for GoalsServer {
         let server = me.handle();
         let session = m.session;
         Reply::then(async move {
-            // Dropping the run on Stop kills everything it started.
+            // Dropping the run on Stop or a cancel kills everything it started.
             let ran = tokio::select! {
                 ran = run_verify(&r.cwd, &r.worktree, &m.command, VERIFY_LIMIT) => Ok(ran),
                 _ = stop.wait_for(|s| *s) => Err(AppError::Precondition(
                     "Stopped by the reader: run_tests ended.".into(),
+                )),
+                () = m.cancelled => Err(AppError::Precondition(
+                    "Cancelled by the session: run_tests ended.".into(),
                 )),
             };
             let end = goal::FinishEnd {
