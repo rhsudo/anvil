@@ -1416,6 +1416,44 @@ async fn each_failure_is_touched_or_a_known_flake() {
     assert_eq!(comments().await.len(), 1, "once per run");
 }
 
+/// A failure whose log names no test is no known flake, even beside a "Flaky …" issue whose text holds its check's
+/// name (`test`): no mark, no comment, no Rerun.
+#[tokio::test]
+async fn a_failure_naming_no_test_is_no_known_flake() {
+    let t = ci_setup().await;
+    let pool = &t.a.actors.pool;
+    sqlx::query(
+        "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms, type, state) \
+         VALUES ('flaky1', ?, '', 'claude', 'Flaky queue filters', 'The test fails now and then.', 'saved', 0, 0, \
+         'bug', 'open')",
+    )
+    .bind(t.repo.to_str().unwrap())
+    .execute(pool)
+    .await
+    .unwrap();
+    t.run(
+        PR_HEAD,
+        7,
+        "failure",
+        1,
+        "This branch conflicts with main: merge main into it and push.\n",
+    );
+    t.check().await;
+    let cards = t.cards_until(|c| !c.is_empty()).await;
+    let failure = &cards[0]["failures"][0];
+    assert_eq!(failure["check"], "test", "{cards:?}");
+    let mark = |k: &str| failure[k].as_str().unwrap_or_default().to_owned();
+    assert_eq!((mark("mark"), mark("issueId")), Default::default());
+    assert_ne!(cards[0]["rerun"], true, "{cards:?}");
+    let comments: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM events WHERE subject = 'issue' AND subject_id = 'flaky1' AND action = 'comment'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(comments, 0);
+}
+
 /// What a flake's comment says of the failure comes from the log, its location too: all in a fence it can't close.
 #[tokio::test]
 async fn a_flaky_comment_keeps_its_error_fenced() {
@@ -1594,29 +1632,23 @@ async fn an_unreadable_repository_holds_up_no_other_card() {
     assert_eq!(cards[0]["id"], "o/r:main", "{cards:?}");
 }
 
-/// Rerun on a card whose known flakes are commit statuses (no Actions job) is refused on a default branch, not
-/// reported as done.
+/// Rerun on a card whose known flakes are commit statuses (no Actions job), as cards were recorded while a check's own
+/// name could match a flaky issue, is refused on a default branch, not reported as done.
 #[tokio::test]
 async fn rerun_without_a_job_is_refused_on_main() {
     let t = ci_setup().await;
+    let card = json!({
+        "repo": t.repo, "target": "main", "sha": "mainsha", "number": 0, "result": "failed", "rerun": true,
+        "failures": [{ "check": "lint", "error": "Failed", "job_id": 0, "mark": "flake" }],
+    });
     sqlx::query(
-        "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms, type, state) \
-         VALUES ('flaky1', ?, '', 'claude', 'Flaky lint', '', 'saved', 0, 0, 'bug', 'open')",
+        "INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) \
+         VALUES (0, 'system', 'forgejo', 'ci', 'o/r:main', 'ci_card', 'null', ?)",
     )
-    .bind(t.repo.to_str().unwrap())
+    .bind(card.to_string())
     .execute(&t.a.actors.pool)
     .await
     .unwrap();
-    t.forge.lock().unwrap().statuses.insert(
-        "mainsha".into(),
-        vec![support::status("mainsha", "lint", "failure")],
-    );
-    t.check().await;
-    let cards = t
-        .cards_until(|c| c.iter().any(|c| c["target"] == "main"))
-        .await;
-    let main = cards.iter().find(|c| c["target"] == "main").unwrap();
-    assert_eq!(main["rerun"], true, "{main}");
     let refused =
         t.a.refused("InboxService/RerunCi", json!({ "id": "o/r:main" }))
             .await;

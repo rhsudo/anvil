@@ -40,6 +40,8 @@ pub struct Forge {
     pub jobs: HashMap<i64, Vec<Value>>,
     /// Job logs by `job:attempt`.
     pub job_logs: HashMap<String, String>,
+    /// A job's rerun starts its next attempt at once, as Forgejo does; else the call is only recorded.
+    pub rerun_starts: bool,
     /// Which PRs each search returns, by search flag (`created`, `assigned`, `review_requested`).
     pub search: HashMap<&'static str, Vec<String>>,
     /// Branch JSON by `owner/name:branch`; a missing branch answers 404, which Anvil reads as unprotected.
@@ -555,7 +557,7 @@ pub async fn start() -> (String, Shared) {
         )
         .route(
             "/api/v1/repos/{owner}/{name}/actions/jobs/{job}/rerun",
-            post(|State(forge): State<Shared>, uri: Uri| async move {
+            post(|State(forge): State<Shared>, Path((_, _, job)): Path<(String, String, i64)>, uri: Uri| async move {
                 let call = format!("POST {}", uri.path());
                 let mut f = forge.lock().unwrap();
                 f.writes.push((call.clone(), Value::Null));
@@ -563,7 +565,15 @@ pub async fn start() -> (String, Shared) {
                     Some((status, message)) => {
                         (StatusCode::from_u16(status).unwrap(), Json(json!({"message": message}))).into_response()
                     }
-                    None => StatusCode::NO_CONTENT.into_response(),
+                    None => {
+                        if f.rerun_starts
+                            && let Some(j) = f.jobs.values_mut().flatten().find(|j| j["id"] == job)
+                        {
+                            j["attempt"] = json!(j["attempt"].as_i64().unwrap_or(1) + 1);
+                            j["status"] = json!("running");
+                        }
+                        StatusCode::NO_CONTENT.into_response()
+                    }
                 }
             }),
         )

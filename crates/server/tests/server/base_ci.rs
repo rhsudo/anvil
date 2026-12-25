@@ -381,6 +381,31 @@ async fn queue_setup() -> Queue {
     }
 }
 
+/// The watcher reruns a red main before it writes the card: the card names the test of the attempt that failed, not
+/// what the new attempt's log holds so far.
+#[tokio::test]
+async fn a_red_mains_card_names_the_test_of_the_attempt_that_failed() {
+    let q = queue_setup().await;
+    q.main_run("failure", 1);
+    {
+        let mut f = q.forge.lock().unwrap();
+        f.rerun_starts = true;
+        f.job_logs.insert(
+            "80:1".into(),
+            "---- tests::adds_up stdout ----\n\nthread 'tests::adds_up' panicked at x.rs:1:1:\nit broke\n\n".into(),
+        );
+        f.job_logs.insert("80:2".into(), "Set up job\n".into());
+    }
+    q.check().await;
+    assert_eq!(q.reruns(), 1);
+    let cards = q.events("ci_card").await;
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert_eq!(
+        cards[0]["failures"][0]["test"], "tests::adds_up",
+        "{cards:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_red_main_is_rerun_once_then_a_fix_is_filed_once_for_the_reader_and_green_releases_the_queue()
  {
