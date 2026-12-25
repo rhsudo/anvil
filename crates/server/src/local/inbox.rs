@@ -19,7 +19,7 @@ use crate::actors::AppError;
 use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
 use crate::local::notify::{FLUSH_EVERY, IDLE};
 use crate::local::terminals::{Purpose, SessionState, Terminals};
-use crate::otp::{CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, Reply};
+use crate::otp::{CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, INFINITY, Reply};
 use crate::proto::anvil::v1::{
     InboxChoice, InboxCi, InboxFailure, InboxMessage, InboxQuestion, InboxStep, InboxTag,
     InboxThread, WatchInboxResponse,
@@ -378,7 +378,8 @@ pub mod msg {
         Send => Result<Sent, AppError>;
         Answer => Result<Sent, AppError>;
         Release => Result<(), AppError>;
-        Take => Result<String, AppError>;
+        // It marks what it returns delivered: a caller that gave up would lose the messages.
+        Take => Result<String, AppError>, timeout = INFINITY;
         PendingTags => Result<bool, AppError>;
         RerunCi => Result<String, AppError>;
     });
