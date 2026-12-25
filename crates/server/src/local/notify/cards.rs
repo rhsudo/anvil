@@ -344,7 +344,7 @@ impl NotifyServer {
         let mut failures = vec![];
         for c in got.checks.iter().filter(|c| c.group == "attention") {
             let parsed = if c.job_id > 0 {
-                self.failures(t, c.job_id, &got.head_sha).await
+                self.failures(t, c, &got.head_sha).await
             } else {
                 vec![]
             };
@@ -619,15 +619,17 @@ impl NotifyServer {
         Ok(state)
     }
 
-    /// The failing tests a job's log names (none when it can't be read).
-    async fn failures(&self, t: &Target, job_id: i64, sha: &str) -> Vec<Failure> {
+    /// The failing tests a check's log names (none when it can't be read), of the attempt that failed: `base` may have
+    /// started the next one just before.
+    async fn failures(&self, t: &Target, check: &PrCheck, sha: &str) -> Vec<Failure> {
+        let job_id = check.job_id;
         let got = self
             .pr
             .send(GetJobLog {
                 repo: t.repo.clone(),
                 number: t.number,
                 job_id,
-                attempt: 0,
+                attempt: check.attempt,
                 checked: false,
                 skip: vec![],
                 sha: sha.to_owned(),
@@ -653,7 +655,7 @@ impl NotifyServer {
     }
 
     /// Marks each failure: `touched` when its test's file is in the change, else `flake` when an open "Flaky …" issue
-    /// of the repository names its test (the occurrence is commented there).
+    /// of the repository names its test (the occurrence is commented there). One that names no test gets no mark.
     async fn triage(&self, t: &Target, sha: &str, url: &str, failures: &mut [Value]) {
         let changed = changed_files(&self.forges, t, sha).await;
         let flaky: Vec<(String, String, String)> = sqlx::query_as(
@@ -666,20 +668,14 @@ impl NotifyServer {
         .unwrap_or_default();
         for f in failures.iter_mut() {
             let field = |k: &str| f[k].as_str().unwrap_or_default().to_owned();
-            let (location, test, check, error) = (
-                field("location"),
-                field("test"),
-                field("check"),
-                field("error"),
-            );
+            let (location, test, error) = (field("location"), field("test"), field("error"));
             if touched(&location, &changed) {
                 f["mark"] = json!("touched");
                 continue;
             }
-            let name = if test.is_empty() { check } else { test };
             let Some((issue, _, _)) = flaky
                 .iter()
-                .find(|(_, title, body)| names(title, &name) || names(body, &name))
+                .find(|(_, title, body)| names(title, &test) || names(body, &test))
             else {
                 continue;
             };
@@ -688,7 +684,7 @@ impl NotifyServer {
             let body = format!(
                 "Failed again on {} at `{sha}` ({url}):\n\n{}",
                 t.name,
-                anvil_core::ci::fence(&format!("{name} at {location}\n{error}"))
+                anvil_core::ci::fence(&format!("{test} at {location}\n{error}"))
             );
             if let Err(e) = self.issues.comment(Actor::System("ci"), issue, &body).await {
                 eprintln!("anvil: commenting flaky issue {issue} failed: {e:?}");
