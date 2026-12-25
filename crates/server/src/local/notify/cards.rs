@@ -365,11 +365,15 @@ impl NotifyServer {
         Ok(true)
     }
 
-    /// The repositories with a work queue (queued or running items).
+    /// The repositories with a work queue (queued or running items, or open PRs), not those only started.
     fn queue_cwds(&self) -> Vec<String> {
         let work = self.goals.watch_work();
         let list = work.borrow();
-        list.repositories.iter().map(|r| r.cwd.clone()).collect()
+        list.repositories
+            .iter()
+            .filter(|r| !r.items.is_empty() || r.open_prs > 0)
+            .map(|r| r.cwd.clone())
+            .collect()
     }
 
     /// A target's last event of `action` (subject `ci`).

@@ -381,6 +381,21 @@ async fn queue_setup() -> Queue {
     }
 }
 
+/// The Work queue lists a started repository with nothing queued; its main's CI is still not watched.
+#[tokio::test]
+async fn a_started_repository_with_nothing_queued_has_no_ci_watched() {
+    let q = queue_setup().await;
+    q.a.call("WorkService/RemoveWork", json!({ "issueId": "waiting" }))
+        .await;
+    q.status_is("Nothing queued").await;
+    q.main_run("failure", 1);
+    q.check().await;
+    assert_eq!(q.reruns(), 0);
+    for action in ["base_ci", "ci_card", "base_fix"] {
+        assert!(q.events(action).await.is_empty(), "{action}");
+    }
+}
+
 /// The watcher reruns a red main before it writes the card: the card names the test of the attempt that failed, not
 /// what the new attempt's log holds so far.
 #[tokio::test]

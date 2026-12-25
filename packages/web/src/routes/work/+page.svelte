@@ -22,11 +22,11 @@
 
 	let watched = $state<WorkRepository[]>([]);
 	let orchestrations = $state<Orchestration[]>([]);
-	// The server's status for a repository the stream doesn't list (nothing queued).
+	// The server's status for a repository the stream doesn't list (nothing queued, its queue stopped).
 	let idle = $state<WorkStatus>();
-	// Every added repository gets a section, so Orchestrate is there while its queue is empty (WatchWork sends only
-	// repositories with queued work). Read once. (Not every folder an issue names: an old issue filed from a goal's
-	// worktree named that worktree, a second, empty "anvil".)
+	// Every added repository gets a section, so Orchestrate is there while its queue is empty (WatchWork leaves out a
+	// stopped repository with nothing queued). Read once. (Not every folder an issue names, or a started queue: an old
+	// issue filed from a goal's worktree named that worktree, a second, empty "anvil".)
 	let issueRepos = $state<string[]>();
 	let loaded = $state(false);
 	let error = $state('');
@@ -37,11 +37,13 @@
 		);
 	});
 	const repositories = $derived.by(() => {
-		const have = new Set(watched.map((r) => r.cwd));
-		const more = [...new Set([...(issueRepos ?? []), ...orchestrations.map((o) => o.cwd)])]
+		const known = new Set([...(issueRepos ?? []), ...orchestrations.map((o) => o.cwd)]);
+		const listed = watched.filter((r) => r.items.length || r.openPrs || known.has(r.cwd));
+		const have = new Set(listed.map((r) => r.cwd));
+		const more = [...known]
 			.filter((cwd) => !have.has(cwd))
 			.map((cwd) => create(WorkRepositorySchema, { cwd, name: folderName(cwd), control: WorkControl.STOPPED, status: idle }));
-		return [...watched, ...more].sort((a, b) => a.cwd.localeCompare(b.cwd));
+		return [...listed, ...more].sort((a, b) => a.cwd.localeCompare(b.cwd));
 	});
 	// A hold is a warning; a running, stopped or empty queue a quiet fact.
 	const statusTone = (k: WorkStatusKind): 'warn' | 'info' | 'muted' =>
