@@ -885,9 +885,21 @@ The reader queues issues and answers the inbox; agents do the rest. It replaces 
 - **The queue** (`work_queue`, the Work queue page, Queue and Queue next on an issue's page): per repository, in order.
   Queuing alone starts nothing: each repository's queue has a control (`work_control`, enum `Control`), set on the
   Work queue page. Started: the runner takes its head. Stopped (the
-  default, with no row): nothing new starts, not even a red main's fix or an adopted goal; a running goal carries on.
+  default, with no row): nothing new starts, not even a red main's fix or an adopted goal, and Stop pauses the running
+  item's agent sessions until Start (below).
   Stopping after the current goal: Stopped once its running item leaves the queue. The goals server owns both
   (`local/goals/work.rs`), and the item's state is an enum (`Stage`).
+- **Stop pauses, Start reopens** (decided 2026-12-24, ANVIL-318). Stop used to let the running goal go on, so a reader who
+  stopped the queue to work on `main` still had agents working. Now it pauses the running item's work session and
+  reviews, ends an open `finish_group` or `run_tests`, and leaves the goal's next group to Start (`work_queue.held`).
+  Only the running item: a goal the reader started from its page goes on.
+  - *One pause for the queue and the modes*, in the terminals actor. `terminals.reopen` marks what Anvil paused;
+    `queue_held` is the queue's hold, and the mode itself is Pair's and Quiet's. A session reopens once neither holds
+    it. The reader's own Pause has no mark, and any Resume clears them, so Anvil never reopens what the reader paused.
+  - *`continue`* is typed only into a session whose CLI log ends mid-turn (`was_working`), as a stored wake line: once
+    the CLI is ready, never into unsent text, and before a line that waited already. The repository session never gets
+    it. A session waiting on a proposal counts as mid-turn: the pause withdrew its card, and it proposes again.
+  - *Time:* a paused review spends none of its limit, which starts again in full.
 - **Clearing "Ready for work" takes a waiting item out** (decided 2026-12-23): the issues server clears the mark, then
   tells the goals server, which records `unqueued` with the reason "marked not ready". A running item goes on, and the
   issue's page links to its goal, where End goal here stops it. Marking the issue ready again doesn't queue it. Why: not
@@ -1290,7 +1302,7 @@ writes and pushes it before the switch's effects run).
   (`QUIET_REFUSAL`). `Mode::pair_start_refusal()` refuses only Pair's own start, and only in Quiet; Pair's Ask and its
   per-chat tools stay allowed in Pair mode. `Mode::pauses_ai()` is true in Pair and Quiet.
 - *Switching to Pair.* After the mode is written, `SettingsSvc.switched` pauses agent terminals through Quiet's existing
-  `quiet_pause`/`quiet_resume` mechanism (ordinary agent sessions are hung up and marked, purpose sessions paused,
+  `quiet_pause`/`quiet_resume` mechanism, which the queue's Stop shares (ordinary agent sessions are hung up and marked, purpose sessions paused,
   shells stay), stops non-Pair chats with `agent.stop_all(true)` (the registry tags each open chat with
   `Profile::Pair` and skips Pair chats), cancels AI reviews and guides (`cancel_all`), stops PR briefings (`cancel`) and
   the Overview briefing (`cancel_overview`), and refuses non-Pair AI starts racing the switch. A running Pair answer
@@ -1298,8 +1310,9 @@ writes and pushes it before the switch's effects run).
 - *Switching to Quiet, and back to Assistant.* Quiet also stops running Pair answers first: `PairActor`'s `StopAll`
   aborts each answer's task, bumps its generation, marks its turn `TurnState::Stopped` (not `Error`), persists and
   publishes it, then stops its chat, before `agent.stop_all(false)` stops every chat. Going to Assistant calls
-  `terminals.quiet_resume`, which relaunches only what a Pair or Quiet switch paused; a Pair or Quiet switch never
-  relaunches (only Assistant mode does, in `relaunch_quiet_paused`, `supervise` and `ensure`). The work queue displays
+  `terminals.quiet_resume`, which reopens only what Anvil paused and the queue's Stop doesn't hold, and tells one that
+  was mid-turn to continue; a Pair or Quiet switch never relaunches (only Assistant mode does, in `reopen_due`,
+  `supervise` and `ensure`). The work queue displays
   "Queue paused (Pair mode)" or "Queue paused (Quiet mode)" and runs nothing while `pauses_ai()` holds.
 - *Preview.* `SettingsService.PreviewMode` previews a target mode: unspecified is refused; Assistant returns empty
   `pause`/`stop` lists; Pair and Quiet list running non-shell terminal sessions under `pause`; `stop` lists every

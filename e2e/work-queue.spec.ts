@@ -381,14 +381,22 @@ test('Start, Stop and Stop after the current goal on a repository\'s queue; Move
 	// The runner's status names what runs.
 	await expect(section.getByTestId('work-status')).toContainText('Running: Add the file');
 
-	// Stop starts nothing new; the running goal carries on.
+	// Stop starts nothing new and pauses the running goal's session; its item stays, and Start reopens the session.
+	const session = async () => (await (await api(page, 'GoalService/GetGoal', { id: goal })).json()).groups[0].sessionId as string;
+	await expect.poll(session, { timeout: 15_000 }).toBeTruthy();
+	const terminal = await page.context().newPage();
+	await terminal.goto(`/local/terminal?id=${await session()}`);
+	const button = (name: string) => terminal.locator('main').getByRole('button', { name, exact: true });
+	await expect(button('Pause')).toBeVisible({ timeout: 15_000 });
 	await press('Stop');
 	await expect(state).toHaveText('Stopped');
-	await page.waitForTimeout(1000);
+	await expect(button('Resume')).toBeVisible({ timeout: 15_000 });
 	await expect(item('Add the file').getByText('running')).toBeVisible();
 
 	await press('Start');
 	await expect(state).toHaveText('Started');
+	await expect(button('Pause')).toBeVisible({ timeout: 15_000 });
+	await terminal.close();
 	await press('Stop after the current goal');
 	await expect(state).toHaveText('Stopping after the current goal');
 	// Its goal ends: the queue stops, and the next item waits.

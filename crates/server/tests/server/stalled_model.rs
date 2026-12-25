@@ -40,7 +40,7 @@ fn write_log(a: &Anvil, kind: &str, session: &str, at_ms: i64, entry: Value) {
     writeln!(f, "{entry}").unwrap();
 }
 
-fn claude_awaiting(a: &Anvil, session: &str, at_ms: i64) {
+pub(crate) fn claude_awaiting(a: &Anvil, session: &str, at_ms: i64) {
     write_log(
         a,
         "claude",
@@ -50,7 +50,7 @@ fn claude_awaiting(a: &Anvil, session: &str, at_ms: i64) {
     );
 }
 
-fn claude_tool_running(a: &Anvil, session: &str, at_ms: i64) {
+pub(crate) fn claude_tool_running(a: &Anvil, session: &str, at_ms: i64) {
     write_log(
         a,
         "claude",
@@ -801,4 +801,39 @@ async fn settled_when_a_stalled_session_goes_on() {
     assert!(inbox["waiting"].is_null(), "a report: {inbox}");
     group_one_done(&a, &goal, &session, "a\n").await;
     inbox_until(&a, |i| stalled(i, true)).await;
+}
+
+/// ANVIL-318: a session reopened after a long pause has an old log entry and has printed nothing yet. It is not taken
+/// for a stalled one while its `continue` waits to be typed.
+#[tokio::test]
+async fn reopened_session_is_not_stalled_while_its_continue_waits() {
+    let (a, at) = setup_at(NOW).await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    wait_session_running(&a, &session).await;
+    claude_awaiting(&a, &session, NOW);
+    a.terminals
+        .queue_pause(vec![session.clone()])
+        .await
+        .unwrap();
+    session_until(&a.base, &session, |s| s["endedAt"].is_string()).await;
+    at.store(NOW + 60 * 60_000, std::sync::atomic::Ordering::SeqCst);
+    a.terminals
+        .queue_resume(vec![session.clone()])
+        .await
+        .unwrap();
+    wait_session_running(&a, &session).await;
+    // Two of the stall watch's rounds.
+    tokio::time::sleep(Duration::from_millis(4500)).await;
+    let wake: String = sqlx::query_scalar("SELECT wake FROM terminals WHERE id = ?")
+        .bind(&session)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    assert_eq!(
+        wake, "continue",
+        "this CLI prints nothing, so it still waits"
+    );
+    let inbox = inbox_until(&a, |_| true).await;
+    assert_eq!(cards(&inbox, &session, "retry 1 of 2"), 0, "{inbox}");
 }

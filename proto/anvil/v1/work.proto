@@ -24,8 +24,9 @@ service WorkService {
   rpc SetOrchestration(SetOrchestrationRequest) returns (SetOrchestrationResponse);
   // Marks a queued or running issue "I merge this one" (or clears it): the point of contact never merges its PR.
   rpc SetWorkMerge(SetWorkMergeRequest) returns (SetWorkMergeResponse);
-  // Starts or stops a repository's queue, or stops it once its running item leaves the queue. Stopping starts nothing
-  // new; a running item's goal carries on. Stopping either way also turns orchestration off; starting leaves it as it is.
+  // Starts or stops a repository's queue, or stops it once its running item leaves the queue. Stopped, it starts nothing
+  // new, pauses its running item's agent sessions and holds that goal's next group; started again, it reopens what it
+  // paused. Stopping either way also turns orchestration off; starting leaves it as it is.
   rpc SetWorkControl(SetWorkControlRequest) returns (SetWorkControlResponse);
   // Names a queued issue's agent (a copy of one in the pool now), or clears it: the pool's turn picks.
   rpc SetWorkAgent(SetWorkAgentRequest) returns (SetWorkAgentResponse);
@@ -197,7 +198,7 @@ enum WorkControl {
   WORK_CONTROL_UNSPECIFIED = 0;
   // The runner starts its head item when none runs.
   WORK_CONTROL_STARTED = 1;
-  // The runner starts nothing new; a running item carries on.
+  // The runner starts nothing new, and its running item's agent sessions are paused.
   WORK_CONTROL_STOPPED = 2;
   // Stopped once its running item leaves the queue.
   WORK_CONTROL_STOPPING = 3;

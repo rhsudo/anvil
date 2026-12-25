@@ -1,8 +1,8 @@
 <!--
 	The work queue: the issues the reader queued, per repository, in order. Its order is the priority: while the reader has
 	a repository's queue started, an agent takes its first queued issue when its running one is done (the runner).
-	Queuing is not the go-ahead: Start is. Stop starts nothing new, and Stop after the current goal stops once the running
-	item is done; a running goal carries on either way. Queue and Queue next are on an issue's page; here they move and
+	Queuing is not the go-ahead: Start is. Stop starts nothing new and pauses the running item's agent
+	sessions, which Start reopens; Stop after the current goal lets the running item finish first. Queue and Queue next are on an issue's page; here they move and
 	leave. A running item stays until its goal is done or ended.
 -->
 <script lang="ts">

@@ -383,6 +383,10 @@ impl HandleCall<goal::StartReview> for GoalsServer {
         m: goal::StartReview,
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::StartReview> {
+        // Stopped (by the reader, or with the queue) between finish_group's last look and here.
+        if self.stops.get(&m.goal).is_some_and(|s| *s.borrow()) {
+            return Reply::now(Err(super::group::finish::stopped()));
+        }
         let prepared = async {
             // At this head: one recorded is kept, one still running is joined, a failed one starts fresh, and a stopped
             // one (ended/cancelled without recorded/failed/failure) has its CLI conversation resumed in a new session.

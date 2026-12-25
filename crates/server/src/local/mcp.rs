@@ -2083,19 +2083,21 @@ impl Mcp {
         let closed = format!(
             "{summary}, and group {n} is closed: Anvil pushed its branch and opened or updated the goal's pull request."
         );
-        let work = self
-            .terminals
-            .purpose_session(session, crate::local::terminals::Purpose::Work)
-            .await;
+        // As stored, not as running: one paused while its finish_group ran is still the goal's.
+        let work = matches!(
+            self.terminals.purpose_session_state(session).await?,
+            Some((crate::local::terminals::Purpose::Work, state)) if state.live()
+        );
         let got = self.goals.get(&goal).await?;
+        let kind = got.goal.as_option().map(|g| g.kind.clone());
         let next = got
             .groups
             .iter()
             .any(|g| i64::from(g.n) == n + 1 && g.state == "not_started");
-        if next && let Some((kind, _)) = work {
+        if next && work {
             return match self
                 .goals
-                .start_group(&goal, n + 1, kind.as_str(), None, false)
+                .start_group(&goal, n + 1, &kind.unwrap_or_default(), None, false)
                 .await
             {
                 Ok(_) => Ok(format!(
@@ -2106,12 +2108,13 @@ impl Mcp {
                     n + 1
                 )),
                 Err(e) => Ok(format!(
-                    "{closed}\n\nGroup {} did not start: {e:?}. Stop here: the reader starts it from the goal page.",
-                    n + 1
+                    "{closed}\n\nGroup {} did not start: {}. Stop here: the reader can start it from the goal page.",
+                    n + 1,
+                    message_of(e)
                 )),
             };
         }
-        if work.is_some() {
+        if work {
             return Ok(format!(
                 "{closed} That was the goal's last group. Now call final_gate: Anvil runs each fact's test at the \
                  goal's head and at its base, then one AI review of the whole diff, and answers with what they found."
