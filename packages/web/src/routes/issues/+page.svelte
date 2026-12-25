@@ -10,13 +10,15 @@
 	remembered. A lane's row shows its goal's first line, done of total, its age and its lead time; its menu renames it,
 	edits its goal or archives it, and it moves by drag or Alt+Up/Down. Archived lanes wait in a fold with Restore. In a
 	column, what waits on the reader comes first, then by priority. The search filters every card and opens what it found.
+	The type filter (bugs, work, ideas; none picked is all, remembered) narrows it all too, and hides the lanes it empties;
+	a correction's own card and a goal without its issue show only with none picked.
 -->
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { ConnectError } from '@connectrpc/connect';
-	import { Banner, EmptyState, Icon, Menu, PRTabs, ProgressBar, SearchField, SegmentedControl, Toolbar, btn, input, paneTitle, pill, textarea, type Tone } from '@anvil/design-system';
+	import { Banner, EmptyState, Icon, Menu, PRTabs, ProgressBar, SearchField, SegmentedControl, Toolbar, btn, input, paneTitle, pill, textarea, toneText, type Tone } from '@anvil/design-system';
 	import { issue as issues, work } from '#lib/api.ts';
 	import type { Orchestration } from '../../client/anvil/v1/work_pb.ts';
 	import { laneLine, laneOrder, matches, priorityRank, type Lane } from '#lib/board.ts';
@@ -70,10 +72,28 @@
 	];
 	// Search: every word in the card's title, key, id, initiative, type or state.
 	let query = $state('');
+	// The type filter, remembered; none picked is every card.
+	const TYPES = [
+		{ id: 'bug', label: 'Bugs' },
+		{ id: 'work', label: 'Work' },
+		{ id: 'idea', label: 'Ideas' }
+	];
+	const TYPE_TONES: Record<string, Tone> = { bug: 'danger', work: 'info', idea: 'warn' };
+	const PICKED = 'anvil.issues.types';
+	let types = $state<string[]>([]);
+	onMount(() => {
+		const got = (localStorage.getItem(PICKED) ?? '').split(',');
+		types = TYPES.map((t) => t.id).filter((t) => got.includes(t));
+	});
+	function setTypes(next: string[]) {
+		types = next;
+		localStorage.setItem(PICKED, next.join(','));
+	}
+	const pickedNames = $derived(TYPES.filter((t) => types.includes(t.id)).map((t) => t.label.toLowerCase()).join(' or '));
 	// A card in an archived lane is hidden with its lane.
 	const archivedLane = (c: Card) => lanesOf(c.repo).some((l) => l.archived && l.name === c.initiative);
 	const shown = $derived(
-		cards.filter((c) => !archivedLane(c) && matches([c.title, c.issue?.key ?? '', c.key, c.initiative, c.issue?.type ?? '', c.issue?.state ?? '', c.priority], query))
+		cards.filter((c) => !archivedLane(c) && (!types.length || types.includes(c.issue?.type ?? '')) && matches([c.title, c.issue?.key ?? '', c.key, c.initiative, c.issue?.type ?? '', c.issue?.state ?? '', c.priority], query))
 	);
 	// What waits on the reader first, then by priority, then the newest; done ones only the newest first.
 	const inLane = (lane: Lane, repo?: string, initiative?: string) =>
@@ -95,9 +115,9 @@
 	// A swimlane per repository, by name; in each, a group per lane, in the repository's order of lanes, no lane last.
 	// A repository with lanes keeps its swimlane (not while searching), so its archived ones can be restored.
 	const repos = $derived(
-		[...new Set([...shown.map((c) => c.repo), ...(query.trim() ? [] : Object.keys(board.lanes).filter((r) => lanesOf(r).length))])].sort((a, b) =>
-			folderName(a).localeCompare(folderName(b))
-		)
+		[...new Set([...shown.map((c) => c.repo), ...(query.trim() ? [] : Object.keys(board.lanes).filter((r) => lanesOf(r).length))])]
+			.filter((r) => !types.length || initiativesOf(r).length > 0)
+			.sort((a, b) => folderName(a).localeCompare(folderName(b)))
 	);
 	// The issues' folders of a repository may differ (a worktree): their lanes are the same, so any one's order does.
 	const lanesOf = (repo: string): RepoLane[] => board.lanes[repo] ?? [];
@@ -106,9 +126,13 @@
 	const initiativesOf = (repo: string) =>
 		[...new Set([...(query.trim() ? [] : liveLanes(repo).map((l) => l.name)), ...shown.filter((c) => c.repo === repo).map((c) => c.initiative)])]
 			.sort(laneOrder(liveLanes(repo).map((l) => l.name)))
-			// A list tab other than Open shows only the lanes it has issues in; on Done, older ones count, so the lane's
-			// Show all reaches them.
-			.filter((i) => view !== 'list' || tab === 'open' || inTab(tabOf, repo, i).length > 0 || (tab === 'done' && olderDone(repo, i) > 0));
+			// A list tab other than Open (Open too, with a type picked) shows only the lanes it has issues in; on Done, older
+			// ones count, so the lane's Show all reaches them. The board, with a type picked: those with more than done ones.
+			.filter((i) =>
+				view === 'list'
+					? (tab === 'open' && !types.length) || inTab(tabOf, repo, i).length > 0 || (tab === 'done' && olderDone(repo, i) > 0)
+					: !types.length || shown.some((c) => c.repo === repo && c.initiative === i && c.lane !== 'done')
+			);
 	const archivedOf = (repo: string) => lanesOf(repo).filter((l) => l.archived);
 	const laneNamed = (repo: string, name: string) => liveLanes(repo).find((l) => l.name === name);
 	/** Open cards: not done, not parked. An initiative's count says how much is still to do. */
@@ -260,7 +284,7 @@
 	<!-- One quiet line: its key, type, the goal's stage and groups, and what else it carries. -->
 	<span class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-muted-foreground">
 		{#if c.issue?.key}<span class="font-mono" data-testid="issue-key">{c.issue.key}</span>{/if}
-		{#if c.issue?.type}<span>{c.issue.type}</span>{/if}
+		{#if c.issue?.type}<span class="rounded-[var(--ds-radius)] border border-current px-1.5 py-0.5 text-[11px] leading-none font-medium {toneText(TYPE_TONES[c.issue.type])}" data-testid="issue-type">{c.issue.type}</span>{/if}
 		{#if c.goal}
 			<span class="inline-flex items-center gap-1 text-[var(--ds-brand)]"
 				><Icon name="target" size={11} />goal{#if c.goal.progress !== 'ready'}&nbsp;· {c.goal.progress.replaceAll('_', ' ')}{/if}{#if c.groups.length}&nbsp;· {c.groups.filter((g) => g.state === 'done').length}/{c.groups.length} groups{/if}</span
@@ -363,6 +387,11 @@
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_minmax(0,1fr)]">
 	<Toolbar title="Issues">
 		<SearchField label="Search issues" placeholder="Search issues" width="280px" bind:value={query} />
+		<div class="flex items-center gap-1" role="group" aria-label="Type">
+			{#each TYPES as t (t.id)}
+				<button type="button" class={btn('ghost')} aria-pressed={types.includes(t.id)} onclick={() => setTypes(types.includes(t.id) ? types.filter((x) => x !== t.id) : [...types, t.id])}>{t.label}</button>
+			{/each}
+		</div>
 		<SegmentedControl label="View" items={[{ id: 'list', label: 'List' }, { id: 'board', label: 'Board' }]} value={view} onchange={(v: string) => setView(v === 'board' ? 'board' : 'list')} />
 		<button type="button" class={btn('ghost')} onclick={() => foldAll(true)}>Fold all</button>
 		<button type="button" class={btn('ghost')} onclick={() => foldAll(false)}>Unfold all</button>
@@ -384,6 +413,10 @@
 	</div>
 	{#if loaded && !cards.length}
 		<EmptyState title="None yet" text="Record an issue from Local (New issue), then set up a goal from its page." />
+	{:else if loaded && types.length && !repos.length}
+		<EmptyState title="No match" text="No {pickedNames} {view === 'list' ? `in ${tabOf.label}` : 'on the board'}{query.trim() ? ` matching “${query}”` : ''}.">
+			<button type="button" class={btn()} onclick={() => setTypes([])}>Clear filter</button>
+		</EmptyState>
 	{:else if loaded && !shown.length}
 		<EmptyState title="No match" text="No issue matches “{query}”." />
 	{:else}

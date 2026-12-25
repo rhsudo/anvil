@@ -619,6 +619,107 @@ test('a lane made on an unlinked repository is its own fold on the board', async
 	}
 });
 
+// The type filter: bugs, work and ideas, any of them, on the list and the board, with the search and the tabs.
+test('the Issues page filters by type, on the list and the board, and remembers the pick', async ({ page }) => {
+	const dir = repo();
+	const made: string[] = [];
+	// The tabs count every repository: what earlier tests left would count too.
+	for (const i of (await (await api(page, 'IssueService/ListIssues', {})).json()).issues ?? []) await api(page, 'IssueService/ArchiveIssue', { id: i.id });
+	try {
+		const added = await (await api(page, 'LocalService/AddRepo', { path: dir })).json();
+		const lanes: Record<string, string> = {};
+		const issue = async (type: string, title: string, lane: string) => {
+			const id = (await (await api(page, 'IssueService/CreateIssue', { cwd: added.path, type, title, body: 'x' })).json()).issue.id as string;
+			made.push(id);
+			lanes[lane] ??= (await (await api(page, 'IssueService/CreateLane', { cwd: added.path, name: lane })).json()).lane.id;
+			expect((await api(page, 'IssueService/SetIssueLane', { id, laneId: lanes[lane], priority: '' })).ok()).toBe(true);
+			return id;
+		};
+		await issue('bug', 'Crash on save', 'Broken');
+		await issue('work', 'Panel for lanes', 'Planned');
+		await issue('idea', 'Maybe a map', 'Planned');
+		for (const id of [await issue('idea', 'Tried already', 'Finished'), await issue('bug', 'Tried a fix', 'Broken')])
+			expect((await api(page, 'IssueService/SetIssueState', { id, state: 'closed', evidenceKind: 'note', evidence: 'Done.' })).ok()).toBe(true);
+		const shelved = await issue('idea', 'Not this year', 'Shelved');
+		expect((await api(page, 'IssueService/SetIssueState', { id: shelved, state: 'parked', reason: 'Later.' })).ok()).toBe(true);
+		// A correction with no goal has a card of its own, and no filter names it.
+		const correction = await issue('bug', 'Reword the fact', 'Corrected');
+		expect((await api(page, 'IssueService/SetIssueType', { id: correction, type: 'correction' })).ok()).toBe(true);
+
+		await page.goto('/issues');
+		const swimlane = page.locator(`[id="${dir}"]`);
+		const cards = swimlane.getByTestId('board-card');
+		const names = swimlane.getByTestId('lane-name');
+		const types = page.getByRole('group', { name: 'Type', exact: true });
+		const pick = (name: string) => types.getByRole('button', { name, exact: true });
+		const open = page.getByRole('tab', { name: /^Open/ });
+		await expect(cards).toHaveCount(4);
+		await expect(names).toHaveText(['Broken', 'Planned', 'Finished', 'Shelved', 'Corrected']);
+
+		// Each type's label says its word, in a colour of its own.
+		const label = (title: string) => cards.filter({ hasText: title }).getByTestId('issue-type');
+		const colours = new Set<string>();
+		for (const [title, word] of [['Crash on save', 'bug'], ['Panel for lanes', 'work'], ['Maybe a map', 'idea'], ['Reword the fact', 'correction']]) {
+			await expect(label(title)).toHaveText(word);
+			colours.add(await label(title).evaluate((e) => getComputedStyle(e).color));
+		}
+		expect(colours.size).toBe(4);
+
+		await pick('Work').click();
+		await pick('Ideas').click();
+		const planned = async () => {
+			await expect(cards).toHaveCount(2);
+			await expect(cards.filter({ hasText: 'Panel for lanes' })).toBeVisible();
+			await expect(cards.filter({ hasText: 'Maybe a map' })).toBeVisible();
+		};
+		await planned();
+		await expect(names).toHaveText(['Planned']);
+		await expect(open).toHaveText(/^\s*Open\s+2\s*$/);
+
+		// With the search too.
+		await page.getByLabel('Search issues').fill('map');
+		await expect(cards).toHaveText([/Maybe a map/]);
+		await expect(open).toHaveText(/^\s*Open\s+1\s*$/);
+		await page.getByLabel('Search issues').fill('');
+
+		// The pick is remembered.
+		await page.reload();
+		await expect(pick('Bugs')).toHaveAttribute('aria-pressed', 'false');
+		await expect(pick('Work')).toHaveAttribute('aria-pressed', 'true');
+		await expect(pick('Ideas')).toHaveAttribute('aria-pressed', 'true');
+		await planned();
+
+		// The board: a lane whose only match is done has nothing to show; one with a parked match keeps its way to it.
+		await page.getByRole('button', { name: 'Board', exact: true }).click();
+		await planned();
+		await expect(names).toHaveText(['Planned', 'Shelved']);
+		await swimlane.getByRole('button', { name: '1 parked' }).click();
+		await expect(cards.filter({ hasText: 'Not this year' })).toBeVisible();
+		// A search's count of done matches follows the filter: the closed idea, not the closed bug.
+		await page.getByLabel('Search issues').fill('tried');
+		await expect(page.getByRole('button', { name: '1 more in Done', exact: true })).toBeVisible();
+		await expect(page.getByText('No work or ideas on the board matching “tried”.')).toBeVisible();
+		await page.getByLabel('Search issues').fill('');
+		await page.getByRole('button', { name: 'List', exact: true }).click();
+
+		// Nothing in this tab: it says which filter, and clears it.
+		await pick('Work').click();
+		await pick('Ideas').click();
+		await pick('Bugs').click();
+		await page.getByRole('tab', { name: /^Parked/ }).click();
+		await expect(page.getByText('No bugs in Parked.')).toBeVisible();
+		await expect(swimlane).toHaveCount(0);
+		await page.getByRole('button', { name: 'Clear filter' }).click();
+		await expect(cards).toHaveText([/Not this year/]);
+		await open.click();
+		await expect(cards).toHaveCount(4);
+		await expect(pick('Bugs')).toHaveAttribute('aria-pressed', 'false');
+	} finally {
+		for (const id of made) await api(page, 'IssueService/ArchiveIssue', { id });
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+	}
+});
+
 // Done issues have no column on the board: they are all under the list's Done tab.
 const closedIssue = async (page: Page, cwd: string, title: string, priority = '') => {
 	const id = (await (await api(page, 'IssueService/CreateIssue', { cwd, type: 'work', title, body: 'x' })).json()).issue.id as string;
