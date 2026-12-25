@@ -1916,6 +1916,24 @@ async fn queue_control_is_stopped_by_default_and_set_work_control_shows_on_the_l
     .await;
 }
 
+/// ANVIL-278: the Work queue page called every repository with nothing queued Stopped, whatever its control.
+#[tokio::test]
+async fn a_started_repository_with_nothing_queued_is_listed_with_its_control() {
+    let a = setup().await;
+    let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
+    let here = a.work.path().to_string_lossy().into_owned();
+    let set = |to: &str| {
+        a.ok(
+            "WorkService/SetWorkControl",
+            json!({ "cwd": here, "control": to }),
+        )
+    };
+    set("WORK_CONTROL_STARTED").await;
+    control_until(&mut rx, &here, "WORK_CONTROL_STARTED").await;
+    set("WORK_CONTROL_STOPPED").await;
+    queue_until(&mut rx, &[]).await;
+}
+
 /// Queues `issue` without touching its repository's control.
 async fn add(a: &Anvil, issue: &str) {
     ready(a, issue).await;

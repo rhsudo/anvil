@@ -552,13 +552,15 @@ impl GoalsServer {
                 });
             }
         }
-        // A repository with only done items still shows while its PRs hold the limit.
+        // A repository with nothing queued still shows while its queue isn't stopped or its PRs hold the limit.
         let all: Vec<(String,)> =
-            sqlx::query_as("SELECT DISTINCT cwd FROM work_queue ORDER BY cwd")
+            sqlx::query_as("SELECT cwd FROM work_queue UNION SELECT cwd FROM work_control")
                 .fetch_all(&self.pool)
                 .await?;
         for (cwd,) in all {
-            if out.repositories.iter().all(|r| r.cwd != cwd) && self.open_prs(&cwd).await? > 0 {
+            if out.repositories.iter().all(|r| r.cwd != cwd)
+                && (self.control(&cwd).await? != Control::Stopped || self.open_prs(&cwd).await? > 0)
+            {
                 out.repositories.push(WorkRepository {
                     name: Path::new(&cwd)
                         .file_name()

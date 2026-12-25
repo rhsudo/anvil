@@ -415,6 +415,31 @@ test('Start, Stop and Stop after the current goal on a repository\'s queue; Move
 	await expect(section.getByTestId('work-item')).toHaveCount(0);
 });
 
+test('a repository with nothing queued shows its real control', async ({ page }) => {
+	const [dir, stray] = [repo(), repo()];
+	expect((await api(page, 'LocalService/AddRepo', { path: dir })).ok()).toBe(true);
+	// A started folder that isn't an added repository (a removed one, an old goal's worktree).
+	expect((await api(page, 'WorkService/SetWorkControl', { cwd: stray, control: 'WORK_CONTROL_STARTED' })).ok()).toBe(true);
+	await page.goto('/work');
+	const section = page.getByRole('region', { name: basename(dir), exact: true });
+	const state = section.getByTestId('work-control');
+	const start = section.getByRole('button', { name: 'Start', exact: true });
+	await expect(state).toHaveText('Stopped');
+	await start.click();
+	await expect(state).toHaveText('Started');
+	await expect(start).toBeDisabled();
+	await page.reload();
+	await expect(state).toHaveText('Started');
+	await expect(start).toBeDisabled();
+	// Started comes from the queue's stream, which names the stray folder too: it has arrived, and gets no section.
+	await expect(page.getByRole('region', { name: basename(stray), exact: true })).toHaveCount(0);
+	await section.getByRole('button', { name: 'Stop', exact: true }).click();
+	await expect(state).toHaveText('Stopped');
+	await expect(start).toBeEnabled();
+	await api(page, 'WorkService/SetWorkControl', { cwd: stray, control: 'WORK_CONTROL_STOPPED' });
+	await api(page, 'LocalService/RemoveRepo', { path: dir });
+});
+
 test('an issue names its agent: picked from the pool, shown on the Work queue, kept as a copy, and cleared', async ({ page }) => {
 	const agents = async (list: object[]) => expect((await api(page, 'SettingsService/UpdateSettings', { settings: { agents: { agents: list } } })).ok()).toBe(true);
 	// Its queue is never started, so no agent takes anything.
