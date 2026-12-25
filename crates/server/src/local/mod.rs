@@ -189,6 +189,8 @@ async fn git_output_env(
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
+        // A session can write `refs/replace`, which gives a commit's id another commit's files.
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .kill_on_drop(true);
@@ -272,6 +274,9 @@ pub(crate) async fn top_level(path: &str) -> Result<String, AppError> {
         .map_err(|_| AppError::Invalid(format!("{path} is not inside a Git repository.")))
 }
 
+/// What a default branch is called where no remote says.
+pub(crate) const DEFAULT_BRANCHES: [&str; 4] = ["main", "master", "trunk", "develop"];
+
 /// The default branch the base menu starts from: the remote's HEAD (`origin/main`), else the first of main, master,
 /// trunk or develop that exists, remote-tracking first.
 pub(crate) async fn default_branch(cwd: &str) -> Option<String> {
@@ -280,13 +285,14 @@ pub(crate) async fn default_branch(cwd: &str) -> Option<String> {
     remotes.sort_by_key(|r| *r != "origin");
     for r in &remotes {
         let head = format!("refs/remotes/{r}/HEAD");
-        if let Ok(s) = git_text(cwd, &["symbolic-ref", "-q", "--short", &head]).await
-            && !s.is_empty()
+        // In full: `--short` says `remotes/origin/main` once a branch or tag is called `origin/main` too.
+        if let Ok(s) = git_text(cwd, &["symbolic-ref", "-q", &head]).await
+            && let Some(name) = s.strip_prefix("refs/remotes/")
         {
-            return Some(s);
+            return Some(name.to_owned());
         }
     }
-    for name in ["main", "master", "trunk", "develop"] {
+    for name in DEFAULT_BRANCHES {
         for candidate in remotes
             .iter()
             .map(|r| format!("{r}/{name}"))
@@ -306,12 +312,11 @@ pub(crate) async fn local_default_branch(path: &str) -> Result<String, AppError>
     let found = default_branch(path)
         .await
         .ok_or_else(|| AppError::Precondition("No default branch found here.".into()))?;
-    for name in [found.as_str(), found.split_once('/').map_or("", |s| s.1)] {
-        if !name.is_empty() && prs::branch_sha(path, name).await.is_ok() {
-            return Ok(name.to_owned());
-        }
-    }
+    // Never `found` itself: a branch called `origin/main` is not the default branch.
     let local = found.split_once('/').map_or(found.as_str(), |s| s.1);
+    if prs::branch_sha(path, local).await.is_ok() {
+        return Ok(local.to_owned());
+    }
     Err(AppError::Precondition(format!(
         "{found} has no local branch here: create `{local}` from it (git branch {local} {found}) to work on Local."
     )))

@@ -787,6 +787,25 @@ points cargo, npm, node-gyp, Go and whatever follows `XDG_CACHE_HOME` (Zig, buf,
 - **Costs:** about 1 GB, and each crate and package downloaded once more. Sessions can still spoil each other's cache;
   what that runs stays in a sandbox.
 
+*Amended 2026-12-24: sessions don't write what picks the next goal's commit.* Anvil runs a new worktree's
+`scripts/prepare-worktree.sh` outside the sandbox, and a session could move the local `main` to a commit of its own.
+In the repository's `.git`, these are now read-only to a session (`cli_dirs.rs`, `start_paths`): the default branch's
+ref (main, master, trunk, develop, and whatever each remote's HEAD names), each remote's HEAD, `packed-refs`,
+`config`, `config.worktree`, `hooks` and `commondir`. So are each linked worktree's `commondir` and `config.worktree`,
+and the session's own `.git` file: git follows them to another folder's config and refs. Commits need none of them;
+`git pack-refs` fails in a session.
+- **Both ways in:** the sandbox's `denyWrite` for shell commands; `Edit` rules for Claude Code's file tools, and
+  `anvil-sandbox.ts` for pi's, since those tools run outside the sandbox.
+- **Not a recorded commit:** Anvil can't see the reader commit to `main` in a terminal, so starting only from commits it
+  recorded would refuse the next goal after each one.
+- **On macOS, absent paths and any letter case too:** `MAIN` is `main` on its disks. On Linux only the paths there when
+  the session starts: bubblewrap holds an absent path's place with an empty file, which would break the repository.
+- **Unproven where the tests run:** the container has no OS sandbox, so the test that runs git under one
+  (`anvil-sandbox.test.ts`) is skipped there and in CI. It runs on a Mac.
+- **Still open:** a session can overwrite a Git object's file, so the right commit checks out other files (ANVIL-417);
+  pi's file tools aren't held to the writable folders (ANVIL-418); a session can swap the whole `.git/worktrees/<id>`
+  of a worktree made after it started (ANVIL-419).
+
 *Amended 2026-12-13: pi's purpose sessions are sandboxed too.* pi has no sandbox of its own, so Anvil's pi extension
 `anvil-sandbox.ts` runs each of their bash commands under @anthropic-ai/sandbox-runtime (Seatbelt on macOS, bubblewrap
 on Linux), the library Claude Code's sandbox is built on, with the same rules: one `Sandbox` value in `cli_dirs.rs`,

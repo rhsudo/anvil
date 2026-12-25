@@ -116,9 +116,30 @@ function spellings(path: string): string[] {
 	});
 }
 
+/** Whether `p` is `dir` or in it; a last `*` in `dir` is any text, a whole part `*` (`worktrees/*\/commondir`) any one name. */
+const inside = (p: string, dir: string): boolean => {
+	if (dir.endsWith("*")) return p.startsWith(dir.slice(0, -1));
+	const parts = p.split("/");
+	const filled = dir.split("/").map((d, i) => (d === "*" ? (parts[i] ?? d) : d)).join("/");
+	return p === filled || p.startsWith(filled.endsWith("/") ? filled : filled + "/");
+};
+
+/** The paths ANVIL_SANDBOX's `filesystem.denyWrite` names (cli_dirs.rs, `start_paths`). */
+export function unwritable(config: unknown): string[] {
+	const v = (config as { filesystem?: { denyWrite?: unknown } } | undefined)?.filesystem?.denyWrite;
+	return Array.isArray(v) ? v.filter((p): p is string => typeof p === "string") : [];
+}
+
+/** The denied path a write or edit of `path` falls in, or null: these tools run outside the sandbox too. In any letter case, as macOS disks take
+ * them (`[mM]`, how cli_dirs.rs writes that for the sandbox, is `m` here). */
+export function unwritablePath(path: string, cwd: string, denied: string[]): string | null {
+	const fold = (p: string) => p.replace(/\[(\w)\w\]/g, "$1").toLowerCase();
+	return unreadablePath(path, cwd, denied, false, fold);
+}
+
 /** The denied path (a last `*` is any text) a file tool's `path` (relative to `cwd`, `~/…` or a file URL) falls in, or null: pi's read, grep, find
  * and ls run outside the sandbox, so they are held to its denyRead here. With `searched` (grep, find), also one inside `path`. */
-export function unreadablePath(path: string, cwd: string, denied: string[], searched = false): string | null {
+export function unreadablePath(path: string, cwd: string, denied: string[], searched = false, as = (p: string) => p): string | null {
 	let full = path === "~" || path.startsWith("~/") ? homedir() + path.slice(1) : path;
 	try {
 		if (full.startsWith("file://")) full = fileURLToPath(full);
@@ -126,10 +147,8 @@ export function unreadablePath(path: string, cwd: string, denied: string[], sear
 		return path; // a URL that names no path: nothing to read there, so refused
 	}
 	const places = spellings(full).map((p) => resolve(cwd, p));
-	const inside = (p: string, dir: string) =>
-		dir.endsWith("*") ? p.startsWith(dir.slice(0, -1)) : p === dir || p.startsWith(dir.endsWith("/") ? dir : dir + "/");
 	const hit = (p: string, d: string) => inside(p, d) || (searched && inside(d, p));
-	return denied.find((d) => places.some((p) => hit(p, d) || hit(real(p), real(d)))) ?? null;
+	return denied.find((d) => places.some((p) => hit(as(p), as(d)) || hit(as(real(p)), as(real(d))))) ?? null;
 }
 
 type PiTools = Pick<typeof import("@earendil-works/pi-coding-agent"), "createBashTool" | "createLocalBashOperations">;
@@ -156,6 +175,7 @@ export async function register(
 		config = undefined;
 	}
 	const denied = unreadable(config);
+	const fixed = unwritable(config);
 	let broken: string | null = null;
 	pi.on("tool_call", async (event) => {
 		if (event.toolName === "bash") {
@@ -175,6 +195,10 @@ export async function register(
 			return { block: true, reason: `Refused: ${secret} holds the reader's own files (credentials, conversations, history, or a folder macOS guards with a popup), which no session reads. Search the repository, or a folder you were given. Anvil writes to Forgejo for you.` };
 		const reason = refusedTool(purpose, event.toolName);
 		if (reason !== null) return { block: true, reason };
+		const writes = event.toolName === "write" || event.toolName === "edit";
+		const kept = writes && typeof path === "string" ? unwritablePath(path, process.cwd(), fixed) : null;
+		if (kept !== null)
+			return { block: true, reason: `Refused: no session writes ${kept}. Anvil and the reader's git trust it: the default branch, or git's own settings.` };
 	});
 	if (!raw) return;
 	const sandbox = config === undefined ? Promise.resolve<Sandbox>({ error: "ANVIL_SANDBOX is not JSON" }) : start(config);
