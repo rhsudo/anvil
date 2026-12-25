@@ -475,6 +475,44 @@ test("a group plan that departs waits for a decision; the goal plan's own is app
 	}
 });
 
+// A step's approved verify is wrong: the session's corrected command waits on the same card, decided like a plan.
+test("a step's corrected verify is denied, then approved, from its card", async ({ page }) => {
+	test.setTimeout(120_000);
+	await setCommands(page, fake);
+	const dir = repo();
+	const sessions: string[] = [];
+	try {
+		await setUpGoal(page, dir, sessions);
+		await startGoal(page, sessions);
+		const plan = groupPlan(1, ['1'], ['- [ ] Render only the visible rows — verify: `true`']);
+		await say(page, `tool propose_steps ${JSON.stringify({ markdown: plan })}`);
+		await expect(page.getByRole('complementary', { name: 'Steps' }).getByTestId('step')).toContainText(['Render only the visible rows']);
+
+		const correct = (verify: string) => say(page, `tool correct_verify ${JSON.stringify({ step: '1.1', verify, reason: 'It checks nothing.' })}`);
+		const card = page.getByRole('region', { name: 'Proposed verify correction' });
+		await correct('test -f b.txt');
+		await expect(card.getByTestId('proposal-title')).toHaveText('Verify: step 1.1');
+		await card.getByRole('button', { name: '+ Overall comment' }).click();
+		await typeIn(page, card, 'Overall comment', 'The file is a.txt.');
+		await card.getByRole('button', { name: 'Save', exact: true }).click();
+		await card.getByRole('button', { name: 'Deny with feedback' }).click();
+		await expect(card).toHaveCount(0);
+		await expect(screen(page)).toContainText('The file is a.txt.');
+
+		await correct('test -f a.txt');
+		await expect(card.getByTestId('proposal-body')).toContainText('test -f a.txt');
+		await card.getByRole('button', { name: 'Approve', exact: true }).click();
+		await expect(card).toHaveCount(0);
+		const goal = await goalOf(page);
+		await expect.poll(async () => JSON.stringify(await (await api(page, 'GoalService/GetGoal', { id: goal })).json())).toContain('"verify":"test -f a.txt"');
+	} finally {
+		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });
+		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+		await setCommands(page, '');
+	}
+});
+
 test('One-shot from the issue page: a goal of one group whose session proposes its steps before it works', async ({ page }) => {
 	test.setTimeout(120_000);
 	const errors: string[] = [];

@@ -39,9 +39,10 @@
 	});
 
 	// A group's plan-mode plan (`kind` draft, goals/workflow-in-app) is decided like a goal's plan, without groups.
-	const groupPlan = $derived(proposal.kind === 'draft');
-	const plan = $derived(proposal.kind === 'plan' || groupPlan);
-	const noun = $derived(groupPlan ? 'draft' : plan ? 'plan' : 'issue');
+	// So is a step's corrected verify. Only an issue's proposal goes to the issues service.
+	const forIssue = $derived(proposal.kind === 'issue');
+	const correction = $derived(proposal.kind === 'verify');
+	const noun = $derived(correction ? 'verify correction' : proposal.kind);
 	type Groups = { groups: { n: number; title: string; facts: string[]; steps: { id: string; text: string; verify?: string | null }[] }[] };
 	// The plan council's word on a goal plan (goals/council.rs), read before the plan reached the reader.
 	type Council = { council?: { reported: boolean; challenges: { id: string; text: string; resolution: string }[] } };
@@ -156,11 +157,12 @@
 
 	function decide(decision: Decision) {
 		error = '';
-		const feedback = decision === Decision.APPROVE ? '' : plan ? exportAnnotations(all, 'Plan Feedback', 'plan') : exportAnnotations(all);
+		const about: [string, string] = forIssue ? ['Issue Feedback', 'issue'] : correction ? ['Verify Feedback', 'verify correction'] : ['Plan Feedback', 'plan'];
+		const feedback = decision === Decision.APPROVE ? '' : exportAnnotations(all, ...about);
 		startRequest(
 			async () => {
 				const { issueId, sessionId } = proposal;
-				if (plan) return void (await goal.decideGoalProposal({ sessionId, decision, feedback }));
+				if (!forIssue) return void (await goal.decideGoalProposal({ sessionId, decision, feedback }));
 				await issue.decideProposal({ sessionId, decision, feedback });
 				if (decision !== Decision.DENY) onapproved?.(issueId);
 			},
