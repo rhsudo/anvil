@@ -762,7 +762,7 @@ fn group_tools() -> Vec<Tool> {
                 "type": "object",
                 "properties": {
                     "id": { "type": "string", "description": "The step id, N.M." },
-                    "evidence": { "type": "string", "description": "A step with no command: what you checked and saw." },
+                    "evidence": { "type": "string", "description": "A step with no command: what you checked and saw. The last run_tests made since the step before it was ticked is kept with it and shown to the reader; with none, the step says no test run is recorded." },
                     "ask": { "type": "string", "description": "A step with no command that only a person can unblock: what they must fix, and how (markdown). It becomes a blocker in their inbox." }
                 },
                 "required": ["id"]

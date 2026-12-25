@@ -1594,6 +1594,104 @@ async fn a_group_session_ticks_a_manual_step_with_its_evidence() {
     );
 }
 
+/// The last run_tests made for a manual step is kept with it, on the goal page and beside the terminal. A run made
+/// before the plan is approved or while a verify step is next is for none, and a step ticked with no run has none.
+#[tokio::test]
+async fn an_evidence_step_keeps_the_test_run_behind_it() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    fake_container(a.work.path(), "exec \"$@\"");
+    let session = start_group_planning(&a, &goal, 1).await;
+    let run = |cmd: &str| a.tool(&session, "run_tests", json!({ "command": cmd }));
+    let step = async |i: usize| group(&get_goal(&a, &goal).await, 1)["steps"][i].clone();
+    let r = run("echo planning").await.unwrap();
+    assert!(r.starts_with("passed"), "{r}");
+    let markdown = outline_plan(&a, &goal, 1)
+        .await
+        .replacen("Look at it", "Look at it closely", 1);
+    let call = a.tool(&session, "propose_steps", json!({ "markdown": markdown }));
+    waiting(&a, &session, "draft").await;
+    a.ok(
+        "GoalService/DecideGoalProposal",
+        json!({ "sessionId": session, "decision": "DECISION_APPROVE", "feedback": "",
+                "json": "", "conditions": ["Look again."] }),
+    )
+    .await;
+    assert!(call.await.unwrap().starts_with("approved"));
+
+    std::fs::write(worktree(&a, &goal, 1).join("a.txt"), "a\n").unwrap();
+    let r = run("echo early").await.unwrap();
+    assert!(r.starts_with("passed"), "{r}");
+    let tick = |args: Value| a.tool(&session, "complete_step", args);
+    let r = tick(json!({ "id": "1.1" })).await.unwrap();
+    assert!(r.starts_with("passed"), "{r}");
+    for i in [0, 1] {
+        let s = step(i).await;
+        assert!(s["run"].is_null(), "{s}");
+    }
+
+    // The last run wins, a failed one included.
+    run("echo one").await.unwrap();
+    let s = step(1).await;
+    assert_eq!(s["run"]["passed"], true, "{s}");
+    run("echo two; exit 4").await.unwrap();
+    let r = tick(json!({ "id": "1.2", "evidence": "It ran." }))
+        .await
+        .unwrap();
+    assert!(r.starts_with("passed"), "{r}");
+    let beside = session_until(&a.base, &session, |s| s["steps"][1]["doneMs"].is_string()).await;
+    for s in [step(1).await, beside["steps"][1].clone()] {
+        assert_eq!(s["output"], "It ran.", "{s}");
+        assert_eq!(s["run"]["command"], "echo two; exit 4", "{s}");
+        assert!(s["run"]["passed"].is_null(), "{s}");
+        assert!(s["run"]["output"].as_str().unwrap().contains("two"), "{s}");
+    }
+
+    let r = tick(json!({ "id": "1.3", "evidence": "Looked." }))
+        .await
+        .unwrap();
+    assert!(r.starts_with("passed"), "{r}");
+    let s = step(2).await;
+    assert_eq!(s["output"], "Looked.", "{s}");
+    assert!(s["run"].is_null(), "{s}");
+}
+
+/// A step ticked while its run goes keeps no run, and the ledger says none was kept.
+#[tokio::test]
+async fn a_step_ticked_during_its_test_run_keeps_none() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    fake_container(a.work.path(), "exec \"$@\"");
+    std::fs::write(wt.join("a.txt"), "a\n").unwrap();
+    let r = a.tool(&session, "complete_step", json!({ "id": "1.1" }));
+    assert!(r.await.unwrap().starts_with("passed"));
+
+    let wait = "for _ in $(seq 100); do [ -f go ] && exit 0; sleep 0.1; done; exit 1";
+    let run = a.tool(&session, "run_tests", json!({ "command": wait }));
+    session_until(&a.base, &session, |s| s["finishing"] == "tests").await;
+    a.ok(
+        "GoalService/TickStep",
+        json!({ "goalId": goal, "stepId": "1.2" }),
+    )
+    .await;
+    std::fs::write(wt.join("go"), "").unwrap();
+    let r = run.await.unwrap();
+    assert!(r.starts_with("passed"), "{r}");
+
+    let s = group(&get_goal(&a, &goal).await, 1)["steps"][1].clone();
+    assert!(s["doneMs"].is_string() && s["run"].is_null(), "{s}");
+    let kept: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM events WHERE subject_id = ? AND action = 'step_run'",
+    )
+    .bind(&goal)
+    .fetch_one(&a.pool().await)
+    .await
+    .unwrap();
+    assert_eq!(kept, 0);
+}
+
 /// 28e7c740: with a point of contact running, a manual step's ask goes to it, not to the reader's inbox.
 #[tokio::test]
 async fn a_manual_steps_ask_goes_to_the_point_of_contact() {
