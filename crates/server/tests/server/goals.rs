@@ -2304,6 +2304,66 @@ async fn verdicts_then_a_second_finish_group_reviews_nothing_and_close_follows()
     );
 }
 
+/// ANVIL-396: another write goes in while the second finish_group's `git log` runs. A FIFO as git's mailmap pauses each
+/// `git log` until the task below, having tried its write, lets it go on (whether or not the write went in).
+#[tokio::test]
+async fn finish_group_holds_no_write_lock_while_git_log_runs() {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    a.review_reply(FINDING);
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let r = finish(&a, &session, "").await;
+    assert!(r.contains("a.txt loses its first value."), "{r}");
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &session,
+        "record_verdicts",
+        json!({ "report": "1. Confirmed." }),
+    )
+    .await;
+    assert!(r.starts_with("recorded"), "{r}");
+    std::fs::write(wt.join("a.txt"), "first\na\n").unwrap();
+    git(&wt, &["commit", "-q", "-am", "Keep a.txt's first value"]);
+
+    let fifo = a.dir.path().join("mailmap");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    assert!(made.unwrap().success());
+    git(&wt, &["config", "mailmap.file", fifo.to_str().unwrap()]);
+    let pool = a.pool().await;
+    let writes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let tried = writes.clone();
+    let releases = tokio::spawn(async move {
+        loop {
+            // Without a reader (a paused git) a non-blocking open for writing fails.
+            let paused = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&fifo);
+            if let Ok(_git) = paused {
+                let write = anvil_server::begin(&pool).await;
+                tried
+                    .lock()
+                    .unwrap()
+                    .push(write.map(drop).map_err(|e| e.to_string()));
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    let r = finish(&a, &session, "").await;
+    releases.abort();
+    let writes = writes.lock().unwrap();
+    assert!(
+        writes.len() >= 2 && writes.iter().all(Result::is_ok),
+        "{writes:?}\n{r}"
+    );
+    assert!(r.starts_with("finished"), "{r}");
+}
+
 #[tokio::test]
 async fn stop_cancels_finish_group() {
     // A review session that runs until it's stopped.

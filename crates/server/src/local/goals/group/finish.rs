@@ -775,8 +775,9 @@ impl GoalsServer {
                 self.ledger.commit(tx).await
             }
             Step::Ready { head, touched } => {
-                let mut tx = crate::begin(self.pool()).await?;
-                if let Some((stage, mut j)) = self.review_stage(goal, n, session).await?
+                // The reads and git come before the transaction: it holds the database's one write lock.
+                let mut stage = self.review_stage(goal, n, session).await?;
+                if let Some((_, j)) = &mut stage
                     && let Some(reviewed) = j["head"]
                         .as_str()
                         .filter(|h| !h.is_empty())
@@ -797,6 +798,9 @@ impl GoalsServer {
                     let log =
                         git_text(&worktree, &["log", "--reverse", "--format=%s", &range]).await?;
                     j["fixed"] = json!(log.lines().collect::<Vec<_>>());
+                }
+                let mut tx = crate::begin(self.pool()).await?;
+                if let Some((stage, j)) = stage {
                     self.set_review_stage(&mut tx, goal, n, stage, &j).await?;
                 }
                 // The "finished" event records the head; the fixes are in the stage it points at.
