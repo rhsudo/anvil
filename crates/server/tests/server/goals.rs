@@ -12763,6 +12763,52 @@ async fn the_plan_council_reviews_before_the_reader() {
     );
 }
 
+/// ANVIL-431: the council can only miss a part of an issue it can read, so its first message names the goal's issue, or
+/// the lane's: none closed or running separately.
+#[tokio::test]
+async fn the_plan_council_is_told_which_issues_the_goal_does() {
+    let a = setup().await;
+    a.council_reply(SILENT);
+    let (goal, session) = at_plan(&a).await;
+    let own = get_goal(&a, &goal).await["goal"]["issueId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _open = a.tool(&session, "propose_plan", json!({ "markdown": PLAN }));
+    let prompt = council(&a).await["prompt"].as_str().unwrap().to_owned();
+    assert!(
+        prompt.contains(&format!("does the whole of {own}: read it with")),
+        "{prompt}"
+    );
+
+    let a = setup().await;
+    a.council_reply(SILENT);
+    let mut ids = three_issues(&a).await;
+    ids.push(issue(&a, true).await);
+    let lane = lane_with(
+        &a,
+        "Faster reviews",
+        &ids.iter().map(String::as_str).collect::<Vec<_>>(),
+    )
+    .await;
+    a.ok(
+        "IssueService/SetIssueState",
+        json!({ "id": ids[1], "state": "closed", "evidenceKind": "note", "evidence": "Done." }),
+    )
+    .await;
+    start_setup(&a, &ids[2]).await;
+    let (_, session) = lane_setup(&a, &lane).await;
+    facts_accepted(&a, &session).await;
+    let plan = lane_plan(Some(&ids[0]), None);
+    let _open = a.tool(&session, "propose_plan", json!({ "markdown": plan }));
+    let prompt = council(&a).await["prompt"].as_str().unwrap().to_owned();
+    let both = format!("does the whole of {}, {}: read each with", ids[0], ids[3]);
+    assert!(prompt.contains(&both), "{both}: {prompt}");
+    for left in [&ids[1], &ids[2]] {
+        assert!(!prompt.contains(left.as_str()), "{left}: {prompt}");
+    }
+}
+
 /// While the plan council reads, the open propose_plan call is what the setup session owed: it may stop, and no nudge is
 /// counted. A call that dropped leaves it owing the proposal, though the council still reads.
 #[tokio::test]

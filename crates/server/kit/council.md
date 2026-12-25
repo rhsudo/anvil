@@ -5,7 +5,7 @@ description: Challenge a goal plan before the reader sees it - read it against t
 
 # Plan council
 
-A session wrote a goal's plan. Your job: find what is wrong with it before the reader spends time on it, and before anyone builds it. The first message holds the goal, its accepted facts with the test each names, and the plan. The code is in the worktree you start in. You have not seen how the plan was written, and you must not go looking: no session transcripts, no planner's notes.
+A session wrote a goal's plan. Your job: find what is wrong with it before the reader spends time on it, and before anyone builds it. The first message holds the goal, the issues it does, its accepted facts with the test each names, and the plan. The code is in the worktree you start in. You have not seen how the plan was written, and you must not go looking: no session transcripts, no planner's notes.
 
 ## Never edit, never build
 
@@ -20,6 +20,8 @@ Open the files the plan names. For each claim it makes about the code, check the
 A challenge is something that would make the built goal wrong or incomplete:
 
 - a requirement in the facts that no group delivers;
+- a part of the issue the plan leaves out without naming it as the reader's word: read each issue the first message names with **issue_history** (its comments win over its body). Work already merged is not left out;
+- a group whose product is a plan, a design or a proposal for the reader to approve: the goal plan is the only plan they approve, so the design belongs in it;
 - a wrong assumption about the code: a function, table or caller that doesn't work as the plan says, or a caller it misses;
 - a fact no step proves, or a named test that can't prove its fact (it would pass with the behaviour missing);
 - a verify that can't fail, or that checks something other than its step;

@@ -99,13 +99,21 @@ fn indented(text: &str) -> String {
     text.trim().replace('\n', "\n  ")
 }
 
-/// The council's first words: its skill, the accepted facts with their tests, and the plan.
-fn brief(goal: &str, worktree: &str, facts: &[Value], plan: &str) -> String {
+/// The council's first words: its skill, the issues the goal does, the accepted facts with their tests, and the plan.
+fn brief(goal: &str, worktree: &str, issues: &[String], facts: &[Value], plan: &str) -> String {
     let mut out = format!(
         "Use the council skill. You are the plan council of the goal \"{goal}\", in its worktree {worktree}: read its \
          plan against the code and try to break it. Report once with record_council. You change nothing and run no \
-         build or test.\n\n## The accepted facts\n\n"
+         build or test.\n\n"
     );
+    if !issues.is_empty() {
+        out += &format!(
+            "The goal does the whole of {}: read {} with issue_history.\n\n",
+            issues.join(", "),
+            if issues.len() == 1 { "it" } else { "each" }
+        );
+    }
+    out += "## The accepted facts\n\n";
     for f in facts {
         let of = |k: &str| f[k].as_str().unwrap_or_default();
         out += &format!("- {}: {} Test: {}\n", of("id"), of("text"), of("test"));
@@ -173,6 +181,25 @@ impl GoalsServer {
         ledger::record(tx, by, change).await
     }
 
+    /// The issues `goal` does whole: its own, or its lane's that are neither closed nor running separately.
+    async fn whole_issues(&self, goal: &str) -> Result<Vec<String>, AppError> {
+        let lane = match self.row(goal).await?.owner {
+            Owner::Issue(id) => return Ok(vec![id]),
+            Owner::Lane(lane) => lane,
+        };
+        let page = self.issues.lane(lane).await?;
+        let mut ids: Vec<String> = page
+            .issues
+            .iter()
+            .filter_map(|i| i.issue.as_option())
+            .filter(|i| IssueState::parse(&i.state) != Some(IssueState::Closed))
+            .map(|i| i.id.clone())
+            .collect();
+        let separate = self.running_separately(&ids).await?;
+        ids.retain(|id| !separate.contains_key(id));
+        Ok(ids)
+    }
+
     /// Starts the goal's council on the review-session setting's CLI and model, in the goal's worktree. One that can't
     /// start is kept with no session, so the plan goes on without it.
     async fn start_council(
@@ -192,9 +219,10 @@ impl GoalsServer {
             .await?;
             let (kind, model) = self.review_model().await?;
             let cwd = worktree.display().to_string();
+            let issues = self.whole_issues(goal).await?;
             let start = StartSession {
                 kind: kind.as_str().to_owned(),
-                prompt: brief(&title, &cwd, facts, plan),
+                prompt: brief(&title, &cwd, &issues, facts, plan),
                 cwd,
                 command: self.terminals.command(kind).await?,
                 model,

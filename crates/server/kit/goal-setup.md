@@ -17,6 +17,10 @@ The grill (section 1) happens in this terminal. After it, anything else that nee
 
 **Read the whole record.** The first message has the issue's title, body and comments, oldest first; decisions made after the issue was written are in the comments and win over the body. Call **issue_history** with the issue's id for the rest of its record (its stages, evidence and changes).
 
+**The goal does the whole issue.** The reader decided the scope when they saved it (a lane's goal: every issue of the lane not closed or running separately; a goal that continues another: all that is left). Never ask whether to do all of it or a part, and never propose a subset. Ask about scope only when the issue contradicts itself or leaves a boundary open, and then about that boundary. When the reader takes a part out themselves, name it in the plan's approach as their word.
+
+**The design is settled here.** Every design decision is made in the grill, the facts and the goal plan, the only plan the reader approves. No group's product is a plan, a design or a proposal for the reader to approve. A design doc or diagram the issue asks for goes into the goal plan; a group may only write down, as documentation, what was approved. When the issue asks for a group that designs something for approval, fold that design into the setup and say so in your restatement.
+
 **Stay in bounds.** Read only this repository and what the plan's References name. Never search the disk (`find`, `ls -R`, `du` or `fd` over `/` or `~`) and never look for credentials, keys or tokens. When a tool or a path you need is missing, ask the reader with **inbox_send**: say what you need and why, and go on with what you have.
 
 ## 1. Restate, then grill
@@ -51,7 +55,7 @@ When you do:
 - Never ask what you can infer or find in the code.
 - Areas that usually matter:
   - what changes, and for whom;
-  - what is in and out of scope;
+  - a boundary the issue leaves open;
   - edge cases;
   - constraints and precedent.
 

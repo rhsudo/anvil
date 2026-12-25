@@ -1157,6 +1157,35 @@ mod tests {
     }
 
     #[test]
+    fn the_goal_setup_skill_does_the_whole_issue_and_settles_the_design() {
+        let (_, text) = SKILLS.iter().find(|(n, _)| *n == "goal-setup").unwrap();
+        for said in [
+            "**The goal does the whole issue.**",
+            "Never ask whether to do all of it or a part, and never propose a subset",
+            "contradicts itself or leaves a boundary open",
+            "**The design is settled here.**",
+            "No group's product is a plan, a design or a proposal for the reader to approve",
+            "goes into the goal plan",
+            "say so in your restatement",
+        ] {
+            assert!(text.contains(said), "{said}");
+        }
+        assert!(!text.contains("what is in and out of scope"));
+    }
+
+    #[test]
+    fn the_council_skill_challenges_a_design_group_and_a_left_out_part() {
+        let (_, text) = SKILLS.iter().find(|(n, _)| *n == "council").unwrap();
+        for said in [
+            "a group whose product is a plan, a design or a proposal for the reader to approve",
+            "a part of the issue the plan leaves out without naming it as the reader's word",
+            "**issue_history**",
+        ] {
+            assert!(text.contains(said), "{said}");
+        }
+    }
+
+    #[test]
     fn the_group_session_skill_says_no_report_reaches_the_pr_and_wip_stays() {
         let (_, text) = SKILLS.iter().find(|(n, _)| *n == "group-session").unwrap();
         for stale in [
