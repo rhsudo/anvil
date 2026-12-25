@@ -4,8 +4,8 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { SandboxManager } from '@anthropic-ai/sandbox-runtime';
@@ -230,7 +230,7 @@ test('a denyWrite path is refused to write and edit', async () => {
 
 	const handlers: ((e: { toolName: string; input?: { path?: string } }) => Promise<unknown>)[] = [];
 	const pi = { on: (_: string, h: (typeof handlers)[number]) => handlers.push(h), registerTool: () => {} };
-	process.env.ANVIL_SANDBOX = JSON.stringify({ filesystem: { denyRead: [], denyWrite: denied } });
+	process.env.ANVIL_SANDBOX = JSON.stringify({ filesystem: { denyRead: [], allowWrite: [root], denyWrite: denied } });
 	try {
 		await register(pi as never, () => Promise.reject(new Error('no pi here')));
 	} finally {
@@ -318,4 +318,121 @@ test('a denied path is refused through a symlink, a file URL or a grep of its pa
 	assert.ok(!(await refused('ls', root)), 'a listing of its parent');
 	assert.ok(!(await refused('grep', allowed)), 'a grep beside it');
 	assert.ok(!(await refused('read', join(allowed, 'none', 'x'))), "a file that isn't there");
+});
+
+/** Whether the extension refuses a tool call, in a session in `cwd` with ANVIL_SANDBOX `sandbox` (none: unset). */
+async function refusals(sandbox: string | undefined, cwd: string) {
+	const handlers: ((e: { toolName: string; input?: { path?: unknown } }) => Promise<unknown>)[] = [];
+	const pi = { on: (_: string, h: (typeof handlers)[number]) => handlers.push(h), registerTool: () => {} };
+	if (sandbox !== undefined) process.env.ANVIL_SANDBOX = sandbox;
+	process.env.ANVIL_DENY_BASH = JSON.stringify(DENY);
+	try {
+		await register(pi as never, () => Promise.reject(new Error('no pi here')));
+	} finally {
+		delete process.env.ANVIL_SANDBOX;
+		delete process.env.ANVIL_DENY_BASH;
+	}
+	assert.equal(handlers.length, 1);
+	return async (toolName: string, path: unknown) => {
+		const back = process.cwd();
+		process.chdir(cwd);
+		try {
+			return (await handlers[0]({ toolName, input: { path } })) !== undefined;
+		} finally {
+			process.chdir(back);
+		}
+	};
+}
+
+test('a leading @ hides no denied path', async () => {
+	const tree = join(root, 'at');
+	mkdirSync(tree);
+	const secret = join(root, 'secret');
+	const kept = join(tree, 'kept');
+	const refused = await refusals(
+		JSON.stringify({ filesystem: { denyRead: [secret, join(homedir(), 'anvil-none')], allowWrite: [root, homedir()], denyWrite: [kept, join(homedir(), 'anvil-kept')] } }),
+		tree
+	);
+	for (const path of [`@${secret}/x`, '@~/anvil-none/x', `@${pathToFileURL(secret).href}/x`]) assert.ok(await refused('read', path), path);
+	for (const path of [`@${kept}/x`, '@~/anvil-kept/x', '@kept/x']) {
+		assert.ok(await refused('write', path), path);
+		assert.ok(await refused('edit', path), path);
+	}
+	// pi 1.11.0 reads the @ as a folder's name: the path as written counts too.
+	assert.ok(await refused('read', '@/../../secret/x'));
+	assert.ok(!(await refused('read', '@src/a.ts')));
+});
+
+test('write and edit stay in the allowWrite folders', async () => {
+	// The names a worktree's path may hold: a space, an apostrophe, an accented letter.
+	const tree = join(root, "Application Support/o'neil é/tree");
+	const temp = join(root, 'temp');
+	const away = join(root, 'away');
+	for (const d of [join(tree, 'src'), temp, away, `${tree}-2`]) mkdirSync(d, { recursive: true });
+	writeFileSync(join(tree, 'src/a.ts'), '');
+	writeFileSync(join(away, 'b.ts'), '');
+	const filesystem = { denyRead: [], allowWrite: [tree, temp], denyWrite: [join(tree, '.git')] };
+	const refused = await refusals(JSON.stringify({ filesystem }), tree);
+	const both = async (path: unknown) => [await refused('write', path), await refused('edit', path)];
+	const pass = async (path: string) => assert.deepEqual(await both(path), [false, false], path);
+	const refuse = async (path: unknown, why = String(path)) => assert.deepEqual(await both(path), [true, true], why);
+
+	for (const path of ['src/a.ts', './new/deep/c.ts', join(tree, 'src/a.ts'), join(tree, 'new.ts'), join(temp, 'x'), '@src/a.ts', `@${tree}/src/a.ts`])
+		await pass(path);
+	await pass(pathToFileURL(join(tree, 'src/a.ts')).href);
+	await pass(join(realpathSync(tree), 'src/a.ts'));
+
+	for (const path of [join(away, 'b.ts'), join(away, 'new'), '../out.ts', 'src/../../out.ts', '~/.zshenv', '@~/.zshenv', '/', `${tree}-2/x`])
+		await refuse(path);
+	await refuse(pathToFileURL(join(away, 'b.ts')).href);
+	await refuse('file://%zz');
+	await refuse('.git/config', 'denyWrite wins inside an allowed folder');
+	await refuse(undefined, 'no path');
+	await refuse(3, 'a path that is not text');
+	assert.ok(!(await refused('read', join(away, 'b.ts'))), 'reading outside is fine');
+
+	// pi 0.78.0 drops a leading @, 1.11.0's write keeps it: both places must be allowed.
+	await refuse(`@/../..${join(temp, 'x')}`, 'dropped it is allowed, as written it leaves the worktree');
+	await refuse(`@${join(away, 'b.ts')}`, 'as written it is in the worktree, dropped it is not');
+
+	symlinkSync(away, join(tree, 'link'));
+	symlinkSync(join(away, 'missing'), join(tree, 'dangling'));
+	symlinkSync('loop', join(tree, 'loop'));
+	symlinkSync(join(tree, 'src'), join(tree, 'within'));
+	await refuse('link/b.ts', 'through a link out');
+	await refuse('link/new/c.ts', 'a new file through a link out');
+	await refuse('dangling', 'a write would make the file it names');
+	await refuse('loop');
+	await pass('within/a.ts');
+
+	// The other spellings pi opens when nothing has the name as written.
+	for (const [name, asked] of [
+		['it\u2019s', "it's"],
+		['at 9\u202FAM.txt', 'at 9 AM.txt'],
+		['a link', 'a\u00A0link'],
+		['cafe\u0301', 'caf\u00E9']
+	]) {
+		symlinkSync(join(away, 'b.ts'), join(tree, name));
+		assert.ok(await refused('edit', asked), `${asked}: its other spelling is a link out`);
+	}
+	// 0.78.0 turns the spaces before it decodes a URL, so this one keeps its own.
+	symlinkSync(join(away, 'b.ts'), join(tree, 'url\u00A0link'));
+	await refuse(pathToFileURL(join(tree, 'url\u00A0link')).href);
+
+	// A shared folder a session swapped for a link opens nothing.
+	const swapped = join(root, 'swapped');
+	symlinkSync(away, swapped);
+	const relinked = await refusals(JSON.stringify({ filesystem: { ...filesystem, allowWrite: [tree, swapped] } }), tree);
+	assert.ok(await relinked('write', join(swapped, 'x')));
+	assert.ok(await relinked('write', join(away, 'x')));
+	assert.ok(!(await relinked('write', 'src/a.ts')));
+
+	for (const sandbox of [JSON.stringify({ filesystem: { denyRead: [] } }), 'not JSON']) {
+		const none = await refusals(sandbox, tree);
+		assert.ok(await none('write', 'src/a.ts'), sandbox);
+		assert.ok(await none('edit', 'src/a.ts'), sandbox);
+		assert.ok(!(await none('read', 'src/a.ts')), sandbox);
+	}
+	const unsandboxed = await refusals(undefined, tree);
+	assert.ok(!(await unsandboxed('write', join(away, 'b.ts'))), 'the AI review has no ANVIL_SANDBOX');
 });
