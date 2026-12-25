@@ -1,6 +1,6 @@
 <!--
 	The Overview: a dashboard of everything worth seeing in Anvil, each item one click from its place. Top to bottom: the
-	Briefing, the PR lane counts, the tiles, Active work, what waits on the reader with the sessions and starred
+	Briefing, the PR lane counts, the tiles, the milestones, Active work, what waits on the reader with the sessions and starred
 	repositories, the charts, recent issues beside the activity feed, then the pull request lanes. The server counts
 	every number (OverviewService.WatchStats); the page only narrows the lists it holds to the chosen repository.
 -->
@@ -30,6 +30,7 @@
 	import { setRepo, stats, watchStats } from '#lib/stats.svelte.ts';
 	import { inRepo, prRowInRepo } from '#lib/overview.ts';
 	import Tiles from '#lib/overview/Tiles.svelte';
+	import Milestones from '#lib/overview/Milestones.svelte';
 	import ActiveWork from '#lib/overview/ActiveWork.svelte';
 	import Charts from '#lib/overview/Charts.svelte';
 	import RecentActivity from '#lib/overview/RecentActivity.svelte';
@@ -205,6 +206,8 @@
 	</section>
 
 	<section aria-label="Tiles" data-section="tiles"><Tiles tiles={d?.tiles} repositories={d?.repositories ?? []} /></section>
+
+	<div class="@container" data-section="milestones"><Milestones milestones={d?.milestones ?? []} unassigned={d?.noMilestone ?? 0} /></div>
 
 	<section aria-label="Active work" data-section="active">
 		<ActiveWork now={d?.now ?? []} next={d?.next ?? []} priorities={d?.priorities ?? []} {nowMs} />

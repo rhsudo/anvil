@@ -117,6 +117,8 @@
 				return { text: `on itsaplan: ${text(to.made)}`, body: '' };
 			case 'lane':
 				return { text: `lane ${text(from.lane) || 'none'}, priority ${text(from.priority) || 'none'} → lane ${text(to.lane) || 'none'}, priority ${text(to.priority) || 'none'}`, body: '' };
+			case 'milestone':
+				return { text: `milestone ${text(from.milestone) || 'none'} → ${text(to.milestone) || 'none'}`, body: '' };
 			case 'conversation':
 				return { text: 'read the conversation again', body: '' };
 			case 'archived':
@@ -324,6 +326,7 @@
 		filed: 'external',
 		itsaplan: 'external',
 		lane: 'folder',
+		milestone: 'folder',
 		conversation: 'chat',
 		archived: 'archive',
 		linked: 'branch',

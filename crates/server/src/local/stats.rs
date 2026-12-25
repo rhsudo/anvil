@@ -11,7 +11,9 @@ use std::sync::Arc;
 
 use anvil_core::local::issue::{Priority, State};
 use anvil_core::local::pr::LocalPrState;
+use anvil_core::milestones::{self, Forecast};
 use anvil_core::workbench::iso_ms;
+use chrono::{Days, NaiveDate};
 use sqlx::SqlitePool;
 use tokio::sync::watch;
 
@@ -386,6 +388,105 @@ pub(crate) fn name_of(path: &str) -> String {
         .map_or_else(|| path.to_owned(), |n| n.to_string_lossy().into_owned())
 }
 
+/// `issues` not closed, counted by `label`, most first.
+fn breakdown<'a>(
+    issues: &[&'a issues_board::Item],
+    label: impl Fn(&'a issues_board::Item) -> &'a str,
+) -> Vec<pb::DashboardSlice> {
+    let mut slices: Vec<(&str, u32)> = vec![];
+    for i in issues.iter().filter(|i| i.state != State::Closed) {
+        let l = label(i);
+        match slices.iter_mut().find(|(s, _)| *s == l) {
+            Some((_, n)) => *n += 1,
+            None => slices.push((l, 1)),
+        }
+    }
+    slices.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    slices
+        .into_iter()
+        .map(|(label, count)| pb::DashboardSlice {
+            label: label.to_owned(),
+            count,
+            ..Default::default()
+        })
+        .collect()
+}
+
+/// The lane page's burnup over `issues`. `progress` cuts UTC days, so every time moves by the offset before the call and
+/// back after: its days are then the reader's.
+fn burnup(issues: &[&issues_board::Item], off: i64, now: i64) -> Vec<pb::BurnupDay> {
+    let shifted: Vec<Vec<(i64, State)>> = issues
+        .iter()
+        .map(|i| i.changes.iter().map(|&(at, st)| (at + off, st)).collect())
+        .collect();
+    let first = (day_of(now, off) - BURNUP_DAYS + 1) * DAY;
+    anvil_core::lanes::progress(first, &shifted, &[], now + off)
+        .burnup
+        .into_iter()
+        .map(|d| pb::BurnupDay {
+            day_ms: d.day_ms - off,
+            scope: d.scope as i32,
+            done: d.done as i32,
+            ..Default::default()
+        })
+        .collect()
+}
+
+/// Milestone `m` with `issues`, its own; none when it is finished.
+fn milestone(
+    m: &pb::Milestone,
+    issues: &[&issues_board::Item],
+    off: i64,
+    now: i64,
+) -> Option<pb::DashboardMilestone> {
+    let count = |s: State| issues.iter().filter(|i| i.state == s).count() as u32;
+    let done = count(State::Closed);
+    let total = issues.len() as u32 - count(State::Parked);
+    if milestones::finished(done, total) {
+        return None;
+    }
+    let today = day_of(now, off);
+    let recent = issues
+        .iter()
+        .filter_map(|i| i.closed_ms)
+        .filter(|at| day_of(*at, off) > today - milestones::PACE_DAYS)
+        .count() as u32;
+    let forecast = milestones::forecast(total - done, recent, day_number(&m.due), today);
+    use pb::DashboardForecast as F;
+    let (kind, late_days, finish) = match forecast {
+        Forecast::NoPace => (F::DASHBOARD_FORECAST_NO_PACE, 0, String::new()),
+        Forecast::OnTrack => (F::DASHBOARD_FORECAST_ON_TRACK, 0, String::new()),
+        Forecast::Late(days) => (F::DASHBOARD_FORECAST_LATE, days as u32, String::new()),
+        Forecast::Finish(day) => (F::DASHBOARD_FORECAST_FINISH, 0, day_text(day)),
+    };
+    Some(pb::DashboardMilestone {
+        id: m.id,
+        name: m.name.clone(),
+        due: m.due.clone(),
+        done,
+        total,
+        in_progress: count(State::InProgress),
+        forecast: kind.into(),
+        late_days,
+        finish,
+        burnup: burnup(issues, off, now),
+        ..Default::default()
+    })
+}
+
+/// A `YYYY-MM-DD` day's number (day 0 is 1970-01-01); none for no day.
+fn day_number(day: &str) -> Option<i64> {
+    let day: NaiveDate = day.parse().ok()?;
+    Some((day - NaiveDate::default()).num_days())
+}
+
+/// The day numbered `day`, as `YYYY-MM-DD`.
+fn day_text(day: i64) -> String {
+    let days = Days::new(day.max(0) as u64);
+    let day = NaiveDate::default().checked_add_days(days);
+    day.map(|d| d.to_string()).unwrap_or_default()
+}
+
 /// The dashboard for the repository `repo` (an added repository's folder; empty for all), with day and week edges at
 /// `offset_minutes` east of UTC, as of `now`.
 pub fn build(data: &Data, repo: &str, offset_minutes: i32, now: i64) -> pb::WatchStatsResponse {
@@ -633,22 +734,16 @@ pub fn build(data: &Data, repo: &str, offset_minutes: i32, now: i64) -> pb::Watc
             ..Default::default()
         })
         .collect();
-    let mut lanes: Vec<(String, u32)> = vec![];
-    for i in issues.iter().filter(|i| i.state != State::Closed) {
-        match lanes.iter_mut().find(|(l, _)| *l == i.lane) {
-            Some((_, n)) => *n += 1,
-            None => lanes.push((i.lane.clone(), 1)),
-        }
-    }
-    lanes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    let breakdown_lane = lanes
-        .into_iter()
-        .map(|(label, count)| pb::DashboardSlice {
-            label,
-            count,
-            ..Default::default()
-        })
+    let breakdown_lane = breakdown(&issues, |i| &i.lane);
+    let names: HashMap<i64, &str> = data
+        .issues
+        .milestones
+        .iter()
+        .map(|m| (m.id, m.name.as_str()))
         .collect();
+    let breakdown_milestone = breakdown(&issues, |i| {
+        names.get(&i.milestone).copied().unwrap_or_default()
+    });
 
     let first_day = today - PULSE_DAYS + 1;
     let mut days = vec![0u32; PULSE_DAYS as usize];
@@ -733,23 +828,24 @@ pub fn build(data: &Data, repo: &str, offset_minutes: i32, now: i64) -> pb::Watc
     activity.sort_by_key(|a| -a.at_ms);
     activity.truncate(ACTIVITY);
 
-    // The lane page's burnup over the filtered issues. `progress` cuts UTC days, so every time moves by the offset
-    // before the call and back after: its days are then the reader's.
-    let shifted: Vec<Vec<(i64, State)>> = issues
+    let mut unfinished: Vec<pb::DashboardMilestone> = data
+        .issues
+        .milestones
         .iter()
-        .map(|i| i.changes.iter().map(|&(at, st)| (at + off, st)).collect())
+        .filter_map(|m| {
+            let all: Vec<&issues_board::Item> = issues
+                .iter()
+                .copied()
+                .filter(|i| i.milestone == m.id)
+                .collect();
+            if all.is_empty() && !repo.is_empty() {
+                return None;
+            }
+            milestone(m, &all, off, now)
+        })
         .collect();
-    let burnup =
-        anvil_core::lanes::progress((today - BURNUP_DAYS + 1) * DAY, &shifted, &[], now + off)
-            .burnup
-            .into_iter()
-            .map(|d| pb::BurnupDay {
-                day_ms: d.day_ms - off,
-                scope: d.scope as i32,
-                done: d.done as i32,
-                ..Default::default()
-            })
-            .collect();
+    // YYYY-MM-DD sorts as its days do; the sort is stable, so the reader's order stands within a day.
+    unfinished.sort_by(|a, b| (a.due.is_empty(), &a.due).cmp(&(b.due.is_empty(), &b.due)));
 
     pb::WatchStatsResponse {
         repositories: data
@@ -770,6 +866,12 @@ pub fn build(data: &Data, repo: &str, offset_minutes: i32, now: i64) -> pb::Watc
         throughput_days: daily,
         breakdown_state,
         breakdown_lane,
+        breakdown_milestone,
+        milestones: unfinished,
+        no_milestone: issues
+            .iter()
+            .filter(|i| i.milestone == 0 && matches!(i.state, State::Open | State::InProgress))
+            .count() as u32,
         pulse: Some(pulse).into(),
         speed: Some(speed).into(),
         recent_issues: issues
@@ -778,7 +880,7 @@ pub fn build(data: &Data, repo: &str, offset_minutes: i32, now: i64) -> pb::Watc
             .map(|i| issue_of(i))
             .collect(),
         activity,
-        burnup,
+        burnup: burnup(&issues, off, now),
         ..Default::default()
     }
 }
@@ -814,6 +916,7 @@ mod tests {
             state: State::Closed,
             priority: None,
             lane: String::new(),
+            milestone: 0,
             repo: "/r".into(),
             created_ms: 20770 * DAY,
             closed_ms: Some(closed),

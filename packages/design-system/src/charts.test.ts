@@ -241,3 +241,13 @@ void test('lines: every series on one scale from 0 to the largest value, at leas
 	assert.deepEqual(c.lines, ['0,11 50,1 100,1', '0,21 50,16 100,11']);
 	assert.deepEqual(lineChart(['a', 'b'], [{ label: 'Done', values: [0, 0] }], 100, 22).lines, ['0,21 100,21']);
 });
+
+void test('lines: a series ends at its last value, and the mark stands at its category, named in the table', () => {
+	const series = [{ label: 'Scope', values: [2, 4] }];
+	const mark = { index: 4, label: 'Due day 5' };
+	const days = ['1', '2', '3', '4', '5'];
+	assert.deepEqual(lineChart(days, series, 100, 22, mark.index), { lines: ['0,11 25,1'], max: 4, markX: 100 });
+	assert.equal(lineChart(days, series, 100, 22, 1).markX, 25);
+	assert.equal(lineChart(['1'], [{ label: 'Scope', values: [2] }], 100, 22, 0).markX, 50);
+	assert.deepEqual(chartTable(days, series, mark).rows, [['1', '2'], ['2', '4'], ['3', ''], ['4', ''], ['5 (Due day 5)', '']]);
+});

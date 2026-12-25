@@ -14,9 +14,9 @@ use support::{call, serve, stream};
 /// hash), then waits.
 const FAKE: &str = r#"sh -c 'printf "dir=%s\nsession=%s\ntimeout=%s\nponytail=%s\nsum=%s\n" "$CLAUDE_CONFIG_DIR$PI_CODING_AGENT_DIR" "$ANVIL_SESSION" "$MCP_TOOL_TIMEOUT" "$PONYTAIL_DEFAULT_MODE" "$(printf %s "$ANVIL_MCP_TOKEN" | shasum -a 256 | cut -c1-64)" > env.txt; exec cat' fake"#;
 
-struct Anvil {
+pub struct Anvil {
     dir: tempfile::TempDir,
-    base: String,
+    pub base: String,
 }
 
 impl Anvil {
@@ -46,7 +46,7 @@ impl Anvil {
             .collect()
     }
 
-    async fn pool(&self) -> sqlx::SqlitePool {
+    pub async fn pool(&self) -> sqlx::SqlitePool {
         sqlx::SqlitePool::connect(&format!(
             "sqlite://{}",
             self.dir.path().join("anvil.db").display()
@@ -56,7 +56,7 @@ impl Anvil {
     }
 }
 
-async fn setup() -> Anvil {
+pub async fn setup() -> Anvil {
     anvil_server::local::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
     let dir = tempfile::tempdir().unwrap();
     let base = serve(&dir.path().join("anvil.db")).await;
@@ -70,7 +70,7 @@ async fn setup() -> Anvil {
     Anvil { dir, base }
 }
 
-async fn start(base: &str, kind: &str, cwd: &Path, purpose: &str) -> String {
+pub async fn start(base: &str, kind: &str, cwd: &Path, purpose: &str) -> String {
     let (status, r) = call(
         base,
         "TerminalService/StartTerminal",
@@ -930,7 +930,7 @@ async fn a_new_issue_session_gets_anvils_cli_directory_and_token_but_its_row_and
 // ---- Save, File and the record (PR C) ----
 
 /// A checkout whose origin is `origin` (none when empty), for the session to run in.
-fn checkout(origin: &str) -> tempfile::TempDir {
+pub fn checkout(origin: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {
         let ok = std::process::Command::new("git")
@@ -1760,13 +1760,13 @@ async fn a_closed_issues_final_state_stops_counting() {
 
 // ---- Lanes and priorities are Anvil's own ----
 
-async fn ok(base: &str, method: &str, body: Value) -> Value {
+pub async fn ok(base: &str, method: &str, body: Value) -> Value {
     let (status, r) = call(base, method, body.clone()).await;
     assert_eq!(status, 200, "{method} {body}: {r}");
     r
 }
 
-async fn refused(base: &str, method: &str, body: Value) -> String {
+pub async fn refused(base: &str, method: &str, body: Value) -> String {
     let (status, r) = call(base, method, body.clone()).await;
     assert_ne!(status, 200, "{method} {body} should be refused: {r}");
     r.to_string()
@@ -1795,7 +1795,7 @@ async fn planning(base: &str, id: &str) -> (String, String) {
     (s("lane"), s("priority"))
 }
 
-async fn new_issue(base: &str, cwd: &Path, title: &str) -> String {
+pub async fn new_issue(base: &str, cwd: &Path, title: &str) -> String {
     let r = ok(
         base,
         "IssueService/CreateIssue",
@@ -2182,7 +2182,7 @@ async fn no_mcp_tool_marks_an_issue_ready() {
 // ---- The reader manages lanes ----
 
 /// A new lane `name` in `cwd`'s repository: its id.
-async fn new_lane(base: &str, cwd: &Path, name: &str) -> Value {
+pub async fn new_lane(base: &str, cwd: &Path, name: &str) -> Value {
     ok(
         base,
         "IssueService/CreateLane",
@@ -2222,7 +2222,7 @@ async fn lane_events(pool: &sqlx::SqlitePool) -> Vec<(String, String, String)> {
     .unwrap()
 }
 
-async fn close(base: &str, id: &str) {
+pub async fn close(base: &str, id: &str) {
     ok(
         base,
         "IssueService/SetIssueState",
@@ -2984,7 +2984,7 @@ async fn keys_number_a_linked_repositorys_issues_oldest_first() {
 }
 
 /// A tool's text answer, called by `session` through the relay.
-async fn tool(a: &Anvil, session: &str, name: &str, args: Value) -> String {
+pub async fn tool(a: &Anvil, session: &str, name: &str, args: Value) -> String {
     let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": { "name": name, "arguments": args,
                     "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28",

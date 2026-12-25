@@ -530,6 +530,25 @@ recorded as before; only "an agent per step" goes. Anvil issue `ae34ec31`, plan 
   - **History.** GetGoal's `history` renders those events, one sentence each with the failing check's name, under
     each group on the goal page, whether or not the toggle is on.
 
+## Milestones are Anvil's own (decided 2026-12-25; ANVIL-429)
+
+A lane says what part of the product an issue is about, and lasts. A milestone says which stream of work it ships in.
+
+- **No repository's.** Milestones are in `milestones`, the issues actor's, with no repository key: an issue brings its own
+  repository, so one milestone holds issues of several. Lanes stay per repository.
+- **One per issue**, in `issue_planning.milestone_id`, so each open issue counts once, towards one due day. An issue in
+  none shows under **No milestone**, so no milestone may be named that.
+- **Shown on the Issues page, not a page of its own**: its Milestones tab is the same list and board as Initiatives (the
+  lanes), with the milestones as the lanes, across every repository.
+- **The forecast uses the last 28 days**, not the milestone's life as a lane's pace does: a milestone made today and
+  filled with old closed issues would seem to finish at once. With none closed in them it says no pace yet.
+- **The due day is optional**, and a calendar day (`YYYY-MM-DD`), not a moment: it is the same day in every time zone.
+  An always-on "Maintenance" is a milestone with no due day, not a special case.
+- **No archive and no delete.** A finished milestone stays, with its closed issues.
+- **Setting one never marks an issue ready.** The reader's lane with a priority does (`IssueGrooming`); a milestone has
+  its own message (`SetIssueMilestone`), so it adds no second way in. Agents set one by name
+  (`issue_set_milestone`), and only the reader makes them.
+
 ## Issues live in Anvil only (decided 2026-12-24; ANVIL-307)
 
 Anvil files an issue nowhere: not on Forgejo, not in another tracker. Issues, lanes, priorities and their history are in

@@ -311,6 +311,12 @@ export interface ChartSeries {
 	values: number[];
 }
 
+/** A labelled line across a chart at one category. */
+export interface ChartMark {
+	index: number;
+	label: string;
+}
+
 /** One named share of a whole (a donut slice). */
 export interface ChartSlice {
 	label: string;

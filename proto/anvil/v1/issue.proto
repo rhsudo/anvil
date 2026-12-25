@@ -35,6 +35,14 @@ service IssueService {
   // One lane's page: the lane, its state and start, its issues with their PRs, the repository's open issues in no
   // lane (to add), and the activity of the lane and its issues, newest first.
   rpc GetLane(GetLaneRequest) returns (GetLaneResponse);
+  // Every milestone, in order. They are Anvil's, no repository's.
+  rpc ListMilestones(ListMilestonesRequest) returns (ListMilestonesResponse);
+  // A new milestone at the end; an empty name, one taken already (any case) or "No milestone" is refused.
+  rpc CreateMilestone(CreateMilestoneRequest) returns (CreateMilestoneResponse);
+  // One change to a milestone; a name is refused as CreateMilestone refuses it.
+  rpc UpdateMilestone(UpdateMilestoneRequest) returns (UpdateMilestoneResponse);
+  // An issue's milestone. It never marks the issue ready.
+  rpc SetIssueMilestone(SetIssueMilestoneRequest) returns (SetIssueMilestoneResponse);
   // The ledger (goals/workflow-in-app): a saved issue's state. A close needs evidence, a park a reason; a refusal is
   // the reader's message.
   rpc SetIssueState(SetIssueStateRequest) returns (SetIssueStateResponse);
@@ -157,6 +165,9 @@ message Issue {
   IssueGrooming groomed = 31;
   // An automated ticket: the point of contact's last decision on it; UNSPECIFIED (none yet) holds like BLOCK.
   TicketDecision ticket_decision = 32;
+  // Its milestone (from ListMilestones: id and name); 0 and empty when none.
+  int64 milestone_id = 33;
+  string milestone = 34;
 }
 
 // The point of contact's decision on an automated ticket (a red main's fix).
@@ -380,6 +391,64 @@ message CreateLaneResponse {
 }
 
 message SetIssueLaneResponse {
+  Issue issue = 1;
+}
+
+// A stream of work, named and ordered, that issues of any repository can be in.
+message Milestone {
+  int64 id = 1;
+  string name = 2;
+  // Its place among the milestones, from 0.
+  int32 position = 3;
+  // Its goal statement, markdown.
+  string goal = 4;
+  // The calendar day it is due, YYYY-MM-DD, the same day in every time zone; empty for none.
+  string due = 5;
+  // Its closed issues, of `total`: its saved issues not archived or parked.
+  int32 done = 6;
+  int32 total = 7;
+}
+
+message ListMilestonesRequest {}
+
+message ListMilestonesResponse {
+  // In order. "No milestone" is never one of them.
+  repeated Milestone milestones = 1;
+}
+
+message CreateMilestoneRequest {
+  string name = 1;
+}
+
+message CreateMilestoneResponse {
+  Milestone milestone = 1;
+}
+
+message UpdateMilestoneRequest {
+  int64 id = 1;
+  oneof change {
+    string name = 2;
+    // Markdown.
+    string goal = 3;
+    // YYYY-MM-DD, or empty to clear it.
+    string due = 4;
+    // Its new place among the milestones, from 0; past the end is the end.
+    int32 position = 5;
+  }
+}
+
+message UpdateMilestoneResponse {
+  // Every milestone after the change, in order.
+  repeated Milestone milestones = 1;
+}
+
+message SetIssueMilestoneRequest {
+  string id = 1;
+  // One of ListMilestones, or 0 for none.
+  int64 milestone_id = 2;
+}
+
+message SetIssueMilestoneResponse {
   Issue issue = 1;
 }
 

@@ -22,11 +22,13 @@ use crate::{casts, requests};
 
 pub mod dashboard;
 mod lanes;
+mod milestones;
 mod projects;
 pub mod start;
-use crate::proto::anvil::v1::Lane;
+use crate::proto::anvil::v1::{Lane, Milestone};
 use anvil_core::local::issue::{Grooming, Priority, TicketDecision};
 pub use lanes::{LaneEdit, NO_LANE, priority, repo_key};
+pub use milestones::{MilestoneEdit, NO_MILESTONE, due_day, same_name};
 pub use projects::Resolved;
 
 /// The issue record and its waiting proposals: a cheap handle to the `issues` server.
@@ -196,6 +198,42 @@ impl Issues {
         edit: LaneEdit,
     ) -> Result<Vec<Lane>, AppError> {
         let msg = issue::EditLane(actor, id, edit);
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Every milestone, in order, with its done of total.
+    pub async fn milestones(&self) -> Result<Vec<Milestone>, AppError> {
+        self.server
+            .send(issue::ListMilestones)
+            .await
+            .map_err(down)?
+    }
+
+    /// A new milestone at the end, by `actor`.
+    pub async fn create_milestone(&self, actor: Actor, name: &str) -> Result<Milestone, AppError> {
+        let msg = issue::CreateMilestone(actor, name.to_owned());
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// `actor`'s change to milestone `id`; every milestone after it.
+    pub async fn edit_milestone(
+        &self,
+        actor: Actor,
+        id: i64,
+        edit: MilestoneEdit,
+    ) -> Result<Vec<Milestone>, AppError> {
+        let msg = issue::EditMilestone(actor, id, edit);
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// An issue's milestone (0 for none), by `actor`; it never marks the issue ready.
+    pub async fn set_milestone(
+        &self,
+        actor: Actor,
+        id: &str,
+        milestone: i64,
+    ) -> Result<Issue, AppError> {
+        let msg = issue::SetMilestone(actor, id.to_owned(), milestone);
         self.server.send(msg).await.map_err(down)?
     }
 
@@ -455,6 +493,10 @@ pub mod issue {
     pub struct EditLaneAt(pub Actor, pub i64, pub LaneEdit);
     /// By the actor, in the repository, named.
     pub struct CreateLaneAt(pub Actor, pub String, pub String);
+    pub struct ListMilestones;
+    pub struct CreateMilestone(pub Actor, pub String);
+    pub struct EditMilestone(pub Actor, pub i64, pub MilestoneEdit);
+    pub struct SetMilestone(pub Actor, pub String, pub i64);
     pub struct SetState {
         pub actor: Actor,
         pub id: String,
@@ -530,6 +572,10 @@ pub mod issue {
         GetLane => Result<crate::proto::anvil::v1::GetLaneResponse, AppError>, timeout = INFINITY;
         EditLaneAt => Result<String, AppError>, timeout = INFINITY;
         CreateLaneAt => Result<Lane, AppError>, timeout = INFINITY;
+        ListMilestones => Result<Vec<Milestone>, AppError>, timeout = INFINITY;
+        CreateMilestone => Result<Milestone, AppError>, timeout = INFINITY;
+        EditMilestone => Result<Vec<Milestone>, AppError>, timeout = INFINITY;
+        SetMilestone => Result<Issue, AppError>, timeout = INFINITY;
         SetState => Result<Issue, AppError>, timeout = INFINITY;
         Comment => Result<(), AppError>, timeout = INFINITY;
         SetType => Result<Issue, AppError>, timeout = INFINITY;
@@ -741,6 +787,46 @@ impl HandleCall<issue::EditLaneAt> for IssuesServer {
         _: &Ctx<Self>,
     ) -> Reply<Self, issue::EditLaneAt> {
         Reply::now(self.db.edit_lane(&actor, id, &edit).await)
+    }
+}
+
+impl HandleCall<issue::ListMilestones> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::ListMilestones: issue::ListMilestones,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::ListMilestones> {
+        Reply::now(self.db.milestones().await)
+    }
+}
+
+impl HandleCall<issue::CreateMilestone> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::CreateMilestone(actor, name): issue::CreateMilestone,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::CreateMilestone> {
+        Reply::now(self.db.create_milestone(&actor, &name).await)
+    }
+}
+
+impl HandleCall<issue::EditMilestone> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::EditMilestone(actor, id, edit): issue::EditMilestone,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::EditMilestone> {
+        Reply::now(self.db.edit_milestone(&actor, id, &edit).await)
+    }
+}
+
+impl HandleCall<issue::SetMilestone> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::SetMilestone(actor, id, milestone): issue::SetMilestone,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::SetMilestone> {
+        Reply::now(self.db.set_milestone(&actor, &id, milestone).await)
     }
 }
 
@@ -1494,7 +1580,8 @@ impl Db {
         self.with_beside(issue_of(r)).await
     }
 
-    /// The rest of the issue, kept beside its row: its key, readiness, grooming, ticket decision, lane and priority.
+    /// The rest of the issue, kept beside its row: its key, readiness, grooming, ticket decision, lane, priority
+    /// and milestone.
     async fn with_beside(&self, mut issue: Issue) -> Result<Issue, AppError> {
         // Read beside Row: it is at sqlx's 16-column tuple limit.
         let beside: Option<(bool, Option<String>, String, bool)> = sqlx::query_as(
@@ -2340,6 +2427,9 @@ pub fn export(
         out += &format!("State: {}\n", state.words());
     }
     out += &format!("Progress: {}\n", issue.progress);
+    if !issue.milestone.is_empty() {
+        out += &format!("Milestone: {}\n", issue.milestone);
+    }
     if !issue.forgejo_url.is_empty() {
         out += &format!("Filed: {}\n", issue.forgejo_url);
     }

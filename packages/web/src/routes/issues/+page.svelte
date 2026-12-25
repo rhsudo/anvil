@@ -12,6 +12,9 @@
 	column, what waits on the reader comes first, then by priority. The search filters every card and opens what it found.
 	The type filter (bugs, work, ideas; none picked is all, remembered) narrows it all too, and hides the lanes it empties;
 	a correction's own card and a goal without its issue show only with none picked.
+	Two tabs across the top, the pick remembered: Initiatives is all of the above; Milestones draws the same cards with the
+	milestones as the lanes, in one section for every repository, each card naming its repository and lane. A milestone's
+	row shows its due day, and when it is overdue; its menu sets that instead of archiving.
 -->
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
@@ -21,8 +24,8 @@
 	import { Banner, EmptyState, Icon, Menu, PRTabs, ProgressBar, SearchField, SegmentedControl, Toolbar, btn, input, paneTitle, pill, textarea, toneText, type Tone } from '@anvil/design-system';
 	import { issue as issues, work } from '#lib/api.ts';
 	import type { Orchestration } from '../../client/anvil/v1/work_pb.ts';
-	import { laneLine, laneOrder, matches, priorityRank, type Lane } from '#lib/board.ts';
-	import { board, boardCards, cardHref, loadBoard, type Card } from '#lib/boardCards.svelte.ts';
+	import { NO_MILESTONE, dueDate, laneLine, laneOrder, matches, overdue, priorityRank, type Lane } from '#lib/board.ts';
+	import { board, boardCards, cardHref, loadBoard, type Card as BoardCard } from '#lib/boardCards.svelte.ts';
 	import { folderName } from '#lib/terminals.svelte.ts';
 	import { compact, short } from '#lib/duration.ts';
 	import { localPr, prHref } from '#lib/prLinks.ts';
@@ -51,18 +54,39 @@
 	const now = $derived(board.loaded ? Date.now() : 0);
 	const error = $derived(board.error);
 	const loaded = $derived(board.loaded);
-	// A link to a repository's lane (#its path) arrives before the cards: scroll to the lane once they are drawn.
+	// The page's two groupings, remembered: each repository's lanes, or the milestones.
+	const BY = 'anvil.issues.by';
+	let by = $state('initiatives');
+	onMount(() => {
+		if (localStorage.getItem(BY) === 'milestones') by = 'milestones';
+	});
+	const setBy = (v: string) => localStorage.setItem(BY, v);
+	const byMilestone = $derived(by === 'milestones');
+	/** The one section the Milestones tab has, in a repository's place: never a path, so its keys are never a lane's. */
+	const MILESTONES = 'Milestones';
+	// A link to a repository's lane (#its path) or a milestone (#milestone-its id) arrives before the cards: scroll to it
+	// once they are drawn.
 	let jumped = false;
 	$effect(() => {
 		if (!loaded || jumped || !page.url.hash) return;
 		jumped = true;
 		const id = decodeURIComponent(page.url.hash.slice(1));
+		const m = board.milestones.find((x) => `milestone-${x.id}` === id);
+		// The tab that draws it, and every type for this visit: a remembered pick of either could hide it.
+		by = m ? 'milestones' : 'initiatives';
+		setBy(by);
+		types = [];
+		if (m) unfold(initiativeKey(MILESTONES, m.name));
 		void tick().then(() => document.getElementById(id)?.scrollIntoView());
 	});
 
 	const DAY = 86_400_000;
 	let allDone = $state(false);
-	const cards = $derived(boardCards());
+	type Card = BoardCard & { place: string };
+	/** On the Milestones tab a card's section and lane are the tab's and its milestone; `place` says its own. */
+	const cards: Card[] = $derived(
+		boardCards().map((c) => (byMilestone ? { ...c, repo: MILESTONES, initiative: c.milestone, place: `${folderName(c.repo)} · ${c.initiative}` } : { ...c, place: '' }))
+	);
 
 	const COLUMNS: { lane: Lane; title: string }[] = [
 		{ lane: 'inbox', title: 'Inbox' },
@@ -93,7 +117,7 @@
 	// A card in an archived lane is hidden with its lane.
 	const archivedLane = (c: Card) => lanesOf(c.repo).some((l) => l.archived && l.name === c.initiative);
 	const shown = $derived(
-		cards.filter((c) => !archivedLane(c) && (!types.length || types.includes(c.issue?.type ?? '')) && matches([c.title, c.issue?.key ?? '', c.key, c.initiative, c.issue?.type ?? '', c.issue?.state ?? '', c.priority], query))
+		cards.filter((c) => !archivedLane(c) && (!types.length || types.includes(c.issue?.type ?? '')) && matches([c.title, c.issue?.key ?? '', c.key, c.initiative, c.place, c.issue?.type ?? '', c.issue?.state ?? '', c.priority], query))
 	);
 	// What waits on the reader first, then by priority, then the newest; done ones only the newest first.
 	const inLane = (lane: Lane, repo?: string, initiative?: string) =>
@@ -115,17 +139,19 @@
 	// A swimlane per repository, by name; in each, a group per lane, in the repository's order of lanes, no lane last.
 	// A repository with lanes keeps its swimlane (not while searching), so its archived ones can be restored.
 	const repos = $derived(
-		[...new Set([...shown.map((c) => c.repo), ...(query.trim() ? [] : Object.keys(board.lanes).filter((r) => lanesOf(r).length))])]
+		[...new Set([...shown.map((c) => c.repo), ...(query.trim() ? [] : byMilestone ? [MILESTONES] : Object.keys(board.lanes).filter((r) => lanesOf(r).length))])]
 			.filter((r) => !types.length || initiativesOf(r).length > 0)
 			.sort((a, b) => folderName(a).localeCompare(folderName(b)))
 	);
 	// The issues' folders of a repository may differ (a worktree): their lanes are the same, so any one's order does.
-	const lanesOf = (repo: string): RepoLane[] => board.lanes[repo] ?? [];
+	// The Milestones section's are the milestones: what a lane's row reads, with a due day, and never archived.
+	type Group = Pick<RepoLane, 'id' | 'name' | 'goal' | 'done' | 'total'> & Partial<Pick<RepoLane, 'archived' | 'ageMs' | 'leadMs'>> & { due?: string };
+	const lanesOf = (repo: string): Group[] => (repo === MILESTONES ? board.milestones : (board.lanes[repo] ?? []));
 	const liveLanes = (repo: string) => lanesOf(repo).filter((l) => !l.archived);
 	// Every shown lane, empty ones too (not while searching), then the cards' lanes it lacks, no lane last.
 	const initiativesOf = (repo: string) =>
 		[...new Set([...(query.trim() ? [] : liveLanes(repo).map((l) => l.name)), ...shown.filter((c) => c.repo === repo).map((c) => c.initiative)])]
-			.sort(laneOrder(liveLanes(repo).map((l) => l.name)))
+			.sort(laneOrder(liveLanes(repo).map((l) => l.name), byMilestone ? NO_MILESTONE : undefined))
 			// A list tab other than Open (Open too, with a type picked) shows only the lanes it has issues in; on Done, older
 			// ones count, so the lane's Show all reaches them. The board, with a type picked: those with more than done ones.
 			.filter((i) =>
@@ -172,7 +198,9 @@
 	}
 	const initiativeKey = (repo: string, initiative: string) => `${repo}\n${initiative}`;
 	function foldAll(fold: boolean) {
-		const mine = (k: string) => (view === 'list' ? k.startsWith(`${tab}\n`) : !TABS.some((t) => k.startsWith(`${t.id}\n`)));
+		// This view's, and this grouping's: the other one keeps its folds.
+		const mine = (k: string) =>
+			(k.split('\n').at(-2) === MILESTONES) === byMilestone && (view === 'list' ? k.startsWith(`${tab}\n`) : !TABS.some((t) => k.startsWith(`${t.id}\n`)));
 		folded = [...folded.filter((k) => !mine(k)), ...(fold ? repos.flatMap((r) => initiativesOf(r).map((i) => scoped(initiativeKey(r, i)))) : [])];
 		save();
 	}
@@ -194,39 +222,50 @@
 		// After the reload, which clears the banner.
 		if (refused) board.error = refused;
 	}
-	/** The open editor: a new lane in a repository, or a lane's name or goal. */
-	let editing = $state<{ repo: string; id?: bigint; what: 'new' | 'name' | 'goal'; value: string }>();
+	/** The open editor: a new lane in a repository (or a new milestone), or one's name, goal or due day. */
+	let editing = $state<{ repo: string; id?: bigint; what: 'new' | 'name' | 'goal' | 'due'; value: string }>();
 	function saveEdit() {
 		const e = editing;
 		if (!e) return;
-		if (e.what === 'new') void laneCall(() => issues.createLane({ cwd: e.repo, name: e.value }));
+		if (e.repo === MILESTONES) {
+			const { what, value } = e;
+			void laneCall(() => (what === 'new' ? issues.createMilestone({ name: value }) : issues.updateMilestone({ id: e.id, change: { case: what, value } })));
+		} else if (e.what === 'new') void laneCall(() => issues.createLane({ cwd: e.repo, name: e.value }));
 		else if (e.what === 'name') void laneCall(() => issues.renameLane({ id: e.id, name: e.value }));
 		else void laneCall(() => issues.setLaneGoal({ id: e.id, goal: e.value }));
 	}
-	const moveLane = (l: RepoLane, position: number) => laneCall(() => issues.moveLane({ id: l.id, position }));
+	const moveLane = (l: Group, position: number) =>
+		laneCall(() => (byMilestone ? issues.updateMilestone({ id: l.id, change: { case: 'position', value: position } }) : issues.moveLane({ id: l.id, position })));
 	let menuOpen = $state('');
 	let menuAnchors = $state<Record<string, HTMLElement>>({});
 	// The lane's editor is in its fold: editing unfolds it.
 	function edit(next: NonNullable<typeof editing>, key: string) {
 		editing = next;
+		unfold(key);
+	}
+	function unfold(key: string) {
 		folded = folded.filter((k) => k !== scoped(key));
 		save();
 	}
-	const laneItems = (repo: string, l: RepoLane, key: string) => [
+	const laneItems = (repo: string, l: Group, key: string) => [
 		{ label: 'Rename', onselect: () => edit({ repo, id: l.id, what: 'name', value: l.name }, key) },
 		{ label: 'Goal', onselect: () => edit({ repo, id: l.id, what: 'goal', value: l.goal }, key) },
-		{ separator: true },
-		{ label: 'Archive', hint: l.done < l.total ? `${l.total - l.done} open` : '', onselect: () => void laneCall(() => issues.archiveLane({ id: l.id })) }
+		...(byMilestone
+			? [
+					{ label: 'Due date', onselect: () => edit({ repo, id: l.id, what: 'due', value: l.due ?? '' }, key) },
+					...(l.due ? [{ label: 'Clear due date', onselect: () => void laneCall(() => issues.updateMilestone({ id: l.id, change: { case: 'due', value: '' } })) }] : [])
+				]
+			: [{ separator: true }, { label: 'Archive', hint: l.done < l.total ? `${l.total - l.done} open` : '', onselect: () => void laneCall(() => issues.archiveLane({ id: l.id })) }])
 	];
 	// Drag a lane's row onto another's to put it there; Alt+Up/Down moves it by one.
-	let dragging = $state<RepoLane>();
-	function laneKey(e: KeyboardEvent, repo: string, l: RepoLane) {
+	let dragging = $state<Group>();
+	function laneKey(e: KeyboardEvent, repo: string, l: Group) {
 		if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
 		e.preventDefault();
 		const at = liveLanes(repo).findIndex((x) => x.id === l.id);
 		void moveLane(l, Math.max(0, at + (e.key === 'ArrowUp' ? -1 : 1)));
 	}
-	function laneDrop(e: DragEvent, repo: string, onto: RepoLane) {
+	function laneDrop(e: DragEvent, repo: string, onto: Group) {
 		e.preventDefault();
 		const l = dragging;
 		dragging = undefined;
@@ -274,6 +313,7 @@
 	let openParked = $state<string[]>([]);
 	let limits = $state<Record<string, number>>({});
 	const limitOf = (key: string) => (query.trim() ? Infinity : (limits[key] ?? FIRST));
+	const noun = $derived(byMilestone ? 'Milestone' : 'Lane');
 	const href = (c: Card) => cardHref({ goal: resolve('/local/goal'), issue: resolve('/local/issue') }, c);
 
 </script>
@@ -284,6 +324,7 @@
 	<!-- One quiet line: its key, type, the goal's stage and groups, and what else it carries. -->
 	<span class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-muted-foreground">
 		{#if c.issue?.key}<span class="font-mono" data-testid="issue-key">{c.issue.key}</span>{/if}
+		{#if c.place}<span data-testid="issue-place" title="Its repository and lane">{c.place}</span>{/if}
 		{#if c.issue?.type}<span class="rounded-[var(--ds-radius)] border border-current px-1.5 py-0.5 text-[11px] leading-none font-medium {toneText(TYPE_TONES[c.issue.type])}" data-testid="issue-type">{c.issue.type}</span>{/if}
 		{#if c.goal}
 			<span class="inline-flex items-center gap-1 text-[var(--ds-brand)]"
@@ -360,15 +401,112 @@
 		>
 			{#if e.what === 'goal'}
 				<!-- svelte-ignore a11y_autofocus -->
-				<textarea class="{textarea} w-[480px]" aria-label="Lane goal (markdown)" bind:value={e.value} autofocus></textarea>
+				<textarea class="{textarea} w-[480px]" aria-label="{noun} goal (markdown)" bind:value={e.value} autofocus></textarea>
+			{:else if e.what === 'due'}
+				<!-- Required: a half-typed date reads as empty, and must not clear the day. The menu clears it. -->
+				<!-- svelte-ignore a11y_autofocus -->
+				<input class="{input} w-44" type="date" required aria-label="Due date" bind:value={e.value} autofocus />
 			{:else}
 				<!-- svelte-ignore a11y_autofocus -->
-				<input class="{input} w-64" aria-label={e.what === 'new' ? 'New lane name' : 'Lane name'} bind:value={e.value} autofocus />
+				<input class="{input} w-64" aria-label={e.what === 'new' ? `New ${noun.toLowerCase()} name` : `${noun} name`} bind:value={e.value} autofocus />
 			{/if}
 			<button type="submit" class={btn()} disabled={laneBusy}>Save</button>
 			<button type="button" class={btn('ghost')} onclick={() => (editing = undefined)}>Cancel</button>
 		</form>
 	{/if}
+{/snippet}
+
+{#snippet groups(repo: string)}
+	<!-- An initiative per group, folded on its name; its cards in the same four columns. -->
+	{@render editor(repo)}
+	{#each initiativesOf(repo) as initiative (initiative)}
+		{@const key = initiativeKey(repo, initiative)}
+		{@const l = laneNamed(repo, initiative)}
+		<details
+			open={isOpen(key)}
+			class="group/initiative scroll-mt-[26px] {view === 'list' ? 'mx-3 mt-2 overflow-hidden rounded-lg border border-border bg-card' : 'border-b border-[var(--ds-line)] last:border-b-0'}"
+			data-testid="initiative"
+			id={l && byMilestone ? `milestone-${l.id}` : undefined}
+		>
+			<summary
+				onclick={(e) => flip(e, key)}
+				onkeydown={(e) => l && laneKey(e, repo, l)}
+				draggable={!!l}
+				ondragstart={() => (dragging = l)}
+				ondragover={(e) => l && dragging && e.preventDefault()}
+				ondrop={(e) => l && laneDrop(e, repo, l)}
+				aria-keyshortcuts={l ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
+				class="flex cursor-pointer list-none items-center gap-2 pr-3 hover:bg-muted [&::-webkit-details-marker]:hidden {view === 'list' ? 'h-10 bg-card pl-3 group-open/initiative:border-b group-open/initiative:border-[var(--ds-line)]' : 'sticky left-0 h-7 w-[100cqw] bg-background pl-6'}"
+				data-testid="lane-row"
+			>
+				<Icon name="chevron-down" size={12} class="flex-none text-muted-foreground transition-transform group-[:not([open])]/initiative:-rotate-90" />
+				{#if l && !byMilestone}
+					<a class="font-sans text-[12px] font-medium text-foreground hover:underline" href="{resolve('/lane')}?id={l.id}" data-testid="lane-name">{initiative}</a>
+				{:else}
+					<span class="font-sans text-[12px] font-medium text-foreground" data-testid="lane-name">{initiative}</span>
+				{/if}
+				<span class="font-mono text-[11px] text-[var(--ds-meta)]" title="Open issues: not done or parked">{openIn(repo, initiative)} open</span>
+				{#if view === 'board' && inLane('parked', repo, initiative).length}
+					<button
+						type="button"
+						class="font-mono text-[11px] text-[var(--ds-meta)] underline-offset-2 hover:text-foreground hover:underline aria-expanded:text-foreground"
+						aria-expanded={openParked.includes(key)}
+						onclick={() => (openParked = openParked.includes(key) ? openParked.filter((k) => k !== key) : [...openParked, key])}
+						>{inLane('parked', repo, initiative).length} parked</button
+					>
+				{/if}
+				{#if l}
+					{#if laneLine(l.goal)}<span class="min-w-0 truncate font-sans text-[12px] text-muted-foreground" data-testid="lane-goal" title={l.goal}>{laneLine(l.goal)}</span>{/if}
+					<span class="ml-auto flex flex-none items-center gap-2 font-mono text-[11px] text-[var(--ds-meta)]">
+						<span data-testid="lane-progress">{l.done} of {l.total}</span>
+						<span class="w-20"><ProgressBar value={l.total ? (100 * l.done) / l.total : 0} label="{initiative}: {l.done} of {l.total} done" /></span>
+						{#if l.due}<span class={l.done < l.total && overdue(l.due) ? toneText('danger') : ''} data-testid="milestone-due">{l.done < l.total && overdue(l.due) ? 'overdue, ' : ''}due {dueDate(l.due)}</span>{/if}
+						{#if l.ageMs !== undefined}<span data-testid="lane-age" title="Since the lane was made">{short(Number(l.ageMs))} old</span>{/if}
+						{#if l.leadMs}<span data-testid="lane-lead" title="From the lane's making to its last issue's close">lead {short(Number(l.leadMs))}</span>{/if}
+						<button
+							type="button"
+							class={btn('ghost')}
+							aria-haspopup="menu"
+							aria-label="{noun} actions: {initiative}"
+							bind:this={menuAnchors[key]}
+							onclick={() => (menuOpen = key)}><Icon name="chevron-down" size={12} /></button
+						>
+					</span>
+				{/if}
+			</summary>
+			{#if l}<Menu bind:open={() => menuOpen === key, (o) => (menuOpen = o ? key : '')} anchor={menuAnchors[key]} align="end" items={laneItems(repo, l, key)} />{/if}
+			{#if l}{@render editor(repo, l.id)}{/if}
+			{#if view === 'list'}
+				{@const all = inTab(tabOf, repo, initiative)}
+				{@const k = `${key}\n${tab}`}
+				{#if all.length}
+					<ul class="m-0 list-none pl-0" aria-label="{tabOf.label} · {folderName(repo)} · {initiative}">
+						{#each all.slice(0, limitOf(k)) as c (c.key)}{@render row(c)}{/each}
+					</ul>
+					{@render more(k, all.length)}
+				{/if}
+				{#if tab === 'done' && !query.trim() && olderDone(repo, initiative)}
+					<button type="button" class="{btn('ghost')} mb-2 ml-4" onclick={() => (allDone = !allDone)}>{allDone ? 'Last 14 days' : `Show all (${olderDone(repo, initiative)} older)`}</button>
+				{/if}
+			{:else}
+			{#if openIn(repo, initiative)}
+			<div class="grid" style:grid-template-columns={columnsTemplate}>
+				{#each COLUMNS as col, i (col.lane)}
+					{@const all = inLane(col.lane, repo, initiative)}
+					{@const k = `${key}\n${col.lane}`}
+					<section class="flex min-w-0 flex-col {i ? 'border-l border-[var(--ds-line)]' : ''}" aria-label="{col.title} · {folderName(repo)} · {initiative}">
+						<ul class="m-0 grid list-none content-start gap-2 p-2">
+							{#each all.slice(0, limitOf(k)) as c (c.key)}{@render card(c)}{/each}
+						</ul>
+						{@render more(k, all.length)}
+					</section>
+				{/each}
+			</div>
+			{/if}
+			{@render parkedCards(repo, initiative, key)}
+			{/if}
+		</details>
+	{/each}
 {/snippet}
 
 {#snippet parkedCards(repo: string, initiative: string, key: string)}
@@ -409,16 +547,18 @@
 				}}>{doneCount} more in Done</button
 			>
 		{/if}
+		<div class="px-3 pt-2"><PRTabs label="Group issues by" bind:value={by} items={[{ id: 'initiatives', label: 'Initiatives' }, { id: 'milestones', label: MILESTONES }]} onchange={setBy} /></div>
 		{#if view === 'list'}<div class="px-3 pt-2"><PRTabs label="Issue states" bind:value={tab} items={tabItems} /></div>{/if}
 	</div>
-	{#if loaded && !cards.length}
-		<EmptyState title="None yet" text="Record an issue from Local (New issue), then set up a goal from its page." />
-	{:else if loaded && types.length && !repos.length}
+	<!-- Empty only when no section is drawn: the Milestones tab has its own with no issue at all. -->
+	{#if loaded && !repos.length && types.length}
 		<EmptyState title="No match" text="No {pickedNames} {view === 'list' ? `in ${tabOf.label}` : 'on the board'}{query.trim() ? ` matching “${query}”` : ''}.">
 			<button type="button" class={btn()} onclick={() => setTypes([])}>Clear filter</button>
 		</EmptyState>
-	{:else if loaded && !shown.length}
+	{:else if loaded && !repos.length && query.trim()}
 		<EmptyState title="No match" text="No issue matches “{query}”." />
+	{:else if loaded && !repos.length}
+		<EmptyState title="None yet" text="Record an issue from Local (New issue), then set up a goal from its page." />
 	{:else}
 		<!-- The columns head the board once; each repository is a swimlane under them, folded on its name. -->
 		<div class="@container min-h-0 overflow-auto">
@@ -430,6 +570,16 @@
 						{/each}
 					</div>
 				{/if}
+				{#if byMilestone}
+					{#each repos as repo (repo)}
+						<div data-testid="swimlane" id={repo}>
+							<div class="sticky left-0 flex h-8 w-[100cqw] items-center justify-end border-b border-[var(--ds-line)] bg-[var(--ds-panel)] px-3">
+								<button type="button" class={btn('ghost')} onclick={() => (editing = { repo, what: 'new', value: '' })}>New milestone</button>
+							</div>
+							{@render groups(repo)}
+						</div>
+					{/each}
+				{:else}
 				{#each repos as repo (repo)}
 					<!-- The raw path: the router decodes a link's #fragment before it looks the id up. -->
 					<details
@@ -452,94 +602,7 @@
 							<!-- Down while open, right while folded: the row says it folds. -->
 							<Icon name="chevron-down" size={14} class="flex-none text-muted-foreground transition-transform group-[:not([open])]:-rotate-90" />
 						</summary>
-						<!-- An initiative per group, folded on its name; its cards in the same four columns. -->
-						{@render editor(repo)}
-						{#each initiativesOf(repo) as initiative (initiative)}
-							{@const key = initiativeKey(repo, initiative)}
-							{@const l = laneNamed(repo, initiative)}
-							<details
-								open={isOpen(key)}
-								class="group/initiative {view === 'list' ? 'mx-3 mt-2 overflow-hidden rounded-lg border border-border bg-card' : 'border-b border-[var(--ds-line)] last:border-b-0'}"
-								data-testid="initiative"
-							>
-								<summary
-									onclick={(e) => flip(e, key)}
-									onkeydown={(e) => l && laneKey(e, repo, l)}
-									draggable={!!l}
-									ondragstart={() => (dragging = l)}
-									ondragover={(e) => l && dragging && e.preventDefault()}
-									ondrop={(e) => l && laneDrop(e, repo, l)}
-									aria-keyshortcuts={l ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
-									class="flex cursor-pointer list-none items-center gap-2 pr-3 hover:bg-muted [&::-webkit-details-marker]:hidden {view === 'list' ? 'h-10 bg-card pl-3 group-open/initiative:border-b group-open/initiative:border-[var(--ds-line)]' : 'sticky left-0 h-7 w-[100cqw] bg-background pl-6'}"
-									data-testid="lane-row"
-								>
-									<Icon name="chevron-down" size={12} class="flex-none text-muted-foreground transition-transform group-[:not([open])]/initiative:-rotate-90" />
-									{#if l}
-										<a class="font-sans text-[12px] font-medium text-foreground hover:underline" href="{resolve('/lane')}?id={l.id}" data-testid="lane-name">{initiative}</a>
-									{:else}
-										<span class="font-sans text-[12px] font-medium text-foreground" data-testid="lane-name">{initiative}</span>
-									{/if}
-									<span class="font-mono text-[11px] text-[var(--ds-meta)]" title="Open issues: not done or parked">{openIn(repo, initiative)} open</span>
-									{#if view === 'board' && inLane('parked', repo, initiative).length}
-										<button
-											type="button"
-											class="font-mono text-[11px] text-[var(--ds-meta)] underline-offset-2 hover:text-foreground hover:underline aria-expanded:text-foreground"
-											aria-expanded={openParked.includes(key)}
-											onclick={() => (openParked = openParked.includes(key) ? openParked.filter((k) => k !== key) : [...openParked, key])}
-											>{inLane('parked', repo, initiative).length} parked</button
-										>
-									{/if}
-									{#if l}
-										{#if laneLine(l.goal)}<span class="min-w-0 truncate font-sans text-[12px] text-muted-foreground" data-testid="lane-goal" title={l.goal}>{laneLine(l.goal)}</span>{/if}
-										<span class="ml-auto flex flex-none items-center gap-2 font-mono text-[11px] text-[var(--ds-meta)]">
-											<span data-testid="lane-progress">{l.done} of {l.total}</span>
-											<span class="w-20"><ProgressBar value={l.total ? (100 * l.done) / l.total : 0} label="{initiative}: {l.done} of {l.total} done" /></span>
-											<span data-testid="lane-age" title="Since the lane was made">{short(Number(l.ageMs))} old</span>
-											{#if l.leadMs > 0n}<span data-testid="lane-lead" title="From the lane's making to its last issue's close">lead {short(Number(l.leadMs))}</span>{/if}
-											<button
-												type="button"
-												class={btn('ghost')}
-												aria-haspopup="menu"
-												aria-label="Lane actions: {initiative}"
-												bind:this={menuAnchors[key]}
-												onclick={() => (menuOpen = key)}><Icon name="chevron-down" size={12} /></button
-											>
-										</span>
-									{/if}
-								</summary>
-								{#if l}<Menu bind:open={() => menuOpen === key, (o) => (menuOpen = o ? key : '')} anchor={menuAnchors[key]} align="end" items={laneItems(repo, l, key)} />{/if}
-								{#if l}{@render editor(repo, l.id)}{/if}
-								{#if view === 'list'}
-									{@const all = inTab(tabOf, repo, initiative)}
-									{@const k = `${key}\n${tab}`}
-									{#if all.length}
-										<ul class="m-0 list-none pl-0" aria-label="{tabOf.label} · {folderName(repo)} · {initiative}">
-											{#each all.slice(0, limitOf(k)) as c (c.key)}{@render row(c)}{/each}
-										</ul>
-										{@render more(k, all.length)}
-									{/if}
-									{#if tab === 'done' && !query.trim() && olderDone(repo, initiative)}
-										<button type="button" class="{btn('ghost')} mb-2 ml-4" onclick={() => (allDone = !allDone)}>{allDone ? 'Last 14 days' : `Show all (${olderDone(repo, initiative)} older)`}</button>
-									{/if}
-								{:else}
-								{#if openIn(repo, initiative)}
-								<div class="grid" style:grid-template-columns={columnsTemplate}>
-									{#each COLUMNS as col, i (col.lane)}
-										{@const all = inLane(col.lane, repo, initiative)}
-										{@const k = `${key}\n${col.lane}`}
-										<section class="flex min-w-0 flex-col {i ? 'border-l border-[var(--ds-line)]' : ''}" aria-label="{col.title} · {folderName(repo)} · {initiative}">
-											<ul class="m-0 grid list-none content-start gap-2 p-2">
-												{#each all.slice(0, limitOf(k)) as c (c.key)}{@render card(c)}{/each}
-											</ul>
-											{@render more(k, all.length)}
-										</section>
-									{/each}
-								</div>
-								{/if}
-								{@render parkedCards(repo, initiative, key)}
-								{/if}
-							</details>
-						{/each}
+						{@render groups(repo)}
 						{#if archivedOf(repo).length}
 							{@const archived = archivedOf(repo)}
 							<details class="border-t border-[var(--ds-line)]" data-testid="archived-lanes">
@@ -557,6 +620,7 @@
 						{/if}
 					</details>
 				{/each}
+				{/if}
 			</div>
 		</div>
 	{/if}

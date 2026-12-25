@@ -27,7 +27,7 @@ use crate::forge::{Forge, Secret, forge_for};
 use crate::local::cli_dirs::CliDirs;
 use crate::local::goals::{Goals, OPEN_PR_LIMIT, OwnComment};
 use crate::local::inbox::Settles;
-use crate::local::issues::{Answer, Issues, NO_LANE, Resolved};
+use crate::local::issues::{Answer, Issues, NO_LANE, NO_MILESTONE, Resolved, same_name};
 use crate::local::ledger::Actor;
 use crate::local::terminals::{Terminals, same_folder};
 use crate::otp::Handle;
@@ -1040,6 +1040,7 @@ fn ledger_tools() -> Vec<Tool> {
                     "group": { "type": "integer", "description": "A correction that adds work: the group (not started or running) its steps join." },
                     "lane": { "type": "string", "description": "One of this repository's lanes, by name; left out, the issue is in no lane, and the answer names the lanes." },
                     "priority": { "type": "string", "enum": Priority::ALL.map(Priority::as_str) },
+                    "milestone": { "type": "string", "description": "One of Anvil's milestones, by name." },
                     "steps": {
                         "type": "array",
                         "description": "A correction that adds work: its steps, added to `group` after the group's own, so the group's finish waits for them. Leave out verify for a step checked with evidence.",
@@ -1065,6 +1066,19 @@ fn ledger_tools() -> Vec<Tool> {
                     "priority": { "type": "string", "enum": Priority::ALL.map(Priority::as_str).into_iter().chain([""]).collect::<Vec<_>>() }
                 },
                 "required": ["id"]
+            }),
+        ),
+        tool(
+            "issue_set_milestone",
+            "Set an Anvil issue's milestone (one of Anvil's milestones, by name; only the reader makes them). An \
+             empty milestone (or \"No milestone\") clears it.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": ID_DOC },
+                    "milestone": { "type": "string" }
+                },
+                "required": ["id", "milestone"]
             }),
         ),
         tool(
@@ -1144,18 +1158,19 @@ fn ledger_tools() -> Vec<Tool> {
             "issue_find",
             "Find Anvil issues by key (ANVI-12), id prefix or title words (all of them, any order): each \
              with its id, title, type, state, whether it is ready for work (only the reader marks it; only a ready \
-             issue can be queued) and lane, and its priority when set.",
+             issue can be queued) and lane, and its priority and milestone when set.",
             json!({ "type": "object", "properties": { "query": { "type": "string" } }, "required": ["query"] }),
         ),
         tool(
             "issue_list",
             "This repository's Anvil issues, newest first, from Anvil's records: each with its id, title, type, \
              state, whether it is ready for work (only the reader marks it; only a ready issue can be queued) and \
-             lane, and its priority when set. Every filter is optional; given ones must all match.",
+             lane, and its priority and milestone when set. Every filter is optional; given ones must all match.",
             json!({
                 "type": "object",
                 "properties": {
                     "lane": { "type": "string", "description": "The lane's name (any case); Inbox for issues with none." },
+                    "milestone": { "type": "string", "description": "The milestone's name (any case); \"No milestone\" for issues with none." },
                     "state": { "type": "string", "description": "open | in_progress | closed | parked" },
                     "type": { "type": "string", "description": "bug | work | idea | correction" },
                     "goal": { "type": "string", "description": "The goal's id, or a prefix of it, the issue was recorded in." }
@@ -1469,6 +1484,7 @@ impl Mcp {
                 | "issue_comment"
                 | "issue_set_state"
                 | "issue_set_lane"
+                | "issue_set_milestone"
                 | "issue_link_pr"
                 | "issue_history"
                 | "timings"
@@ -2203,6 +2219,42 @@ impl Mcp {
         )))
     }
 
+    /// A milestone's id by its name, case aside; 0 for empty or "No milestone". An unknown name is refused with the
+    /// milestones there are.
+    async fn milestone_named(&self, name: &str) -> Result<i64, AppError> {
+        let name = name.trim();
+        if name.is_empty() || same_name(name, NO_MILESTONE) {
+            return Ok(0);
+        }
+        let all = self.issues.milestones().await?;
+        if let Some(m) = all.iter().find(|m| same_name(&m.name, name)) {
+            return Ok(m.id);
+        }
+        let names: Vec<&str> = all.iter().map(|m| m.name.as_str()).collect();
+        Err(AppError::Invalid(format!(
+            "No milestone {name:?}: {}.",
+            match names.is_empty() {
+                true => "there are none yet".to_owned(),
+                false => names.join("; "),
+            }
+        )))
+    }
+
+    /// `issue_set_milestone`, and `issue_create`'s milestone.
+    async fn milestone_by_name(
+        &self,
+        actor: Actor,
+        id: &str,
+        name: &str,
+    ) -> Result<String, AppError> {
+        let milestone = self.milestone_named(name).await?;
+        let set = self.issues.set_milestone(actor, id, milestone).await?;
+        Ok(match set.milestone.as_str() {
+            "" => "Milestone none.".into(),
+            name => format!("Milestone {name}."),
+        })
+    }
+
     /// The goal whose group `session` built, and that goal's PR: its url, and the repository and number its forge
     /// knows it by.
     async fn goal_pr(&self, session: &str) -> Result<(String, String, String, u64), AppError> {
@@ -2313,16 +2365,28 @@ impl Mcp {
                         lane_names(&lanes)
                     );
                 }
+                // A refused lane or milestone never keeps the other from being set; the answer names each one.
+                let mut refused = false;
                 if args.get("lane").is_some() || args.get("priority").is_some() {
                     match self.lane_by_name(actor_of(session), &i.id, args).await {
                         Ok(set) => created += &format!(" {set}"),
                         Err(e) => {
-                            return Err(AppError::Precondition(format!(
-                                "{created} Its lane wasn't set: {}",
-                                message_of(e)
-                            )));
+                            refused = true;
+                            created += &format!(" Its lane wasn't set: {}", message_of(e));
                         }
                     }
+                }
+                if let Some(name) = args["milestone"].as_str() {
+                    match self.milestone_by_name(actor_of(session), &i.id, name).await {
+                        Ok(set) => created += &format!(" {set}"),
+                        Err(e) => {
+                            refused = true;
+                            created += &format!(" Its milestone wasn't set: {}", message_of(e));
+                        }
+                    }
+                }
+                if refused {
+                    return Err(AppError::Precondition(created));
                 }
                 let Some(n) = group.filter(|_| !steps.is_empty()) else {
                     return Ok(created);
@@ -2345,6 +2409,15 @@ impl Mcp {
             "issue_set_lane" => {
                 let id = self.resolve_issue(&field("id")).await?;
                 self.lane_by_name(actor, &id, args).await
+            }
+            "issue_set_milestone" => {
+                let id = self.resolve_issue(&field("id")).await?;
+                let Some(name) = args["milestone"].as_str() else {
+                    return Err(AppError::Invalid(
+                        "Name the milestone, or leave it empty to clear it.".into(),
+                    ));
+                };
+                self.milestone_by_name(actor, &id, name).await
             }
             "issue_comment" => {
                 let id = self.resolve_issue(&field("id")).await?;
@@ -2488,11 +2561,17 @@ impl Mcp {
                         all.join(", ")
                     )));
                 }
+                // Asked by its name, "No milestone" too: 0 is an issue with none.
+                let milestone = match field("milestone") {
+                    name if name.is_empty() => None,
+                    name => Some(self.milestone_named(&name).await?),
+                };
                 let mut lines = vec![];
                 for i in &all {
-                    let matches = (lane.is_empty()
-                        || i.lane.eq_ignore_ascii_case(&lane)
-                        || (i.lane.is_empty() && lane.eq_ignore_ascii_case(NO_LANE)))
+                    let matches = milestone.is_none_or(|m| i.milestone_id == m)
+                        && (lane.is_empty()
+                            || i.lane.eq_ignore_ascii_case(&lane)
+                            || (i.lane.is_empty() && lane.eq_ignore_ascii_case(NO_LANE)))
                         && (state.is_empty() || i.state == state)
                         && (kind.is_empty() || i.r#type == kind)
                         && (goal.is_empty()
@@ -3583,7 +3662,7 @@ fn find_issues<'a>(all: &'a [Issue], query: &str) -> Vec<&'a Issue> {
         .collect()
 }
 
-/// One found issue: its key and id, title, type, state, its lane (or "no lane"), and its priority when set.
+/// One found issue: its key and id, title, type, state, its lane (or "no lane"), and its priority and milestone when set.
 fn issue_line(i: &Issue) -> String {
     let state = if i.state.is_empty() { "none" } else { &i.state };
     let lane = if i.lane.is_empty() {
@@ -3617,6 +3696,9 @@ fn issue_line(i: &Issue) -> String {
     );
     if !i.priority.is_empty() {
         line += &format!(", priority {}", i.priority);
+    }
+    if !i.milestone.is_empty() {
+        line += &format!(", milestone {}", i.milestone);
     }
     line
 }

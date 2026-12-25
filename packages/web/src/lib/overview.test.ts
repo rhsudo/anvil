@@ -6,6 +6,8 @@ import {
 	activityVerb,
 	breakdownSlices,
 	burnupChart,
+	forecastWords,
+	milestoneBurnup,
 	inRepo,
 	issueStateTone,
 	mainCiTile,
@@ -129,4 +131,36 @@ void test('the burnup shows the last 2, 4 or 12 weeks of the days the server sen
 	// Fewer days than asked: all of them.
 	assert.deepEqual(burnupChart(days.slice(0, 5), 4, label).categories, ['d0', 'd1', 'd2', 'd3', 'd4']);
 	assert.deepEqual(burnupChart([], 4, label), { categories: [], series: [{ label: 'Scope', values: [] }, { label: 'Done', values: [] }] });
+});
+
+void test("a milestone's forecast in words", () => {
+	const m = { lateDays: 0, finish: '' };
+	assert.deepEqual(forecastWords({ ...m, forecast: 1 }), { tone: 'muted', text: 'No pace yet' });
+	assert.deepEqual(forecastWords({ ...m, forecast: 2 }), { tone: 'ok', text: 'On track' });
+	assert.equal(forecastWords({ ...m, forecast: 3, lateDays: 1 }).text, 'About 1 day late');
+	assert.equal(forecastWords({ ...m, forecast: 3, lateDays: 12 }).text, 'About 12 days late');
+	assert.match(forecastWords({ ...m, forecast: 4, finish: '2026-12-16' }).text, /^Done about .*16.*2026$/);
+});
+
+void test("a milestone's burnup runs on to a due day ahead and marks it; one off the chart is said instead", () => {
+	// 84 days, the first 2026-09-01.
+	const first = new Date(2026, 8, 1).getTime();
+	const burnup = Array.from({ length: 84 }, (_, i) => ({ dayMs: BigInt(first + i * 86_400_000), scope: 2, done: 1 }));
+	const label = (ms: number) => `${new Date(ms).getMonth() + 1}/${new Date(ms).getDate()}`;
+	const at = (due: string) => milestoneBurnup({ due, burnup }, label);
+	const none = at('');
+	assert.equal(none.chart.categories.length, 84);
+	assert.deepEqual([none.chart.mark, none.note], [undefined, '']);
+	const past = at('2026-09-03').chart;
+	assert.deepEqual([past.categories.length, past.mark?.index, past.categories[2]], [84, 2, '9/3']);
+	const ahead = at('2026-12-31').chart;
+	assert.deepEqual([ahead.categories.length, ahead.mark?.index, ahead.categories.at(-1)], [122, 121, '12/31']);
+	assert.equal(ahead.series[0].values.length, 84);
+	const before = at('2026-08-31');
+	assert.deepEqual([before.chart.categories.length, before.chart.mark], [84, undefined]);
+	assert.match(before.note, /^Due .*2026, before the chart's first day\.$/);
+	const far = at('9999-01-01');
+	assert.deepEqual([far.chart.categories.length, far.chart.mark], [84, undefined]);
+	assert.match(far.note, /over a year ahead\.$/);
+	assert.deepEqual(milestoneBurnup({ due: '2026-12-31', burnup: [] }, label).chart.categories, []);
 });

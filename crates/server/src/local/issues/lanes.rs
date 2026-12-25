@@ -509,16 +509,26 @@ impl Db {
         Ok(issue.cwd.clone())
     }
 
-    /// The issue's lane and priority, as kept.
+    /// The issue's lane, priority and milestone, as kept.
     pub(super) async fn with_planning(&self, issue: &mut Issue) -> Result<(), AppError> {
-        let found: Option<(Option<i64>, Option<String>, String)> = sqlx::query_as(
-            "SELECT p.lane_id, l.name, p.priority FROM issue_planning p LEFT JOIN lanes l ON l.id = p.lane_id \
+        type Row = (
+            Option<i64>,
+            Option<String>,
+            String,
+            Option<i64>,
+            Option<String>,
+        );
+        let found: Option<Row> = sqlx::query_as(
+            "SELECT p.lane_id, l.name, p.priority, p.milestone_id, m.name FROM issue_planning p \
+             LEFT JOIN lanes l ON l.id = p.lane_id LEFT JOIN milestones m ON m.id = p.milestone_id \
              WHERE p.issue_id = ?",
         )
         .bind(&issue.id)
         .fetch_optional(&self.pool)
         .await?;
-        if let Some((lane_id, lane, priority)) = found {
+        if let Some((lane_id, lane, priority, milestone_id, milestone)) = found {
+            issue.milestone_id = milestone_id.unwrap_or_default();
+            issue.milestone = milestone.unwrap_or_default();
             issue.lane_id = lane_id.unwrap_or_default();
             issue.lane = lane.unwrap_or_default();
             issue.priority = Priority::parse(&priority)

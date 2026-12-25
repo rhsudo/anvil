@@ -2,6 +2,7 @@
 	// The charts: Throughput beside Breakdown, then Pulse, then Speed, then the Burnup. The server counted every number; these draw them.
 	import { BarChart, Donut, Heatmap, LineChart, PaneTitle, SegmentedControl, Sparkline, StatTile } from '@anvil/design-system';
 	import type { WatchStatsResponse } from '../../client/anvil/v1/overview_pb.ts';
+	import { NO_MILESTONE } from '../board.ts';
 	import { short } from '../duration.ts';
 	import { breakdownSlices, burnupChart, throughputChart } from '../overview.ts';
 
@@ -18,7 +19,11 @@
 			: throughputChart((stats?.throughputDays ?? []).map((d) => ({ ...d, startMs: d.dayStartMs })), date)
 	);
 	let by = $state('state');
-	const slices = $derived(breakdownSlices(by === 'state' ? (stats?.breakdownState ?? []) : (stats?.breakdownLane ?? [])));
+	const slices = $derived(
+		by === 'milestone'
+			? breakdownSlices(stats?.breakdownMilestone ?? [], NO_MILESTONE)
+			: breakdownSlices((by === 'state' ? stats?.breakdownState : stats?.breakdownLane) ?? [])
+	);
 	const pulse = $derived(stats?.pulse);
 	const first = $derived(Number(pulse?.firstDayMs ?? 0));
 	// The server sends 12 weeks; the range only picks how many of them show.
@@ -59,7 +64,8 @@
 						bind:value={by}
 						items={[
 							{ id: 'state', label: 'State' },
-							{ id: 'lane', label: 'Lane' }
+							{ id: 'lane', label: 'Lane' },
+							{ id: 'milestone', label: 'Milestone' }
 						]}
 					/>
 				</div>

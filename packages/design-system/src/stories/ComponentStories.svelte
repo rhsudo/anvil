@@ -545,11 +545,12 @@
 		</div>
 	</StorySection>
 
-	<StorySection title="Line chart" note="Issues in scope and done per day as lines on one scale, with a legend; the data is also a table for screen readers. Empty, one day (flat lines), and 84 days.">
+	<StorySection title="Line chart" note="Issues in scope and done per day as lines on one scale, with a legend; the data is also a table for screen readers. Empty, one day (flat lines), 84 days, and a marked day ahead of the lines' last.">
 		<div class="grid grid-cols-3 gap-6">
 			<LineChart label="Burnup, no data" categories={[]} series={[]} />
 			<LineChart label="Burnup, one day" categories={['Day 1']} series={[{ label: 'Scope', values: [4] }, { label: 'Done', values: [1] }]} />
 			<LineChart label="Burnup, 84 days" categories={burnupDays} series={burnupSeries} />
+			<LineChart label="Burnup, due in 14 days" categories={[...burnupDays, ...Array.from({ length: 14 }, (_, i) => `Day ${85 + i}`)]} series={burnupSeries} mark={{ index: 97, label: 'Due day 98' }} />
 		</div>
 	</StorySection>
 

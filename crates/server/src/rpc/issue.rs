@@ -1,5 +1,5 @@
 use super::*;
-use crate::local::issues::LaneEdit;
+use crate::local::issues::{LaneEdit, MilestoneEdit, due_day};
 use crate::local::ledger::Actor;
 use anvil_core::local::issue::Evidence;
 
@@ -105,6 +105,80 @@ impl IssueService for IssueSvc {
             .await
             .map_err(app_error)?;
         Response::ok(SetIssueLaneResponse {
+            issue: Some(issue).into(),
+            ..Default::default()
+        })
+    }
+
+    async fn list_milestones(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, ListMilestonesRequest>,
+    ) -> ServiceResult<ListMilestonesResponse> {
+        Response::ok(ListMilestonesResponse {
+            milestones: self.issues.milestones().await.map_err(app_error)?,
+            ..Default::default()
+        })
+    }
+
+    async fn create_milestone(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, CreateMilestoneRequest>,
+    ) -> ServiceResult<CreateMilestoneResponse> {
+        let r = request.to_owned_message();
+        let milestone = self
+            .issues
+            .create_milestone(Actor::Reader, &r.name)
+            .await
+            .map_err(app_error)?;
+        Response::ok(CreateMilestoneResponse {
+            milestone: Some(milestone).into(),
+            ..Default::default()
+        })
+    }
+
+    async fn update_milestone(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, UpdateMilestoneRequest>,
+    ) -> ServiceResult<UpdateMilestoneResponse> {
+        use crate::proto::anvil::v1::__buffa::oneof::update_milestone_request::Change;
+        let r = request.to_owned_message();
+        let edit = match r.change {
+            Some(Change::Name(name)) => MilestoneEdit::Rename(name),
+            Some(Change::Goal(goal)) => MilestoneEdit::Goal(goal),
+            Some(Change::Due(day)) => MilestoneEdit::Due(due_day(&day).map_err(app_error)?),
+            Some(Change::Position(to)) => MilestoneEdit::Move(to),
+            None => {
+                return Err(app_error(AppError::Invalid(
+                    "Say what to change: its name, goal, due day or place.".into(),
+                )));
+            }
+        };
+        let milestones = self
+            .issues
+            .edit_milestone(Actor::Reader, r.id, edit)
+            .await
+            .map_err(app_error)?;
+        Response::ok(UpdateMilestoneResponse {
+            milestones,
+            ..Default::default()
+        })
+    }
+
+    async fn set_issue_milestone(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SetIssueMilestoneRequest>,
+    ) -> ServiceResult<SetIssueMilestoneResponse> {
+        let r = request.to_owned_message();
+        let issue = self
+            .issues
+            .set_milestone(Actor::Reader, &r.id, r.milestone_id)
+            .await
+            .map_err(app_error)?;
+        Response::ok(SetIssueMilestoneResponse {
             issue: Some(issue).into(),
             ..Default::default()
         })

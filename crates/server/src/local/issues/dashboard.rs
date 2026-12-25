@@ -7,6 +7,7 @@ use anvil_core::local::issue::{Priority, State};
 
 use super::{Db, state_of};
 use crate::actors::AppError;
+use crate::proto::anvil::v1::Milestone;
 
 /// An issue past its proposal, not archived.
 #[derive(Clone, Debug)]
@@ -19,6 +20,8 @@ pub struct Item {
     pub priority: Option<Priority>,
     /// Its lane's name; empty for none (the Inbox).
     pub lane: String,
+    /// Its milestone's id; 0 for none.
+    pub milestone: i64,
     /// Its repository's main checkout.
     pub repo: String,
     pub created_ms: i64,
@@ -66,6 +69,8 @@ pub struct PlanEvent {
 #[derive(Clone, Debug, Default)]
 pub struct Dashboard {
     pub issues: Vec<Item>,
+    /// Every milestone, in the reader's order.
+    pub milestones: Vec<Milestone>,
     /// Every issue event since the asked time, as (at_ms, repository).
     pub events: Vec<(i64, String)>,
     /// The newest 20 issue events, newest first.
@@ -74,7 +79,7 @@ pub struct Dashboard {
     pub repo_of: HashMap<String, String>,
 }
 
-/// id, key, title, state, priority, lane, repository, created.
+/// id, key, title, state, priority, lane, milestone, repository, created.
 type ItemRow = (
     String,
     String,
@@ -82,6 +87,7 @@ type ItemRow = (
     String,
     String,
     Option<String>,
+    i64,
     String,
     i64,
 );
@@ -96,7 +102,8 @@ impl Db {
     pub(super) async fn dashboard(&self, since_ms: i64) -> Result<Dashboard, AppError> {
         let rows: Vec<ItemRow> =
             sqlx::query_as(&format!(
-                "SELECT i.id, {KEY}, i.title, i.state, COALESCE(pl.priority, ''), l.name, {REPO}, i.created_ms \
+                "SELECT i.id, {KEY}, i.title, i.state, COALESCE(pl.priority, ''), l.name, \
+                 COALESCE(pl.milestone_id, 0), {REPO}, i.created_ms \
                  FROM issues i LEFT JOIN projects p ON p.id = i.project_id \
                  LEFT JOIN issue_planning pl ON pl.issue_id = i.id LEFT JOIN lanes l ON l.id = pl.lane_id \
                  WHERE i.state IS NOT NULL AND i.archived_ms IS NULL ORDER BY i.created_ms DESC"
@@ -121,7 +128,7 @@ impl Db {
         let issues = rows
             .into_iter()
             .filter_map(
-                |(id, key, title, state, priority, lane, repo, created_ms)| {
+                |(id, key, title, state, priority, lane, milestone, repo, created_ms)| {
                     let state = State::parse(&state)?;
                     let closed_ms = (state == State::Closed)
                         .then(|| closed.get(&id).copied())
@@ -137,6 +144,7 @@ impl Db {
                         state,
                         priority: Priority::parse(&priority),
                         lane: lane.unwrap_or_default(),
+                        milestone,
                         repo,
                         created_ms,
                         closed_ms,
@@ -162,6 +170,7 @@ impl Db {
         .collect();
         Ok(Dashboard {
             issues,
+            milestones: self.milestones().await?,
             events,
             recent,
             repo_of,

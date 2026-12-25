@@ -1,15 +1,15 @@
 <!--
 	What you can do with an approved issue (goals/new-issue): Save keeps it in Anvil's work record. Its type (bug, idea,
 	correction, work) can be set before or after saving (goals/workflow-in-app). Its lane (one of its repository's; or
-	none) and priority are picked here, and New lane… adds one. An issue filed on Forgejo before Anvil stopped filing
+	none), priority and milestone are picked here, and New lane… adds one. An issue filed on Forgejo before Anvil stopped filing
 	links there.
 -->
 <script lang="ts">
 	import { ConnectError } from '@connectrpc/connect';
 	import { issue as issues } from './api.ts';
 	import { btn, input, SelectField } from '@anvil/design-system';
-	import type { Issue, Lane } from '../client/anvil/v1/issue_pb.ts';
-	import { PRIORITIES } from './board.ts';
+	import type { Issue, Lane, Milestone } from '../client/anvil/v1/issue_pb.ts';
+	import { NO_MILESTONE, PRIORITIES } from './board.ts';
 
 	// onchange takes the issue each action returns: the page's copy waits for the push otherwise, and a second pick made
 	// before it lands would send the stale lane.
@@ -31,6 +31,19 @@
 			.then((r) => (lanes = r.lanes))
 			.catch(() => (lanes = []));
 	});
+	let milestones = $state<Milestone[]>([]);
+	$effect(() => {
+		void issues.listMilestones({}).then(
+			(r) => (milestones = r.milestones),
+			() => {}
+		);
+	});
+	// The issue's own first when the list hasn't come: the picker never shows it as none.
+	const milestoneOptions = $derived([
+		{ value: '0', label: NO_MILESTONE },
+		...(issue.milestoneId && !milestones.some((m) => m.id === issue.milestoneId) ? [{ value: String(issue.milestoneId), label: issue.milestone }] : []),
+		...milestones.map((m) => ({ value: String(m.id), label: m.name }))
+	]);
 	const lane = $derived(issue.laneId);
 	const priority = $derived(issue.priority);
 	// The lane picker: none, the issue's own lane when it is no longer listed (archived), the repository's, then New lane….
@@ -143,6 +156,17 @@
 				{#if busy === 'Setting'}<span class="text-[12px] text-muted-foreground" role="status">Setting…</span>{/if}
 			</div>
 		</div>
+	</div>
+	<div class={row}>
+		<span class={label}>Milestone</span>
+		<SelectField
+			ariaLabel="Milestone"
+			quiet
+			value={String(issue.milestoneId)}
+			disabled={!!busy}
+			options={milestoneOptions}
+			onchange={(v: string) => act('Setting', () => issues.setIssueMilestone({ id: issue.id, milestoneId: BigInt(v) }))}
+		/>
 	</div>
 	{#if error}<p role="alert" class="m-0 pl-[88px] text-[var(--ds-danger)]">{error}</p>{/if}
 </div>

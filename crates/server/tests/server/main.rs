@@ -30,6 +30,7 @@ mod live;
 mod local;
 mod local_goal_flow;
 mod local_prs;
+mod milestones;
 mod notify;
 mod otp;
 mod overview;

@@ -160,11 +160,11 @@ const tile = (page: Page, label: string) =>
 
 test('the dashboard keeps every element of the page, in order, and drops the Goals card', async ({ page }) => {
 	await page.goto('/overview');
-	await expect(page.locator('[data-section]')).toHaveCount(8);
+	await expect(page.locator('[data-section]')).toHaveCount(9);
 	const order = await page.locator('[data-section]').evaluateAll((els) => els.map((e) => e.getAttribute('data-section')));
-	expect(order).toEqual(['briefing', 'lanes', 'tiles', 'active', 'today', 'charts', 'recent', 'prs']);
+	expect(order).toEqual(['briefing', 'lanes', 'tiles', 'milestones', 'active', 'today', 'charts', 'recent', 'prs']);
 	await expect(page.getByRole('navigation', { name: 'Lanes' })).toContainText('Merge');
-	for (const name of ['Briefing box', 'Needs you', 'Sessions running', 'Starred repositories', 'Pull requests', 'Now', 'Next', 'Priorities', 'Recent issues', 'Activity'])
+	for (const name of ['Briefing box', 'Needs you', 'Sessions running', 'Starred repositories', 'Pull requests', 'Milestones', 'Milestone burnup', 'Now', 'Next', 'Priorities', 'Recent issues', 'Activity'])
 		await expect(section(page, name)).toBeVisible();
 	await expect(lane(page, 'waiting')).toBeVisible();
 	await expect(section(page, 'Goals')).toHaveCount(0);
@@ -346,5 +346,124 @@ test('the Burnup shows scope and done per day for the chosen repository, over 2,
 	await expect(rows).toHaveCount(84);
 	// Its hidden table, far down the page, stays inside the app: the window itself never scrolls.
 	expect(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight)).toBeLessThanOrEqual(0);
+	await choose(page, 'Repository', 'All repositories');
+});
+
+// Milestones on the Overview: three with issues in two repositories, one empty, one finished.
+const isoDay = (days: number) => {
+	const d = new Date(Date.now() + days * 86_400_000);
+	return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+let planned: { one: string; two: string } | undefined;
+async function seedMilestones(page: Page) {
+	if (planned) return planned;
+	const call = async (method: string, body: object) => {
+		const r = await api(page, method, body);
+		expect(r.ok(), `${method}: ${await r.text()}`).toBe(true);
+		return r.json();
+	};
+	const [one, two] = [repo(), repo()];
+	for (const path of [one, two]) await call('LocalService/AddRepo', { path });
+	const milestone = async (name: string, due: string) => {
+		const id = (await call('IssueService/CreateMilestone', { name })).milestone.id as string;
+		if (due) await call('IssueService/UpdateMilestone', { id, due });
+		return id;
+	};
+	const issue = async (cwd: string, title: string, milestoneId: string, state = 'open') => {
+		const id = (await call('IssueService/CreateIssue', { cwd, type: 'work', title, body: 'x' })).issue.id as string;
+		if (milestoneId) await call('IssueService/SetIssueMilestone', { id, milestoneId });
+		if (state === 'closed') await call('IssueService/SetIssueState', { id, state, evidenceKind: 'note', evidence: 'Done.' });
+		else if (state !== 'open') await call('IssueService/SetIssueState', { id, state });
+	};
+	const undated = await milestone('MS undated', '');
+	const overdue = await milestone('MS overdue', isoDay(-100));
+	const dated = await milestone('MS dated', isoDay(60));
+	await milestone('MS empty', isoDay(90));
+	const finished = await milestone('MS finished', isoDay(5));
+	await issue(one, 'Dated done', dated, 'closed');
+	await issue(two, 'Dated in progress', dated, 'in_progress');
+	await issue(two, 'Undated done', undated, 'closed');
+	await issue(two, 'Undated open', undated);
+	await issue(one, 'Overdue open', overdue);
+	await issue(one, 'Finished done', finished, 'closed');
+	await issue(two, 'In no milestone', '');
+	return (planned = { one, two });
+}
+
+test('the Milestones table shows progress, due dates and forecasts, and a row opens its milestone', async ({ page }) => {
+	const { one, two } = await seedMilestones(page);
+	await page.goto('/overview');
+	await choose(page, 'Repository', 'All repositories');
+	const rows = section(page, 'Milestones').getByTestId('milestone-row');
+	// Soonest due first, no date last; the finished one isn't listed, the empty one is.
+	await expect(rows).toHaveText([
+		/^\s*MS overdue\s*0 of 1\s*0\s*overdue, .*\d{4}\s*No pace yet\s*$/,
+		/^\s*MS dated\s*1 of 2\s*1\s*\w+ .*\d{4}\s*On track\s*$/,
+		/^\s*MS empty\s*0 of 0\s*0\s*\w+ .*\d{4}\s*No pace yet\s*$/,
+		/^\s*MS undated\s*1 of 2\s*0\s*–\s*Done about .*\d{4}\s*$/
+	]);
+	await expect(rows.nth(1).getByRole('progressbar')).toHaveAttribute('aria-valuenow', '50');
+	// Every column shows without scrolling the card, beside the burnup or above it.
+	for (const width of [1100, 1280, 1400, 1700]) {
+		await page.setViewportSize({ width, height: 900 });
+		const over = () => section(page, 'Milestones').locator('table').evaluate((t) => t.scrollWidth - t.parentElement!.clientWidth);
+		await expect.poll(over, `at ${width}`).toBeLessThanOrEqual(0);
+	}
+
+	// One repository: only its issues count, and a milestone with none of them is left out.
+	await choose(page, 'Repository', basename(two));
+	await expect(rows).toHaveText([/MS dated\s*0 of 1\s*1.*No pace yet/, /MS undated\s*1 of 2/]);
+	await expect(section(page, 'Milestones').getByTestId('no-milestone-row')).toHaveText(/No milestone\s*1 open/);
+	await choose(page, 'Repository', basename(one));
+	await expect(rows).toHaveText([/MS overdue/]);
+	await expect(section(page, 'Milestones').getByTestId('no-milestone-row')).toHaveText(/No milestone\s*0 open/);
+
+	await choose(page, 'Repository', 'All repositories');
+	await rows.nth(1).getByRole('link', { name: 'MS dated' }).click();
+	await expect(page).toHaveURL(/\/issues#milestone-\d+$/);
+	const opened = page.getByTestId('initiative').filter({ has: page.getByTestId('lane-name').getByText('MS dated', { exact: true }) });
+	await expect(opened.getByTestId('board-card')).toHaveText([/Dated in progress/]);
+	await expect(opened).toBeInViewport();
+});
+
+test('the milestone burnup shows scope, done and the due date for the picked milestone', async ({ page }) => {
+	await seedMilestones(page);
+	await page.goto('/overview');
+	await choose(page, 'Repository', 'All repositories');
+	const card = section(page, 'Milestone burnup');
+	const rows = card.locator('tbody tr');
+	const mark = card.getByTestId('chart-mark');
+	// The first one to start with: due 100 days ago, before the chart's 84, so the card says it.
+	await expect(combobox(page, 'Milestone')).toHaveText(/MS overdue/);
+	await expect(rows).toHaveCount(84);
+	await expect(rows.last().locator('td')).toHaveText(['1', '0']);
+	await expect(mark).toHaveCount(0);
+	await expect(card.getByTestId('due-note')).toHaveText(/^Due .*, before the chart's first day\.$/);
+
+	// Due ahead: the days run on to it, past the lines' end today. Never how many: midnight may pass after the seeding
+	// (overview.test.ts counts them on fixed days).
+	await choose(page, 'Milestone', 'MS dated');
+	await expect(rows.nth(83).locator('td')).toHaveText(['2', '1']);
+	await expect(rows.nth(84).locator('td')).toHaveText(['', '']);
+	await expect(rows.last().locator('th')).toHaveText(/\(Due .*\d{4}\)$/);
+	await expect(mark).toHaveCount(1);
+	await expect(card.getByTestId('due-note')).toHaveCount(0);
+
+	// No due date: no mark.
+	await choose(page, 'Milestone', 'MS undated');
+	await expect(rows).toHaveCount(84);
+	await expect(rows.last().locator('td')).toHaveText(['2', '1']);
+	await expect(mark).toHaveCount(0);
+});
+
+test('Breakdown splits open issues by milestone', async ({ page }) => {
+	const { two } = await seedMilestones(page);
+	await page.goto('/overview');
+	await choose(page, 'Repository', basename(two));
+	const rows = section(page, 'Breakdown').locator('tbody tr');
+	await section(page, 'Breakdown').getByRole('button', { name: 'Milestone', exact: true }).click();
+	await expect(rows).toHaveText([/^No milestone\s*1/, /^MS dated\s*1/, /^MS undated\s*1/]);
+	await section(page, 'Breakdown').getByRole('button', { name: 'Lane', exact: true }).click();
+	await expect(rows).toHaveText([/^Inbox\s*3/]);
 	await choose(page, 'Repository', 'All repositories');
 });

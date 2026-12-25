@@ -12,17 +12,26 @@ type GroupLike = { state: string };
 /** The board's last group in a repository: its issues with no lane. Never a lane's name. */
 export const NO_LANE = 'No lane';
 
+/** The Milestones tab's last group: the issues with no milestone. Never a milestone's name. */
+export const NO_MILESTONE = 'No milestone';
+
+const two = (n: number) => String(n).padStart(2, '0');
+/** Past its due day (YYYY-MM-DD; empty for none) where the reader is: the due day itself is still in time. */
+export const overdue = (due: string, now = new Date()) => !!due && due < `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+/** A due day as the reader writes dates: the same day in every time zone. */
+export const dueDate = (due: string) => new Date(`${due}T00:00`).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+
 /** Lanes in their repository's order (`order`: its lanes' names, from ListLanes; the reader's, never a number in a
- * name), names it lacks after them by name, and no lane last. */
-export function laneOrder(order: string[]) {
+ * name), names it lacks after them by name, and `none` last. */
+export function laneOrder(order: string[], none = NO_LANE) {
 	const at = (l: string) => {
 		const i = order.indexOf(l);
 		return i < 0 ? order.length : i;
 	};
 	return (a: string, b: string): number => {
 		if (a === b) return 0;
-		if (a === NO_LANE) return 1;
-		if (b === NO_LANE) return -1;
+		if (a === none) return 1;
+		if (b === none) return -1;
 		return at(a) - at(b) || a.localeCompare(b);
 	};
 }

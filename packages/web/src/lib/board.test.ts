@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { NO_LANE, goalOf, goalWords, laneLine, laneOf, laneOrder, matches, priorityRank, runningGoals } from './board.ts';
+import { NO_LANE, NO_MILESTONE, goalOf, goalWords, laneLine, laneOf, laneOrder, matches, overdue, priorityRank, runningGoals } from './board.ts';
 
 const issue = (over: Partial<{ id: string; type: string; state: string }> = {}) => ({ id: 'i1', type: 'bug', state: 'open', ...over });
 const goal = (progress: string, over: Partial<{ issueId: string; continuedById: string }> = {}) => ({ issueId: 'i1', progress, continuedById: '', ...over });
@@ -39,6 +39,17 @@ void test("lanes sort in their repository's order, names it lacks after, and no 
 	const order = ['Later', '10 · Local forge', 'Now'];
 	const lanes = [NO_LANE, 'Now', 'Gone 2', 'Later', 'Gone 10', '10 · Local forge'];
 	assert.deepEqual(lanes.sort(laneOrder(order)), ['Later', '10 · Local forge', 'Now', 'Gone 10', 'Gone 2', NO_LANE]);
+});
+
+void test('milestones sort in their order, no milestone last', () => {
+	assert.deepEqual([NO_MILESTONE, '0.2.0', '0.1.0'].sort(laneOrder(['0.2.0', '0.1.0'], NO_MILESTONE)), ['0.2.0', '0.1.0', NO_MILESTONE]);
+});
+
+void test("a milestone is overdue from the day after its due day, by the reader's clock", () => {
+	assert.equal(overdue('2027-01-15', new Date(2027, 0, 15, 23, 59)), false);
+	assert.equal(overdue('2027-01-15', new Date(2027, 0, 16, 0, 0)), true);
+	assert.equal(overdue('2027-01-15', new Date(2026, 11, 31)), false);
+	assert.equal(overdue('', new Date(2027, 0, 16)), false);
 });
 
 void test("the reader's order wins over the number in a name", () => {

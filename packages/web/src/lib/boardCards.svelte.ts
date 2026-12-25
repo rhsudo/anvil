@@ -3,11 +3,11 @@
 import { assistant } from './mode.svelte.ts';
 import { ConnectError } from '@connectrpc/connect';
 import { goal as goals, issue as issues } from './api.ts';
-import { NO_LANE, goalOf, laneOf, type Lane } from './board.ts';
+import { NO_LANE, NO_MILESTONE, goalOf, laneOf, type Lane } from './board.ts';
 import { proposals } from './issues.svelte.ts';
 import { sessions } from './terminals.svelte.ts';
 import type { Goal, GoalGroup } from '../client/anvil/v1/goal_pb.ts';
-import type { Issue, Lane as RepoLane } from '../client/anvil/v1/issue_pb.ts';
+import type { Issue, Lane as RepoLane, Milestone } from '../client/anvil/v1/issue_pb.ts';
 
 type Board = {
 	issues: Issue[];
@@ -17,17 +17,20 @@ type Board = {
 	/** Each repository's lanes (by an issue's folder), in the reader's order, archived ones after: the board's groups
 	 * follow it. */
 	lanes: Record<string, RepoLane[]>;
+	/** Every milestone, in the reader's order: no repository's, so one list. */
+	milestones: Milestone[];
 	loaded: boolean;
 	error: string;
 };
-export const board = $state<Board>({ issues: [], goals: [], groups: {}, lanes: {}, loaded: false, error: '' });
+export const board = $state<Board>({ issues: [], goals: [], groups: {}, lanes: {}, milestones: [], loaded: false, error: '' });
 
 export async function loadBoard() {
 	try {
-		const [i, g] = await Promise.all([issues.listIssues({}), goals.listGoals({})]);
+		const [i, g, m] = await Promise.all([issues.listIssues({}), goals.listGoals({}), issues.listMilestones({})]);
 		board.error = '';
 		board.issues = i.issues;
 		board.goals = g.goals;
+		board.milestones = m.milestones;
 		board.loaded = true;
 		const folders = i.issues.map((x) => x.cwd).filter((c, n, all) => all.indexOf(c) === n);
 		const lanes = await Promise.all(
@@ -67,6 +70,7 @@ export function boardCards() {
 			title: issue?.title ?? goal?.issueTitle ?? goal?.title ?? '',
 			// Its lane (Anvil's own; "No lane" when none) and priority: the board groups and sorts by them.
 			initiative: issue?.lane || NO_LANE,
+			milestone: issue?.milestone || NO_MILESTONE,
 			priority: issue?.priority ?? '',
 			issue,
 			goal,

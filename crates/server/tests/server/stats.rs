@@ -878,6 +878,146 @@ async fn dashboard_with_no_forge_and_no_model_has_every_section_and_counts_local
     assert_eq!(v["repositories"].as_array().unwrap().len(), 2);
 }
 
+/// Every milestone's numbers count only its own issues, parked ones left out, soonest due first; a finished one is left
+/// out, an empty one only when a repository is asked. The day edges are the reader's.
+#[tokio::test]
+async fn dashboard_milestones() {
+    let (a, dir) = setup().await;
+    let (r, s) = two_repos(&a, dir.path()).await;
+    // NOW is 2026-11-18, 11:06 UTC.
+    sql(
+        &a,
+        "INSERT INTO milestones (id, name, position, due, created_ms) VALUES \
+         (1, 'Undated', 0, NULL, 0), (2, 'Later', 1, '2026-12-31', 0), (3, 'Soon', 2, '2026-11-20', 0), \
+         (4, 'Empty', 3, '2026-12-01', 0), (5, 'Finished', 4, '2026-11-01', 0)",
+    )
+    .await;
+    let closed = r#"{"state":"closed"}"#;
+    // (issue, repository, state, milestone (0: none), days since it closed)
+    for (id, repo, state, m, at) in [
+        ("u1", &r, "closed", 1, 1),
+        ("u2", &r, "open", 1, 0),
+        ("l1", &r, "closed", 2, 27),
+        ("l2", &s, "in_progress", 2, 0),
+        ("l3", &s, "parked", 2, 0),
+        ("s1", &r, "closed", 3, 28),
+        ("s2", &r, "open", 3, 0),
+        ("f1", &r, "closed", 5, 2),
+        ("f2", &r, "parked", 5, 0),
+        ("n1", &r, "open", 0, 0),
+        ("n2", &s, "in_progress", 0, 0),
+        ("n3", &r, "parked", 0, 0),
+    ] {
+        issue(&a, id, repo, state, NOW - 40 * DAY).await;
+        if state == "closed" {
+            event(
+                &a,
+                NOW - 40 * DAY,
+                "reader",
+                "issue",
+                id,
+                "state",
+                r#"{"state":"open"}"#,
+            )
+            .await;
+            event(&a, NOW - at * DAY, "reader", "issue", id, "state", closed).await;
+        }
+        if m != 0 {
+            sql(
+                &a,
+                &format!(
+                    "INSERT INTO issue_planning (issue_id, milestone_id) VALUES ('{id}', {m})"
+                ),
+            )
+            .await;
+        }
+    }
+    // name, done, total, in progress, forecast, days late, finish.
+    type Row = (String, [i64; 3], String, i64, String);
+    let rows = |v: &Value| -> Vec<Row> {
+        let all = v["milestones"].as_array().cloned().unwrap_or_default();
+        all.iter()
+            .map(|m| {
+                let text = |k: &str| m[k].as_str().unwrap_or_default().to_owned();
+                (
+                    text("name"),
+                    ["done", "total", "inProgress"].map(|k| n(&m[k])),
+                    text("forecast").replace("DASHBOARD_FORECAST_", ""),
+                    n(&m["lateDays"]),
+                    text("finish"),
+                )
+            })
+            .collect()
+    };
+    let row = |name: &str, counts: [i64; 3], forecast: &str, late: i64, finish: &str| -> Row {
+        (name.into(), counts, forecast.into(), late, finish.into())
+    };
+    let all = stats(&a, "").await;
+    assert_eq!(
+        rows(&all),
+        [
+            // Closed 28 days ago: out of the pace.
+            row("Soon", [1, 2, 0], "NO_PACE", 0, ""),
+            row("Empty", [0, 0, 0], "NO_PACE", 0, ""),
+            // One closed 27 days ago, one left: 28 days from today, 2026-12-16.
+            row("Later", [1, 2, 1], "ON_TRACK", 0, ""),
+            row("Undated", [1, 2, 0], "FINISH", 0, "2026-12-16"),
+        ]
+    );
+    assert_eq!(n(&all["noMilestone"]), 2, "parked left out");
+    let slice = |v: &Value| (v["label"].as_str().unwrap_or("").to_owned(), n(&v["count"]));
+    let slices: Vec<_> = all["breakdownMilestone"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(slice)
+        .collect();
+    let want = [
+        ("", 3),
+        ("Later", 2),
+        ("Finished", 1),
+        ("Soon", 1),
+        ("Undated", 1),
+    ];
+    assert_eq!(slices, want.map(|(l, c)| (l.to_owned(), c)));
+    let burnup = all["milestones"][2]["burnup"].as_array().unwrap();
+    assert_eq!(burnup.len(), 84);
+    let day = |back: usize| {
+        let d = &burnup[83 - back];
+        [n(&d["scope"]), n(&d["done"])]
+    };
+    assert_eq!([day(0), day(27), day(28)], [[2, 1], [2, 1], [2, 0]]);
+
+    // One repository: only its issues, and no milestone without one. Later has only its closed issue here.
+    let one = stats(&a, &r).await;
+    assert_eq!(
+        rows(&one),
+        [
+            row("Soon", [1, 2, 0], "NO_PACE", 0, ""),
+            row("Undated", [1, 2, 0], "FINISH", 0, "2026-12-16"),
+        ]
+    );
+    assert_eq!(n(&one["noMilestone"]), 1);
+    let other = stats(&a, &s).await;
+    assert_eq!(rows(&other), [row("Later", [0, 1, 1], "NO_PACE", 0, "")]);
+
+    // 14 hours east it is already 2026-11-19: the finish is a day later, past a due day of 2026-12-16.
+    sql(&a, "UPDATE milestones SET due = '2026-12-16' WHERE id = 2").await;
+    assert_eq!(
+        rows(&stats(&a, "").await)[2],
+        row("Later", [1, 2, 1], "ON_TRACK", 0, "")
+    );
+    let mut rx = stream(
+        &a.base,
+        "OverviewService/WatchStats",
+        json!({ "repo": "", "utcOffsetMinutes": 14 * 60 }),
+    )
+    .await;
+    let east = rx.recv().await.unwrap();
+    assert_eq!(rows(&east)[2], row("Later", [1, 2, 1], "LATE", 1, ""));
+    assert_eq!(rows(&east)[3].4, "2026-12-17");
+}
+
 // Pushed as the owners change, a burst coalesced into one update.
 
 fn system_ms() -> i64 {

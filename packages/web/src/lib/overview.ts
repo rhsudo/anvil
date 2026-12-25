@@ -3,7 +3,9 @@
 import type { Tone } from '@anvil/design-system';
 import type {
 	DashboardIssueState,
+	DashboardForecast,
 	DashboardMainCi,
+	DashboardMilestone,
 	DashboardNow,
 	DashboardSlice,
 	DashboardWeek,
@@ -11,6 +13,7 @@ import type {
 	PrCiState
 } from '../client/anvil/v1/overview_pb.ts';
 import type { BurnupDay } from '../client/anvil/v1/issue_pb.ts';
+import { dueDate } from './board.ts';
 import { short } from './duration.ts';
 
 // overview.proto's enum numbers, pinned to their members by type: Node's test runner can't load generated enums.
@@ -23,6 +26,9 @@ const ISSUE_OPEN: DashboardIssueState.OPEN = 1;
 const ISSUE_IN_PROGRESS: DashboardIssueState.IN_PROGRESS = 2;
 const ISSUE_CLOSED: DashboardIssueState.CLOSED = 3;
 const ISSUE_PARKED: DashboardIssueState.PARKED = 4;
+const FORECAST_ON_TRACK: DashboardForecast.ON_TRACK = 2;
+const FORECAST_LATE: DashboardForecast.LATE = 3;
+const FORECAST_FINISH: DashboardForecast.FINISH = 4;
 
 /** Whether something in the folder `repo` shows under the filter (an added repository's folder; empty for all). */
 export const inRepo = (filter: string, repo: string) => !filter || repo === filter;
@@ -65,9 +71,43 @@ export function burnupChart(days: Pick<BurnupDay, 'dayMs' | 'scope' | 'done'>[],
 	};
 }
 
-/** Breakdown slices, the lane with no name as the Inbox. */
-export const breakdownSlices = (slices: Pick<DashboardSlice, 'label' | 'count'>[]) =>
-	slices.map((s) => ({ label: s.label || 'Inbox', count: s.count }));
+/** Breakdown slices, the one with no name as `none`: with lanes, the Inbox. */
+export const breakdownSlices = (slices: Pick<DashboardSlice, 'label' | 'count'>[], none = 'Inbox') =>
+	slices.map((s) => ({ label: s.label || none, count: s.count }));
+
+/** A milestone's forecast in words. */
+export function forecastWords(m: Pick<DashboardMilestone, 'forecast' | 'lateDays' | 'finish'>): { tone: Tone; text: string } {
+	switch (m.forecast) {
+		case FORECAST_ON_TRACK:
+			return { tone: 'ok', text: 'On track' };
+		case FORECAST_LATE:
+			return { tone: 'danger', text: `About ${m.lateDays} ${m.lateDays === 1 ? 'day' : 'days'} late` };
+		case FORECAST_FINISH:
+			return { tone: 'muted', text: `Done about ${dueDate(m.finish)}` };
+		default:
+			return { tone: 'muted', text: 'No pace yet' };
+	}
+}
+
+const DAY = 86_400_000;
+
+/** A milestone's burnup as the line chart draws it: every day the server sent, then on to its due day when that is
+ * ahead, which is marked. A due day before the first day, or over a year ahead (a mistyped one could be millions of
+ * days), is said in `note` instead. */
+export function milestoneBurnup(m: Pick<DashboardMilestone, 'due'> & { burnup: Pick<BurnupDay, 'dayMs' | 'scope' | 'done'>[] }, label: (ms: number) => string) {
+	const { series } = burnupChart(m.burnup, m.burnup.length / 7, label);
+	const first = Number(m.burnup[0]?.dayMs ?? 0);
+	const sent = m.burnup.length;
+	// Rounded, and each day named by its noon: a day of a clock change is an hour off.
+	const at = m.due && sent ? Math.round((new Date(`${m.due}T00:00`).getTime() - first) / DAY) : undefined;
+	const drawn = at !== undefined && at >= 0 && at < sent + 365;
+	const categories = Array.from({ length: Math.max(sent, drawn ? at + 1 : 0) }, (_, i) => label(first + i * DAY + DAY / 2));
+	const due = m.due ? `Due ${dueDate(m.due)}` : '';
+	return {
+		chart: { categories, series, mark: drawn ? { index: at, label: due } : undefined },
+		note: drawn || at === undefined ? '' : `${due}, ${at < 0 ? "before the chart's first day" : 'over a year ahead'}.`
+	};
+}
 
 /** Main's CI tile: the red repositories by name, else all green, else running, else no runs. */
 export function mainCiTile(

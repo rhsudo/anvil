@@ -10,6 +10,7 @@ pub mod host_actors;
 pub mod lanes;
 pub mod local;
 pub mod markdown;
+pub mod milestones;
 pub mod pr;
 pub mod queue;
 pub mod search;

@@ -48,6 +48,42 @@ message WatchStatsResponse {
   repeated BurnupDay burnup = 13;
   // The same counts per day for the last 28 days, oldest first, today last.
   repeated DashboardDay throughput_days = 14;
+  // The unfinished milestones, soonest due first, those with no due day after, in the reader's order. With a repository
+  // asked, only its issues count, and a milestone with none of them is left out.
+  repeated DashboardMilestone milestones = 15;
+  // Issues open or in progress in no milestone.
+  uint32 no_milestone = 16;
+  // Open issues by milestone ("" for none).
+  repeated DashboardSlice breakdown_milestone = 17;
+}
+
+// When a milestone's issues left are done at the pace of the last 28 days, against its due day.
+enum DashboardForecast {
+  DASHBOARD_FORECAST_UNSPECIFIED = 0;
+  // No issue closed in those days.
+  DASHBOARD_FORECAST_NO_PACE = 1;
+  DASHBOARD_FORECAST_ON_TRACK = 2;
+  // After its due day, by late_days.
+  DASHBOARD_FORECAST_LATE = 3;
+  // No due day: done on finish.
+  DASHBOARD_FORECAST_FINISH = 4;
+}
+
+message DashboardMilestone {
+  int64 id = 1;
+  string name = 2;
+  // YYYY-MM-DD; empty for none.
+  string due = 3;
+  // Closed, of total (parked ones left out of both).
+  uint32 done = 4;
+  uint32 total = 5;
+  uint32 in_progress = 6;
+  DashboardForecast forecast = 7;
+  uint32 late_days = 8;
+  // YYYY-MM-DD.
+  string finish = 9;
+  // As WatchStatsResponse.burnup, of its issues.
+  repeated BurnupDay burnup = 10;
 }
 
 message DashboardRepository {

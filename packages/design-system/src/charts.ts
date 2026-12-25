@@ -1,7 +1,7 @@
 // The charts' geometry and text alternatives, pure (no DOM): the chart components only render what these return, so
 // `charts.test.ts` proves what is drawn. Every class here is a literal string, so Tailwind generates it.
 
-import type { ChartSeries, ChartSlice } from './types.ts';
+import type { ChartMark, ChartSeries, ChartSlice } from './types.ts';
 
 /**
  * Series fills in their fixed order, never cycled. chart-3 and chart-4 come first: the pair passes the colourblind and
@@ -106,11 +106,11 @@ export function axisTicks(n: number, most = 7): number[] {
 	return out;
 }
 
-/** The bar chart as a table: a row per category, a column per series. */
-export function chartTable(categories: string[], series: ChartSeries[]): { head: string[]; rows: string[][] } {
+/** A chart as a table: a row per category, a column per series; blank past a series' end. The mark's row says it. */
+export function chartTable(categories: string[], series: ChartSeries[], mark?: ChartMark): { head: string[]; rows: string[][] } {
 	return {
 		head: ['', ...series.map((s) => s.label)],
-		rows: categories.map((c, i) => [c, ...series.map((s) => String(s.values[i] ?? 0))])
+		rows: categories.map((c, i) => [i === mark?.index ? `${c} (${mark.label})` : c, ...series.map((s) => String(s.values[i] ?? ''))])
 	};
 }
 
@@ -243,15 +243,23 @@ export function sparklineSummary(values: number[], format: (v: number) => string
 }
 
 /** Lines, one per series, on one scale from 0 to the largest value (at least 1): each series' `points` for a polyline.
- * One category draws a flat line across at its value; none draws nothing. */
-export function lineChart(categories: string[], series: ChartSeries[], w: number, h: number): { lines: string[]; max: number } {
+ * One category draws a flat line across at its value; none draws nothing. A series with fewer values than categories
+ * ends at its last one. `markX` is where category `mark` stands. */
+export function lineChart(
+	categories: string[],
+	series: ChartSeries[],
+	w: number,
+	h: number,
+	mark?: number
+): { lines: string[]; max: number; markX?: number } {
 	const max = Math.max(1, ...series.flatMap((s) => s.values));
 	const y = (v: number) => r2(1 + (1 - v / max) * (h - 2));
 	const n = categories.length;
+	const x = (i: number) => (n > 1 ? r2((i * w) / (n - 1)) : w / 2);
 	const lines = series.map((s) => {
-		if (n === 0) return '';
-		if (n === 1) return `0,${y(s.values[0] ?? 0)} ${w},${y(s.values[0] ?? 0)}`;
-		return categories.map((_, i) => `${r2((i * w) / (n - 1))},${y(s.values[i] ?? 0)}`).join(' ');
+		const values = s.values.slice(0, n);
+		if (n === 1 && values.length) return `0,${y(values[0])} ${w},${y(values[0])}`;
+		return values.map((v, i) => `${x(i)},${y(v)}`).join(' ');
 	});
-	return { lines, max };
+	return mark === undefined ? { lines, max } : { lines, max, markX: x(mark) };
 }
