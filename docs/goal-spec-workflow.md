@@ -349,7 +349,10 @@ flowchart TD
   deviation and the verify's results passed in (its checkout has no `.anvil-goals/`). A PR of one group skips it: its
   group review read the same diff. With one PR per group, the whole goal is reviewed once, before the last PR: against
   the head's files with each one the goal changed put back as it was before group 1, so what merged already is in the
-  diff and others' work on the default branch isn't. One that can't run never holds the goal; the answer and the inbox say why.
+  diff and others' work on the default branch isn't. One that can't run (no model) or was stopped
+  never holds the goal; the answer and the inbox say why. One that failed (its answer can't be read, its time limit) is not
+  done: the next `final_gate` runs it again. When it fails twice in a row, on any head, the PR is held: the gate doesn't pass,
+  the inbox tells the reader why, and the session isn't nudged until they have looked.
 - **One fix round** for all findings together: verdicts, fixes, then `final_gate` again, which runs the fixes' touched
   tests and every fact's test and starts no second review. Then `write_pr_description` takes `WIP:` off.
 

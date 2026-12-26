@@ -1528,6 +1528,81 @@ async fn quiet_mode_during_the_final_review_leaves_it_to_run_again() {
     assert!(r.contains("The review found nothing."), "{r}");
 }
 
+/// ANVIL-440: a final review whose answer can't be read is not a finished one: the gate doesn't pass, and the next call
+/// reviews again.
+#[tokio::test]
+async fn a_failed_final_review_runs_again() {
+    let a = setup().await;
+    choose_model(&a, MODEL).await;
+    let (goal, session) = built_goal(&a, 2).await;
+    a.review_reply("No block here.");
+    let r = call_tool(&a, &session, "final_gate", json!({})).await;
+    assert!(
+        r.contains("unparseable") && r.contains("Call final_gate again"),
+        "{r}"
+    );
+    let gate = gate_of(&a, &goal).await;
+    assert_eq!(
+        (&gate["review"], &gate["passed"]),
+        (&Value::Null, &Value::Null),
+        "{gate}"
+    );
+    a.review_reply(FINDING);
+    let r = call_tool(&a, &session, "final_gate", json!({})).await;
+    assert!(r.contains("a.txt loses its first value."), "{r}");
+    assert_eq!(a.pi_prompts().lines().count(), 2, "it ran again");
+    let gate = gate_of(&a, &goal).await;
+    assert_eq!(gate["review"]["state"], "findings", "{gate}");
+}
+
+/// ANVIL-440: a second failure in a row, on another head too, holds the pull request: the reader is told why, and the
+/// session is not nudged into one long review after another. A review that can be read ends the hold.
+#[tokio::test]
+async fn a_final_review_that_fails_twice_holds_the_pull_request() {
+    let a = setup().await;
+    choose_model(&a, MODEL).await;
+    let (goal, session) = built_goal(&a, 2).await;
+    let gate = || call_tool(&a, &session, "final_gate", json!({}));
+    let told = async || {
+        let subject = "The final review keeps failing: Speed up reviews";
+        let mut threads = crate::work_queue::threads(&a, subject).await;
+        threads.retain(|t| t["closed"] != true);
+        threads
+    };
+    a.review_reply("No block here.");
+    gate().await;
+    assert_eq!(told().await, Vec::<Value>::new(), "the session tries again");
+    let owed = stops(&a, &session).await;
+    assert!(owed.contains("final_gate"), "{owed}");
+
+    let wt = worktree(&a, &goal, 1);
+    commit_files(&wt, &[("c.txt", "c\n")], "Add c");
+    for round in ["second", "third"] {
+        let r = gate().await;
+        assert!(
+            r.contains("unparseable") && r.contains("the reader is told"),
+            "{round}: {r}"
+        );
+        let threads = told().await;
+        assert_eq!(threads.len(), 1, "{round}: {threads:?}");
+        assert!(
+            threads[0].to_string().contains("unparseable"),
+            "{round}: {threads:?}"
+        );
+        assert_eq!(threads[0]["waiting"], true, "{round}: {threads:?}");
+    }
+    let owed = stops(&a, &session).await;
+    assert!(!owed.contains("final_gate"), "{owed}");
+    let description = json!({ "title": "Add twice", "body": "Text." });
+    let r = call_tool(&a, &session, "write_pr_description", description).await;
+    assert!(r.contains("call final_gate first"), "{r}");
+
+    a.review_reply(CLEAN);
+    let r = gate().await;
+    assert!(r.starts_with("passed"), "{r}");
+    assert_eq!(told().await, Vec::<Value>::new(), "settled");
+}
+
 /// Anvil needs no AI: with no model for the final review the gate goes on, and says it did not run.
 #[tokio::test]
 async fn the_final_gate_goes_on_without_a_model() {

@@ -858,8 +858,9 @@ fn group_tools() -> Vec<Tool> {
              own): Anvil runs each of its facts' named tests at the pull request's head, where it must pass, and at \
              its base, where it must fail (one that passes there proves nothing; one that needs \
              the change's code to compile is marked), and lists steps still open and facts in no group. A pull request of two or \
-             more groups then gets one AI review of its whole diff, in the AI review panel; one that can't run never \
-             holds it, and the answer says why. On findings: record_verdicts, fix, commit, then call it again \
+             more groups then gets one AI review of its whole diff, in the AI review panel; one that can't run or was \
+             stopped never holds it, and the answer says why; one that failed runs again at the next call, and when it \
+             fails twice in a row the pull request is held and the reader is told. On findings: record_verdicts, fix, commit, then call it again \
              (the fixes' touched tests and every fact's test run, no second review). Change nothing until it answers.",
             json!({ "type": "object", "properties": {} }),
         ),

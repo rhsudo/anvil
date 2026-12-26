@@ -42,8 +42,11 @@ pub(super) struct Gate {
     open: Vec<String>,
     /// Coherence: how each group's plan departed from the goal plan, beside the deviations it recorded.
     groups: Vec<Kept>,
-    /// `None` until the verify is done and the review ended.
+    /// `None` until the verify is done and the review ended, other than by failing.
     review: Option<Review>,
+    /// Why each final review since the last one that ended failed, on any head.
+    #[serde(default)]
+    failed_reviews: Vec<String>,
     /// The session's verdicts on what was found.
     report: String,
     /// The findings those verdicts answer: only another one needs a verdict again.
@@ -64,7 +67,8 @@ pub(super) struct Gate {
     ci_at: Option<String>,
 }
 
-/// How the final review ended. One that didn't run never holds the goal.
+/// How the final review ended. One that didn't run never holds the goal; one that failed didn't end
+/// (`Gate::failed_reviews`).
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "state", content = "text", rename_all = "snake_case")]
 enum Review {
@@ -183,6 +187,14 @@ impl Proof {
 }
 
 impl Gate {
+    /// Why its final review keeps failing: twice in a row holds the pull request until the reader has looked.
+    fn held(&self) -> Option<&str> {
+        match self.failed_reviews.as_slice() {
+            [_, .., last] => Some(last),
+            _ => None,
+        }
+    }
+
     fn findings(&self) -> Vec<String> {
         let open = self.open.iter().cloned();
         open.chain(self.facts.iter().filter_map(Proof::finding))
@@ -221,6 +233,8 @@ impl Gate {
         let mut md = self.verified();
         if let Some(review) = &self.review {
             md += &format!("\n## Final review\n\n{}", review.markdown());
+        } else if let Some(why) = self.failed_reviews.last() {
+            md += &format!("\n## Final review\n\nIt failed: {why}\n");
         }
         if !self.report.is_empty() {
             md += &format!("\n## Verdicts\n\n{}\n", self.report);
@@ -665,6 +679,15 @@ pub async fn final_gate(
     let ending = Ending::new(goals, session, &job.goal, job.n);
     let done = gate(goals, ai, session, &mut job).await;
     ending.end().await;
+    if let Some(why) = job.gate.held() {
+        // After the call's own last event, which would settle it.
+        let msg = goal::GateHeld {
+            goal: job.goal.clone(),
+            n: job.n,
+            why: why.to_owned(),
+        };
+        goals.server.send(msg).await.map_err(down)??;
+    }
     let over = job.described() && job.gate.passed.as_ref() == Some(&job.head);
     let text = done?;
     let (goal, n) = (job.goal.clone(), job.n);
@@ -711,12 +734,35 @@ async fn gate(
             },
             None => Ok(job.gate.base.clone()),
         };
-        job.gate.review = Some(match base {
+        let ended = match base {
             Ok(base) => final_review(ai, job, base).await?,
-            Err(why) => Review::NotRun(format!("what the whole goal changed can't be read: {why}")),
-        });
+            Err(why) => Ok(Review::NotRun(format!(
+                "what the whole goal changed can't be read: {why}"
+            ))),
+        };
         unchanged(&job.worktree, &head, "final_gate").await?;
+        let failed = ended.is_err();
+        match ended {
+            Ok(review) => {
+                job.gate.failed_reviews.clear();
+                job.gate.review = Some(review);
+            }
+            Err(why) => job.gate.failed_reviews.push(why),
+        }
         keep(goals, job, "final_review").await?;
+        if failed {
+            let next = match job.gate.held() {
+                Some(_) => {
+                    "It failed before too, so the pull request is held and the reader is told. Stop here: call \
+                     final_gate again only when they ask."
+                }
+                None => "Call final_gate again: the review runs again.",
+            };
+            return Err(AppError::Precondition(format!(
+                "failed: the final review ended without an answer Anvil can use, so the gate has not passed. {next}\n\n{}",
+                job.gate.markdown()
+            )));
+        }
     } else {
         touched_tests(goals, session, job).await?;
         if job.gate.at != head || job.gate.failing() {
@@ -781,10 +827,15 @@ async fn keep(goals: &Goals, job: &Job, action: &'static str) -> Result<(), AppE
 }
 
 /// The AI review of the goal's whole diff, since `base`, on the options last used in the AI review panel, where it shows and can be
-/// stopped. Err only for what the session must do again: Stop, Quiet mode, or a review of the reader's in its place.
-async fn final_review(ai: &AiReviews, job: &mut Job, base: String) -> Result<Review, AppError> {
+/// stopped: how it ended, or why it failed. The outer Err is only for what the session must do again: Stop, Quiet mode, or
+/// a review of the reader's in its place.
+async fn final_review(
+    ai: &AiReviews,
+    job: &mut Job,
+    base: String,
+) -> Result<Result<Review, String>, AppError> {
     if job.gate.groups.len() < 2 {
-        return Ok(Review::NotNeeded);
+        return Ok(Ok(Review::NotNeeded));
     }
     let key = LocalRef {
         path: job.worktree.clone(),
@@ -794,15 +845,15 @@ async fn final_review(ai: &AiReviews, job: &mut Job, base: String) -> Result<Rev
     .key();
     let setup = ai.setup(&key).await?;
     if !setup.unavailable.is_empty() {
-        return Ok(Review::NotRun(setup.unavailable));
+        return Ok(Ok(Review::NotRun(setup.unavailable)));
     }
     let saved = setup.options.into_option().unwrap_or_default();
     if !setup.models.iter().any(|m| m.id == saved.model) {
-        return Ok(Review::NotRun(if saved.model.is_empty() {
+        return Ok(Ok(Review::NotRun(if saved.model.is_empty() {
             "no AI model is chosen in Settings › AI".into()
         } else {
             format!("pi has no model {:?}", saved.model)
-        }));
+        })));
     }
     let (_, mut state) = ai.watch(&key, 0).await?;
     let written = |s: &crate::proto::anvil::v1::WatchAiReviewResponse| {
@@ -835,12 +886,14 @@ async fn final_review(ai: &AiReviews, job: &mut Job, base: String) -> Result<Rev
         )
     })?;
     Ok(match &ended.state {
-        Some(ReviewState::Failed(f)) => Review::NotRun(f.message.clone()),
-        _ if written(&ended) != before => Review::Findings(ai.findings(&key, 0).await?),
+        Some(ReviewState::Failed(f)) => Err(f.message.clone()),
+        _ if written(&ended) != before => Ok(Review::Findings(ai.findings(&key, 0).await?)),
         _ => {
             // Quiet or Pair mode ended it: refused as its start would be, so a later call starts it again.
             ai.refuse_start()?;
-            Review::NotRun("it was stopped in the AI review panel".into())
+            Ok(Review::NotRun(
+                "it was stopped in the AI review panel".into(),
+            ))
         }
     })
 }
@@ -1185,11 +1238,16 @@ impl GoalsServer {
         let now = self.gate_facts(session, &goal, n, &head).await?;
         // One whose review never ended starts over on another head: nothing of it was answered.
         let kept = self.gate(&goal, n).await?;
-        let gate = match kept.filter(|g| g.review.is_some() || g.head == head) {
-            Some(kept) => Gate {
+        let gate = match kept {
+            Some(kept) if kept.review.is_some() || kept.head == head => Gate {
                 open: now.open,
                 groups: now.groups,
                 ..kept
+            },
+            // A push doesn't make a failing review a first failure again.
+            Some(kept) => Gate {
+                failed_reviews: kept.failed_reviews,
+                ..now
             },
             None => now,
         };
@@ -1309,6 +1367,13 @@ impl GoalsServer {
             return Ok(None);
         };
         let gate = self.gate(&r.goal, r.n).await?;
+        // Each nudge would start one more long review: it waits for the reader.
+        if gate
+            .as_ref()
+            .is_some_and(|g| g.held().is_some() && g.head == head)
+        {
+            return Ok(None);
+        }
         let looks = self.looking(&r.goal).await?.is_some();
         let owed = match gate
             .filter(|_| !looks)
@@ -1443,6 +1508,27 @@ impl GoalsServer {
             self.tell_ready(&m.goal, &m.gate, CiEnd::NoneRan).await?;
         }
         Ok(())
+    }
+
+    /// The final review failed again: the reader hears why, and what they can do.
+    async fn gate_held(&self, m: goal::GateHeld) -> Result<(), AppError> {
+        let name = pr_name(self.pool(), &m.goal, m.n).await?;
+        let body = format!(
+            "The AI review of the whole diff of **{name}** failed at least twice in a row, so its final gate has not \
+             passed and its pull request stays `WIP:`. The last time:\n\n> {}\n\nFix the cause or choose another model in \
+             the AI review panel, then ask the work session to call final_gate again. To go on without this review, \
+             stop it in the panel while it runs.",
+            m.why.trim().replace('\n', "\n> ")
+        );
+        notice(
+            self.pool(),
+            &self.inbox,
+            &m.goal,
+            Settles::Work(m.goal.clone()),
+            &format!("The final review keeps failing: {name}"),
+            body,
+        )
+        .await
     }
 
     async fn tell_ready(&self, goal: &str, gate: &Gate, ci: CiEnd) -> Result<(), AppError> {
@@ -1725,6 +1811,7 @@ impl GoalsServer {
             open,
             groups,
             review: None,
+            failed_reviews: vec![],
             report: String::new(),
             answered: vec![],
             tested: String::new(),
@@ -1774,6 +1861,16 @@ impl HandleCall<goal::GateKeep> for GoalsServer {
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::GateKeep> {
         Reply::now(self.gate_kept(m).await)
+    }
+}
+
+impl HandleCall<goal::GateHeld> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::GateHeld,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::GateHeld> {
+        Reply::now(self.gate_held(m).await)
     }
 }
 

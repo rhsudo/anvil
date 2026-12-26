@@ -2201,6 +2201,12 @@ pub mod goal {
         /// The ledger event's.
         pub action: &'static str,
     }
+    /// The final review of group `n`'s pull request failed again, and why: the reader is told.
+    pub struct GateHeld {
+        pub goal: String,
+        pub n: i64,
+        pub why: String,
+    }
     pub struct RecordVerdicts {
         pub session: String,
         pub report: String,
@@ -2429,6 +2435,7 @@ pub mod goal {
         SyncOwed => Result<Option<String>, AppError>;
         GateBegin => Result<super::gate::Job, AppError>, timeout = INFINITY;
         GateKeep => Result<(), AppError>, timeout = INFINITY;
+        GateHeld => Result<(), AppError>, timeout = INFINITY;
         RecordVerdicts => Result<Owed, AppError>, timeout = INFINITY;
         StopFinish => Result<(), AppError>, timeout = INFINITY;
         TickStep => Result<Option<String>, AppError>, timeout = INFINITY;

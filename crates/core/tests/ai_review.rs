@@ -89,10 +89,32 @@ fn only_the_prompts_nonce_opens_the_block() {
 
 #[test]
 fn a_missing_summary_field_fails_and_empty_findings_pass() {
-    let missing = json!({"findings": [], "summary": {"correctness": "x", "explanation": "y"}});
+    let missing = json!({"findings": [], "summary": {"correctness": "x", "confidence": 1}});
     assert!(parse(&block(&missing), NONCE).is_err());
     let clean = json!({"findings": [], "summary": {"correctness": "Correct", "explanation": "ok", "confidence": 1}});
     assert!(parse(&block(&clean), NONCE).unwrap().findings.is_empty());
+}
+
+/// ANVIL-440: `"confidence": "high"` lost a whole review, and nothing reads the model's number.
+#[test]
+fn a_confidence_that_is_not_a_number_keeps_the_findings() {
+    for confidence in [Some(json!("high")), Some(Value::Null), None] {
+        let mut review = valid();
+        let summary = review["summary"].as_object_mut().unwrap();
+        summary.remove("confidence");
+        summary.extend(confidence.clone().map(|c| ("confidence".to_owned(), c)));
+        let out = parse(&block(&review), NONCE).unwrap_or_else(|e| panic!("{confidence:?}: {e}"));
+        assert_eq!(out.findings.len(), 1);
+        assert_eq!(
+            out.findings[0].description,
+            "Null deref on the unhappy path."
+        );
+        review["findings"][0]["severity"] = json!("high");
+        assert!(
+            parse(&block(&review), NONCE).is_err(),
+            "findings stay strict"
+        );
+    }
 }
 
 #[test]
@@ -134,15 +156,14 @@ fn wrong_shapes_are_rejected() {
 }
 
 #[test]
-fn reasoning_defaults_to_empty_and_confidence_is_clamped() {
+fn reasoning_defaults_to_empty() {
     let out = parse(
         &block(&json!({"findings": [{"file": "a.ts", "line": 5, "severity": "nit", "description": "d"}],
-            "summary": {"correctness": "Issues Found", "explanation": "e", "confidence": 3}})),
+            "summary": {"correctness": "Issues Found", "explanation": "e"}})),
         NONCE,
     )
     .unwrap();
     assert_eq!(out.findings[0].reasoning, "");
-    assert_eq!(out.summary.confidence, 1.0);
 }
 
 fn finding(file: Option<&str>, line: Option<u32>, end: Option<u32>) -> Finding {

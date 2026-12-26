@@ -1117,7 +1117,8 @@ group's fact unseen. Code in `local/goals/gate.rs`; the rules for a fact's test 
   judges. So is a test inside a source file, which can't go over the base without the change it tests. In a verify that
   joins commands, only the part that runs the test is read, by the runner of the test's file.
 - *Then one AI review of the whole diff* for a goal of two or more groups, in the AI review panel, given the goal plan
-  and the verify's results. One that can't run never holds the goal.
+  and the verify's results. One that can't run or was stopped never holds the goal; one that
+  failed runs again at the next `final_gate`, and one that fails twice in a row holds the pull request and tells the reader.
 - *One fix round:* `record_verdicts`, fixes, `final_gate` again: the fixes' touched tests and every fact's test, no
   second review. A changed test file reruns its facts on the base. The pass pushes the fixes and moves the last group's
   `finished_head`, in one transaction with the mark that it passed.

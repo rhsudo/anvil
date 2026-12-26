@@ -371,7 +371,6 @@ pub struct Finding {
 pub struct Summary {
     pub correctness: String,
     pub explanation: String,
-    pub confidence: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -452,17 +451,12 @@ fn nullable_str(v: Option<&Value>) -> Option<Option<String>> {
 }
 
 /// `validateMarkerReviewOutput`: the typed output, or `None` when the shape is wrong. A review session's
-/// `record_review` sends the same object.
+/// `record_review` sends the same object. The model's `confidence` is not read: `verdict` works it out.
 pub fn validate(v: &Value) -> Option<Output> {
     let s = v.get("summary")?.as_object()?;
     let summary = Summary {
         correctness: s.get("correctness")?.as_str()?.into(),
         explanation: s.get("explanation")?.as_str()?.into(),
-        confidence: s
-            .get("confidence")?
-            .as_f64()
-            .filter(|c| c.is_finite())?
-            .clamp(0.0, 1.0),
     };
     let findings = v
         .get("findings")?
