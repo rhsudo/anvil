@@ -56,6 +56,7 @@ fn app_error(e: AppError) -> ConnectError {
     }
 }
 
+mod access;
 mod agent;
 mod ai_review;
 mod auth;
@@ -75,6 +76,7 @@ mod terminal;
 mod work;
 mod workbench;
 
+pub use access::*;
 pub use agent::*;
 pub use ai_review::*;
 pub use auth::*;

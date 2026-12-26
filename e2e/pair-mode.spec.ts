@@ -2,7 +2,7 @@
 // AI surface while model-free Search stays, its switch effects (pause terminals, stop other AI, keep a running Pair
 // answer, Quiet stops it), and Settings › Pair. Fake pi and fake CLI only; no model or network is reached.
 import { choose, combobox } from './combobox.ts';
-import { expect, test } from './anvil.ts';
+import { cookieHeader, expect, test } from './anvil.ts';
 import { api, fake, repo, setCommands } from './goal.ts';
 import { showsNoAi } from './ai-free.ts';
 import type { Page } from '@playwright/test';
@@ -133,7 +133,7 @@ async function watchUntil(
 		envelope.set(payload, 5);
 		const res = await fetch(`${baseURL}/api/anvil.v1.${method}`, {
 			method: 'POST',
-			headers: { 'content-type': 'application/connect+json' },
+			headers: { 'content-type': 'application/connect+json', cookie: cookieHeader() },
 			body: envelope,
 			signal: controller.signal
 		});

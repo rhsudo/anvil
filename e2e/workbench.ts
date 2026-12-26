@@ -2,7 +2,9 @@
 import { expect, type FrameLocator, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { crc32 } from 'node:zlib';
+import { createServer, request, type IncomingMessage } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { crc32, deflateSync } from 'node:zlib';
 import { join } from 'node:path';
 import { scratch } from './scratch.ts';
 
@@ -21,6 +23,27 @@ export function repo(dir = scratch('workbench-')): string {
 }
 
 // The Workbench tab by default here: Changes is the page's own default (the first test).
+/** `target` at an address of its own, with `cookie` on every request: on Linux WebKit sends none from a frame on another
+ * site, as the app's does. */
+export async function withCookie(target: string, cookie: string) {
+	const ask = (req: IncomingMessage) => request(target + req.url, { method: req.method, headers: { ...req.headers, cookie } });
+	const server = createServer((req, res) => {
+		const asked = ask(req).on('response', (r) => r.pipe(res.writeHead(r.statusCode ?? 502, r.headers)));
+		req.pipe(asked.on('error', () => res.destroy()));
+	});
+	server.on('upgrade', (req, socket) => {
+		const asked = ask(req).on('upgrade', (r, theirs, first) => {
+			const headers = r.rawHeaders.map((h, i) => (i % 2 ? `${h}\r\n` : `${h}: `)).join('');
+			socket.write(`HTTP/1.1 101 Switching Protocols\r\n${headers}\r\n`);
+			socket.write(first);
+			theirs.on('error', () => socket.destroy()).pipe(socket.on('error', () => theirs.destroy())).pipe(theirs);
+		});
+		asked.on('error', () => socket.destroy()).end();
+	});
+	await new Promise<void>((listening) => server.listen(0, '127.0.0.1', listening));
+	return { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close: () => (server.closeAllConnections(), server.close()) };
+}
+
 export const review = (dir: string, query = '&tab=workbench') => `/local/review?path=${encodeURIComponent(dir)}${query}`;
 
 /** The workbench on `dir`, started and showing its explorer. */
@@ -94,3 +117,41 @@ export function installExtension(files: Record<string, string | Buffer>): void {
 }
 
 export const uninstallExtension = (id: string) => execFileSync(server, ['--server-data-dir', serverData(), '--uninstall-extension', id]);
+
+/** A one-colour 8×8 PNG. */
+function png(): Buffer {
+	const chunk = (type: string, data: Buffer) => {
+		const len = Buffer.alloc(4);
+		len.writeUInt32BE(data.length);
+		const crc = Buffer.alloc(4);
+		crc.writeUInt32BE(crc32(Buffer.concat([Buffer.from(type), data])));
+		return Buffer.concat([len, Buffer.from(type), data, crc]);
+	};
+	const header = Buffer.alloc(13);
+	header.writeUInt32BE(8, 0);
+	header.writeUInt32BE(8, 4);
+	header.set([8, 2, 0, 0, 0], 8);
+	const rows = Buffer.concat(Array.from({ length: 8 }, () => Buffer.from([0, ...Array(8).fill([255, 0, 0]).flat()])));
+	return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+export const THEME = 'anvil-test.e2e-theme';
+
+/** Installs a theme extension with an icon on the workbench's server, as its own command line does. */
+export function installTheme(): void {
+	installExtension({
+		'package.json': JSON.stringify({
+			name: 'e2e-theme',
+			publisher: 'anvil-test',
+			version: '1.0.0',
+			displayName: 'Anvil E2E Theme',
+			icon: 'icon.png',
+			engines: { vscode: '^1.80.0' },
+			categories: ['Themes'],
+			contributes: { themes: [{ label: 'Anvil E2E Theme', uiTheme: 'vs-dark', path: './themes/e2e.json' }] }
+		}),
+		'themes/e2e.json': JSON.stringify({ name: 'Anvil E2E Theme', type: 'dark', colors: { 'editor.background': '#123456' } }),
+		'icon.png': png(),
+		'README.md': '# About the E2E theme\n\nA theme for the tests.\n'
+	});
+}

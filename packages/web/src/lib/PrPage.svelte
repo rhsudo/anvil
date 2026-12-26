@@ -3,6 +3,7 @@
 	// (PrChangesView.tsx), Commits (PrCommitsView.tsx) and Checks (PrChecksView.tsx) tabs; a PR opens on Summary, as the
 	// donor's. Opening the page marks the PR read. A Forgejo PR's route and a Local PR's (`/local/pr`) both show it; a
 	// Local PR's Checks are its repository's own workflows, run by Anvil, and it has no tab in the strip.
+	import Title from '#lib/Title.svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import SummaryTab from '#lib/SummaryTab.svelte';
@@ -122,7 +123,7 @@
 	let reviewMark = $state<{ dot?: 'running'; count?: number }>({});
 </script>
 
-<svelte:head><title>{p ? `${p.title} · #${p.number}` : 'Pull request'} · Anvil</title></svelte:head>
+<Title page={p ? `${p.title} · #${p.number}` : 'Pull request'} />
 
 {#if error}
 	<div class="px-6 pt-4">

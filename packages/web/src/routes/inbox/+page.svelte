@@ -8,6 +8,7 @@
 	app. Live from the terminals stream.
 -->
 <script lang="ts">
+	import Title from '#lib/Title.svelte';
 	import { onMount, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
@@ -236,6 +237,8 @@
 	});
 	const caption = 'px-4 pt-3 pb-1 text-[11.5px] font-medium tracking-wide text-muted-foreground uppercase';
 </script>
+
+<Title page="Inbox" />
 
 <div class="grid h-full min-h-0 grid-cols-[minmax(280px,380px)_1fr]">
 	<aside class="flex min-h-0 flex-col border-r border-[var(--ds-line)]" aria-label="Threads">

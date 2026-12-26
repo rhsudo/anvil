@@ -35,6 +35,11 @@ pub struct Request {
     pub body: Vec<u8>,
 }
 
+/// In the extensions of every request that comes this way, so a service can tell the app's own window from a browser.
+/// An HTTP request can't carry one.
+#[derive(Clone)]
+pub struct FromTheApp;
+
 #[derive(Clone)]
 pub struct Ipc {
     router: Router,
@@ -121,6 +126,7 @@ async fn respond(router: Router, request: Request, sink: &mut impl FnMut(Frame) 
     // The app's own call: the loopback check sees what a local browser tab would send.
     req.headers_mut()
         .insert(header::HOST, HeaderValue::from_static("127.0.0.1"));
+    req.extensions_mut().insert(FromTheApp);
     let response = match router.oneshot(req).await {
         Ok(response) => response,
         Err(never) => match never {},

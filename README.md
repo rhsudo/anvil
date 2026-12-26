@@ -42,7 +42,14 @@ Anvil runs in two ways, with the same Rust code behind both:
 - **API server:** one binary that serves the web UI and a ConnectRPC API, for a browser or your own client. The API is
   defined in `proto/anvil/v1`. `ANVIL_ADDR` sets the address, and `ANVIL_DB` the database file.
 
-The API has no sign-in, so keep it on `127.0.0.1` (the default) and don't expose it to a network.
+A browser needs a password. Browser access is off until you set one and turn it on, with Anvil running:
+
+```sh
+sudo target/debug/anvil access password   # asks for a new password
+sudo target/debug/anvil access on
+```
+
+Then open the address and sign in. The API listens on this machine only.
 
 Run one at a time: they can't share a database.
 

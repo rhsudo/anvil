@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Title from '#lib/Title.svelte';
 	import { resolve } from '$app/paths';
 	import { onMount } from 'svelte';
 	import { ConnectError } from '@connectrpc/connect';
@@ -142,6 +143,8 @@
 	const within = options([0, 7, 14, 30, 90, 180, 365].map((d) => [String(d), d ? `${d} days` : 'Any time']));
 	const viewTab = `${tabItem} aria-[current=page]:border-primary aria-[current=page]:font-medium aria-[current=page]:text-foreground`;
 </script>
+
+<Title page="Pull requests" />
 
 <div class="grid h-full min-h-0 grid-rows-[auto_auto_auto_auto_minmax(0,1fr)_auto]">
 	<Toolbar title="Pull requests" sub={s ? `${rows.length} of ${s.total}` : undefined}>

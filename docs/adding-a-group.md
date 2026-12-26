@@ -224,7 +224,8 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
 - **One server per spec file** (`e2e/anvil.ts`, issue ee9eb70d): import `test` and `expect` from `./anvil.ts`, never
   from `@playwright/test`. A file's first test starts a fresh Anvil (its own port, database and data folder:
   `ANVIL_E2E_DATA`), and the next file gets another, so nothing a file leaves behind reaches the next. After a failed
-  test Playwright restarts its worker, which starts a fresh server too. Tests inside one file still share their
+  test Playwright restarts its worker, which starts a fresh server too. Browser access is on there, and every context and request client a test
+  makes is signed in; Node's own `fetch` sends `cookieHeader()`. Tests inside one file still share their
   server, in order:
   - Give each test its own repository or head sha. Anvil keeps a PR's diff until its head moves, so two tests with
     `team/app` #1 at `head1` read each other's diff.

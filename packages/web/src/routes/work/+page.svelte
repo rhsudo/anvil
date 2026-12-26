@@ -6,6 +6,7 @@
 	leave. A running item stays until its goal is done or ended.
 -->
 <script lang="ts">
+	import Title from '#lib/Title.svelte';
 	import { onMount, tick } from 'svelte';
 	import { create } from '@bufbuild/protobuf';
 	import { resolve } from '$app/paths';
@@ -115,6 +116,8 @@
 	/** The queued items only: `to` counts among them (the running one is first and stays). */
 	const queuedOf = (r: WorkRepository) => r.items.filter((i) => i.state === WorkState.QUEUED);
 </script>
+
+<Title page="Work queue" />
 
 <!-- Its own scroll area: a long queue scrolls under the toolbar, never under the status bar. -->
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_minmax(0,1fr)]">

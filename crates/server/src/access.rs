@@ -26,6 +26,7 @@ const HOUR_MS: i64 = 60 * 60 * 1000;
 const UNUSED_MS: i64 = 30 * 24 * HOUR_MS;
 /// This many wrong passwords in a row are free; from then on each next try waits, twice as long each time.
 const FREE_TRIES: u32 = 3;
+const LONGEST_NAME: usize = 60;
 const LONGEST_WAIT: Duration = Duration::from_secs(5 * 60);
 /// The cookies' names, each followed by `_` and this Anvil's id: cookies aren't kept apart by port, so two Anvils on
 /// one Mac would overwrite each other's.
@@ -94,6 +95,8 @@ pub enum Refused {
     Wait(Duration),
     /// An empty password can't be set.
     Empty,
+    /// Not a name: more than one line, or too long.
+    Name,
     /// Access is off, or no password is set yet.
     NotOn,
     NoPassword,
@@ -113,6 +116,10 @@ impl std::fmt::Display for Refused {
                 spoken(*w)
             ),
             Refused::Empty => f.write_str("The password is empty."),
+            Refused::Name => write!(
+                f,
+                "A name is one line of at most {LONGEST_NAME} characters."
+            ),
             Refused::NotOn => f.write_str("Browser access is off."),
             Refused::NoPassword => f.write_str("Set a password first."),
             Refused::Failed(e) => write!(f, "Anvil could not do it: {e}"),
@@ -152,7 +159,7 @@ pub enum Who {
 }
 
 pub struct Admitted {
-    /// Whether access is on, so a request needs to be someone's.
+    /// Whether access is on, so a password would let it in.
     pub on: bool,
     pub who: Option<Who>,
     /// A browser's: what stays open after the request ends with it. The desktop's pane has none, so it is never cut.
@@ -170,11 +177,34 @@ impl SignedIn {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Status {
+    /// This Anvil's name: the one it was given, else the machine's.
+    pub name: String,
     pub state: State,
     pub password_set: bool,
     pub browsers: usize,
+}
+
+/// The machine's own name: on a Mac the one in System Settings, else the host name.
+async fn machine_name() -> &'static str {
+    static NAME: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
+    async fn says(program: &str, args: &[&str]) -> Option<String> {
+        let out = tokio::process::Command::new(program)
+            .args(args)
+            .output()
+            .await
+            .ok()?;
+        let name = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+        (out.status.success() && !name.is_empty()).then_some(name)
+    }
+    NAME.get_or_init(|| async {
+        match says("/usr/sbin/scutil", &["--get", "ComputerName"]).await {
+            Some(name) => name,
+            None => says("hostname", &[]).await.unwrap_or("This machine".into()),
+        }
+    })
+    .await
 }
 
 struct Browser {
@@ -200,6 +230,8 @@ pub struct Access {
     state: State,
     /// The password's Argon2id hash.
     password: Option<String>,
+    /// The name this Anvil was given; `None` is the machine's own.
+    name: Option<String>,
     /// The signed-in browsers, by their cookie's hash.
     browsers: HashMap<String, Browser>,
     /// Passwords tried since the last right one, counted before they are checked: many at once get no extra tries.
@@ -222,6 +254,8 @@ pub struct Admit(pub Vec<String>);
 pub struct SetState(pub State);
 /// Signs out the browser these cookies are (a request's `Cookie` headers).
 pub struct SignOut(pub Vec<String>);
+/// Names this Anvil; empty is the machine's own name again.
+pub struct SetName(pub String);
 /// Signs every browser out; access stays on.
 pub struct SignOutEverywhere;
 pub struct GetStatus;
@@ -257,6 +291,7 @@ requests!(Access, Call {
     SetState => Result<(), Refused>;
     SignOut => Result<(), Refused>;
     SignOutEverywhere => Result<(), Refused>;
+    SetName => Result<(), Refused>;
     GetStatus => Status;
     Try => Result<Against, Refused>;
     Tried => Result<Option<SetCookie>, Refused>;
@@ -342,10 +377,15 @@ pub async fn set_password(
 #[derive(serde::Deserialize)]
 #[serde(tag = "do", rename_all = "lowercase")]
 enum Command {
-    Password { password: String },
+    Password {
+        password: String,
+    },
     On,
     Off,
     Status,
+    /// The desktop pane's ticket, for the browser tests that stand in for the app's window. Not in a build we ship.
+    #[cfg(debug_assertions)]
+    Ticket,
 }
 
 /// Answers `anvil access`. Only for root: the caller checks that.
@@ -365,6 +405,8 @@ pub async fn command(access: &Handle<Access>, input: serde_json::Value) -> Resul
                 access.send(SetState(State::Off)).await??;
                 "Browser access is off. Every browser is signed out.".into()
             }
+            #[cfg(debug_assertions)]
+            Command::Ticket => access.send(PaneTicket).await?,
             Command::Status => {
                 let s = access.send(GetStatus).await?;
                 let on = match s.state {
@@ -480,8 +522,8 @@ impl GenServer for Access {
 
     async fn init((pool, now): Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
         let failed = |e: sqlx::Error| format!("reading browser access: {e}");
-        let (state, password): (String, Option<String>) =
-            sqlx::query_as("SELECT state, password FROM access")
+        let (state, password, name): (String, Option<String>, Option<String>) =
+            sqlx::query_as("SELECT state, password, name FROM access")
                 .fetch_one(&pool)
                 .await
                 .map_err(failed)?;
@@ -501,6 +543,7 @@ impl GenServer for Access {
             id: hashed(&path.to_string_lossy())[..8].to_owned(),
             state: State::parse(&state)?,
             password,
+            name,
             browsers: browsers
                 .into_iter()
                 .map(|(cookie, used_at)| (cookie, Browser::new(used_at)))
@@ -604,6 +647,24 @@ impl HandleCall<SignOutEverywhere> for Access {
     }
 }
 
+impl HandleCall<SetName> for Access {
+    async fn handle_call(&mut self, SetName(name): SetName, _: &Ctx<Self>) -> Reply<Self, SetName> {
+        let name = name.trim().to_owned();
+        if name.chars().count() > LONGEST_NAME || name.chars().any(char::is_control) {
+            return Reply::now(Err(Refused::Name));
+        }
+        let name = (!name.is_empty()).then_some(name);
+        let stored = sqlx::query("UPDATE access SET name = ?")
+            .bind(&name)
+            .execute(&self.pool);
+        if let Err(e) = stored.await {
+            return Reply::now(Err(e.into()));
+        }
+        self.name = name;
+        Reply::now(Ok(()))
+    }
+}
+
 impl HandleCall<SetState> for Access {
     async fn handle_call(
         &mut self,
@@ -631,7 +692,12 @@ impl HandleCall<SetState> for Access {
 
 impl HandleCall<GetStatus> for Access {
     async fn handle_call(&mut self, _: GetStatus, _: &Ctx<Self>) -> Reply<Self, GetStatus> {
+        let name = match &self.name {
+            Some(name) => name.clone(),
+            None => machine_name().await.to_owned(),
+        };
         Reply::now(Status {
+            name,
             state: self.state,
             password_set: self.password.is_some(),
             browsers: self.browsers.len(),

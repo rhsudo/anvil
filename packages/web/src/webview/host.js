@@ -5,6 +5,10 @@
 (() => {
 	const sw = navigator.serviceWorker;
 	if (!sw) return;
+	// VS Code registers its worker as a module, whose script Chromium fetches without cookies: Anvil's check would refuse
+	// it (crates/server/src/access/http.rs). The worker uses nothing of a module's (`patch.ts` checks), so it is a script.
+	const register = sw.register.bind(sw);
+	sw.register = (url, options) => register(url, { ...options, type: 'classic' });
 	/** @type {MessagePort | undefined} */
 	let port;
 	const hello = () => {

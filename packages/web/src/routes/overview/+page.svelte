@@ -5,6 +5,7 @@
 	every number (OverviewService.WatchStats); the page only narrows the lists it holds to the chosen repository.
 -->
 <script lang="ts">
+	import Title from '#lib/Title.svelte';
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -157,7 +158,7 @@
 	}
 </script>
 
-<svelte:head><title>Overview · Anvil</title></svelte:head>
+<Title page="Overview" />
 
 <div class="grid h-full min-h-0 grid-rows-[auto_auto_minmax(0,1fr)]">
 	<Toolbar title="Overview">

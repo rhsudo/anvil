@@ -1,11 +1,10 @@
-import { expect, test } from './anvil.ts';
+import { access, cookieFrom, expect, test } from './anvil.ts';
 import { webkit, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { deflateSync, crc32 } from 'node:zlib';
 import { basename, dirname, join } from 'node:path';
-import { command, installExtension, openWorkbench, repo, review, uninstallExtension } from './workbench.ts';
+import { command, installTheme, openWorkbench, repo, review, THEME, uninstallExtension, withCookie } from './workbench.ts';
 import { scratch } from './scratch.ts';
 
 // Goal port-chase, group 2: the Workbench sub-tab of a Local changes tab, VS Code's workbench on the tab's folder.
@@ -401,44 +400,6 @@ test('settings: a changed setting is on disk and still set after a reload', asyn
 
 // The workbench gaps (ANVI-136): an extension installed on the server loads its files by URL through Anvil.
 
-/** A one-colour 8×8 PNG. */
-function png(): Buffer {
-	const chunk = (type: string, data: Buffer) => {
-		const len = Buffer.alloc(4);
-		len.writeUInt32BE(data.length);
-		const crc = Buffer.alloc(4);
-		crc.writeUInt32BE(crc32(Buffer.concat([Buffer.from(type), data])));
-		return Buffer.concat([len, Buffer.from(type), data, crc]);
-	};
-	const header = Buffer.alloc(13);
-	header.writeUInt32BE(8, 0);
-	header.writeUInt32BE(8, 4);
-	header.set([8, 2, 0, 0, 0], 8);
-	const rows = Buffer.concat(Array.from({ length: 8 }, () => Buffer.from([0, ...Array(8).fill([255, 0, 0]).flat()])));
-	return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
-}
-
-const THEME = 'anvil-test.e2e-theme';
-
-/** Installs a theme extension with an icon on the workbench's server, as its own command line does. */
-function installTheme(): void {
-	installExtension({
-		'package.json': JSON.stringify({
-			name: 'e2e-theme',
-			publisher: 'anvil-test',
-			version: '1.0.0',
-			displayName: 'Anvil E2E Theme',
-			icon: 'icon.png',
-			engines: { vscode: '^1.80.0' },
-			categories: ['Themes'],
-			contributes: { themes: [{ label: 'Anvil E2E Theme', uiTheme: 'vs-dark', path: './themes/e2e.json' }] }
-		}),
-		'themes/e2e.json': JSON.stringify({ name: 'Anvil E2E Theme', type: 'dark', colors: { 'editor.background': '#123456' } }),
-		'icon.png': png(),
-		'README.md': '# About the E2E theme\n\nA theme for the tests.\n'
-	});
-}
-
 test('extensions: a theme installed on the server applies its colours, and its icon shows', async ({ page }) => {
 	test.setTimeout(180_000);
 	installTheme();
@@ -483,23 +444,29 @@ test('webviews: Markdown Preview renders the file, in the theme rather than on a
 });
 
 // The app's arrangement (docs/decisions.md, "Workbench on loopback HTTP"), in WebKit, the app's engine: its window on
-// another site (`tauri://localhost`; `localhost` stands in), the workbench framed from 127.0.0.1, its webviews on a
-// second port. WebKit renders no webview whose host is another site than its page: #122's previews were blank.
+// another site (`tauri://localhost`; the dev server's address stands in, which may frame a debug build's), the
+// workbench framed from 127.0.0.1, its webviews on a second port. WebKit renders no webview whose host is another site than its page: #122's previews were blank.
 test('webviews in the app: WebKit renders them under a window on another site, on their own origin', async ({ baseURL }) => {
 	test.setTimeout(180_000);
-	const ours = new URL(baseURL ?? '');
 	const dir = repo();
+	// The pane's cookie, from a real ticket: the frame has no sign-in.
+	const traded = cookieFrom(await fetch(`${baseURL}/workbench?ticket=${access('ticket')}`, { redirect: 'manual' }));
+	const cookie = `${traded.name}=${traded.value}`;
+	const started = await fetch(`${baseURL}/api/anvil.v1.WorkbenchService/StartWorkbench`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json', cookie },
+		body: JSON.stringify({ folder: dir })
+	});
+	const start = (await started.json()) as { webviewOrigin: string };
+	const [pane, views] = await Promise.all([withCookie(baseURL ?? '', cookie), withCookie(start.webviewOrigin, cookie)]);
+	const ours = new URL(pane.origin);
 	const browser = await webkit.launch();
 	try {
-		const page = await browser.newPage({ viewport: { width: 1400, height: 800 } });
-		// Anvil's pages let only Anvil and `tauri://localhost` frame them; the stand-in window is neither.
-		await page.route(`${ours.origin}/**`, async (route) => {
-			const response = await route.fetch();
-			const headers = { ...response.headers() };
-			delete headers['content-security-policy'];
-			await route.fulfill({ response, headers });
-		});
-		await page.goto(`http://localhost:${ours.port}/api/health`);
+		const page = await browser.newPage({ viewport: { width: 1400, height: 800 }, storageState: { cookies: [], origins: [] } });
+		await page.route('**/StartWorkbench', (route) => route.fulfill({ json: { ...start, webviewOrigin: views.origin } }));
+		const window = 'http://localhost:5173/';
+		await page.route(window, (route) => route.fulfill({ contentType: 'text/html', body: '' }));
+		await page.goto(window);
 		await page.setContent(`<iframe id="wb" src="${ours.origin}/workbench?path=${encodeURIComponent(dir)}" style="width:1380px;height:780px;border:0"></iframe>`);
 		const wb = page.frameLocator('#wb');
 		await wb.getByRole('treeitem', { name: 'README.md' }).dblclick({ timeout: 120_000 });
@@ -513,6 +480,8 @@ test('webviews in the app: WebKit renders them under a window on another site, o
 		expect(webviews.origin).not.toBe(ours.origin);
 	} finally {
 		await browser.close();
+		pane.close();
+		views.close();
 	}
 });
 
@@ -531,7 +500,9 @@ test("webviews in the app: they render with WebKit's tauri:// service-worker fau
 		await route.fulfill({ response, body: `${faults}\n${await response.text()}` });
 	});
 	try {
-		await page.goto(`/workbench?path=${encodeURIComponent(repo())}`);
+		// As the app's pane: in by a ticket, not a sign-in.
+		await page.context().clearCookies();
+		await page.goto(`/workbench?path=${encodeURIComponent(repo())}&ticket=${access('ticket')}`);
 		await page.getByRole('treeitem', { name: 'README.md' }).dblclick({ timeout: 120_000 });
 		await page.locator('a.action-label[aria-label^="Open Preview to the Side"]').first().click({ timeout: 30_000 });
 		const webview = page.frameLocator('iframe.webview').first().frameLocator('iframe#active-frame');

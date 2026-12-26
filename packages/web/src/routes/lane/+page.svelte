@@ -13,6 +13,7 @@
 	Claude Code or pi, and shows it in the dock. Each action calls Anvil, then reads the lane again.
 -->
 <script lang="ts">
+	import Title from '#lib/Title.svelte';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
@@ -143,7 +144,7 @@
 		m.mark === 'covered' ? `Covered · group ${m.group}` : m.mark === 'running_separately' ? `Running separately (${m.goalSlug})` : (MARK_WORDS[m.mark] ?? m.mark);
 </script>
 
-<svelte:head><title>{lane?.name ?? 'Lane'} · Anvil</title></svelte:head>
+<Title page={lane?.name ?? 'Lane'} />
 
 <!-- Five rows: the toolbar, the error, the header, the tabs, then the tab that scrolls. -->
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_auto_auto_minmax(0,1fr)]">

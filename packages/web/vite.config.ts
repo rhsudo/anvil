@@ -78,6 +78,10 @@ export default defineConfig({
 	],
 	server: {
 		// Keeps `Host`: Anvil refuses a call whose `Origin` isn't the address it was sent to.
-		proxy: { '/api': { target: 'http://127.0.0.1:7878', changeOrigin: false } }
+		proxy: {
+			'/api': { target: 'http://127.0.0.1:7878', changeOrigin: false },
+			// The password page, so a browser here signs in as anywhere.
+			'/sign-in': { target: 'http://127.0.0.1:7878', changeOrigin: false }
+		}
 	}
 });

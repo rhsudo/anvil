@@ -4,13 +4,17 @@
 	VS Code needs an `http` origin; its server is reached over Anvil's HTTP relay with the token from StartWorkbench.
 -->
 <script lang="ts">
+	import Title from '#lib/Title.svelte';
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { Code, ConnectError } from '@connectrpc/connect';
 	import type { UserData, UserDataError } from '@anvil/workbench';
 	import { workbench } from '#lib/api.ts';
+	import OpenOnComputer from '#lib/OpenOnComputer.svelte';
+	import { isPhone } from '#lib/phone.ts';
 
-	let host: HTMLDivElement;
+	const phone = isPhone();
+	let host = $state<HTMLDivElement>();
 
 	/** The app menu's items (crates/desktop/src/main.rs) and the workbench commands they mean here. */
 	const MENU: Record<string, string> = { 'close-tab': 'workbench.action.closeActiveEditor', settings: 'workbench.action.openSettings' };
@@ -53,6 +57,8 @@
 	}
 
 	onMount(() => {
+		if (!host) return;
+		const into = host;
 		const folder = page.url.searchParams.get('path') ?? '';
 		void (async () => {
 			try {
@@ -72,7 +78,7 @@
 						void runWorkbenchCommand(MENU[event.data.id]);
 					}
 				});
-				await startWorkbench(host, {
+				await startWorkbench(into, {
 					folder,
 					trusted,
 					// Webviews run an extension's content: another origin than Anvil's pages (the same host, so WebKit renders them).
@@ -90,6 +96,6 @@
 	});
 </script>
 
-<svelte:head><title>Workbench · Anvil</title></svelte:head>
+<Title page="Workbench" />
 
-<div bind:this={host} class="h-dvh w-full"></div>
+{#if phone}<OpenOnComputer />{:else}<div bind:this={host} class="h-dvh w-full"></div>{/if}

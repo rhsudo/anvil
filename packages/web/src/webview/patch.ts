@@ -19,7 +19,8 @@ const PAGE_NEEDS = [
 	"navigator.serviceWorker.addEventListener('message'",
 	"case 'load-resource':",
 	"navigator.serviceWorker.controller).postMessage({ channel: 'did-load-resource'",
-	"endsWith('/fake.html')"
+	"endsWith('/fake.html')",
+	'navigator.serviceWorker.register(swPath,'
 ];
 
 /** What the worker must have for `worker.js` to work: VS Code finds its host with `matchAll` and messages it. */
@@ -46,6 +47,9 @@ export function patchHostPage(source: string): string {
 /** VS Code's webview service worker with `worker.js` before its own code. */
 export function patchWorker(source: string): string {
 	check('webview service worker', source, WORKER_NEEDS);
+	if (/^\s*(import|export)\b|\bimport\.meta\b/m.test(source)) {
+		throw new Error("VS Code's webview service worker is now a real module: Anvil registers it as a classic script (packages/web/src/webview/host.js)");
+	}
 	return `${read('./worker.js')}\n${source}`;
 }
 

@@ -17,6 +17,7 @@
 	row shows its due day, and when it is overdue; its menu sets that instead of archiving.
 -->
 <script lang="ts">
+	import Title from '#lib/Title.svelte';
 	import { onMount, tick } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
@@ -318,7 +319,7 @@
 
 </script>
 
-<svelte:head><title>Issues · Anvil</title></svelte:head>
+<Title page="Issues" />
 
 {#snippet meta(c: Card)}
 	<!-- One quiet line: its key, type, the goal's stage and groups, and what else it carries. -->

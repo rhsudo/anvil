@@ -9,6 +9,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+use anvil_server::access::{PaneTicket, TradeTicket};
 use anvil_server::workbench::{Workbench, pinned_version, server_beside};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Mutex;
@@ -16,6 +17,11 @@ use tokio::sync::Mutex;
 /// One test at a time: `no_token_reaches_the_server` changes the environment, which no other thread may read or
 /// spawn from meanwhile.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::const_new(());
+
+/// A `Set-Cookie`'s cookie, as a browser sends it back.
+fn pair(set: &str) -> String {
+    set.split(';').next().unwrap().to_owned()
+}
 
 async fn gone(pid: u32) -> bool {
     for _ in 0..100 {
@@ -436,8 +442,9 @@ async fn the_app_serves_on_another_port_when_its_own_is_taken() {
     let origin = anvil_server::serve_loopback(&actors, &addr).await.unwrap();
     assert!(origin.starts_with("http://127.0.0.1:"), "{origin}");
     assert_ne!(origin, format!("http://{addr}"));
+    // Anvil's own refusal: browser access is off.
     let health = reqwest::get(format!("{origin}/api/health")).await.unwrap();
-    assert_eq!(health.status().as_u16(), 200);
+    assert!(health.headers().contains_key("x-anvil-sign-in"));
     // Free, it is the one used. Another socket of the parallel run (a test's client) can take a freed port before the
     // bind, so a few fresh ports are tried: each miss is that race, never the fallback taking a free port.
     drop(taken);
@@ -651,8 +658,13 @@ async fn the_webview_host_serves_only_the_built_assets() {
         .await
         .unwrap();
     assert!(origin.starts_with("http://127.0.0.1:"), "{origin}");
+    // Asked as the desktop's pane asks, with its cookie.
+    let ticket = actors.access.send(PaneTicket).await.unwrap();
+    let cookie = actors.access.send(TradeTicket(ticket)).await.unwrap();
+    let cookie = pair(&cookie.unwrap().header());
+    let ask = |url: String| reqwest::Client::new().get(url).header("cookie", &cookie);
     let get = |path: &str, host: Option<&str>| {
-        let mut req = reqwest::Client::new().get(format!("{origin}{path}"));
+        let mut req = ask(format!("{origin}{path}"));
         if let Some(h) = host {
             req = req.header("host", h);
         }
@@ -677,8 +689,8 @@ async fn the_webview_host_serves_only_the_built_assets() {
     }
     // VS Code's host page and worker carry Anvil's workaround for WebKit under `tauri://`, and its files are served.
     let text = |path: String| {
-        let url = format!("{origin}{path}");
-        async move { reqwest::get(url).await.unwrap().text().await.unwrap() }
+        let req = ask(format!("{origin}{path}"));
+        async move { req.send().await.unwrap().text().await.unwrap() }
     };
     let named = |prefix: &str, suffix: &str| {
         std::fs::read_dir(&assets).ok().and_then(|d| {
@@ -735,22 +747,45 @@ async fn a_signal_to_anvil_stops_the_workbench_server_too() {
         .spawn()
         .unwrap();
     let base = format!("http://{addr}");
-    let mut started = None;
+    let mut answers = false;
     for _ in 0..600 {
-        if let Ok(r) = reqwest::Client::new()
-            .post(format!(
-                "{base}/api/anvil.v1.WorkbenchService/StartWorkbench"
-            ))
-            .json(&serde_json::json!({}))
-            .send()
-            .await
-        {
-            started = Some(r.status());
+        answers = reqwest::get(format!("{base}/api/health")).await.is_ok();
+        if answers {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert_eq!(started.map(|s| s.as_u16()), Some(200));
+    assert!(answers, "Anvil never answered");
+    // As the desktop's window: a ticket, and the cookie it is traded for.
+    let ticket = Command::new(env!("CARGO_BIN_EXE_anvil"))
+        .args(["access", "ticket", "--db"])
+        .arg(dir.path().join("anvil.db"))
+        .output()
+        .unwrap();
+    assert!(ticket.status.success(), "{ticket:?}");
+    let ticket = String::from_utf8(ticket.stdout).unwrap();
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let traded = http
+        .get(format!("{base}/workbench?ticket={}", ticket.trim()))
+        .send()
+        .await
+        .unwrap();
+    let started = http
+        .post(format!(
+            "{base}/api/anvil.v1.WorkbenchService/StartWorkbench"
+        ))
+        .header(
+            "cookie",
+            pair(traded.headers()["set-cookie"].to_str().unwrap()),
+        )
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(started.status().as_u16(), 200);
     let pid: u32 = std::fs::read_to_string(dir.path().join("workbench/server.pid"))
         .unwrap()
         .trim()

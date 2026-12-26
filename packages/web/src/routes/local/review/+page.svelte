@@ -4,6 +4,7 @@
 	the terminal dock beside it. Files that change on disk are announced, never re-rendered under the reader.
 -->
 <script lang="ts">
+	import Title from '#lib/Title.svelte';
 	import { Banner, PRTabs, SelectField, Spinner, toolbar, toolbarSpacer, toolbarTitle } from '@anvil/design-system';
 	import { onMount, untrack } from 'svelte';
 	import { page } from '$app/state';
@@ -145,7 +146,7 @@
 
 <!-- Its tab's name too: "branch · folder". Only this folder's detail names it: on a switch the last folder's is held
      until the load clears it. -->
-<svelte:head><title>{loadedPath === workspace.path && detail?.pr?.headBranch ? `${detail.pr.headBranch} · ${folderName(workspace.path)}` : 'Local review'} · Anvil</title></svelte:head>
+<Title page={loadedPath === workspace.path && detail?.pr?.headBranch ? `${detail.pr.headBranch} · ${folderName(workspace.path)}` : 'Local review'} />
 
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)]">
 	<div class="flex min-h-0 min-w-0 flex-col">

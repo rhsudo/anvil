@@ -4,7 +4,7 @@
 // Specs import `test` and `expect` from here, not from '@playwright/test'.
 import './in-container.ts';
 import { test as base, expect } from '@playwright/test';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -14,8 +14,33 @@ const root = join(import.meta.dirname, '..');
 const pin = JSON.parse(readFileSync(join(root, 'packages/workbench/server.json'), 'utf8')) as { vscode: { version: string } };
 const binary = join(process.env.CARGO_TARGET_DIR ?? join(root, 'target'), 'debug/anvil');
 
-type Server = { file: string; url: string; data: string; process: ChildProcess };
+type Cookie = { name: string; value: string; domain: string; path: string; expires: number; httpOnly: boolean; secure: boolean; sameSite: 'Strict' | 'Lax' | 'None' };
+type Server = { file: string; url: string; data: string; process: ChildProcess; cookie: Cookie };
 let current: Server | undefined;
+
+export const PASSWORD = 'correct-horse-7c1f';
+
+/** `anvil access …` on this file's Anvil: what it says. Root's alone, as the tests' container is. */
+export function access(command: 'password' | 'on' | 'off' | 'ticket', password = PASSWORD, data = current?.data ?? ''): string {
+	return execFileSync(binary, ['access', command, '--db', join(data, 'anvil.db')], { input: command === 'password' ? `${password}\n` : '', encoding: 'utf8' }).trim();
+}
+
+/** Sets the password, turns browser access on and signs a browser in, as the password page's form does. */
+async function turnOn(url: string, data: string): Promise<Cookie> {
+	access('password', PASSWORD, data);
+	access('on', PASSWORD, data);
+	return cookieFrom(await fetch(`${url}/sign-in`, { method: 'POST', body: new URLSearchParams({ password: PASSWORD }), redirect: 'manual' }));
+}
+
+/** The cookie a sign-in or a ticket's trade answers with. */
+export function cookieFrom(response: Response): Cookie {
+	const [, name, value] = /^([^=]+)=([^;]+)/.exec(response.headers.get('set-cookie') ?? '') ?? [];
+	if (!name || !value) throw new Error(`Anvil gave no cookie (${response.status})`);
+	return { name, value, domain: new URL(response.url).hostname, path: '/', expires: -1, httpOnly: true, secure: false, sameSite: 'Lax' };
+}
+
+/** The sign-in as a `Cookie` header, for a request a test sends outside Playwright's browsers and request clients. */
+export const cookieHeader = () => `${current?.cookie.name}=${current?.cookie.value}`;
 
 /** A port no one listens on now: the OS picks it. */
 function freePort(): Promise<number> {
@@ -62,10 +87,11 @@ async function start(file: string, extra: Record<string, string>): Promise<Serve
 	for (;;) {
 		if (child.exitCode !== null) throw new Error(`Anvil exited (${child.exitCode}) before it was ready: ${readFileSync(join(data, 'server.log'), 'utf8').slice(-2000)}`);
 		if (Date.now() > until) throw new Error('Anvil was not ready within 60s');
-		if (await fetch(`${url}/api/health`).then((r) => r.ok, () => false)) break;
+		// Any answer: with browser access off, as it starts, this one is a refusal.
+		if (await fetch(`${url}/api/health`).then(() => true, () => false)) break;
 		await new Promise((r) => setTimeout(r, 50));
 	}
-	return { file, url, data, process: child };
+	return { file, url, data, process: child, cookie: await turnOn(url, data) };
 }
 
 /** SIGTERM, so Anvil stops its workbench server (its own process group) before it exits; SIGKILL after 10s. */
@@ -109,7 +135,14 @@ export const test = base.extend<{ anvil: string; serverEnv: Record<string, strin
 		},
 		{ auto: true, timeout: 90_000 }
 	],
-	baseURL: async ({ anvil }, use) => use(anvil)
+	baseURL: async ({ anvil }, use) => use(anvil),
+	// Signed in: every context and request client of a test, `browser.newContext` too.
+	storageState: async ({ anvil }, use) => {
+		if (current?.url !== anvil) throw new Error('no Anvil runs for this file');
+		// A test before may have ended the sign-in, on purpose.
+		if (!(await fetch(`${anvil}/api/health`, { headers: { cookie: cookieHeader() } })).ok) current.cookie = await turnOn(anvil, current.data);
+		await use({ cookies: [current.cookie], origins: [] });
+	}
 });
 
 export { expect };

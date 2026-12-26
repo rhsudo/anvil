@@ -3,22 +3,33 @@
 
 use axum::body::{Body, HttpBody};
 use axum::extract::Request;
-use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Form};
 use futures::StreamExt;
 use url::form_urlencoded;
 
-use super::{Access, Admit, Password, Refused, SetCookie, SignedIn, TradeTicket};
+use super::{Access, Admit, GetStatus, Password, Refused, SetCookie, SignedIn, TradeTicket};
 use crate::otp::Handle;
 
 /// Where the password page sends the password.
 pub const SIGN_IN: &str = "/sign-in";
 pub const WORKBENCH: &str = "/workbench";
+/// On every refusal of `check`'s own, so Anvil's page knows to go to `SIGN_IN`: a forge's 401 comes through without it.
+const SIGN_IN_FIRST: &str = "x-anvil-sign-in";
 
 fn text(headers: &HeaderMap, name: impl header::AsHeaderName) -> Option<&str> {
     headers.get(name)?.to_str().ok()
+}
+
+/// A request's `Cookie` headers.
+pub fn cookies(headers: &HeaderMap) -> Vec<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|c| c.to_str().ok().map(str::to_owned))
+        .collect()
 }
 
 /// Whether the page that sent a request is at the address it was sent to; `None` when the request names no page.
@@ -52,8 +63,8 @@ fn proves_itself(method: &Method, uri: &Uri) -> bool {
         || (method == Method::GET && uri.path() == WORKBENCH && ticket(uri).0.is_some())
 }
 
-/// Lets a request through when browser access is off, or when it is signed in; everything else gets the password page
-/// or a refusal.
+/// Lets a signed-in request through. Everything else gets a refusal or, opening a page, the password page; with browser
+/// access off, where to turn it on.
 pub async fn check(access: Handle<Access>, mut request: Request, next: Next) -> Response {
     if !own_page(request.headers()) && !opens_a_page(request.method(), request.headers()) {
         return (StatusCode::FORBIDDEN, "Not from Anvil's page").into_response();
@@ -61,41 +72,43 @@ pub async fn check(access: Handle<Access>, mut request: Request, next: Next) -> 
     if proves_itself(request.method(), request.uri()) {
         return next.run(request).await;
     }
-    let cookies = request
-        .headers()
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|c| c.to_str().ok().map(str::to_owned))
-        .collect();
-    match access.send(Admit(cookies)).await {
-        Ok(a) if a.who.is_some() || !a.on => {
+    match access.send(Admit(cookies(request.headers()))).await {
+        Ok(a) if a.who.is_some() => {
             let Some(signed_in) = a.signed_in else {
                 return next.run(request).await;
             };
             request.extensions_mut().insert(signed_in.clone());
             cut_off(next.run(request).await, signed_in)
         }
-        Ok(_) => {
-            let page = request.method() == Method::GET
-                && text(request.headers(), header::ACCEPT).is_some_and(|a| a.contains("text/html"));
-            if page {
-                let to = request.uri().path_and_query().map_or("/", |p| p.as_str());
-                password_page(StatusCode::UNAUTHORIZED, to, None)
-            } else {
-                (
-                    StatusCode::UNAUTHORIZED,
-                    [(header::CACHE_CONTROL, "no-store")],
-                    "Sign in to Anvil first",
-                )
-                    .into_response()
-            }
-        }
+        Ok(a) => refuse(&access, request, a.on).await,
         // Closed when the access server can't answer.
         Err(e) => {
             eprintln!("anvil: checking a request: {e}");
             StatusCode::SERVICE_UNAVAILABLE.into_response()
         }
     }
+}
+
+async fn refuse(access: &Handle<Access>, request: Request, on: bool) -> Response {
+    let page = request.method() == Method::GET
+        && text(request.headers(), header::ACCEPT).is_some_and(|a| a.contains("text/html"));
+    let uri = request.uri();
+    let mut response = match (page, on) {
+        (true, true) if uri.path() == SIGN_IN => {
+            password_page(access, StatusCode::UNAUTHORIZED, &next_page(uri), None).await
+        }
+        (true, true) => {
+            let to = uri.path_and_query().map_or("/", |p| p.as_str());
+            password_page(access, StatusCode::UNAUTHORIZED, to, None).await
+        }
+        (true, false) => html(StatusCode::FORBIDDEN, include_str!("off.html").to_owned()),
+        (false, true) => (StatusCode::UNAUTHORIZED, "Sign in to Anvil first").into_response(),
+        (false, false) => (StatusCode::FORBIDDEN, "Browser access is off").into_response(),
+    };
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(SIGN_IN_FIRST, HeaderValue::from_static("1"));
+    response
 }
 
 /// Ends a stream with its browser's sign-in. An answer that is whole already is left alone, or signing out would cut
@@ -126,14 +139,40 @@ pub async fn while_signed_in(
 }
 
 /// The one page a browser that isn't signed in gets. `to` is where it goes once it is.
-fn password_page(status: StatusCode, to: &str, refused: Option<&Refused>) -> Response {
+async fn password_page(
+    access: &Handle<Access>,
+    status: StatusCode,
+    to: &str,
+    refused: Option<&Refused>,
+) -> Response {
+    let name = match access.send(GetStatus).await {
+        Ok(s) => s.name,
+        Err(e) => {
+            eprintln!("anvil: naming the password page: {e}");
+            "This machine".to_owned()
+        }
+    };
     let to: String = form_urlencoded::byte_serialize(to.as_bytes()).collect();
     let page = include_str!("password.html")
         .replace("{{to}}", &to)
         .replace(
             "{{refused}}",
             &refused.map(ToString::to_string).unwrap_or_default(),
-        );
+        )
+        // The one text the reader wrote, so last: it can't fill in another.
+        .replace("{{name}}", &escaped(&name));
+    html(status, page)
+}
+
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// A page of the check's own: no script, and nothing from anywhere else.
+fn html(status: StatusCode, page: String) -> Response {
     (
         status,
         [
@@ -196,7 +235,7 @@ pub async fn sign_in(access: Handle<Access>, uri: Uri, Form(typed): Form<Typed>)
                 Refused::Wait(wait) => (StatusCode::TOO_MANY_REQUESTS, Some(*wait)),
                 _ => (StatusCode::INTERNAL_SERVER_ERROR, None),
             };
-            let mut page = password_page(status, &to, Some(&refused));
+            let mut page = password_page(&access, status, &to, Some(&refused)).await;
             if let Some(wait) = wait {
                 page.headers_mut()
                     .insert(header::RETRY_AFTER, super::seconds(wait).into());
@@ -206,9 +245,9 @@ pub async fn sign_in(access: Handle<Access>, uri: Uri, Form(typed): Form<Typed>)
     }
 }
 
-/// `GET /sign-in`: the address a wrong password leaves in the browser, loaded again.
-pub async fn sign_in_page() -> Response {
-    redirect("/")
+/// `GET /sign-in`, signed in already (`check` answers everyone else): on to where it goes next.
+pub async fn sign_in_page(uri: Uri) -> Response {
+    redirect(&next_page(&uri))
 }
 
 /// A `/workbench` address's ticket, and the address without it.

@@ -6,7 +6,7 @@ default:
 run: ui-build
     cargo run -p anvil-server
 
-# Vite dev server with hot reload (run `just serve` alongside)
+# Vite dev server with hot reload (run `just serve` alongside, and turn browser access on: README.md)
 dev:
     cd packages/web && npm run dev
 

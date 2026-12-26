@@ -23,7 +23,9 @@ fn run() -> std::io::Result<()> {
         let addr = std::env::var("ANVIL_ADDR").unwrap_or_else(|_| "127.0.0.1:7878".into());
         let started = anvil_server::startup::start(&db, &format!("the server at {addr}")).await?;
         let listener = anvil_server::bind_loopback(&addr).await?;
-        println!("Anvil: http://{addr}  (db: {})", db.display());
+        let served = format!("http://{}", listener.local_addr()?);
+        let address = started.actors.address.get_or_init(|| served);
+        println!("Anvil: {address}  (db: {})", db.display());
         // `started` holds the database lock for as long as this serves.
         axum::serve(listener, anvil_server::served(&started.actors))
             .with_graceful_shutdown(stopped())

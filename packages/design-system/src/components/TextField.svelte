@@ -33,7 +33,7 @@
 		form?: string;
 		min?: number;
 		max?: number;
-		autocomplete?: 'off' | 'on';
+		autocomplete?: 'off' | 'on' | 'current-password' | 'new-password';
 		/** The value once committed (Enter, or leaving the field), as a native change event. */
 		onchange?: (value: string) => void;
 	} = $props();

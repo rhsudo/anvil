@@ -6,6 +6,7 @@
 	remotes after each merge.
 -->
 <script lang="ts">
+	import Title from '#lib/Title.svelte';
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -119,7 +120,7 @@
 	}
 </script>
 
-<svelte:head><title>Local · Anvil</title></svelte:head>
+<Title page="Local" />
 
 {#snippet newSession(key: string, path: string)}
 	{#if starting === key}

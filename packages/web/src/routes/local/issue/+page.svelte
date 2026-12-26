@@ -6,6 +6,7 @@
 	whole record. A saved issue can be set up as a goal (goals/group-sessions), and links to its goals.
 -->
 <script lang="ts">
+	import Title from '#lib/Title.svelte';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
@@ -409,7 +410,7 @@
 	}
 </script>
 
-<svelte:head><title>{got?.issue?.title ?? 'Issue'} · Anvil</title></svelte:head>
+<Title page={got?.issue?.title ?? 'Issue'} />
 
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
 	<!-- A breadcrumb bar: the title is the page's own heading, below; the issue's actions at its right. -->

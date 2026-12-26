@@ -10,6 +10,7 @@ use anvil_server::access::{
     SignOutEverywhere, State, Who,
 };
 use anvil_server::actors::{Event, EventBus, Publish};
+use anvil_server::ipc::{Frame, Ipc, Request};
 use anvil_server::otp::Handle;
 use anvil_server::workbench::Workbench;
 use futures::{SinkExt, StreamExt};
@@ -491,6 +492,7 @@ async fn every_route_and_call_refuses_a_browser_that_is_not_signed_in() {
             let what = format!("{method} {url} ({accept}, upgrade: {upgrade})");
             assert_eq!(res.status(), 401, "{what}");
             assert!(!res.headers().contains_key(SET_COOKIE), "{what}");
+            assert!(res.headers().contains_key("x-anvil-sign-in"), "{what}");
             let body = res.text().await.unwrap();
             if accept == HTML {
                 assert!(body.contains("type=\"password\""), "{what}: {body}");
@@ -551,14 +553,87 @@ async fn every_route_and_call_refuses_a_browser_that_is_not_signed_in() {
         assert_eq!(res.headers()[LOCATION], "/", "{to}");
     }
 
-    // Off, a browser on this Mac works as before (until the page that says otherwise).
-    s.access.send(SetState(State::Off)).await.unwrap().unwrap();
-    let off = http
-        .get(format!("{}/api/health", s.base))
-        .send()
+    // The page to send a browser to: the password's form, or on to `to` once signed in.
+    let ask = http
+        .get(format!("{}/sign-in?to=%2Fqueue", s.base))
+        .header(ACCEPT, HTML);
+    let on = ask.try_clone().unwrap().header(COOKIE, s.browser().await);
+    let form = ask.send().await.unwrap();
+    assert_eq!(form.status(), 401);
+    let form = form.text().await.unwrap();
+    assert!(form.contains("action=\"/sign-in?to=%2Fqueue\""), "{form}");
+    assert_eq!(on.send().await.unwrap().headers()[LOCATION], "/queue");
+}
+
+#[tokio::test]
+async fn with_access_off_no_browser_gets_in() {
+    // Off from the start, on, and off again: a browser signed in between is out too.
+    let s = served().await;
+    let webviews = anvil_server::start_webview_host(&s.access).await.unwrap();
+    let mut urls: Vec<_> = anvil_server::ways_in(&s.actors)
+        .iter()
+        .map(String::as_str)
+        .chain(["/", "/index.html", "/pr/1", "/_app/version.json"])
+        .map(|p| format!("{}{}", s.base, p.replace("{id}", "some-session")))
+        .collect();
+    urls.push(format!("{webviews}/_app/immutable/assets/index.html"));
+    let refused = async |cookie: &str| {
+        for url in &urls {
+            for (method, accept) in [
+                (Method::GET, HTML),
+                (Method::GET, "*/*"),
+                (Method::POST, "*/*"),
+            ] {
+                let what = format!("{method} {url} ({accept})");
+                // The password's form: tried below.
+                if url.ends_with("/sign-in") && method == Method::POST {
+                    continue;
+                }
+                let mut req = http()
+                    .request(method.clone(), url)
+                    .header(ACCEPT, accept)
+                    .header(COOKIE, cookie);
+                if method == Method::POST {
+                    req = req.header(CONTENT_TYPE, "application/json").body("{}");
+                }
+                let res = req.send().await.unwrap();
+                assert_eq!(res.status(), 403, "{what}");
+                assert!(res.headers().contains_key("x-anvil-sign-in"), "{what}");
+                let body = res.text().await.unwrap();
+                if accept == HTML {
+                    assert!(body.contains("Settings › Browser access"), "{what}: {body}");
+                    assert!(!body.contains("<form"), "{what}: {body}");
+                } else {
+                    assert_eq!(body, "Browser access is off", "{what}");
+                }
+            }
+        }
+        // The right password opens nothing either.
+        let typed = s.type_password(PASSWORD).await;
+        assert!(!typed.headers().contains_key(SET_COOKIE));
+    };
+    // The desktop's pane is no browser: its ticket works, on or off.
+    let pane_works = async || {
+        let pane = s.pane().await;
+        s.ok(&pane, "SettingsService/GetSettings", json!({})).await;
+        let files = http().get(format!("{webviews}/")).header(COOKIE, &pane);
+        assert_eq!(files.send().await.unwrap().status(), 404);
+    };
+    refused("anvil_browser=1").await;
+    pane_works().await;
+
+    access::set_password(&s.access, password(PASSWORD), By::Desktop)
         .await
         .unwrap();
-    assert_eq!(off.status(), 200);
+    refused("anvil_browser=1").await;
+    let turn = async |state| s.access.send(SetState(state)).await.unwrap().unwrap();
+    turn(State::ThisMac).await;
+    let browser = s.browser().await;
+    s.ok(&browser, "SettingsService/GetSettings", json!({}))
+        .await;
+    turn(State::Off).await;
+    refused(&browser).await;
+    pane_works().await;
 }
 
 #[tokio::test]
@@ -734,15 +809,12 @@ struct Binary {
 
 impl Binary {
     async fn start(dir: &Path) -> Self {
-        let port = {
-            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            free.local_addr().unwrap().port()
-        };
-        let output = std::fs::File::create(dir.join("output")).unwrap();
-        let (db, base) = (dir.join("anvil.db"), format!("http://127.0.0.1:{port}"));
+        let said = dir.join("output");
+        let output = std::fs::File::create(&said).unwrap();
+        let db = dir.join("anvil.db");
         let process = tokio::process::Command::new(env!("CARGO_BIN_EXE_anvil"))
             .env("ANVIL_DB", &db)
-            .env("ANVIL_ADDR", format!("127.0.0.1:{port}"))
+            .env("ANVIL_ADDR", "127.0.0.1:0")
             .env("ANVIL_SESSION_TOOLS", "off")
             .stdout(output.try_clone().unwrap())
             .stderr(output)
@@ -750,7 +822,15 @@ impl Binary {
             .spawn()
             .unwrap();
         for _ in 0..200 {
-            if reqwest::get(format!("{base}/api/health")).await.is_ok() {
+            // The address it prints is the one it listens on, whatever port it was given.
+            let said = std::fs::read_to_string(&said).unwrap();
+            let base = said
+                .lines()
+                .find_map(|l| l.strip_prefix("Anvil: ")?.split(' ').next());
+            if let Some(base) = base
+                && reqwest::get(format!("{base}/api/health")).await.is_ok()
+            {
+                let base = base.to_owned();
                 return Self { process, db, base };
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -853,7 +933,7 @@ async fn the_password_is_replaced_from_the_desktop_or_with_sudo() {
     };
     open(dir.path(), 0o755);
     open(&dir.path().join("anvil.sock"), 0o666);
-    for args in [["off"], ["password"], ["status"]] {
+    for args in [["off"], ["password"], ["status"], ["ticket"]] {
         let refused = anvil.run(&args, "third-one", 65534);
         assert!(!refused.status.success(), "{args:?}");
         let said = String::from_utf8_lossy(&refused.stderr);
@@ -1061,4 +1141,94 @@ async fn a_merge_an_approval_and_a_terminal_need_a_recent_password() {
     let browser = cookie(s.type_password("new-one").await.headers());
     days(30);
     assert!(refused(&browser).await, "unused for 30 days");
+}
+
+/// What the app's window gets for a call, over IPC: the status and the answer.
+async fn from_the_app(s: &Served, method: &str, body: Value) -> (u16, Value) {
+    let ipc = Ipc::new(anvil_server::app(&s.actors));
+    let (tx, mut frames) = tokio::sync::mpsc::unbounded_channel();
+    let request = Request {
+        method: "POST".into(),
+        path: format!("/api/anvil.v1.{method}"),
+        headers: vec![("content-type".into(), "application/json".into())],
+        body: body.to_string().into_bytes(),
+    };
+    ipc.fetch(1, request, move |frame| tx.send(frame).is_ok());
+    let (mut code, mut answer) = (0, vec![]);
+    while let Some(frame) = frames.recv().await {
+        match frame {
+            Frame::Head { status, .. } => code = status,
+            Frame::Chunk(bytes) => answer.extend_from_slice(&bytes),
+            Frame::End => break,
+            Frame::Error(e) => panic!("{method}: {e}"),
+        }
+    }
+    (code, serde_json::from_slice(&answer).unwrap())
+}
+
+#[tokio::test]
+async fn only_the_app_sets_a_password_without_the_current_one() {
+    let s = served().await;
+    let set = |password: &str, current: &str| json!({ "password": password, "current": current });
+    const SET: &str = "AccessService/SetPassword";
+    const STATE: &str = "AccessService/SetAccess";
+    let on = json!({ "state": "ACCESS_STATE_THIS_MAC" });
+
+    // The app, from nothing: a password first, then on, at the address served.
+    assert_eq!(from_the_app(&s, STATE, on.clone()).await.0, 400);
+    assert_eq!(from_the_app(&s, SET, set("", "")).await.0, 400);
+    assert_eq!(from_the_app(&s, SET, set(PASSWORD, "")).await.0, 200);
+    let (status, now) = from_the_app(&s, STATE, on).await;
+    assert_eq!(status, 200, "{now}");
+    assert_eq!(now["access"]["state"], "ACCESS_STATE_THIS_MAC");
+    assert_eq!(now["access"]["address"], s.base);
+    assert!(!now.to_string().contains(PASSWORD));
+
+    // A browser and the desktop's own pane, which runs extensions, give the current one.
+    for cookie in [s.browser().await, s.pane().await] {
+        for current in ["", "not-it"] {
+            let (status, said) = s.call(&cookie, SET, set("taken-over", current)).await;
+            assert_eq!(status, 403, "{said}");
+        }
+        // Still the password; and the right one ends the tries.
+        assert_eq!(s.type_password(PASSWORD).await.status(), 303);
+    }
+    let browser = s.browser().await;
+    s.ok(&browser, SET, set("second-one", PASSWORD)).await;
+    assert_eq!(s.who(&browser).await, None);
+    assert_eq!(from_the_app(&s, SET, set("third-one", "")).await.0, 200);
+
+    // Signing out is this browser's alone.
+    let two = [
+        cookie(s.type_password("third-one").await.headers()),
+        cookie(s.type_password("third-one").await.headers()),
+    ];
+    s.ok(&two[0], "AccessService/SignOut", json!({})).await;
+    assert_eq!(s.who(&two[0]).await, None);
+    assert_eq!(s.who(&two[1]).await, Some(Who::Browser));
+    s.ok(&two[1], "AccessService/SignOutEverywhere", json!({}))
+        .await;
+    assert_eq!(s.who(&two[1]).await, None);
+}
+
+#[tokio::test]
+async fn the_password_page_has_a_name_when_the_access_server_is_gone() {
+    let mut s = served().await;
+    s.actors.access = Handle::new();
+    let base = anvil_server::serve_loopback(&s.actors, "127.0.0.1:0")
+        .await
+        .unwrap();
+    let page = http()
+        .post(format!("{base}/sign-in"))
+        .header(CONTENT_TYPE, FORM)
+        .body(form(PASSWORD))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), 500);
+    let page = page.text().await.unwrap();
+    assert!(
+        page.contains("<title>This machine · Anvil</title>"),
+        "{page}"
+    );
 }

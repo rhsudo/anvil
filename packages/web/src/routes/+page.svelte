@@ -1,8 +1,10 @@
 <script lang="ts">
+	import Title from '#lib/Title.svelte';
 	import { onMount, untrack } from 'svelte';
 	import { auth, health, issue, local, settings, terminal } from '#lib/api.ts';
 	import type { Project } from '../client/anvil/v1/issue_pb.ts';
 	import type { LocalRepo } from '../client/anvil/v1/local_pb.ts';
+	import BrowserAccess from '#lib/BrowserAccess.svelte';
 	import { ai, loadAi } from '#lib/ai.svelte.ts';
 	import { applyFlags, flagOn, flags } from '#lib/flags.svelte.ts';
 	import { nextScale, savedScale, setScale } from '#lib/appScale.ts';
@@ -193,6 +195,7 @@
 	const allSections: SettingsSection[] = [
 		{ title: 'Adapters', description: 'Each adds a service to Anvil. Anvil works with none of them: issues, Local PRs, checks, goals and the editor live on this machine.' },
 		{ title: 'Appearance', description: 'Saved as you change it, on this Mac.' },
+		{ title: 'Browser access', description: 'Use this Anvil from a browser, behind one password. The desktop app never asks for it.' },
 		{ title: 'Projects', description: "Anvil's own: each issue in a linked repository gets a key, PREFIX-N. No forge needed." },
 		{ title: 'Forgejo', description: 'Optional. Your pull requests and their reviews on a Forgejo server, beside Local PRs.' },
 		{
@@ -443,6 +446,8 @@
 	}
 </script>
 
+<Title page="Settings" />
+
 <!-- The fields sit in the design system's panels, so they can't share one <form> element: each points at its form by id,
      so Enter still submits it and Save in the toolbar submits the settings. Code intelligence saves on each switch. -->
 <form id="settings-form" onsubmit={save} hidden></form>
@@ -490,6 +495,8 @@
 					<button type="button" class={btn()} aria-label="Larger" disabled={!nextScale(scale, 1)} onclick={() => rescale(nextScale(scale, 1))}>+</button>
 					<button type="button" class={btn('ghost')} disabled={scale === 100} onclick={() => rescale(100)}>Reset</button>
 				</div>
+			{:else if section.title === 'Browser access'}
+				<BrowserAccess />
 			{:else if section.title === 'Projects'}
 				<div role="group" aria-label="New project" class="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-3 border-b border-[var(--ds-line)] py-3.5">
 					<TextField id="project-name" label="Project name" bind:value={projectName} />

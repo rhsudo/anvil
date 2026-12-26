@@ -21,7 +21,11 @@ pub mod proto {
     connectrpc::include_generated!();
 }
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    path::Path,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use axum::{
     Router,
@@ -40,10 +44,10 @@ use sqlx::{
 use actors::{AuthActor, EventBus, SettingsActor};
 use otp::{ChildSpec, Flags, Handle, Root, Strategy, Supervisor};
 use proto::anvil::v1::{
-    AgentServiceExt, AiReviewServiceExt, AuthServiceExt, GoalServiceExt, GuideServiceExt,
-    HealthServiceExt, InboxServiceExt, IssueServiceExt, LocalServiceExt, OverviewServiceExt,
-    PairServiceExt, PrServiceExt, QueueServiceExt, SearchServiceExt, SettingsServiceExt,
-    TerminalServiceExt, WorkServiceExt, WorkbenchServiceExt,
+    AccessServiceExt, AgentServiceExt, AiReviewServiceExt, AuthServiceExt, GoalServiceExt,
+    GuideServiceExt, HealthServiceExt, InboxServiceExt, IssueServiceExt, LocalServiceExt,
+    OverviewServiceExt, PairServiceExt, PrServiceExt, QueueServiceExt, SearchServiceExt,
+    SettingsServiceExt, TerminalServiceExt, WorkServiceExt, WorkbenchServiceExt,
 };
 use review::pr::PrActor;
 use review::queue::QueueActor;
@@ -104,6 +108,8 @@ pub struct Actors {
     pub auth: Handle<AuthActor>,
     /// Who may use Anvil over HTTP: the one owner of the sign-ins.
     pub access: Handle<access::Access>,
+    /// Where Anvil serves over HTTP (`http://127.0.0.1:7878`), set once it does.
+    pub address: Arc<OnceLock<String>>,
     pub bus: Handle<EventBus>,
     pub queue: Handle<QueueActor>,
     pub pr: Handle<PrActor>,
@@ -407,6 +413,7 @@ pub async fn start_actors_with_search(
         stats,
         auth,
         access,
+        address: Arc::default(),
         ai_reviews,
         guides,
         briefings,
@@ -540,6 +547,11 @@ fn api(actors: &Actors) -> connectrpc::Router {
             .parent()
             .unwrap_or(Path::new("."))
             .to_path_buf(),
+    })
+    .register(connect);
+    let connect = Arc::new(rpc::AccessSvc {
+        access: actors.access.clone(),
+        address: actors.address.clone(),
     })
     .register(connect);
     Arc::new(rpc::WorkbenchSvc {
@@ -709,6 +721,7 @@ pub async fn serve_loopback(actors: &Actors, addr: &str) -> std::io::Result<Stri
         bound => bound?,
     };
     let origin = format!("http://{}", listener.local_addr()?);
+    actors.address.get_or_init(|| origin.clone());
     let app = served(actors);
     tokio::spawn(async move {
         if let Err(e) = axum::serve(listener, app).await {

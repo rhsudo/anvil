@@ -25,7 +25,7 @@ fn fs_error(e: std::io::Error) -> ConnectError {
 impl WorkbenchService for WorkbenchSvc {
     async fn start_workbench(
         &self,
-        _: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, StartWorkbenchRequest>,
     ) -> ServiceResult<StartWorkbenchResponse> {
         self.workbench
@@ -37,6 +37,14 @@ impl WorkbenchService for WorkbenchSvc {
             .webview_origin(&self.access)
             .await
             .map_err(|e| ConnectError::unavailable(format!("the webview host: {e}")))?;
+        // By the name the page has: a sign-in's cookie is for one host name.
+        let localhost = ctx.headers().get("host").is_some_and(|h| {
+            h.as_bytes() == b"localhost" || h.as_bytes().starts_with(b"localhost:")
+        });
+        let webview_origin = match localhost {
+            true => webview_origin.replace("127.0.0.1", "localhost"),
+            false => webview_origin,
+        };
         Response::ok(StartWorkbenchResponse {
             token: self.workbench.token().to_owned(),
             webview_origin,

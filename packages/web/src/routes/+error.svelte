@@ -4,6 +4,7 @@
 	says that instead of a bare status code.
 -->
 <script lang="ts">
+	import Title from '#lib/Title.svelte';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import { btn, EmptyState } from '@anvil/design-system';
@@ -22,7 +23,7 @@
 	);
 </script>
 
-<svelte:head><title>{words.title} · Anvil</title></svelte:head>
+<Title page={words.title} />
 
 <div class="grid h-full place-items-center p-10" data-testid="error-page">
 	<div class="flex max-w-[520px] flex-col items-center gap-2 text-center">

@@ -53,6 +53,8 @@ fn access(args: &[String]) -> io::Result<()> {
     let input = match command {
         "password" => json!({ "do": command, "password": typed_password()? }),
         "on" | "off" | "status" => json!({ "do": command }),
+        #[cfg(debug_assertions)]
+        "ticket" => json!({ "do": command }),
         _ => return Err(io::Error::other(ACCESS_USAGE)),
     };
     let socket = crate::local::mcp::socket_path(&db);

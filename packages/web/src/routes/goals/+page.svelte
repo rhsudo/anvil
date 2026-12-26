@@ -4,6 +4,7 @@
 	The board of issues is Issues.
 -->
 <script lang="ts">
+	import Title from '#lib/Title.svelte';
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
 	import { EmptyState, pill, PRTabs, SearchField, toolbar, toolbarSpacer } from '@anvil/design-system';
@@ -48,7 +49,7 @@
 	const repo = (cwd: string) => cwd.split('/').filter(Boolean).at(-1) ?? cwd;
 </script>
 
-<svelte:head><title>Goals · Anvil</title></svelte:head>
+<Title page="Goals" />
 
 {#if assistant()}
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">

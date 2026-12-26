@@ -28,4 +28,5 @@ void test("VS Code's webview worker runs Anvil's code first", () => {
 void test('a VS Code whose files changed shape fails the build, naming what is gone', () => {
 	assert.throws(() => patchHostPage(page.replaceAll("endsWith('/fake.html')", "endsWith('/other.html')")), /webview host page changed.*fake\.html/);
 	assert.throws(() => patchWorker(worker.replaceAll('sw.clients.matchAll', 'sw.clients.find')), /webview service worker changed.*matchAll/);
+	assert.throws(() => patchWorker(`import './x.js';\n${worker}`), /now a real module/);
 });

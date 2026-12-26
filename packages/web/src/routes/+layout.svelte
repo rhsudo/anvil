@@ -13,6 +13,8 @@
 	import { pollHealth, server } from '#lib/health.svelte.ts';
 	import { unreachable } from '#lib/health.ts';
 	import { activate, closeTabs, openBeside, openNew, pin, tabs as openTabs, unpin, updateTab, visit } from '#lib/tabs.svelte.ts';
+	import { browserAccess, loadAccess } from '#lib/access.svelte.ts';
+	import { pageOf } from '#lib/title.ts';
 	import { pageName, tabKey, tabUrl, workKey, type Tab } from '#lib/tabs.ts';
 	import { queueTarget } from '#lib/queueLinks.ts';
 	import type { QueueCall } from '../client/anvil/v1/agent_pb.ts';
@@ -244,6 +246,7 @@
 	}
 	const here = () => tabUrl(page.url.pathname + page.url.search);
 	const held = (t: Tab) => !!t.pinned || busy.includes(workKey(t.url) ?? '');
+	onMount(() => void loadAccess().catch((e: unknown) => console.error('Anvil: its name did not load', e)));
 	afterNavigate(({ type }) => {
 		// The window's first load at `/` while the restore runs is not a visit: the restore's own navigation is.
 		if (bare || (type === 'enter' && restoring)) return;
@@ -251,12 +254,11 @@
 	});
 	onMount(() => {
 		if (bare) return;
-		// The page's title names its tab ("… · Anvil" without the app's name); a page without one is named by its address.
+		// The page's title names its tab, without this Anvil's name; until it has one, its address does.
 		const name = () => {
 			const t = openTabs.list.find((x) => x.id === openTabs.active);
 			if (!t || t.url !== here()) return;
-			const own = document.title.replace(/ · Anvil$/, '');
-			updateTab(t.id, { title: own && own !== 'Anvil' ? own : '' });
+			updateTab(t.id, { title: pageOf(document.title, browserAccess.now?.name ?? '') });
 		};
 		const titles = new MutationObserver(name);
 		titles.observe(document.head, { subtree: true, childList: true, characterData: true });
@@ -507,7 +509,7 @@
 				<!-- In the app the traffic lights sit first in the corner (main.rs places them at x 14). The bar stays as it is
 				     when the sidebar collapses. -->
 				{#if inTauri()}<div class="h-full w-[calc(66px/var(--app-scale,1))] flex-none" data-tauri-drag-region></div>{/if}
-				<Brand />
+				<Brand name={browserAccess.now?.name} />
 			{/snippet}
 			{#snippet sidebar()}
 				<Sidebar {groups} {pinned} current={railCurrent} {collapsed} onToggle={() => (collapsed = !collapsed)} />

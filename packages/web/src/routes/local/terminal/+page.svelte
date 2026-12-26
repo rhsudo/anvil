@@ -8,6 +8,7 @@
 	review) with Stop; a passing finish_group closes the group itself, and Close is there when that close refused.
 -->
 <script lang="ts">
+	import Title from '#lib/Title.svelte';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import { goal, terminal } from '#lib/api.ts';
@@ -50,7 +51,7 @@
 	const live = $derived(!!s && isLive(s));
 </script>
 
-<svelte:head><title>{s ? sessionName(s) : 'Terminal'} · Anvil</title></svelte:head>
+<Title page={s ? sessionName(s) : 'Terminal'} />
 
 {#if hidden}
 	{#if mode.known}<EmptyState title={mode.current === Mode.PAIR ? 'This session is hidden in Pair mode.' : 'This session is hidden in Quiet mode.'} text="It is kept, and shows again in Assistant mode." />{/if}

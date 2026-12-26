@@ -9,6 +9,7 @@ import { mkdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { basename, dirname, join } from 'node:path';
 import type { Page } from '@playwright/test';
+import { pageOf } from '../packages/web/src/lib/title.ts';
 
 /** The reader's mark: only an issue marked ready for work can be queued. */
 const ready = (page: Page, id: string) => api(page, 'IssueService/SetIssueReady', { id, ready: true });
@@ -601,7 +602,8 @@ test("the back link on an issue and a goal names the page the tab came from and 
 	await page.goto(goal);
 	await expect(page.getByTestId('goal-state')).toBeVisible();
 	await expect(back).toHaveText('← Goals');
-	const title = (await page.title()).replace(/ · Anvil$/, '');
+	const { access } = await (await api(page, 'AccessService/GetAccess', {})).json();
+	const title = pageOf(await page.title(), access.name);
 	await page.getByRole('link', { name: /^Issue: / }).click();
 	await expect(page).toHaveURL(/\/local\/issue\?id=/);
 	await expect(back).toHaveText(`← ${title}`);

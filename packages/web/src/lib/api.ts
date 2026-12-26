@@ -1,5 +1,6 @@
 import { createClient } from '@connectrpc/connect';
 import { createConnectTransport } from '@connectrpc/connect-web';
+import { AccessService } from '../client/anvil/v1/access_pb.ts';
 import { AiReviewService } from '../client/anvil/v1/ai_review_pb.ts';
 import { AgentService } from '../client/anvil/v1/agent_pb.ts';
 import { AuthService } from '../client/anvil/v1/auth_pb.ts';
@@ -19,10 +20,12 @@ import { TerminalService } from '../client/anvil/v1/terminal_pb.ts';
 import { WorkService } from '../client/anvil/v1/work_pb.ts';
 import { WorkbenchService } from '../client/anvil/v1/workbench_pb.ts';
 import { inTauri, ipcFetch } from './ipc.ts';
+import { toSignIn, watchSignIn } from './signIn.ts';
 
 // In the Tauri app over IPC, in a browser tab over HTTP: nobody chooses (goals/tauri, fact 2).
-const transport = createConnectTransport({ baseUrl: '/api', fetch: inTauri() ? ipcFetch : undefined });
+const transport = createConnectTransport({ baseUrl: '/api', fetch: inTauri() ? ipcFetch : watchSignIn((...args) => fetch(...args), toSignIn) });
 
+export const access = createClient(AccessService, transport);
 export const health = createClient(HealthService, transport);
 export const settings = createClient(SettingsService, transport);
 export const search = createClient(SearchService, transport);

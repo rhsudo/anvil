@@ -6,6 +6,7 @@
 	whole goal.
 -->
 <script lang="ts">
+	import Title from '#lib/Title.svelte';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import { localPr, prHref, prLabel } from '#lib/prLinks.ts';
@@ -277,7 +278,7 @@
 	}
 </script>
 
-<svelte:head><title>{g?.title ?? 'Goal'} · Anvil</title></svelte:head>
+<Title page={g?.title ?? 'Goal'} />
 
 {#if assistant()}
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
