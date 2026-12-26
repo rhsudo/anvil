@@ -29,7 +29,7 @@ use axum::{
     http::{HeaderMap, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{MethodRouter, get},
 };
 use rust_embed::RustEmbed;
 use sqlx::{
@@ -264,8 +264,8 @@ pub async fn start_actors_with_search(
     let root = Root::start(
         ROOT_FLAGS,
         vec![
-            // First, so no other server's crash restarts it: its sign-ins are in memory only.
-            ChildSpec::worker("access", &access, ()),
+            // First, so no other server's crash restarts it: the pane's sign-ins are in memory only.
+            ChildSpec::worker("access", &access, (pool.clone(), now.clone())),
             ChildSpec::worker("event_bus", &bus, tick_every),
             ChildSpec::worker(
                 "settings",
@@ -433,7 +433,8 @@ impl Actors {
     }
 }
 
-pub fn app(actors: &Actors) -> Router {
+/// Every RPC, by service.
+fn api(actors: &Actors) -> connectrpc::Router {
     let connect = connectrpc::Router::new();
     let connect = Arc::new(rpc::Health {
         bus: actors.bus.clone(),
@@ -541,8 +542,9 @@ pub fn app(actors: &Actors) -> Router {
             .to_path_buf(),
     })
     .register(connect);
-    let connect = Arc::new(rpc::WorkbenchSvc {
+    Arc::new(rpc::WorkbenchSvc {
         workbench: actors.workbench.clone(),
+        access: actors.access.clone(),
         data: actors
             .pool
             .connect_options()
@@ -551,27 +553,35 @@ pub fn app(actors: &Actors) -> Router {
             .unwrap_or(Path::new("."))
             .to_path_buf(),
     })
-    .register(connect);
+    .register(connect)
+}
+
+/// Every route beside the RPCs and the UI's files. `app` serves this list, and `ways_in` names it.
+fn routes(actors: &Actors) -> Vec<(&'static str, MethodRouter)> {
     let sessions = actors.terminals.clone();
     let workbench = actors.workbench.clone();
     let resources = actors.workbench.clone();
-    let access = actors.access.clone();
-    Router::new()
-        .route("/api/health", get(|| async { "ok" }))
-        .nest_service("/api", connect.into_axum_service())
-        .route(
+    let (access, signing_in) = (actors.access.clone(), actors.access.clone());
+    vec![
+        ("/api/health", get(|| async { "ok" })),
+        (
             "/terminal/{id}",
             get(
                 move |UrlPath(id): UrlPath<String>, headers: HeaderMap, ws: WebSocketUpgrade| {
                     local::terminals::socket(sessions.clone(), id, headers, ws)
                 },
             ),
-        )
-        .route(
-            "/workbench",
-            get(move |uri: Uri| access::workbench_page(access.clone(), uri)),
-        )
-        .route(
+        ),
+        (
+            access::http::SIGN_IN,
+            get(access::http::sign_in_page)
+                .post(move |uri: Uri, form| access::http::sign_in(signing_in.clone(), uri, form)),
+        ),
+        (
+            access::http::WORKBENCH,
+            get(move |uri: Uri| access::http::workbench_page(access.clone(), uri)),
+        ),
+        (
             "/workbench/resource",
             get(move |uri: Uri, headers: HeaderMap| {
                 let resources = resources.clone();
@@ -579,8 +589,8 @@ pub fn app(actors: &Actors) -> Router {
                     workbench::resource(resources, uri.query().unwrap_or_default(), headers).await
                 }
             }),
-        )
-        .route(
+        ),
+        (
             "/workbench/socket",
             get(move |uri: Uri, headers: HeaderMap, ws: WebSocketUpgrade| {
                 workbench::relay(
@@ -590,8 +600,44 @@ pub fn app(actors: &Actors) -> Router {
                     ws,
                 )
             }),
-        )
+        ),
+    ]
+}
+
+/// Every path Anvil answers on beside the UI's files: each RPC and each route. The access tests try them all.
+pub fn ways_in(actors: &Actors) -> Vec<String> {
+    let rpcs = api(actors);
+    rpcs.methods()
+        .map(|m| format!("/api/{}", m.trim_start_matches('/')))
+        .chain(routes(actors).iter().map(|(path, _)| path.to_string()))
+        .collect()
+}
+
+/// Anvil's router, for the app's own window over IPC. Over HTTP it is only ever `served`.
+pub fn app(actors: &Actors) -> Router {
+    routes(actors)
+        .into_iter()
+        .fold(Router::new(), |router, (path, route)| {
+            router.route(path, route)
+        })
+        .nest_service("/api", api(actors).into_axum_service())
         .fallback(ui)
+        .layer(middleware::from_fn(loopback_only))
+}
+
+/// `app` as it is served over HTTP: behind the check of who is asking.
+pub fn served(actors: &Actors) -> Router {
+    checked(app(actors), &actors.access)
+}
+
+/// Around a whole router, so a route added to it later is closed too.
+fn checked(router: Router, access: &Handle<access::Access>) -> Router {
+    let access = access.clone();
+    router
+        .layer(middleware::from_fn(move |request: Request, next: Next| {
+            access::http::check(access.clone(), request, next)
+        }))
+        // Outermost: a DNS-rebinding page doesn't get the password page either.
         .layer(middleware::from_fn(loopback_only))
 }
 
@@ -599,22 +645,21 @@ pub fn app(actors: &Actors) -> Router {
 /// among them VS Code's webview host (`index.html`, `fake.html`, its service worker), on a second loopback port. A
 /// webview (Markdown Preview, an extension's page) runs an extension's content, so it gets another origin than Anvil's
 /// pages; the same host, so WebKit still renders it. No API, no WebSocket, no data: only files that ship with Anvil.
-pub fn webview_host() -> Router {
-    Router::new()
-        .route(
-            "/_app/immutable/assets/{file}",
-            get(|UrlPath(file): UrlPath<String>| async move {
-                let path = format!("_app/immutable/assets/{file}");
-                match ui_file(&path) {
-                    Some(data) => {
-                        let mime = mime_guess::from_path(&path).first_or_octet_stream();
-                        ([(header::CONTENT_TYPE, mime.as_ref().to_owned())], data).into_response()
-                    }
-                    None => StatusCode::NOT_FOUND.into_response(),
+pub fn webview_host(access: &Handle<access::Access>) -> Router {
+    let files = Router::new().route(
+        "/_app/immutable/assets/{file}",
+        get(|UrlPath(file): UrlPath<String>| async move {
+            let path = format!("_app/immutable/assets/{file}");
+            match ui_file(&path) {
+                Some(data) => {
+                    let mime = mime_guess::from_path(&path).first_or_octet_stream();
+                    ([(header::CONTENT_TYPE, mime.as_ref().to_owned())], data).into_response()
                 }
-            }),
-        )
-        .layer(middleware::from_fn(loopback_only))
+                None => StatusCode::NOT_FOUND.into_response(),
+            }
+        }),
+    );
+    checked(files, access)
 }
 
 /// The webview host, started the first time a workbench asks for it.
@@ -623,34 +668,47 @@ pub struct WebviewHost(tokio::sync::OnceCell<String>);
 
 impl WebviewHost {
     /// Its origin, starting it if it is not running.
-    pub async fn origin(&self) -> std::io::Result<String> {
-        self.0.get_or_try_init(start_webview_host).await.cloned()
+    pub async fn origin(&self, access: &Handle<access::Access>) -> std::io::Result<String> {
+        let start = || start_webview_host(access);
+        self.0.get_or_try_init(start).await.cloned()
     }
 }
 
 /// Starts `webview_host` on a free loopback port; its origin (`http://127.0.0.1:<port>`).
-pub async fn start_webview_host() -> std::io::Result<String> {
+pub async fn start_webview_host(access: &Handle<access::Access>) -> std::io::Result<String> {
+    let host = webview_host(access);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", listener.local_addr()?);
     tokio::spawn(async move {
-        if let Err(e) = axum::serve(listener, webview_host()).await {
+        if let Err(e) = axum::serve(listener, host).await {
             eprintln!("anvil: the webview host stopped: {e}");
         }
     });
     Ok(origin)
 }
 
-/// Serves Anvil (`app`) on `addr`, or on any free loopback port when that one is taken; its origin. The app's way to
+/// Listens on `addr` (`ANVIL_ADDR`), which must be this machine's own: other devices never reach Anvil directly.
+pub async fn bind_loopback(addr: &str) -> std::io::Result<tokio::net::TcpListener> {
+    let found: Vec<_> = tokio::net::lookup_host(addr).await?.collect();
+    if found.is_empty() || !found.iter().all(|a| a.ip().is_loopback()) {
+        return Err(std::io::Error::other(format!(
+            "ANVIL_ADDR is {addr}, and Anvil only listens on this machine: use 127.0.0.1:<port>"
+        )));
+    }
+    tokio::net::TcpListener::bind(&found[..]).await
+}
+
+/// Serves Anvil (`served`) on `addr`, or on any free loopback port when that one is taken; its origin. The app's way to
 /// give the workbench an `http` origin. A fixed port when it can: the workbench keeps its open editors per origin.
 pub async fn serve_loopback(actors: &Actors, addr: &str) -> std::io::Result<String> {
-    let listener = match tokio::net::TcpListener::bind(addr).await {
+    let listener = match bind_loopback(addr).await {
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
             tokio::net::TcpListener::bind("127.0.0.1:0").await?
         }
         bound => bound?,
     };
     let origin = format!("http://{}", listener.local_addr()?);
-    let app = app(actors);
+    let app = served(actors);
     tokio::spawn(async move {
         if let Err(e) = axum::serve(listener, app).await {
             eprintln!("anvil: the loopback server stopped: {e}");

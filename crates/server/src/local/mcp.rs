@@ -41,6 +41,7 @@ use std::collections::HashMap;
 
 #[derive(Clone)]
 pub struct Mcp {
+    access: Handle<crate::access::Access>,
     issues: Issues,
     goals: Goals,
     terminals: Terminals,
@@ -93,7 +94,7 @@ const NOT_RUNNING: &str = "Anvil refused the call: this session isn't running. I
 #[derive(Serialize, Deserialize)]
 pub struct Hello {
     /// `mcp`: the rest of the connection is an MCP session. `stop`: `input` is the Stop hook's input.
-    /// `conversation`: `input` is a `Reported`.
+    /// `conversation`: `input` is a `Reported`. `access`: `input` is an `access::Command`, from root alone.
     pub kind: String,
     pub token: String,
     pub session: String,
@@ -125,6 +126,7 @@ pub fn serve(path: &Path, actors: &crate::Actors) -> std::io::Result<()> {
     // Only the reader's own processes: the token is the second lock.
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     let mcp = Mcp {
+        access: actors.access.clone(),
         issues: actors.issues.clone(),
         goals: actors.goals.clone(),
         terminals: actors.terminals.clone(),
@@ -163,6 +165,8 @@ pub fn serve(path: &Path, actors: &crate::Actors) -> std::io::Result<()> {
 /// One connection: the hello, then an MCP session or one Stop hook answer. A connection that fails just ends: its
 /// relay tells the CLI.
 async fn connection(stream: UnixStream, mut mcp: Mcp) {
+    // Who is at the other end, as the system says; nobody when it can't say.
+    let root = stream.peer_cred().is_ok_and(|c| c.uid() == 0);
     let (read, mut write) = stream.into_split();
     let mut read = BufReader::new(read);
     let mut line = String::new();
@@ -193,6 +197,20 @@ async fn connection(stream: UnixStream, mut mcp: Mcp) {
         {
             Ok(text) => json!({ "text": text }),
             Err(e) => json!({ "error": crate::ai::pair::message(e) }),
+        };
+        let _ = write.write_all(reply(answer).as_bytes()).await;
+        return;
+    }
+    // `sudo anvil access`: no session's, so no token. An agent's session runs as the reader, never as root.
+    if hello.kind == "access" {
+        let answer = if root {
+            crate::access::command(&mcp.access, hello.input).await
+        } else {
+            Err("Only root may do this: run it with sudo.".to_owned())
+        };
+        let answer = match answer {
+            Ok(text) => json!({ "text": text }),
+            Err(e) => json!({ "error": e }),
         };
         let _ = write.write_all(reply(answer).as_bytes()).await;
         return;

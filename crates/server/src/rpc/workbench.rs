@@ -3,6 +3,7 @@ use crate::workbench::user_data;
 
 pub struct WorkbenchSvc {
     pub workbench: crate::workbench::Workbench,
+    pub access: crate::otp::Handle<crate::access::Access>,
     /// Anvil's data folder, where goals' worktrees live.
     pub data: std::path::PathBuf,
 }
@@ -33,7 +34,7 @@ impl WorkbenchService for WorkbenchSvc {
             .map_err(ConnectError::unavailable)?;
         let webview_origin = self
             .workbench
-            .webview_origin()
+            .webview_origin(&self.access)
             .await
             .map_err(|e| ConnectError::unavailable(format!("the webview host: {e}")))?;
         Response::ok(StartWorkbenchResponse {

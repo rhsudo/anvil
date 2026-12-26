@@ -2,12 +2,13 @@
 //! runtime or window starts: the terminal helper, and the agent CLIs' way to Anvil's socket (goals/tauri, group 5).
 //! `mcp` is an MCP server over stdio for Claude Code and pi; `hook stop` is Claude Code's Stop hook. Both name the
 //! session and its MCP token from their environment (`cli_dirs::CliDirs::env`) and never print the token. `hook git`
-//! is the git guard: Anvil alone writes the repository's `.git`, so a session's Bash may not.
+//! is the git guard: Anvil alone writes the repository's `.git`, so a session's Bash may not. `access` is the reader's
+//! own, with `sudo`: browser access from a terminal.
 
 use std::io::{self, BufRead, BufReader, Stdout, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -34,8 +35,107 @@ pub fn subcommand(args: &[String]) -> Option<io::Result<()>> {
         (Some("hook"), Some("plan")) => Some(path(3, "anvil hook plan <socket>").map(plan)),
         // The socket is for symmetry with the other hooks: the guard needs nothing from Anvil.
         (Some("hook"), Some("git")) => Some(path(3, "anvil hook git <socket>").map(|_| git())),
+        (Some("access"), _) => Some(access(&args[2..])),
         _ => None,
     }
+}
+
+const ACCESS_USAGE: &str = "usage: sudo anvil access password|on|off|status [--db <anvil.db>]";
+
+/// `sudo anvil access …`: browser access from a terminal, for a Mac with no screen or a forgotten password.
+fn access(args: &[String]) -> io::Result<()> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (command, db) = match args[..] {
+        [command] => (command, readers_db()?),
+        [command, "--db", db] => (command, db.into()),
+        _ => return Err(io::Error::other(ACCESS_USAGE)),
+    };
+    let input = match command {
+        "password" => json!({ "do": command, "password": typed_password()? }),
+        "on" | "off" | "status" => json!({ "do": command }),
+        _ => return Err(io::Error::other(ACCESS_USAGE)),
+    };
+    let socket = crate::local::mcp::socket_path(&db);
+    let (answer, _) = open(&socket, &hello("access", input))
+        .map_err(|e| io::Error::other(format!("no running Anvil at {}: {e}", socket.display())))?;
+    match (answer["text"].as_str(), answer["error"].as_str()) {
+        (Some(text), _) => {
+            println!("{text}");
+            Ok(())
+        }
+        (_, error) => Err(io::Error::other(
+            error.unwrap_or("Anvil gave no answer").to_owned(),
+        )),
+    }
+}
+
+/// The database of the user who ran `sudo`, whose home isn't root's.
+fn readers_db() -> io::Result<PathBuf> {
+    let Ok(user) = std::env::var("SUDO_USER") else {
+        return Ok(crate::startup::db_path(None));
+    };
+    let name = std::ffi::CString::new(user.clone()).map_err(io::Error::other)?;
+    // SAFETY: nothing else runs in this process yet, and what `getpwnam` returns is copied before another call.
+    let home = unsafe {
+        let entry = libc::getpwnam(name.as_ptr());
+        if entry.is_null() {
+            return Err(io::Error::other(format!(
+                "no user {user}: name the database with --db"
+            )));
+        }
+        std::ffi::CStr::from_ptr((*entry).pw_dir)
+            .to_string_lossy()
+            .into_owned()
+    };
+    // `dirs::data_dir`, under that home.
+    let data = if cfg!(target_os = "macos") {
+        "Library/Application Support"
+    } else {
+        ".local/share"
+    };
+    Ok(Path::new(&home).join(data).join("anvil/anvil.db"))
+}
+
+/// Typed twice at a terminal, unseen; else one line of stdin. Never an argument: every program can read those.
+fn typed_password() -> io::Result<String> {
+    use std::io::IsTerminal;
+    if !io::stdin().is_terminal() {
+        return line();
+    }
+    let (first, again) = (unseen("New password: ")?, unseen("Again: ")?);
+    if first != again {
+        return Err(io::Error::other("the two passwords differ"));
+    }
+    Ok(first)
+}
+
+fn line() -> io::Result<String> {
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    Ok(line.trim_end_matches(['\n', '\r']).to_owned())
+}
+
+/// A line typed at the terminal without showing it.
+fn unseen(prompt: &str) -> io::Result<String> {
+    eprint!("{prompt}");
+    // SAFETY: `tcgetattr` fills `shown` before it is read, and both calls only touch stdin's settings.
+    let shown = unsafe {
+        let mut shown = std::mem::zeroed::<libc::termios>();
+        if libc::tcgetattr(0, &mut shown) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut hidden = shown;
+        hidden.c_lflag &= !libc::ECHO;
+        if libc::tcsetattr(0, libc::TCSAFLUSH, &hidden) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        shown
+    };
+    let typed = line();
+    // SAFETY: as above.
+    unsafe { libc::tcsetattr(0, libc::TCSAFLUSH, &shown) };
+    eprintln!();
+    typed
 }
 
 fn hello(kind: &str, input: Value) -> Hello {

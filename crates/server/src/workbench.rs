@@ -19,6 +19,9 @@ use tokio::net::UnixStream;
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
+use crate::access::{Access, http};
+use crate::otp::Handle;
+
 /// The only variables the server gets from Anvil's environment; it sets its own (`VSCODE_*`) itself.
 const KEPT_ENV: [&str; 3] = ["PATH", "HOME", "LANG"];
 const START_WAIT: Duration = Duration::from_secs(30);
@@ -132,8 +135,8 @@ impl Workbench {
     }
 
     /// The webview host's origin, starting it on first use.
-    pub async fn webview_origin(&self) -> std::io::Result<String> {
-        self.inner.webview.origin().await
+    pub async fn webview_origin(&self, access: &Handle<Access>) -> std::io::Result<String> {
+        self.inner.webview.origin(access).await
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -360,8 +363,7 @@ impl Workbench {
 /// extension folders' files, which any program of the reader's can read. So the only guard is that no other site's
 /// page asks (`Sec-Fetch-Site`, which browsers send and pages cannot set).
 pub async fn resource(workbench: Workbench, query: &str, headers: HeaderMap) -> Response {
-    let site = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok());
-    if site.is_some_and(|s| s != "same-origin" && s != "none") {
+    if !http::own_page(&headers) {
         return (StatusCode::FORBIDDEN, "Not from Anvil's page").into_response();
     }
     let Some(path) = resource_path(query) else {
@@ -396,7 +398,7 @@ pub async fn relay(
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
     };
-    if text(header::ORIGIN) != format!("http://{}", text(header::HOST)) {
+    if http::own_origin(&headers) != Some(true) {
         return (StatusCode::FORBIDDEN, "Wrong origin").into_response();
     }
     let token = workbench.token().to_owned();

@@ -3117,8 +3117,7 @@ pub async fn socket(
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
     };
-    let host = text(header::HOST);
-    if text(header::ORIGIN) != format!("http://{host}") {
+    if crate::access::http::own_origin(&headers) != Some(true) {
         return (StatusCode::FORBIDDEN, "Wrong origin").into_response();
     }
     let token = terminals.token();

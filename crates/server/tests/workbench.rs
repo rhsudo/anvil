@@ -640,7 +640,16 @@ async fn extension_files_are_served_and_nothing_else() {
 /// no page, and not to a non-loopback `Host`.
 #[tokio::test]
 async fn the_webview_host_serves_only_the_built_assets() {
-    let origin = anvil_server::start_webview_host().await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let pool = anvil_server::open_db(&dir.path().join("anvil.db"))
+        .await
+        .unwrap();
+    let actors = anvil_server::start_actors(pool, Duration::from_secs(60))
+        .await
+        .unwrap();
+    let origin = anvil_server::start_webview_host(&actors.access)
+        .await
+        .unwrap();
     assert!(origin.starts_with("http://127.0.0.1:"), "{origin}");
     let get = |path: &str, host: Option<&str>| {
         let mut req = reqwest::Client::new().get(format!("{origin}{path}"));

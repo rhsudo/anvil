@@ -77,6 +77,7 @@ export default defineConfig({
 		})
 	],
 	server: {
-		proxy: { '/api': 'http://127.0.0.1:7878' }
+		// Keeps `Host`: Anvil refuses a call whose `Origin` isn't the address it was sent to.
+		proxy: { '/api': { target: 'http://127.0.0.1:7878', changeOrigin: false } }
 	}
 });
