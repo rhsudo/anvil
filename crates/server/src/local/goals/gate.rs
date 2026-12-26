@@ -524,6 +524,22 @@ fn title_refusal(title: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether the reader answered the setup's latest card with "Talk it through". The next proposal, or the plan council it
+/// starts, is a later stage, so it ends the talk.
+pub(super) async fn talking(pool: &SqlitePool, goal: &str) -> Result<bool, AppError> {
+    let latest: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT json_extract(json, '$.decision') FROM goal_stages \
+         WHERE goal_id = ? AND stage IN ('interview', 'facts', 'council', 'plan') \
+         ORDER BY created_ms DESC, rowid DESC LIMIT 1",
+    )
+    .bind(goal)
+    .fetch_optional(pool)
+    .await?;
+    Ok(latest
+        .flatten()
+        .is_some_and(|d| Some(d.as_str()) == super::word(Decision::DECISION_TALK)))
+}
+
 /// Where the goal is, as the reader sees it.
 pub(super) async fn state_of(
     pool: &SqlitePool,
@@ -531,6 +547,7 @@ pub(super) async fn state_of(
     progress: Progress,
 ) -> Result<GoalState, AppError> {
     match progress {
+        Progress::Setup if talking(pool, goal).await? => return Ok(GoalState::Talking),
         Progress::Setup => return Ok(GoalState::Setup),
         Progress::SetupFailed => return Ok(GoalState::SetupFailed),
         Progress::SetupCancelled => return Ok(GoalState::SetupCancelled),

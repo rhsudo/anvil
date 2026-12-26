@@ -172,6 +172,7 @@ fn word(decision: Decision) -> Option<&'static str> {
         Decision::DECISION_APPROVE => Some("approved"),
         Decision::DECISION_APPROVE_WITH_FEEDBACK => Some("approved_with_feedback"),
         Decision::DECISION_DENY => Some("denied"),
+        Decision::DECISION_TALK => Some("talked_through"),
         _ => None,
     }
 }
@@ -2815,6 +2816,7 @@ impl HandleCall<goal::StoredAnswer> for GoalsServer {
             Some("approved") => Decision::DECISION_APPROVE,
             Some("approved_with_feedback") => Decision::DECISION_APPROVE_WITH_FEEDBACK,
             Some("denied") => Decision::DECISION_DENY,
+            Some("talked_through") => Decision::DECISION_TALK,
             _ => return Reply::now(Ok(None)),
         };
         // An approved group plan whose group isn't marked planned (Anvil stopped between the two): finished now.
@@ -3884,7 +3886,8 @@ impl GoalsServer {
 
     /// A setup session owes its next proposal while it sets up a goal and nothing waits on the reader, from its first
     /// proposal on: before it, the session grills the reader in its terminal, ending its turn with each question. An
-    /// open propose_plan call is that proposal: the plan council may still be reading it.
+    /// open propose_plan call is that proposal: the plan council may still be reading it. While the reader talks it
+    /// through with the session, it owes nothing either.
     async fn setup_owed(&self, session: &str) -> Result<Option<OwedItem>, AppError> {
         let call = self.plan_calls.get(session);
         if call.is_some_and(|call| call.strong_count() > 0) {
@@ -3897,7 +3900,13 @@ impl GoalsServer {
         .bind(session)
         .fetch_optional(self.pool())
         .await?;
-        Ok(goal.map(|goal| OwedItem {
+        let Some(goal) = goal else {
+            return Ok(None);
+        };
+        if gate::talking(self.pool(), &goal).await? {
+            return Ok(None);
+        }
+        Ok(Some(OwedItem {
             owed: Owed::Proposal,
             goal,
             group: 0,
@@ -4096,8 +4105,8 @@ impl GoalsServer {
     ) -> Result<i64, AppError> {
         // The same content from the same session as the latest of its kind is that proposal again (a call open across a
         // restart, made again): it is reattached to, not made twice, and its decision, if any, is the answer. A denied
-        // one made again unchanged is a new proposal: the reader looks again. So is one from another session, or from a
-        // run that was cancelled (a group started again plans anew).
+        // or talked-through one made again unchanged is a new proposal: the reader looks again. So is one from another
+        // session, or from a run that was cancelled (a group started again plans anew).
         let last: Option<(i64, String, String, String)> = sqlx::query_as(
             "SELECT n, markdown, COALESCE(json_extract(json, '$.decision'), ''), \
              COALESCE(json_extract(json, '$.session'), '') FROM goal_stages \
@@ -4107,9 +4116,11 @@ impl GoalsServer {
         .bind(stage)
         .fetch_optional(self.pool())
         .await?;
-        if let Some((n, ..)) = last
-            .filter(|(_, md, decision, by)| md == markdown && decision != "denied" && by == session)
-        {
+        if let Some((n, ..)) = last.filter(|(_, md, decision, by)| {
+            md == markdown
+                && !matches!(decision.as_str(), "denied" | "talked_through")
+                && by == session
+        }) {
             return Ok(n);
         }
         let mut json = json.clone();
@@ -4578,6 +4589,16 @@ impl GoalsServer {
         };
         let kind = ProposalKind::of(&p);
         let approved = w.starts_with("approved");
+        if decision == Decision::DECISION_TALK
+            && !matches!(
+                kind,
+                Some(ProposalKind::Interview | ProposalKind::Facts | ProposalKind::Plan)
+            )
+        {
+            return Err(AppError::Precondition(
+                "Only a goal setup's interview, facts or plan can be talked through.".into(),
+            ));
+        }
         let conditions: Vec<String> = conditions.iter().map(|c| c.trim().to_owned()).collect();
         if conditions.iter().any(|c| c.is_empty()) {
             return Err(AppError::Invalid(
@@ -5704,6 +5725,20 @@ pub fn reply(kind: ProposalKind, answer: &Answer, by: SetupBy) -> String {
         }
     };
     match (kind, *decision) {
+        (_, Decision::DECISION_TALK) => with_feedback(format!(
+            "talk: the reader wants to talk this through before deciding. Propose nothing {}. Answer them here in the \
+             terminal, ask one question at a time, and end your turn to wait for each answer: Anvil won't send you \
+             back. Propose again{} only once the reader says to go on.\n{}",
+            match by {
+                SetupBy::WorkSession => "now",
+                SetupBy::Repository => "for this goal now",
+            },
+            match by {
+                SetupBy::WorkSession => "",
+                SetupBy::Repository => ", from this repository session and with the same `goal`,",
+            },
+            drafts(&result)
+        )),
         (ProposalKind::Interview, _) => with_feedback(format!(
             "answered: the reader's answers. Act on every one, notes included.\n{}",
             interview_answers(&result)
@@ -5779,6 +5814,30 @@ pub fn reply(kind: ProposalKind, answer: &Answer, by: SetupBy) -> String {
     }
 }
 
+/// What a talked-through card already held, for the agent: none of it is decided.
+fn drafts(result: &Value) -> String {
+    let mut out = interview_answers(result);
+    for f in result["facts"].as_array().into_iter().flatten() {
+        let mark = match (f["removed"] == true, f["accepted"] == true) {
+            (true, _) => " (removed)",
+            (_, true) => " (accepted)",
+            _ => "",
+        };
+        out += &format!(
+            "\n- {}: {}{mark}",
+            f["id"].as_str().unwrap_or_default(),
+            f["text"].as_str().unwrap_or_default()
+        );
+        if let Some(c) = f["comment"].as_str().filter(|c| !c.trim().is_empty()) {
+            out += &format!(" — comment: {}", c.trim());
+        }
+    }
+    if out.is_empty() {
+        return out;
+    }
+    format!("\n# Drafts, none of them final\n{out}")
+}
+
 /// What the decision on a stage settled, below its proposal on the goal page: an interview's answers and the
 /// decider's feedback. Empty while it waits.
 fn decided(json: &str) -> String {
@@ -5786,7 +5845,12 @@ fn decided(json: &str) -> String {
     let mut out = String::new();
     let answers = interview_answers(&record["result"]);
     if !answers.is_empty() {
-        out += &format!("\n\n---\n\n# The answers\n{answers}");
+        let head = if record["decision"].as_str() == word(Decision::DECISION_TALK) {
+            "Draft answers, not final"
+        } else {
+            "The answers"
+        };
+        out += &format!("\n\n---\n\n# {head}\n{answers}");
     }
     if let Some(f) = record["feedback"].as_str().filter(|f| !f.trim().is_empty()) {
         out += &format!("\n\n---\n\n# Feedback\n\n{}\n", f.trim());

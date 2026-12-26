@@ -46,6 +46,7 @@ export const laneLine = (goal: string) =>
 /** A goal's state (Rust's `GoalState`), as its pill's colour. */
 export const GOAL_TONES: Record<string, Tone> = {
 	setup: 'info',
+	talking_it_through: 'warn',
 	setup_cancelled: 'warn',
 	not_started: 'muted',
 	building: 'info',
@@ -55,6 +56,9 @@ export const GOAL_TONES: Record<string, Tone> = {
 	ended: 'muted',
 	done: 'merged'
 };
+
+/** What a setup card's Talk it through does, as its button's title. */
+export const TALK_HINT = 'Decide nothing yet: the session stops proposing and talks with you in its terminal. What you filled in goes along as drafts.';
 
 /** A goal's state in words: "waiting on CI", as goal_status says it. */
 export const goalWords = (state: string) => state.replaceAll('_', ' ').replace(/\bci\b/, 'CI');

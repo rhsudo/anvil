@@ -92,7 +92,7 @@ message Goal {
   string model = 18;
   // Set by GetGoal: the goal has no live work session, so StartGroup makes one, on a CLI and model of the reader's choice.
   bool starts_session = 19;
-  // Where it is, for the reader: setup | setup_failed | setup_cancelled | not_started | building | final_checks |
+  // Where it is, for the reader: setup | talking_it_through | setup_failed | setup_cancelled | not_started | building | final_checks |
   // waiting_on_ci | waiting_to_merge | done | ended. Worked out from `progress` ("ready" is the five in the middle), its
   // groups, final gate and PR.
   string state = 20;
@@ -215,7 +215,7 @@ message GoalProposal {
   int64 proposed_ms = 4;
   // 0 while undecided.
   int64 decided_ms = 5;
-  // approved | approved_with_feedback | denied; empty while undecided.
+  // approved | approved_with_feedback | denied | talked_through; empty while undecided.
   string decision = 6;
   // reader | contact (the point of contact) | anvil (a group plan that is the goal plan's own); empty while undecided.
   string decided_by = 7;

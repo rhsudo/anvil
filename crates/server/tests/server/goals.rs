@@ -3037,6 +3037,156 @@ async fn a_setup_session_may_stop_to_grill_the_reader() {
     );
 }
 
+/// Answered with "Talk it through", a setup session owes nothing while the reader talks with it: no nudge, no notice, and
+/// the goal says so, also after a restart. Its next proposal ends the talk, and once that is decided it owes again.
+#[tokio::test]
+async fn a_setup_talked_through_owes_nothing_until_its_next_proposal_is_decided() {
+    let a = setup().await;
+    let issue_id = issue(&a, true).await;
+    let (goal, session) = start_setup(&a, &issue_id).await;
+    let state = async || get_goal(&a, &goal).await["goal"]["state"].clone();
+    let questions = json!({ "questions": [{ "id": "q1", "prompt": "Which tab?",
+        "options": [{ "id": "c", "label": "Changes" }], "recommended": ["c"] }] });
+    let q = a.tool(&session, "propose_interview", questions);
+    waiting(&a, &session, "interview").await;
+    assert_eq!(state().await, "setup");
+    decide(
+        &a,
+        &session,
+        "DECISION_TALK",
+        "Too complicated.",
+        Value::Null,
+    )
+    .await;
+    let got = q.await.unwrap();
+    assert!(got.starts_with("talk:"), "{got}");
+
+    // Past two nudges the third stop would post the notice.
+    for _ in 0..3 {
+        assert_eq!(stop_now(&a, &session, false).await, json!({}));
+    }
+    let history = goal_history(&a, &goal).await;
+    assert!(
+        history.iter().all(|h| !h.starts_with("nudged")),
+        "{history:?}"
+    );
+    let notices = crate::work_queue::threads(&a, "A session stopped while it owed proposal").await;
+    assert!(notices.is_empty(), "{notices:?}");
+    assert_eq!(state().await, "talking_it_through");
+
+    let f = a.tool(&session, "propose_facts", json!({ "facts": facts() }));
+    waiting(&a, &session, "facts").await;
+    assert_eq!(state().await, "setup", "the next proposal ends the talk");
+    decide(&a, &session, "DECISION_APPROVE", "", accepted()).await;
+    assert!(f.await.unwrap().starts_with("accepted"));
+    let r = stop_now(&a, &session, false).await;
+    assert!(
+        r["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("nudged: owes proposal (1 of 2)"),
+        "{r}"
+    );
+
+    // A new Anvil on the same database still knows a talk.
+    let questions = json!({ "questions": [{ "id": "q2", "prompt": "Which size?",
+        "options": [{ "id": "b", "label": "Big" }], "recommended": ["b"] }] });
+    let q = a.tool(&session, "propose_interview", questions);
+    waiting(&a, &session, "interview").await;
+    decide(&a, &session, "DECISION_TALK", "", Value::Null).await;
+    q.await.unwrap();
+    let again = support::serve(&a.dir.path().join("anvil.db")).await;
+    let (_, got) = call(&again, "GoalService/GetGoal", json!({ "id": goal })).await;
+    assert_eq!(got["goal"]["state"], "talking_it_through", "{got}");
+}
+
+/// "Talk it through" sends what each setup card held as drafts, with the note, and settles none of it: the same card
+/// proposed again waits again. A group's plan can't be talked through.
+#[tokio::test]
+async fn a_talk_keeps_the_drafts_and_is_for_setup_cards_only() {
+    let a = setup().await;
+    let issue_id = issue(&a, true).await;
+    let (goal, session) = start_setup(&a, &issue_id).await;
+    let talk =
+        async |note: &str, held: Value| decide(&a, &session, "DECISION_TALK", note, held).await;
+    let talked = |got: &str, note: &str| {
+        assert!(got.starts_with("talk:"), "{got}");
+        assert!(got.contains("one question at a time"), "{got}");
+        assert!(got.contains(note), "{got}");
+    };
+
+    let questions = json!({ "questions": [{ "id": "q1", "prompt": "Which tab?",
+        "options": [{ "id": "c", "label": "Changes" }], "recommended": ["c"] }] });
+    let q = a.tool(&session, "propose_interview", questions);
+    waiting(&a, &session, "interview").await;
+    let held = json!({ "answers": [{ "questionId": "q1", "prompt": "Which tab?", "answer": "Changes", "note": "I think" }] });
+    talk("Stop and regroup.", held).await;
+    let got = q.await.unwrap();
+    talked(&got, "Stop and regroup.");
+    assert!(got.contains("none of them final"), "{got}");
+    assert!(got.contains("## Which tab?\n\nChanges"), "{got}");
+    assert!(got.contains("Note: I think"), "{got}");
+    let record = get_goal(&a, &goal).await["stages"][0]["markdown"].clone();
+    assert!(
+        record
+            .as_str()
+            .unwrap()
+            .contains("# Draft answers, not final"),
+        "{record}"
+    );
+
+    let propose = || a.tool(&session, "propose_facts", json!({ "facts": facts() }));
+    let f = propose();
+    let first = waiting(&a, &session, "facts").await["n"].clone();
+    let mut held = accepted();
+    held["facts"][0]["accepted"] = json!(false);
+    held["facts"][0]["comment"] = json!("On every size?");
+    talk("Too many.", held).await;
+    let got = f.await.unwrap();
+    talked(&got, "Too many.");
+    assert!(
+        got.contains("- 1: The Changes tab scrolls smoothly. — comment: On every size?"),
+        "{got}"
+    );
+    assert!(
+        got.contains("- 2: The reader sees a progress bar. (accepted)"),
+        "{got}"
+    );
+    let r = a
+        .tool(&session, "propose_plan", json!({ "markdown": PLAN }))
+        .await
+        .unwrap();
+    assert!(r.contains("No facts are accepted yet"), "{r}");
+
+    // The same facts wait again rather than answer "talk" at once.
+    let f = propose();
+    assert_ne!(waiting(&a, &session, "facts").await["n"], first);
+    decide(&a, &session, "DECISION_APPROVE", "", accepted()).await;
+    assert!(f.await.unwrap().starts_with("accepted"));
+
+    let p = a.tool(&session, "propose_plan", json!({ "markdown": PLAN }));
+    waiting(&a, &session, "plan").await;
+    talk("Why two groups?", Value::Null).await;
+    talked(&p.await.unwrap(), "Why two groups?");
+    assert_eq!(get_goal(&a, &goal).await["goal"]["progress"], "setup");
+
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group_planning(&a, &goal, 1).await;
+    let changed = outline_plan(&a, &goal, 1)
+        .await
+        .replacen("Look at it", "Look at it closely", 1);
+    let _call = a.tool(&session, "propose_steps", json!({ "markdown": changed }));
+    waiting(&a, &session, "draft").await;
+    let r = a
+        .refused(
+            "GoalService/DecideGoalProposal",
+            json!({ "sessionId": session, "decision": "DECISION_TALK" }),
+        )
+        .await;
+    assert!(r.contains("can be talked through"), "{r}");
+}
+
 #[tokio::test]
 async fn the_stop_hook_nudges_a_review_a_group_and_a_setup_for_what_they_owe() {
     // A goal setup whose facts are accepted owes its next proposal.
@@ -13891,6 +14041,47 @@ async fn a_session_free_setup_is_decided_from_the_repository_session() {
     .await
     .unwrap();
     assert!(by == [repo.as_str()], "{by:?}");
+}
+
+/// A card the repository session proposed is talked through with it: the answer returns there in its own words, the goal
+/// and its status say who the reader talks with, and that session proposes again afterwards.
+#[tokio::test]
+async fn a_session_free_setup_is_talked_through_in_the_repository_session() {
+    let a = setup().await;
+    repository(&a);
+    let (goal, repo, _) = session_free(&a).await;
+    let propose = || {
+        a.tool(
+            &repo,
+            "propose_facts",
+            json!({ "goal": goal, "facts": facts() }),
+        )
+    };
+    let state = async || get_goal(&a, &goal).await["goal"]["state"].clone();
+    let status = async || at_once(&a, &repo, "goal_status", json!({ "goal": goal })).await;
+    let f = propose();
+    let first = waiting(&a, &repo, "facts").await["n"].clone();
+    decide(&a, &repo, "DECISION_TALK", "Too many.", accepted()).await;
+    let got = f.await.unwrap();
+    assert!(got.starts_with("talk:"), "{got}");
+    assert!(
+        got.contains("from this repository session and with the same `goal`"),
+        "{got}"
+    );
+    assert!(got.contains("Too many."), "{got}");
+    assert_eq!(state().await, "talking_it_through");
+    let s = status().await;
+    assert!(
+        s.contains("waits on: the reader, talking it through with the repository session"),
+        "{s}"
+    );
+
+    let f = propose();
+    assert_ne!(waiting(&a, &repo, "facts").await["n"], first);
+    assert_eq!(state().await, "setup");
+    decide(&a, &repo, "DECISION_APPROVE", "", accepted()).await;
+    assert!(f.await.unwrap().starts_with("accepted"));
+    assert_eq!(work_sessions(&a).await, 0, "nothing started");
 }
 
 /// ANVIL-451: only a repository session of the goal's own repository proposes for it, only while it is in setup, and

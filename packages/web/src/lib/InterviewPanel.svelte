@@ -3,13 +3,15 @@
 	goal interview (packages/ui/components/goal-setup/GoalSetupSurface.tsx). One question open at a time; a folded one
 	shows its answer in a line. Nothing is preselected: the agent's recommendation sits above the options with Use,
 	which fills it in. "Other…" is an answer of your own; a note opens on request, and Skip sends the question unanswered
-	(with the note, if any). Send answers replies to the agent's `propose_interview` call.
+	(with the note, if any). Send answers replies to the agent's `propose_interview` call; Talk it through sends what is
+	filled in as drafts and moves the talk to the terminal.
 -->
 <script lang="ts">
 	import { goal } from './api.ts';
 	import { startRequest } from './optimistic.ts';
 	import { btn } from '@anvil/design-system';
 	import NoteField from './NoteField.svelte';
+	import { TALK_HINT } from './board.ts';
 	import { Decision, type Proposal } from '../client/anvil/v1/issue_pb.ts';
 
 	let { proposal }: { proposal: Proposal } = $props();
@@ -21,6 +23,7 @@
 	const questions = $derived<Question[]>((JSON.parse(proposal.json || '{}') as { questions?: Question[] }).questions ?? []);
 	let answers = $state<Record<string, Answer>>({});
 	let active = $state('');
+	let overall = $state('');
 	let sending = $state<'pending' | 'failed' | ''>('');
 	let error = $state('');
 
@@ -32,6 +35,7 @@
 		seen = key;
 		answers = Object.fromEntries(questions.map((q) => [q.id, { selected: [], custom: '', note: '', skipped: false }]));
 		active = questions[0]?.id ?? '';
+		overall = '';
 	});
 
 	const labels = (q: Question, a: Answer) => [...(q.options ?? []).filter((o) => a.selected.includes(o.id)).map((o) => o.label), ...(a.custom.trim() ? [a.custom.trim()] : [])];
@@ -77,15 +81,16 @@
 		next(q.id);
 	}
 
-	function submit() {
+	function submit(decision: Decision.APPROVE | Decision.TALK) {
 		error = '';
-		// An empty answer reaches the agent as "(skipped)", its note with it.
-		const result = questions.map((q) => {
+		// An empty answer reaches the agent as "(skipped)", its note with it; a draft only when something is filled in.
+		const sent = decision === Decision.TALK ? questions.filter((q) => answered(q, answers[q.id]) || answers[q.id].note.trim()) : questions;
+		const result = sent.map((q) => {
 			const a = answers[q.id];
 			return { questionId: q.id, prompt: q.prompt, selected: a.selected, answer: labels(q, a).join('; '), note: a.note };
 		});
 		startRequest(
-			() => goal.decideGoalProposal({ sessionId: proposal.sessionId, decision: Decision.APPROVE, json: JSON.stringify({ answers: result }) }),
+			() => goal.decideGoalProposal({ sessionId: proposal.sessionId, decision, feedback: overall.trim(), json: JSON.stringify({ answers: result }) }),
 			(state, e) => {
 				sending = state;
 				error = e;
@@ -183,8 +188,10 @@
 	{/each}
 	<footer class="mt-auto flex flex-col gap-2 border-t border-border/60 px-3 py-3">
 		{#if error}<p role="alert" class="m-0 text-[var(--ds-danger)]">{error}</p>{/if}
-		<div class="flex items-center gap-2">
-			<button type="button" class={btn('primary')} disabled={sending === 'pending'} onclick={submit}>Send answers</button>
+		<NoteField bind:value={overall} label="Overall note" placeholder="Anything about the interview as a whole" />
+		<div class="flex flex-wrap items-center gap-2">
+			<button type="button" class={btn('primary')} disabled={sending === 'pending'} onclick={() => submit(Decision.APPROVE)}>Send answers</button>
+			<button type="button" class={btn()} disabled={sending === 'pending'} title={TALK_HINT} onclick={() => submit(Decision.TALK)}>Talk it through</button>
 			{#if sending === 'pending'}<span class="text-[length:var(--type-caption)] text-muted-foreground" role="status">Sending…</span>{/if}
 			{#if done < questions.length && sending !== 'pending'}<span class="text-[length:var(--type-caption)] text-muted-foreground">Unanswered ones go as skipped.</span>{/if}
 		</div>

@@ -340,6 +340,70 @@ test('a group runs in its own worktree: steps through /mcp, a manual tick, and i
 
 // ANVIL-365 fact 5: the plan council's challenges go back to the work session, and the card shows each with its
 // resolution. The fake CLI's council challenges what the plan's `CHALLENGE: ` lines say.
+test('Talk it through on each setup card', async ({ page }) => {
+	test.setTimeout(120_000);
+	await setCommands(page, fake);
+	const dir = repo();
+	const sessions: string[] = [];
+	const talk = 'Talk it through';
+	try {
+		await acceptedFacts(page, dir, sessions);
+		const session = page.url();
+
+		// The interview: what is filled in goes as a draft, with the note; unanswered questions stay out.
+		await say(page, 'interview');
+		const interview = page.getByRole('region', { name: 'Interview' });
+		await interview.getByRole('button', { name: 'Use', exact: true }).first().click();
+		await interview.getByRole('button', { name: '+ Overall note' }).click();
+		await typeIn(page, interview, 'Overall note', 'Stop and regroup');
+		await interview.getByRole('button', { name: 'Save', exact: true }).click();
+		await interview.getByRole('button', { name: talk }).click();
+		await expect(interview).toHaveCount(0);
+		await expect(screen(page)).toContainText('answer: talk:');
+		await expect(screen(page)).toContainText('Stop and regroup');
+		await expect(screen(page)).toContainText('Big ones only');
+		await expect(screen(page)).not.toContainText('(skipped)');
+
+		// The goal says so, wherever its state shows.
+		await page.getByRole('link', { name: 'Open the goal' }).click();
+		await expect(page.getByTestId('goal-state')).toHaveText('talking it through');
+		await expect(page.getByText('You are talking it through in its terminal')).toBeVisible();
+		await page.goto(session);
+
+		// The facts: the next card ends the talk; its comment and note go along.
+		const changed = [{ id: '1', text: 'made.txt has a title.', automated: true, test: 'checked by hand' }];
+		await say(page, `tool propose_facts ${JSON.stringify({ facts: changed })}`);
+		const facts = page.getByRole('region', { name: 'Facts' });
+		await facts.getByRole('button', { name: 'Comment on fact 1' }).click();
+		await typeIn(page, facts, 'Comment', 'Which title');
+		await facts.getByRole('button', { name: 'Save', exact: true }).click();
+		await facts.getByRole('button', { name: '+ Overall note' }).click();
+		await typeIn(page, facts, 'Overall note', 'Is this needed');
+		await facts.getByRole('button', { name: 'Save', exact: true }).click();
+		await facts.getByRole('button', { name: talk }).click();
+		await expect(facts).toHaveCount(0);
+		await expect(screen(page)).toContainText('comment: Which title');
+		await expect(screen(page)).toContainText('Is this needed');
+
+		// The plan: its overall comment is the note.
+		await say(page, 'plan plan.md');
+		const plan = page.getByRole('region', { name: 'Proposed plan' });
+		await plan.getByRole('button', { name: '+ Overall comment' }).click();
+		await typeIn(page, plan, 'Overall comment', 'Why two groups');
+		await plan.getByRole('button', { name: 'Save', exact: true }).click();
+		await plan.getByRole('button', { name: talk }).click();
+		await expect(plan).toHaveCount(0);
+		await expect(screen(page)).toContainText('Why two groups');
+		await page.getByRole('link', { name: 'Open the goal' }).click();
+		await expect(page.getByTestId('goal-state')).toHaveText('talking it through');
+	} finally {
+		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });
+		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+		await setCommands(page, '');
+	}
+});
+
 test('the plan card shows the council', async ({ page }) => {
 	test.setTimeout(120_000);
 	await setCommands(page, fake);
@@ -1177,6 +1241,18 @@ test('the repository session sets a goal up', async ({ page }) => {
 		await expect(here).toContainText('Waiting on you: the facts, below.');
 		await expect(card.getByText('Proposed by')).toContainText('Repository:');
 		await expect(page.getByRole('button', { name: 'Open the setup session' })).toHaveCount(0);
+		// Talked through: the page names the repository session as the place, and the same facts come back after it.
+		await facts.getByRole('button', { name: 'Talk it through' }).click();
+		await expect(facts).toHaveCount(0);
+		await expect(page.getByTestId('goal-state')).toHaveText('talking it through');
+		await expect(here).toContainText('You are talking it through in the repository session');
+		await expect(here.getByRole('button', { name: 'Open the repository session' })).toBeVisible();
+		await page.goto(terminal);
+		await expect(screen(page)).toContainText('answer: talk:');
+		await say(page, `tool propose_facts ${JSON.stringify({ goal, facts: FACTS })}`);
+		await expect(beside.getByTestId('fact')).toHaveCount(2);
+		await page.goto(`/local/goal?id=${goal}`);
+		await expect(here).toContainText('Waiting on you: the facts, below.');
 		await facts.getByRole('button', { name: 'Accept all' }).click();
 		await facts.getByRole('button', { name: 'Accept facts' }).click();
 		await expect(facts).toHaveCount(0);

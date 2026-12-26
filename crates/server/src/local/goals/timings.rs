@@ -80,13 +80,15 @@ enum Outcome {
     Approved,
     ApprovedWithFeedback,
     Denied,
+    TalkedThrough,
 }
 
 impl Outcome {
-    const ALL: [Outcome; 3] = [
+    const ALL: [Outcome; 4] = [
         Outcome::Approved,
         Outcome::ApprovedWithFeedback,
         Outcome::Denied,
+        Outcome::TalkedThrough,
     ];
 
     fn as_str(self) -> &'static str {
@@ -94,6 +96,7 @@ impl Outcome {
             Outcome::Approved => "approved",
             Outcome::ApprovedWithFeedback => "approved_with_feedback",
             Outcome::Denied => "denied",
+            Outcome::TalkedThrough => "talked_through",
         }
     }
 
@@ -102,7 +105,7 @@ impl Outcome {
     }
 
     fn approved(self) -> bool {
-        self != Outcome::Denied
+        matches!(self, Outcome::Approved | Outcome::ApprovedWithFeedback)
     }
 }
 

@@ -558,6 +558,8 @@ enum Decision {
   DECISION_APPROVE = 1;
   DECISION_APPROVE_WITH_FEEDBACK = 2;
   DECISION_DENY = 3;
+  // A goal setup's card only: decide nothing yet, talk in the session's terminal first.
+  DECISION_TALK = 4;
 }
 
 message DecideProposalRequest {

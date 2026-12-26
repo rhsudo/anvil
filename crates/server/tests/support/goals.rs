@@ -459,7 +459,7 @@ pub async fn decide(a: &Anvil, session: &str, decision: &str, feedback: &str, re
         let plan: Value = serde_json::from_str(p["json"].as_str().unwrap_or("null")).unwrap();
         plan["groups"].as_array().map_or(0, Vec::len)
     };
-    if decision != "DECISION_DENY"
+    if !matches!(decision, "DECISION_DENY" | "DECISION_TALK")
         && proposed
             .iter()
             .any(|p| p["sessionId"] == session && p["kind"] == "plan" && groups(p) > 1)

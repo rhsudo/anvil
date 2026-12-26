@@ -3,7 +3,7 @@
 //! and `anvil hook stop` (`relay`). Each connection opens with one line, a `Hello` naming its kind, its terminal
 //! session and that session's own MCP token (`cli_dirs`); both reach the CLI through the session's environment.
 
-use anvil_core::local::goal::SetupBy;
+use anvil_core::local::goal::{GoalState, SetupBy};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -1852,7 +1852,7 @@ impl Mcp {
                     .await?;
                 if by == SetupBy::Repository {
                     return Ok(format!(
-                        "created goal {} ({}). This session sets it up, and no work session runs: read sections 2 to 4 \
+                        "created goal {} ({}). This session sets it up, and no work session runs: read \"Talk it through\" and sections 2 to 4 \
                          of {} (the interview, the facts and the plan's template), then call propose_interview (only \
                          for questions this conversation left open), propose_facts and propose_plan with `goal`. Only \
                          the reader's answer on each card decides it. Never drop something the reader asked for: say \
@@ -3006,8 +3006,7 @@ fn live(g: &crate::proto::anvil::v1::Goal) -> bool {
 }
 
 fn goal_line(g: &crate::proto::anvil::v1::Goal) -> String {
-    let state =
-        anvil_core::local::goal::GoalState::parse(&g.state).map_or("unknown", |s| s.words());
+    let state = GoalState::parse(&g.state).map_or("unknown", |s| s.words());
     format!("goal {} ({}): {state}: {}\n", g.id, g.slug, g.title)
 }
 
@@ -3153,6 +3152,14 @@ fn goal_status(
     let waits = match (waiting.first(), g.progress.as_str(), thread) {
         (Some(kind), _, _) => format!("the reader's decision on the {kind}"),
         (None, _, Some(t)) => format!("an answer in inbox thread {} \"{}\"", t.id, t.subject),
+        (None, "setup", None) if g.state == GoalState::Talking.as_str() => format!(
+            "the reader, talking it through with {}",
+            if g.setup_by == crate::proto::anvil::v1::GoalSetupBy::GOAL_SETUP_BY_REPOSITORY {
+                "the repository session"
+            } else {
+                "its setup session"
+            }
+        ),
         (None, "setup", None)
             if g.setup_by == crate::proto::anvil::v1::GoalSetupBy::GOAL_SETUP_BY_REPOSITORY =>
         {

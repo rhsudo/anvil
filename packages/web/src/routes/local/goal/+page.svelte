@@ -205,6 +205,10 @@
 		const { session } = JSON.parse(json || '{}') as { session?: string };
 		return sessions.list.find((x) => x.id === session);
 	};
+	/** Talked through: the repository session that proposed last, where the reader talks with it. */
+	const talksWith = $derived(
+		byRepository && g?.state === 'talking_it_through' ? proposedBy((got?.stages ?? []).findLast((s) => ['interview', 'facts', 'plan'].includes(s.stage))?.json ?? '') : undefined
+	);
 	function decision(stage: string, json: string) {
 		const j = JSON.parse(json || '{}') as { decision?: string; group?: number; passed?: string };
 		if (stage === 'review') return `group ${j.group}`;
@@ -306,7 +310,7 @@
 								{#if g.sessionId && g.progress === 'setup'}
 									<div class={nextRow}>
 										<div class={nextWords}>
-											<span class="text-[12px] text-muted-foreground">Setting up</span><span class="text-[15px]">Its interview, facts and plan.</span>
+											<span class="text-[12px] text-muted-foreground">Setting up</span><span class="text-[15px]">{g.state === 'talking_it_through' ? 'You are talking it through in its terminal: it proposes again once you say to go on.' : 'Its interview, facts and plan.'}</span>
 											{#if g.stallSinceMs}<p class="m-0 text-[13px]" data-testid="goal-stall" role="status">{stallLabel(false, g.stallSinceMs)}</p>{/if}
 										</div>
 										<button type="button" class={btn('primary')} onclick={() => openSession(g.sessionId)}>Open the setup session</button>
@@ -314,8 +318,8 @@
 								{/if}
 								{#if byRepository}
 									<div class={nextRow} data-testid="goal-set-up-here">
-										<div class={nextWords}><span class="text-[12px] text-muted-foreground">Setting up in the repository session</span><span class="text-[15px]">{card ? `Waiting on you: the ${card.kind}, below.` : 'Nothing waits for you.'}</span></div>
-										{#if card}<button type="button" class={btn()} onclick={() => openSession(card.sessionId)}>Open the repository session</button>{/if}
+										<div class={nextWords}><span class="text-[12px] text-muted-foreground">Setting up in the repository session</span><span class="text-[15px]">{card ? `Waiting on you: the ${card.kind}, below.` : g.state === 'talking_it_through' ? 'You are talking it through in the repository session: it proposes again once you say to go on.' : 'Nothing waits for you.'}</span></div>
+										{#if card || talksWith}<button type="button" class={btn()} onclick={() => openSession(card?.sessionId ?? talksWith!.id)}>Open the repository session</button>{/if}
 									</div>
 								{/if}
 								{#if got.waitingPrs.length}

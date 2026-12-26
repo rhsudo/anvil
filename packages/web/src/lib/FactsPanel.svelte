@@ -3,7 +3,8 @@
 	one row each with its status dot and icon actions (accept, edit, comment, auto-verify, remove), Accept all and a
 	count in the header. Removed facts fold into a line at the end, each with Restore. Every fact accepted or removed with no comment accepts them; anything else sends the comments back for the
 	agent to revise. When the goal continues another, each fact is marked new, changed or kept, and kept ones arrive
-	accepted. After Plannotator's setup-goal fact sheet.
+	accepted. After Plannotator's setup-goal fact sheet. Talk it through sends the facts as they stand, as drafts, and
+	moves the talk to the terminal.
 -->
 <script lang="ts">
 	import { goal } from './api.ts';
@@ -11,6 +12,7 @@
 	import { btn, Icon, type IconName } from '@anvil/design-system';
 	import Editor from './Editor.svelte';
 	import NoteField from './NoteField.svelte';
+	import { TALK_HINT } from './board.ts';
 	import { Decision, type Proposal } from '../client/anvil/v1/issue_pb.ts';
 
 	let { proposal }: { proposal: Proposal } = $props();
@@ -19,6 +21,7 @@
 	type Item = { id: string; text: string; test: string; automated: boolean; accepted: boolean; removed: boolean; comment: string; mark: '' | 'new' | 'changed' | 'kept'; editing: boolean; draft: string; commenting: boolean };
 
 	let items = $state<Item[]>([]);
+	let overall = $state('');
 	let sending = $state<'pending' | 'failed' | ''>('');
 	let error = $state('');
 
@@ -27,6 +30,7 @@
 		const key = `${proposal.sessionId}/${proposal.n}`;
 		if (key === seen) return;
 		seen = key;
+		overall = '';
 		const j = JSON.parse(proposal.json || '{}') as { facts?: Fact[]; previous?: Fact[] };
 		const previous = j.previous ?? [];
 		items = (j.facts ?? []).map((f) => {
@@ -39,18 +43,22 @@
 	const open = $derived(items.filter((i) => !i.accepted && !i.removed).length);
 	const commented = $derived(items.filter((i) => i.comment.trim()).length);
 
-	function submit() {
+	function submit(talk = false) {
 		error = '';
 		const revise = open > 0 || commented > 0;
-		const feedback = revise
-			? `# Facts Feedback\n\n${items
+		// Talked through, each fact's comment goes with its draft.
+		const about =
+			revise && !talk
+				? `# Facts Feedback\n\n${items
 					.filter((i) => i.comment.trim() || (!i.accepted && !i.removed))
 					.map((i) => `- Fact ${i.id} (“${i.text}”): ${i.comment.trim() || 'not accepted yet'}`)
 					.join('\n')}`
-			: '';
+				: '';
+		const feedback = [about, overall.trim()].filter(Boolean).join('\n\n');
+		const decision = talk ? Decision.TALK : revise ? Decision.DENY : Decision.APPROVE;
 		const facts = items.map(({ id, text, test, automated, accepted, removed, comment }) => ({ id, text, test, automated, accepted, removed, comment }));
 		startRequest(
-			() => goal.decideGoalProposal({ sessionId: proposal.sessionId, decision: revise ? Decision.DENY : Decision.APPROVE, feedback, json: JSON.stringify({ facts }) }),
+			() => goal.decideGoalProposal({ sessionId: proposal.sessionId, decision, feedback, json: JSON.stringify({ facts }) }),
 			(state, e) => {
 				sending = state;
 				error = e;
@@ -195,8 +203,10 @@
 			{open || commented ? `${open} not decided, ${commented} commented: sending asks the agent to revise.` : 'All decided: sending accepts them.'}
 		</p>
 		{#if error}<p role="alert" class="m-0 text-[var(--ds-danger)]">{error}</p>{/if}
-		<div class="flex gap-2">
-			<button type="button" class={btn('primary')} disabled={sending === 'pending'} onclick={submit}>{open || commented ? 'Send for revision' : 'Accept facts'}</button>
+		<NoteField bind:value={overall} label="Overall note" placeholder="Anything about the facts as a whole" />
+		<div class="flex flex-wrap gap-2">
+			<button type="button" class={btn('primary')} disabled={sending === 'pending'} onclick={() => submit()}>{open || commented ? 'Send for revision' : 'Accept facts'}</button>
+			<button type="button" class={btn()} disabled={sending === 'pending'} title={TALK_HINT} onclick={() => submit(true)}>Talk it through</button>
 			{#if sending === 'pending'}<span class="self-center text-[length:var(--type-caption)] text-muted-foreground" role="status">Sending…</span>{/if}
 		</div>
 	</footer>

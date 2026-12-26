@@ -9,6 +9,7 @@
 	import { goal, issue } from './api.ts';
 	import Editor from './Editor.svelte';
 	import NoteField from './NoteField.svelte';
+	import { TALK_HINT } from './board.ts';
 	import { exportAnnotations, type Annotation } from './annotations.ts';
 	import { fences } from './diagrams/fences.ts';
 	import { startRequest } from './optimistic.ts';
@@ -164,11 +165,11 @@
 	function decide(decision: Decision) {
 		error = '';
 		const about: [string, string] = forIssue ? ['Issue Feedback', 'issue'] : correction ? ['Verify Feedback', 'verify correction'] : ['Plan Feedback', 'plan'];
-		const feedback = decision === Decision.APPROVE ? '' : exportAnnotations(all, ...about);
+		const feedback = decision === Decision.APPROVE || (decision === Decision.TALK && !all.length) ? '' : exportAnnotations(all, ...about);
 		startRequest(
 			async () => {
 				const { issueId, sessionId } = proposal;
-				const choice = groups.length > 1 && decision !== Decision.DENY ? prs : GoalPrs.UNSPECIFIED;
+				const choice = groups.length > 1 && decision !== Decision.DENY && decision !== Decision.TALK ? prs : GoalPrs.UNSPECIFIED;
 				if (!forIssue) return void (await goal.decideGoalProposal({ sessionId, decision, feedback, prs: choice }));
 				await issue.decideProposal({ sessionId, decision, feedback });
 				if (decision !== Decision.DENY) onapproved?.(issueId);
@@ -314,6 +315,7 @@
 			<button type="button" class={btn('primary')} disabled={sending === 'pending'} onclick={() => decide(Decision.APPROVE)}>Approve</button>
 			<button type="button" class={btn()} disabled={sending === 'pending' || !all.length} onclick={() => decide(Decision.APPROVE_WITH_FEEDBACK)}>Approve with feedback</button>
 			<button type="button" class={btn()} disabled={sending === 'pending' || !all.length} onclick={() => decide(Decision.DENY)}>Deny with feedback</button>
+			{#if proposal.kind === 'plan'}<button type="button" class={btn()} disabled={sending === 'pending'} title={TALK_HINT} onclick={() => decide(Decision.TALK)}>Talk it through</button>{/if}
 			{#if sending === 'pending'}<span class="self-center text-[length:var(--type-caption)] text-muted-foreground" role="status">Sending…</span>{/if}
 		</div>
 	</footer>

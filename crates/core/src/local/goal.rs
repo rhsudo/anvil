@@ -60,6 +60,8 @@ impl Progress {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GoalState {
     Setup,
+    /// In setup, its last card answered with "Talk it through": until the next one, the session waits on the reader.
+    Talking,
     SetupFailed,
     SetupCancelled,
     NotStarted,
@@ -72,8 +74,9 @@ pub enum GoalState {
 }
 
 impl GoalState {
-    pub const ALL: [GoalState; 10] = [
+    pub const ALL: [GoalState; 11] = [
         GoalState::Setup,
+        GoalState::Talking,
         GoalState::SetupFailed,
         GoalState::SetupCancelled,
         GoalState::NotStarted,
@@ -88,6 +91,7 @@ impl GoalState {
     pub fn as_str(self) -> &'static str {
         match self {
             GoalState::Setup => "setup",
+            GoalState::Talking => "talking_it_through",
             GoalState::SetupFailed => "setup_failed",
             GoalState::SetupCancelled => "setup_cancelled",
             GoalState::NotStarted => "not_started",
@@ -107,6 +111,7 @@ impl GoalState {
     /// The words for a message: "waiting on CI", not "waiting_on_ci".
     pub fn words(self) -> &'static str {
         match self {
+            GoalState::Talking => "talking it through",
             GoalState::SetupFailed => "setup failed",
             GoalState::SetupCancelled => "setup cancelled",
             GoalState::NotStarted => "not started",

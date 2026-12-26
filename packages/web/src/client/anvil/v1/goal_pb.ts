@@ -134,7 +134,7 @@ export type Goal = Message<"anvil.v1.Goal"> & {
   startsSession: boolean;
 
   /**
-   * Where it is, for the reader: setup | setup_failed | setup_cancelled | not_started | building | final_checks |
+   * Where it is, for the reader: setup | talking_it_through | setup_failed | setup_cancelled | not_started | building | final_checks |
    * waiting_on_ci | waiting_to_merge | done | ended. Worked out from `progress` ("ready" is the five in the middle), its
    * groups, final gate and PR.
    *
@@ -575,7 +575,7 @@ export type GoalProposal = Message<"anvil.v1.GoalProposal"> & {
   decidedMs: bigint;
 
   /**
-   * approved | approved_with_feedback | denied; empty while undecided.
+   * approved | approved_with_feedback | denied | talked_through; empty while undecided.
    *
    * @generated from field: string decision = 6;
    */

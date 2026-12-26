@@ -87,6 +87,10 @@ stateDiagram-v2
      group only writes down, as documentation, what was approved.
    - **The grill is never nudged:** the Stop hook sends a setup session back for its next proposal only once it made its
      first.
+   - **Any card can be talked through.** "Talk it through" on the interview, the facts or the plan decides nothing: the
+     session gets the note and what was filled in as drafts, stops proposing and talks in its terminal, one question at a
+     time. The goal shows "talking it through" and the session owes nothing, so it is never nudged, until its next
+     proposal, which it makes once the reader says to go on.
    - **Each fact names the test that will prove it**: a test in any existing suite (Rust, Playwright, unit), by file
      and name, or "checked by hand" for what no test can show (how a screen feels, how a doc reads). The session
      writes the names; the reader approves the facts, not the names. Anvil and the reviews hold the names to account.
@@ -118,6 +122,8 @@ stateDiagram-v2
    - The repository session proposes the interview (only for questions left open), the facts and the plan, naming the
      goal on each call. The reader decides each card, on the goal page or beside the terminal, and the answer returns to
      the session that proposed. Nothing said in the conversation decides one. The plan council runs as always.
+   - A card can be talked through here too: the talk is in the repository session that proposed it, which the goal page
+     opens.
    - Any repository session of the goal's repository may carry the setup on; one card waits per goal.
    - The approved plan makes the goal ready and starts nothing. The reader starts or queues it.
    - Its one work session starts with group 1. The brief of each group has the issue and its comments, and names the
