@@ -1069,7 +1069,7 @@ async fn the_point_of_contact_is_told_once_per_head_when_a_queued_pr_may_merge()
     assert_eq!(candidates().await, ["q"]);
     sqlx::query(
         "INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) \
-         VALUES (0, 'system', 'forgejo', 'goal', ?, 'pr_event', 'null', '{\"kind\":\"merged\",\"group\":1}')",
+         VALUES (0, 'system', 'forgejo', 'goal', ?, 'pr_event', 'null', '{\"kind\":\"merged\",\"group\":1,\"pr\":1}')",
     )
     .bind(GOAL)
     .execute(pool)

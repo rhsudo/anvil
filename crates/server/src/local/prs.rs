@@ -67,12 +67,14 @@ pub struct List {
     pub repo: Option<String>,
     pub open: bool,
 }
-/// Changes the title or the description, whichever is set.
+/// Changes the title, the description or the base, whichever is set.
 pub struct Edit {
     pub repo: String,
     pub number: u64,
     pub title: Option<String>,
     pub body: Option<String>,
+    /// A branch of the repository; refused once merged.
+    pub base: Option<String>,
 }
 /// Closes or reopens. Merged is the merge's alone.
 pub struct SetState {
@@ -390,16 +392,32 @@ impl LocalPrs {
     }
 
     async fn edit(&self, e: Edit) -> Result<(), AppError> {
-        self.get(&e.repo, e.number).await?;
+        let pr = self.get(&e.repo, e.number).await?;
+        if let Some(base) = &e.base {
+            if pr.state == LocalPrState::Merged {
+                return Err(AppError::Precondition(format!(
+                    "Local PR #{} is merged: its base stays.",
+                    pr.number
+                )));
+            }
+            if *base == pr.head {
+                return Err(AppError::Invalid(
+                    "The head and the base are the same branch.".into(),
+                ));
+            }
+            branch_sha(&pr.repo, base).await?;
+        }
         if e.title.as_deref().is_some_and(|t| t.trim().is_empty()) {
             return Err(AppError::Invalid("Give the PR a title.".into()));
         }
         sqlx::query(
-            "UPDATE local_prs SET title = COALESCE(?, title), body = COALESCE(?, body), updated_ms = MAX(updated_ms + 1, ?) \
+            "UPDATE local_prs SET title = COALESCE(?, title), body = COALESCE(?, body), \
+             base = COALESCE(?, base), updated_ms = MAX(updated_ms + 1, ?) \
              WHERE repo_path = ? AND number = ?",
         )
         .bind(e.title.as_deref().map(str::trim))
         .bind(e.body)
+        .bind(e.base)
         .bind(now_ms())
         .bind(&e.repo)
         .bind(e.number as i64)
@@ -610,7 +628,7 @@ fn not_merged(e: AppError) -> AppError {
 }
 
 /// The worktree that has `branch` checked out, if any.
-async fn checked_out(repo: &str, branch: &str) -> Result<Option<String>, AppError> {
+pub(crate) async fn checked_out(repo: &str, branch: &str) -> Result<Option<String>, AppError> {
     let list = crate::local::git_text(repo, &["worktree", "list", "--porcelain"]).await?;
     let want = format!("branch refs/heads/{branch}");
     let mut path = None;
@@ -624,71 +642,59 @@ async fn checked_out(repo: &str, branch: &str) -> Result<Option<String>, AppErro
     Ok(None)
 }
 
+/// Moves `branch` from `from` to `to`, a commit on top of it. Checked out, it is fast-forwarded in its worktree, which
+/// must be clean; otherwise the ref moves only if it still is at `from` (compare-and-swap).
+pub(crate) async fn advance(
+    repo: &str,
+    branch: &str,
+    (from, to): (&str, &str),
+    reason: &str,
+) -> Result<(), AppError> {
+    let git = crate::local::git_text;
+    let Some(wt) = checked_out(repo, branch).await? else {
+        let reference = format!("refs/heads/{branch}");
+        git(repo, &["update-ref", "-m", reason, &reference, to, from]).await?;
+        return Ok(());
+    };
+    let dirty = git(&wt, &["status", "--porcelain", "--untracked-files=no"]).await?;
+    if !dirty.is_empty() {
+        return Err(AppError::Precondition(format!(
+            "{branch} is checked out in {wt} with uncommitted changes. Commit or stash them first."
+        )));
+    }
+    git(&wt, &["merge", "--ff-only", "--quiet", to]).await?;
+    Ok(())
+}
+
 /// Squashes `head` (at `head_sha`) onto the PR's base with Git's plumbing, then moves the base: one commit whose
-/// parent is the base and whose tree is the merge's. Nothing is touched when the two conflict. A checked-out base is
-/// fast-forwarded in its worktree, which must be clean; otherwise the ref moves only if it still points where the
-/// commit was built (compare-and-swap).
+/// parent is the base and whose tree is the merge's. Nothing is touched when the two conflict.
 async fn squash(
     pr: &LocalPr,
     head_sha: &str,
     title: &str,
     message: &str,
 ) -> Result<String, AppError> {
-    let git = crate::local::git_text;
     let base = branch_sha(&pr.repo, &pr.base).await?;
-    // A conflict exits 1 with nothing on stderr. Anything git says on stderr is a failure, even with exit 0: a tree it
-    // could not read is left out of the result, and committing that would drop the head's files.
-    let args = ["merge-tree", "--write-tree", base.as_str(), head_sha];
-    let out = crate::local::git_output(&pr.repo, &args)
+    let tree = crate::local::merge_tree(&pr.repo, &base, head_sha)
         .await
         .map_err(not_merged)?;
-    if !out.stderr.is_empty() {
-        return Err(not_merged(crate::local::git_failed(&args, &out.stderr)));
-    }
-    if !out.status.success() {
+    let Some(tree) = tree else {
         return Err(AppError::Precondition(format!(
             "Not merged: {} does not merge cleanly into {}. Merge {} into it and resolve the conflicts first.",
             pr.head, pr.base, pr.base
         )));
-    }
-    let tree = String::from_utf8_lossy(&out.stdout);
-    let tree = tree.lines().next().unwrap_or_default().to_owned();
-    let mut args = vec![
-        "commit-tree",
-        tree.as_str(),
-        "-p",
-        base.as_str(),
-        "-m",
-        title,
-    ];
+    };
+    let mut args = vec!["commit-tree", &tree, "-p", &base, "-m", title];
     if !message.is_empty() {
         args.extend(["-m", message]);
     }
-    let commit = git(&pr.repo, &args).await.map_err(not_merged)?;
-    match checked_out(&pr.repo, &pr.base).await? {
-        Some(wt) => {
-            let dirty = git(&wt, &["status", "--porcelain", "--untracked-files=no"]).await?;
-            if !dirty.is_empty() {
-                return Err(AppError::Precondition(format!(
-                    "Not merged: {} is checked out in {wt} with uncommitted changes. Commit or stash them first.",
-                    pr.base
-                )));
-            }
-            git(&wt, &["merge", "--ff-only", "--quiet", &commit])
-                .await
-                .map_err(not_merged)?;
-        }
-        None => {
-            let reference = format!("refs/heads/{}", pr.base);
-            let reason = format!("anvil: squash local PR #{}", pr.number);
-            git(
-                &pr.repo,
-                &["update-ref", "-m", &reason, &reference, &commit, &base],
-            )
-            .await
-            .map_err(not_merged)?;
-        }
-    }
+    let commit = crate::local::git_text(&pr.repo, &args)
+        .await
+        .map_err(not_merged)?;
+    let reason = format!("anvil: squash local PR #{}", pr.number);
+    advance(&pr.repo, &pr.base, (&base, &commit), &reason)
+        .await
+        .map_err(not_merged)?;
     Ok(commit)
 }
 

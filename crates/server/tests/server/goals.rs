@@ -1198,6 +1198,7 @@ pub(crate) const GROUPS: &str = "# Plan: two files
 ## Group 1: First file
 
 Facts: 1
+Leaves main working: unused. Nothing reads it yet.
 
 - [ ] Write a.txt — verify: `test -f a.txt`
 - [ ] Look at it — verify: evidence
@@ -1205,6 +1206,7 @@ Facts: 1
 ## Group 2: Second file
 
 Facts: 2
+Leaves main working: complete. It is the last part.
 
 - [ ] Write b.txt — verify: `test -f b.txt`
 ";
@@ -3655,7 +3657,7 @@ async fn a_session_reads_ci_for_its_branch_head_or_a_pr_without_the_token() {
 
 /// One-shot on `issue`: the goal's id and the group session's.
 /// One-shot `steps` (step lines) in the plan template: a one-shot has no accepted facts, so its Facts are sourced.
-fn plan_of(steps: &str) -> String {
+pub(crate) fn plan_of(steps: &str) -> String {
     format!(
         "## Context\n\nThe repository as it is: README:1.\n\n## Facts\n\n- The repository has a README — source: \
          README:1\n\n## Steps\n\n{steps}\n\n## Risks\n\nNone.\n"
@@ -3663,7 +3665,7 @@ fn plan_of(steps: &str) -> String {
 }
 
 /// The goal and its group's plan session.
-async fn one_shot(a: &Anvil, issue: &str, open_pr: bool) -> (String, String) {
+pub(crate) async fn one_shot(a: &Anvil, issue: &str, open_pr: bool) -> (String, String) {
     let r = a
         .ok(
             "GoalService/OneShot",
@@ -6400,9 +6402,10 @@ async fn ending_a_goal_prunes_the_removed_worktrees_container_volumes() {
 #[tokio::test]
 async fn while_a_steps_verify_runs_the_page_says_so_and_the_reader_cannot_tick_it() {
     let a = setup().await;
-    let plan = "# Plan: one wait\n\n## Group 1: Wait\n\nFacts: 1\n\n\
+    let plan = "# Plan: one wait\n\n## Group 1: Wait\n\nFacts: 1\nLeaves main working: unused. Nothing reads it yet.\n\n\
                 - [ ] Wait for go — verify: `while [ ! -f go ]; do sleep 0.1; done`\n\n\
-                ## Group 2: After\n\nFacts: 2\n\n- [ ] Look — verify: evidence\n";
+                ## Group 2: After\n\nFacts: 2\nLeaves main working: complete. It is the last part.\n\n\
+                - [ ] Look — verify: evidence\n";
     let (goal, _slug) = ready_with(&a, plan).await;
     let session = start_group(&a, &goal, 1).await;
     let wt = worktree(&a, &goal, 1);

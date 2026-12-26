@@ -450,17 +450,29 @@ pub async fn waiting(a: &Anvil, session: &str, kind: &str) -> Value {
     p.into_iter().find(|p| p["sessionId"] == session).unwrap()
 }
 
+/// The reader's decision on what `session` proposed. A plan of two or more groups is approved with one pull request for
+/// the goal, not Anvil's default: `group_prs` tests the other choice.
 pub async fn decide(a: &Anvil, session: &str, decision: &str, feedback: &str, result: Value) {
+    let mut call = json!({ "sessionId": session, "decision": decision, "feedback": feedback });
+    let proposed = proposals_until(&a.base, |_| true).await;
+    let groups = |p: &Value| -> usize {
+        let plan: Value = serde_json::from_str(p["json"].as_str().unwrap_or("null")).unwrap();
+        plan["groups"].as_array().map_or(0, Vec::len)
+    };
+    if decision != "DECISION_DENY"
+        && proposed
+            .iter()
+            .any(|p| p["sessionId"] == session && p["kind"] == "plan" && groups(p) > 1)
+    {
+        call["prs"] = json!("GOAL_PRS_WHOLE_GOAL");
+    }
     let json = if result.is_null() {
         String::new()
     } else {
         result.to_string()
     };
-    a.ok(
-        "GoalService/DecideGoalProposal",
-        json!({ "sessionId": session, "decision": decision, "feedback": feedback, "json": json }),
-    )
-    .await;
+    call["json"] = json!(json);
+    a.ok("GoalService/DecideGoalProposal", call).await;
 }
 
 pub fn facts() -> Value {
@@ -485,12 +497,14 @@ Virtualise the diff.
 ## Group 1: Virtual list
 
 Facts: 1
+Leaves main working: unused. Nothing reads it yet.
 
 - [ ] Render only visible rows — verify: `cargo test -p anvil-core`
 
 ## Group 2: Progress
 
 Facts: 2
+Leaves main working: complete. It is the last part.
 
 - [ ] Show a progress bar — verify: evidence
 
@@ -517,7 +531,8 @@ pub async fn through_plan_with(a: &Anvil, session: &str, decision: &str, plan: &
     let p = a.tool(session, "propose_plan", json!({ "markdown": plan }));
     let shown = waiting(a, session, "plan").await;
     let groups: Value = serde_json::from_str(shown["json"].as_str().unwrap()).unwrap();
-    assert_eq!(groups["groups"].as_array().unwrap().len(), 2, "{shown}");
+    let count = plan.matches("\n## Group ").count();
+    assert_eq!(groups["groups"].as_array().unwrap().len(), count, "{shown}");
     decide(a, session, decision, "", Value::Null).await;
     p.await.unwrap()
 }

@@ -20,6 +20,7 @@ mod comments;
 mod commits;
 mod flags;
 mod goals;
+mod group_prs;
 mod guide;
 mod illustration_check;
 mod illustrations;

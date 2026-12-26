@@ -1,13 +1,14 @@
-//! The final gate (docs/goal-spec-workflow.md): once the goal's last group is closed, its work session calls
-//! `final_gate`. The goal verify runs each fact's named test at the goal's head and at its base
+//! The final gate (docs/goal-spec-workflow.md): once the last group of a pull request is closed, the goal's work session
+//! calls `final_gate`. A goal has one pull request, or one per group, each with a gate of its own over its groups. The goal verify runs each fact's named test at the goal's head and at its base
 //! (`anvil_core::local::proof`), and reports what is still open. What it found is the goal's `final` stage, kept per
-//! head, so a call on the same head runs nothing again. A goal of two or more groups then gets the final review: the
+//! head, so a call on the same head runs nothing again. A pull request of two or more groups then gets the final review: the
 //! built-in AI review of its whole diff, in the AI review panel, given the goal plan and what the verify found.
 //! What both found comes back together, for one fix round: the session records its verdicts, fixes, and calls again; the
 //! fixes' touched tests and every fact's test run, no second review, and the gate passes with the fixes pushed.
 //! Then the session writes the PR's title and description (`write_pr_description`): one edit, out of `WIP:`.
 
 use super::group::finish::{Ending, Finishing, Step, TOUCHED, unchanged};
+use super::group::stack::{Behind, Whole, behind, stops};
 use super::group::{
     GoalIssue, Ran, Running, VERIFY_LIMIT, check_commits, git_text, on_branch, pr_target,
     prune_volumes, ready_to_merge, run_whole, seed, tail, worktree_path,
@@ -23,15 +24,18 @@ use anvil_core::local::proof::{self, AtBase, AtHead};
 use std::path::{Path, PathBuf};
 use tokio::sync::watch;
 
-/// What the final gate found, as the goal's `final` stage keeps it (one row per goal).
+/// What the final gate found, as the goal's `final` stage keeps it (one row per pull request).
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct Gate {
     session: String,
+    /// The last group on its pull request. 0 in a gate kept before each had its own: the goal's last.
+    #[serde(default)]
+    group: i64,
     /// The first call's commit: what the final review read, and what the fixes count from.
     head: String,
     /// The commit the facts' results are of; empty before the first verify ends.
     at: String,
-    /// Where the goal's work left the default branch.
+    /// Where the pull request's work left the branch it goes into.
     base: String,
     facts: Vec<Proof>,
     /// Completeness: steps still open and accepted facts in no group.
@@ -66,7 +70,7 @@ pub(super) struct Gate {
 enum Review {
     /// The AI's findings as markdown; empty when it found nothing.
     Findings(String),
-    /// A goal of one group: its group review read the same diff.
+    /// A pull request of one group: its group review read the same diff.
     NotNeeded,
     /// Why it didn't run.
     NotRun(String),
@@ -78,7 +82,8 @@ impl Review {
             Review::Findings(f) if f.is_empty() => "The review found nothing.\n".into(),
             Review::Findings(f) => format!("{}\n", f.trim_end()),
             Review::NotNeeded => {
-                "Not needed: the goal has one group, whose review read the same diff.\n".into()
+                "Not needed: the pull request has one group, whose review read the same diff.\n"
+                    .into()
             }
             Review::NotRun(why) => format!(
                 "It did not run: {why}. The reader can start it from the AI review panel.\n"
@@ -113,6 +118,9 @@ struct Proof {
     at_base: Option<AtBase>,
     /// The end of what its run at the head printed, when it didn't pass there.
     output: String,
+    /// An earlier PR's group makes it true: `at_base` is what that PR's own gate saw.
+    #[serde(default)]
+    earlier: bool,
 }
 
 /// One group's departure from the goal plan and its deviations.
@@ -137,9 +145,12 @@ impl Proof {
                 "its command passed without running its test (`{test}`): `{}`",
                 self.command.as_deref().unwrap_or_default()
             ),
-            AtHead::Passed if self.at_base.is_some_and(AtBase::finding) => format!(
-                "its test passes without the goal's change too, so it proves nothing (`{test}`)"
-            ),
+            // An earlier one's was answered at its own gate.
+            AtHead::Passed if !self.earlier && self.at_base.is_some_and(AtBase::finding) => {
+                format!(
+                    "its test passes without the goal's change too, so it proves nothing (`{test}`)"
+                )
+            }
             AtHead::Passed => return None,
         };
         Some(format!("Fact {id} ({text}): {said}"))
@@ -160,8 +171,12 @@ impl Proof {
             Some(AtBase::DoesNotCompile) => "does not compile against the base",
             Some(AtBase::NotProven) => "not proven at the base",
         };
+        let whose = match self.earlier {
+            true => " of its own pull request",
+            false => "",
+        };
         format!(
-            "- Fact {} ({}): `{}` {head}, {base}",
+            "- Fact {} ({}): `{}` {head}, {base}{whose}",
             self.id, self.text, self.test
         )
     }
@@ -295,16 +310,16 @@ impl Kept {
 /// A final_gate call Anvil let start: the goal is busy until its `Ending` drops.
 pub struct Job {
     goal: String,
-    /// The goal's last closed group, whose row carries the phase.
+    /// The last closed group on the pull request, whose row carries the phase.
     n: i64,
     cwd: String,
     worktree: String,
     /// The last group's base: the commits since it are checked as its Close checks them.
     group_base: String,
     branch: String,
-    /// Whether the goal's PR is on Forgejo, so the fixes are pushed.
+    /// Whether the PR is on Forgejo, so the fixes are pushed.
     push: bool,
-    /// Whether the goal has a PR, whose description the session writes next.
+    /// Whether there is a PR, whose description the session writes next.
     pr: bool,
     /// HEAD when the call began.
     head: String,
@@ -316,6 +331,8 @@ pub struct Job {
     gate: Gate,
     /// The approved goal plan, for the final review.
     plan: String,
+    /// The goal's last of several PRs: the final review reads the whole goal, not this PR alone.
+    whole: Option<Whole>,
     /// The approved steps' commands, in plan order.
     verifies: Vec<String>,
     /// Turns true on Stop.
@@ -323,13 +340,20 @@ pub struct Job {
 }
 
 impl Job {
+    /// No description is left to write: it was, or there is no PR.
+    fn described(&self) -> bool {
+        !self.pr || self.gate.described.is_some()
+    }
+
     /// What the session does once the gate passed.
     fn after(&self) -> &'static str {
-        if self.pr {
+        if self.pr && self.described() {
+            "The pull request has its description already."
+        } else if self.pr {
             "Now write the pull request's title and description: call write_pr_description once (the group-session \
              skill's Final gate section says how)."
         } else {
-            "The goal has no pull request, and the reader is told that it is ready: stop here."
+            "There is no pull request to describe: the reader is told that the work is ready."
         }
     }
 }
@@ -343,20 +367,139 @@ test that fails without the fix. A finding's `Fix:` is a suggestion: check it fi
 3. Call final_gate again: Anvil runs the tests the fixes touch and every fact's test (there is no second review), and \
 the gate passes when they do.";
 
-/// Whether the goal's final gate has passed.
+/// Whether the final gate of the goal's last PR has passed.
 pub fn gate_passed(got: &GetGoalResponse) -> bool {
+    let closed = got.groups.iter().filter(|g| g.state == "closed");
+    let last = closed.map(|g| i64::from(g.n)).max().unwrap_or_default();
     got.stages
         .iter()
-        .find(|s| s.stage == "final")
-        .and_then(|s| serde_json::from_str::<Value>(&s.json).ok())
-        .is_some_and(|j| j["passed"].is_string())
+        .filter(|s| s.stage == "final")
+        .filter_map(|s| serde_json::from_str::<Value>(&s.json).ok())
+        .any(|j| j["group"].as_i64().unwrap_or(last) == last && j["passed"].is_string())
 }
 
-/// The PR's description: the session's text, `Closes` the goal's forge issue when it has one, and the Anvil key.
-fn body(description: &str, issue: &GoalIssue) -> String {
+/// The group `gg` whose PR is at its final gate: the latest closed one, no group running, once it ends its PR or no group
+/// is left to start.
+const AT_GATE: &str = "gg.state = 'closed' \
+     AND gg.n = (SELECT MAX(o.n) FROM goal_groups o WHERE o.goal_id = gg.goal_id AND o.state = 'closed') \
+     AND NOT EXISTS (SELECT 1 FROM goal_groups o WHERE o.goal_id = gg.goal_id AND o.state = 'running') \
+     AND (gg.ends_pr = 1 \
+       OR NOT EXISTS (SELECT 1 FROM goal_groups o WHERE o.goal_id = gg.goal_id AND o.state = 'not_started'))";
+
+/// The first group on group `n`'s PR: the one after the last earlier group that ended one. A PR given up (Group done)
+/// ended none: its commits land with the next one's.
+async fn first_on_pr(pool: &SqlitePool, goal: &str, n: i64) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT COALESCE(MAX(n), 0) + 1 FROM goal_groups WHERE goal_id = ? AND n < ? AND ends_pr = 1 \
+         AND NOT (state = 'done' AND done_by = 'reader')",
+    )
+    .bind(goal)
+    .bind(n)
+    .fetch_one(pool)
+    .await
+}
+
+/// The first group that the gate of the PR group `n` ends covers: the goal's last PR stands for the whole goal.
+async fn first_covered(pool: &SqlitePool, goal: &str, n: i64) -> Result<i64, sqlx::Error> {
+    let later: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM goal_groups WHERE goal_id = ? AND n > ?)")
+            .bind(goal)
+            .bind(n)
+            .fetch_one(pool)
+            .await?;
+    match later {
+        true => first_on_pr(pool, goal, n).await,
+        false => Ok(1),
+    }
+}
+
+/// The gate kept for the PR that group `n` ends, as stored.
+pub(super) async fn kept_for(
+    pool: &SqlitePool,
+    goal: &str,
+    n: i64,
+) -> Result<Option<Value>, AppError> {
+    let json: Option<String> = sqlx::query_scalar(
+        "SELECT json FROM goal_stages WHERE goal_id = ? AND stage = 'final' \
+         AND COALESCE(json_extract(json, '$.group'), ?2) = ?2 ORDER BY n DESC LIMIT 1",
+    )
+    .bind(goal)
+    .bind(n)
+    .fetch_optional(pool)
+    .await?;
+    Ok(json.map(|j| serde_json::from_str(&j).unwrap_or_default()))
+}
+
+/// What the goal's next group waits for, no group running.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Held {
+    /// This closed group's PR has its final gate or its description to come.
+    Gate(i64),
+    /// The session has to look at this PR first.
+    Look(String),
+    /// This PR was closed without a merge.
+    Closed(String),
+}
+
+pub(super) async fn holds(pool: &SqlitePool, goal: &str) -> Result<Option<Held>, AppError> {
+    let left: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM goal_groups WHERE goal_id = ? AND state = 'not_started')",
+    )
+    .bind(goal)
+    .fetch_one(pool)
+    .await?;
+    if !left {
+        return Ok(None);
+    }
+    if let Some(n) = unpassed(pool, goal).await? {
+        return Ok(Some(Held::Gate(n)));
+    }
+    Ok(stops(pool, goal).await?)
+}
+
+/// The closed group whose PR's own final gate is to come: until it passed and the PR is described.
+pub(super) async fn unpassed(pool: &SqlitePool, goal: &str) -> Result<Option<i64>, AppError> {
+    let sql = format!("SELECT gg.n FROM goal_groups gg WHERE gg.goal_id = ? AND {AT_GATE}");
+    let n: Option<i64> = sqlx::query_scalar(&sql)
+        .bind(goal)
+        .fetch_optional(pool)
+        .await?;
+    let Some(n) = n else {
+        return Ok(None);
+    };
+    let gate = kept_for(pool, goal, n).await?.unwrap_or_default();
+    let done = gate["passed"].is_string()
+        && (gate["described"].is_string() || pr_of(pool, goal, n).await?.is_none());
+    Ok(Some(n).filter(|_| !done))
+}
+
+/// The goal's title, with the groups on group `n`'s PR when others are on another.
+pub(super) async fn pr_name(pool: &SqlitePool, goal: &str, n: i64) -> Result<String, AppError> {
+    let first = first_on_pr(pool, goal, n).await?;
+    let (title, group, last): (String, String, i64) = sqlx::query_as(
+        "SELECT g.title, gg.title, (SELECT MAX(o.n) FROM goal_groups o WHERE o.goal_id = g.id) FROM goals g \
+         JOIN goal_groups gg ON gg.goal_id = g.id WHERE g.id = ? AND gg.n = ?",
+    )
+    .bind(goal)
+    .bind(n)
+    .fetch_one(pool)
+    .await?;
+    Ok(if first == 1 && n == last {
+        title
+    } else if first == n {
+        format!("{title}: {group}")
+    } else {
+        format!("{title}: groups {first} to {n}")
+    })
+}
+
+/// The PR's description: the session's text, `Closes` the goal's forge issue when it has one (`Part of` it before the
+/// goal's `last` PR), and the Anvil key.
+fn body(description: &str, issue: &GoalIssue, last: bool) -> String {
     let description = description.trim_end();
     let forge = match &issue.forge {
-        Some(forge) => format!("\nCloses {forge}\n"),
+        Some(forge) if last => format!("\nCloses {forge}\n"),
+        Some(forge) => format!("\nPart of {forge}\n"),
         None => String::new(),
     };
     format!("{description}\n{forge}{}", issue.line())
@@ -408,12 +551,17 @@ pub(super) async fn state_of(
         return Ok(GoalState::Building);
     }
     // Read by field, not as a `Gate`: one goal's gate stored wrongly must not fail every goal's list.
-    let gate = super::latest(pool, goal, "final").await?;
-    let gate = gate.map(|(_, json)| json).unwrap_or_default();
+    let last: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(CASE WHEN state = 'closed' THEN n END), MAX(n)) FROM goal_groups WHERE goal_id = ?",
+    )
+    .bind(goal)
+    .fetch_one(pool)
+    .await?;
+    let gate = kept_for(pool, goal, last).await?.unwrap_or_default();
     if !gate["passed"].is_string() {
         return Ok(GoalState::FinalChecks);
     }
-    Ok(if pr_of(pool, goal).await?.is_none() {
+    Ok(if pr_of(pool, goal, last).await?.is_none() {
         GoalState::WaitingToMerge
     } else if !gate["described"].is_string() {
         GoalState::FinalChecks
@@ -424,13 +572,16 @@ pub(super) async fn state_of(
     })
 }
 
-/// The url of the goal's PR, from its latest group that has one.
-async fn pr_of(pool: &SqlitePool, goal: &str) -> Result<Option<String>, AppError> {
+/// The url of the PR that group `n` ends, from its latest group that has one.
+async fn pr_of(pool: &SqlitePool, goal: &str, n: i64) -> Result<Option<String>, AppError> {
     Ok(sqlx::query_scalar(
-        "SELECT pr_url FROM goal_groups WHERE goal_id = ? AND pr_number IS NOT NULL AND pr_url != '' \
-         ORDER BY n DESC LIMIT 1",
+        "SELECT pr_url FROM goal_groups WHERE goal_id = ? AND n BETWEEN ? AND ? AND pr_number IS NOT NULL \
+         AND pr_url != '' AND (n = ? OR ends_pr = 0) ORDER BY n DESC LIMIT 1",
     )
     .bind(goal)
+    .bind(first_on_pr(pool, goal, n).await?)
+    .bind(n)
+    .bind(n)
     .fetch_optional(pool)
     .await?)
 }
@@ -471,16 +622,46 @@ fn stopped() -> AppError {
     )
 }
 
-/// final_gate: what the work session reads next, or why Anvil refused.
-pub async fn final_gate(goals: &Goals, ai: &AiReviews, session: &str) -> Result<String, AppError> {
+/// final_gate: what the work session reads next, or why Anvil refused; and the goal and group whose gate just passed with
+/// no description to write, after which the session goes on to what the goal needs next.
+pub async fn final_gate(
+    goals: &Goals,
+    ai: &AiReviews,
+    session: &str,
+) -> Result<(String, Option<(String, i64)>), AppError> {
+    let session_of = || session.to_owned();
+    // A merge below is taken in first, so what is tested is what will land. The first look may join a merge check that
+    // began before the group closed.
+    for _ in 0..2 {
+        let owed = goal::SyncOwed {
+            session: session_of(),
+        };
+        match goals.server.send(owed).await.map_err(down)?? {
+            Some(goal) => drop(goals.get(&goal).await?),
+            None => break,
+        }
+    }
     let msg = goal::GateBegin {
-        session: session.to_owned(),
+        session: session_of(),
     };
     let mut job = goals.server.send(msg).await.map_err(down)??;
     let ending = Ending::new(goals, session, &job.goal, job.n);
     let done = gate(goals, ai, session, &mut job).await;
     ending.end().await;
-    done
+    let over = job.described() && job.gate.passed.as_ref() == Some(&job.head);
+    let text = done?;
+    let (goal, n) = (job.goal.clone(), job.n);
+    if over
+        && goals
+            .server
+            .send(goal::Looked { goal, n })
+            .await
+            .map_err(down)??
+    {
+        // Carries what the look changed up into the branches above.
+        goals.get(&job.goal).await?;
+    }
+    Ok((text, over.then_some((job.goal, job.n))))
 }
 
 async fn gate(
@@ -505,7 +686,18 @@ async fn gate(
         }
         let phase = Finishing::FinalReview;
         goals.phase(session, &job.goal, job.n, phase).await?;
-        job.gate.review = Some(final_review(ai, job).await?);
+        let base = match &job.whole {
+            Some(whole) => match whole.base().await {
+                Ok(base) => Ok(base),
+                Err(AppError::Precondition(why) | AppError::Invalid(why)) => Err(why),
+                Err(e) => return Err(e),
+            },
+            None => Ok(job.gate.base.clone()),
+        };
+        job.gate.review = Some(match base {
+            Ok(base) => final_review(ai, job, base).await?,
+            Err(why) => Review::NotRun(format!("what the whole goal changed can't be read: {why}")),
+        });
         unchanged(&job.worktree, &head, "final_gate").await?;
         keep(goals, job, "final_review").await?;
     } else {
@@ -571,16 +763,16 @@ async fn keep(goals: &Goals, job: &Job, action: &'static str) -> Result<(), AppE
     goals.server.send(msg).await.map_err(down)?
 }
 
-/// The AI review of the goal's whole diff, on the options last used in the AI review panel, where it shows and can be
+/// The AI review of the goal's whole diff, since `base`, on the options last used in the AI review panel, where it shows and can be
 /// stopped. Err only for what the session must do again: Stop, Quiet mode, or a review of the reader's in its place.
-async fn final_review(ai: &AiReviews, job: &mut Job) -> Result<Review, AppError> {
+async fn final_review(ai: &AiReviews, job: &mut Job, base: String) -> Result<Review, AppError> {
     if job.gate.groups.len() < 2 {
         return Ok(Review::NotNeeded);
     }
     let key = LocalRef {
         path: job.worktree.clone(),
         mode: Mode::Committed.name().into(),
-        base: job.gate.base.clone(),
+        base,
     }
     .key();
     let setup = ai.setup(&key).await?;
@@ -659,6 +851,9 @@ async fn goal_verify(goals: &Goals, session: &str, job: &mut Job) -> Result<(), 
         };
         if !at_the_head.contains(command) {
             at_the_head.push(command.clone());
+        }
+        if f.earlier {
+            continue;
         }
         if !proof::is_test_file(file) {
             // It can't go over the base without the change it tests, so nothing runs there for it.
@@ -745,7 +940,7 @@ async fn at_base(
     let tree = job.tree.to_string_lossy().into_owned();
     for command in commands {
         let (ok, output) = run(goals, session, job, &tree, command).await?;
-        for (f, (file, name)) in running(&mut job.gate.facts, command) {
+        for (f, (file, name)) in running(&mut job.gate.facts, command).filter(|(f, _)| !f.earlier) {
             f.at_base = Some(AtBase::of(command, (&file, &name), ok, &output));
         }
     }
@@ -858,27 +1053,28 @@ async fn drop_tree(cwd: &str, path: &Path) {
     prune_volumes(cwd);
 }
 
-/// A goal's last close with no live work session to call final_gate: the reader hears that the gate waits.
+/// The last close of a PR's groups with no live work session to call final_gate: the reader hears that the gate waits.
 pub(super) async fn waits(
     pool: &SqlitePool,
     terminals: &Terminals,
     inbox: &crate::local::inbox::Inbox,
     goal: &str,
 ) -> Result<(), AppError> {
-    if !all_closed(pool, goal).await? {
+    let sql = format!(
+        "SELECT g.session_id, gg.n FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
+         WHERE g.id = ? AND {AT_GATE}"
+    );
+    let row: Option<(String, i64)> = sqlx::query_as(&sql).bind(goal).fetch_optional(pool).await?;
+    let Some((session, n)) = row else {
         return Ok(());
-    }
-    let (session, title): (String, String) =
-        sqlx::query_as("SELECT session_id, title FROM goals WHERE id = ?")
-            .bind(goal)
-            .fetch_one(pool)
-            .await?;
+    };
+    let title = pr_name(pool, goal, n).await?;
     if terminals.purpose_live(&session).await? {
         return Ok(());
     }
     let body = format!(
         "The last group of **{title}** is closed, but its work session has ended, so nothing runs the final gate \
-         (each fact's test at the goal's head and base, and the review of the whole diff). The goal's pull request \
+         (each fact's test at the goal's head and base, and the review of the whole diff). Its pull request \
          stays `WIP:` until it passes."
     );
     notice(
@@ -904,41 +1100,74 @@ impl GoalsServer {
                 "This session builds no goal that waits for its final gate.".into(),
             ));
         };
-        let open: Option<i64> = sqlx::query_scalar(
-            "SELECT n FROM goal_groups WHERE goal_id = ? AND state IN ('not_started', 'running') ORDER BY n LIMIT 1",
-        )
-        .bind(&goal)
-        .fetch_optional(self.pool())
-        .await?;
-        if let Some(n) = open {
-            return Err(AppError::Precondition(format!(
-                "Group {n} is still open: the final gate runs once, after the goal's last group is closed."
-            )));
-        }
-        let last: Option<(i64, String, String, String)> = sqlx::query_as(
-            "SELECT n, worktree, branch, base FROM goal_groups WHERE goal_id = ? AND state = 'closed' \
-             ORDER BY n DESC LIMIT 1",
-        )
-        .bind(&goal)
-        .fetch_optional(self.pool())
-        .await?;
-        let Some((n, worktree, branch, group_base)) = last else {
-            return Err(AppError::Precondition(
-                "No group of the goal is closed and waits for its merge: there is nothing to check.".into(),
-            ));
+        let Some(at) = self.at_gate(session).await? else {
+            let open: Option<i64> = sqlx::query_scalar(
+                "SELECT n FROM goal_groups WHERE goal_id = ? AND state IN ('not_started', 'running') ORDER BY n LIMIT 1",
+            )
+            .bind(&goal)
+            .fetch_optional(self.pool())
+            .await?;
+            return Err(AppError::Precondition(match open {
+                Some(n) => format!(
+                    "Group {n} is still open: the final gate runs once the last group on the pull request is closed."
+                ),
+                None => "No group of the goal is closed and waits for its merge: there is nothing to check.".into(),
+            }));
         };
-        on_branch(&worktree, &branch, "final_gate").await?;
+        let Running {
+            n,
+            worktree,
+            branch,
+            base: group_base,
+            ..
+        } = at.clone();
         let status = git_text(&worktree, &["status", "--porcelain"]).await?;
         if !status.is_empty() {
             return Err(AppError::Precondition(format!(
                 "Commit or remove these first: the final gate checks the commits.\n\n{status}"
             )));
         }
+        // The pull request the session looked at merged meanwhile: the worktree is still on its branch.
+        if on_branch(&worktree, &branch, "final_gate").await.is_err()
+            && self.has_branches(&goal, &worktree).await?
+        {
+            crate::local::git(&worktree, &["switch", "--quiet", &branch]).await?;
+        }
+        on_branch(&worktree, &branch, "final_gate").await?;
+        if let Some(below) = behind(self.pool(), &at).await? {
+            let what = match below {
+                // With no pull request there is none to point.
+                Behind::GivenUp(_) if pr_of(self.pool(), &goal, n).await?.is_none() => None,
+                Behind::GivenUp(to) => {
+                    return Err(AppError::Precondition(format!(
+                        "The pull request below was given up, and Anvil couldn't point this one at {to} yet: call \
+                         final_gate again."
+                    )));
+                }
+                Behind::Merged(_) => Some("The pull request below merged".to_owned()),
+                Behind::Moved { branch, .. } => {
+                    Some(format!("The branch below, {branch}, has new commits"))
+                }
+            };
+            if let Some(what) = what {
+                return Err(AppError::Precondition(format!(
+                    "{what}, and this branch hasn't taken it in: call merge_main, resolve any conflict in the files and \
+                     commit, then call final_gate again."
+                )));
+            }
+        }
         let head = git_text(&worktree, &["rev-parse", "HEAD"]).await?;
-        let into = pr_target(self.pool(), &self.forges, &goal, &cwd, &group_base).await?;
-        let now = self.gate_facts(session, &goal, &head).await?;
+        let into = pr_target(
+            self.pool(),
+            &self.forges,
+            &goal,
+            &cwd,
+            (&branch, &group_base),
+        )
+        .await?;
+        let now = self.gate_facts(session, &goal, n, &head).await?;
         // One whose review never ended starts over on another head: nothing of it was answered.
-        let kept = self.gate(&goal).await?;
+        let kept = self.gate(&goal, n).await?;
         let gate = match kept.filter(|g| g.review.is_some() || g.head == head) {
             Some(kept) => Gate {
                 open: now.open,
@@ -954,7 +1183,7 @@ impl GoalsServer {
                 gate.next()
             )));
         }
-        let url = self.goal_pr(&goal).await?;
+        let url = pr_of(self.pool(), &goal, n).await?;
         let pr = url.is_some();
         let push = match url {
             None => false,
@@ -964,13 +1193,17 @@ impl GoalsServer {
             },
         };
         let verifies: Vec<String> = sqlx::query_scalar(
-            "SELECT verify FROM goal_steps WHERE goal_id = ? AND replaced_ms IS NULL ORDER BY group_n, \
-             CAST(substr(id, instr(id, '.') + 1) AS INTEGER)",
+            "SELECT verify FROM goal_steps WHERE goal_id = ? AND group_n BETWEEN ? AND ? AND replaced_ms IS NULL \
+             ORDER BY group_n, CAST(substr(id, instr(id, '.') + 1) AS INTEGER)",
         )
         .bind(&goal)
+        .bind(first_covered(self.pool(), &goal, n).await?)
+        .bind(n)
         .fetch_all(self.pool())
         .await?;
         let plan = self.approved_plan(&goal).await?;
+        let whole = first_on_pr(self.pool(), &goal, n).await? > 1
+            && first_covered(self.pool(), &goal, n).await? == 1;
         if !self.busy.insert(goal.clone()) {
             return Err(AppError::Precondition(
                 "This goal is busy (a verify, a start or run_tests): wait for it.".into(),
@@ -984,7 +1217,14 @@ impl GoalsServer {
         }
         let (tx, stop) = watch::channel(false);
         self.stops.insert(goal.clone(), tx);
+        let whole = whole.then(|| Whole {
+            pool: self.pool.clone(),
+            forges: self.forges.clone(),
+            r: at,
+            into: into.clone(),
+        });
         Ok(Job {
+            whole,
             tree: worktree_path(&self.data_dir(), &goal, "base", &cwd),
             goal,
             n,
@@ -1003,22 +1243,30 @@ impl GoalsServer {
         })
     }
 
-    async fn goal_pr(&self, goal: &str) -> Result<Option<String>, AppError> {
-        pr_of(self.pool(), goal).await
+    /// The worktree is on the branch of one of the goal's groups.
+    async fn has_branches(&self, goal: &str, worktree: &str) -> Result<bool, AppError> {
+        let on = git_text(worktree, &["branch", "--show-current"]).await?;
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM goal_groups WHERE goal_id = ? AND branch = ? AND branch != '')",
+        )
+        .bind(goal)
+        .bind(on)
+        .fetch_one(self.pool())
+        .await?)
     }
 
-    /// The last closed group of the goal `session` built, once no group of it is left to run: what the final gate's
-    /// tools work on.
+    /// What the final gate's tools work on: the last group on the PR `session` looks at, else the last closed one on the
+    /// PR it built, once no group of it is left to run ([`AT_GATE`]).
     pub(super) async fn at_gate(&self, session: &str) -> Result<Option<Running>, AppError> {
-        let row: Option<(String, i64, String, String, String, String)> = sqlx::query_as(
+        let sql = format!(
             "SELECT gg.goal_id, gg.n, gg.worktree, gg.base, gg.branch, g.cwd FROM goal_groups gg \
-             JOIN goals g ON g.id = gg.goal_id WHERE g.session_id = ? AND g.progress = 'ready' AND gg.state = 'closed' \
-             AND NOT EXISTS (SELECT 1 FROM goal_groups o WHERE o.goal_id = g.id AND o.state IN ('not_started', 'running')) \
-             ORDER BY gg.n DESC LIMIT 1",
-        )
-        .bind(session)
-        .fetch_optional(self.pool())
-        .await?;
+             JOIN goals g ON g.id = gg.goal_id WHERE g.session_id = ? AND g.progress = 'ready' \
+             AND (gg.looking != '' AND gg.state = 'closed' OR {AT_GATE}) ORDER BY gg.looking = '' LIMIT 1"
+        );
+        let row: Option<(String, i64, String, String, String, String)> = sqlx::query_as(&sql)
+            .bind(session)
+            .fetch_optional(self.pool())
+            .await?;
         Ok(row.map(|(goal, n, worktree, base, branch, cwd)| Running {
             goal,
             n,
@@ -1029,7 +1277,7 @@ impl GoalsServer {
         }))
     }
 
-    /// What a work session owes once its goal's last group is closed: the final gate until it passed, then its PR's
+    /// What a work session owes once the last group on a PR is closed: its final gate until it passed, then its PR's
     /// description. A commit after it passed (a fix after red CI) owes the gate again.
     pub(super) async fn gate_owed(&self, session: &str) -> Result<Option<OwedItem>, AppError> {
         let Some(r) = self.at_gate(session).await? else {
@@ -1043,10 +1291,16 @@ impl GoalsServer {
         let Ok(head) = git_text(&r.worktree, &["rev-parse", "HEAD"]).await else {
             return Ok(None);
         };
-        let gate = self.gate(&r.goal).await?;
-        let owed = match gate.filter(|g| g.passed.as_ref() == Some(&head)) {
+        let gate = self.gate(&r.goal, r.n).await?;
+        let looks = self.looking(&r.goal).await?.is_some();
+        let owed = match gate
+            .filter(|_| !looks)
+            .filter(|g| g.passed.as_ref() == Some(&head))
+        {
             None => Owed::FinalGate,
-            Some(g) if g.described.is_none() && self.goal_pr(&r.goal).await?.is_some() => {
+            Some(g)
+                if g.described.is_none() && pr_of(self.pool(), &r.goal, r.n).await?.is_some() =>
+            {
                 Owed::WriteDescription
             }
             Some(_) => return Ok(None),
@@ -1063,9 +1317,10 @@ impl GoalsServer {
         &self,
         session: &str,
         goal: &str,
+        n: i64,
         report: &str,
     ) -> Result<(), AppError> {
-        let gate = self.gate(goal).await?.filter(|g| g.review.is_some());
+        let gate = self.gate(goal, n).await?.filter(|g| g.review.is_some());
         let Some(mut gate) = gate else {
             return Err(AppError::Precondition(
                 "The final gate has found nothing yet: call final_gate first.".into(),
@@ -1117,7 +1372,29 @@ impl GoalsServer {
             from: Value::Null,
             to: serde_json::to_value(gate).expect("serializes"),
         };
-        self.keep_stage(tx, "final", &gate.markdown(), change, by)
+        self.keep_stage(tx, "final", gate.group, &gate.markdown(), change, by)
+            .await
+    }
+
+    /// A sync moved the pull request's branch: what the gate says of its old tip holds for the new one, whose CI is to come.
+    pub(super) async fn gate_moved(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        goal: &str,
+        mut gate: Gate,
+        (from, to): (&str, &str),
+    ) -> Result<(), AppError> {
+        for head in [&mut gate.head, &mut gate.at, &mut gate.tested] {
+            if head == from {
+                *head = to.to_owned();
+            }
+        }
+        for head in [&mut gate.passed, &mut gate.described] {
+            if head.as_deref() == Some(from) {
+                *head = Some(to.to_owned());
+            }
+        }
+        self.gate_in(tx, goal, &gate, "gate_moved", &Actor::System("anvil"))
             .await
     }
 
@@ -1126,8 +1403,8 @@ impl GoalsServer {
     async fn gate_kept(&self, m: goal::GateKeep) -> Result<(), AppError> {
         self.refuse_finished(&m.goal).await?;
         let by = Actor::Session(m.gate.session.clone());
-        let first =
-            m.gate.passed.is_some() && self.gate(&m.goal).await?.is_none_or(|g| g.passed.is_none());
+        let before = self.gate(&m.goal, m.n).await?;
+        let first = m.gate.passed.is_some() && before.is_none_or(|g| g.passed.is_none());
         let mut tx = crate::begin(self.pool()).await?;
         self.gate_in(&mut tx, &m.goal, &m.gate, m.action, &by)
             .await?;
@@ -1145,7 +1422,7 @@ impl GoalsServer {
         }
         self.ledger.commit(tx).await?;
         // With no PR there is no description to write: the goal is ready now.
-        if first && self.goal_pr(&m.goal).await?.is_none() {
+        if first && pr_of(self.pool(), &m.goal, m.n).await?.is_none() {
             self.tell_ready(&m.goal, &m.gate, CiEnd::NoneRan).await?;
         }
         Ok(())
@@ -1156,7 +1433,18 @@ impl GoalsServer {
         let missing = missing.unwrap_or_default();
         let theirs = self.merge_candidates().await?;
         let contact = theirs.iter().any(|(_, g)| g == goal);
-        ready_to_merge(self.pool(), &self.inbox, goal, &missing, ci, contact).await
+        let url = pr_of(self.pool(), goal, gate.group).await?;
+        let name = pr_name(self.pool(), goal, gate.group).await?;
+        ready_to_merge(
+            self.pool(),
+            &self.inbox,
+            goal,
+            (&name, url),
+            &missing,
+            ci,
+            contact,
+        )
+        .await
     }
 
     /// The PR's CI ended well at `head`, said at every look while it stays so: kept once per commit the gate passed at.
@@ -1166,20 +1454,27 @@ impl GoalsServer {
         if self.stops.contains_key(&m.goal) {
             return Ok(());
         }
-        let gate = self.gate(&m.goal).await?;
+        let gate = self.gate(&m.goal, m.n).await?;
         let Some(mut gate) = gate
             .filter(|g| g.passed.as_ref() == Some(&m.head) && (g.awaits_ci || g.ci_at != g.passed))
         else {
             return Ok(());
         };
-        let action = if gate.awaits_ci {
+        // It merges after another group's: said once that one merged and this one is up to date.
+        let url = pr_of(self.pool(), &m.goal, m.n).await?.unwrap_or_default();
+        let stacked = self.stacked_on(&url).await?.is_some();
+        if stacked && gate.ci_at == gate.passed {
+            return Ok(());
+        }
+        let ready = gate.awaits_ci && !stacked;
+        let action = if ready {
             // Posted first: a crash in between repeats the thread rather than losing it.
             self.tell_ready(&m.goal, &gate, m.ci).await?;
             "ready_to_merge"
         } else {
             "ci_ended"
         };
-        gate.awaits_ci = false;
+        gate.awaits_ci &= stacked;
         gate.ci_at = Some(m.head);
         self.keep_gate(&m.goal, &gate, action, &Actor::System("anvil"))
             .await
@@ -1188,15 +1483,18 @@ impl GoalsServer {
     /// write_pr_description: the PR's title, out of `WIP:`, and its body in one edit, once per commit the gate passed
     /// at. After the first, the reader hears that it is ready to merge: now when the commit has no CI workflow, else once
     /// its CI ends (`ci_ended`).
-    async fn write_description(&self, m: goal::WriteDescription) -> Result<(), AppError> {
+    async fn write_description(
+        &self,
+        m: goal::WriteDescription,
+    ) -> Result<(String, i64), AppError> {
         let refuse = |why: &str| Err(AppError::Precondition(why.into()));
         let Some(r) = self.at_gate(&m.session).await? else {
             return refuse(
-                "write_pr_description comes last: once the goal's last group is closed and its final gate has passed.",
+                "write_pr_description comes last: once the last group on the pull request is closed and its final gate has passed.",
             );
         };
         let head = git_text(&r.worktree, &["rev-parse", "HEAD"]).await?;
-        let gate = self.gate(&r.goal).await?;
+        let gate = self.gate(&r.goal, r.n).await?;
         let Some(mut gate) = gate.filter(|g| g.passed.as_ref() == Some(&head)) else {
             return refuse("The final gate hasn't passed at this commit: call final_gate first.");
         };
@@ -1211,8 +1509,8 @@ impl GoalsServer {
         if let Some(why) = title_refusal(&m.title) {
             return Err(AppError::Invalid(why.into()));
         }
-        let Some(url) = self.goal_pr(&r.goal).await? else {
-            return refuse("The goal has no pull request to describe: stop here.");
+        let Some(url) = pr_of(self.pool(), &r.goal, r.n).await? else {
+            return refuse("There is no pull request to describe: stop here.");
         };
         let (home, number) = match crate::local::issues::stored_pr(&self.forges, &url).await? {
             StoredPr::Found(home, number) => (home.key(), number),
@@ -1224,8 +1522,10 @@ impl GoalsServer {
             .await?;
         // One edit, body and title together: taking `WIP:` off starts the PR's CI. Forgejo starts two
         // runs for it, and the second skips a commit the first passed (docs/continuous-integration.md).
+        let later = |g: &GoalGroup| i64::from(g.n) > r.n && g.state != "done";
+        let last = !got.groups.iter().any(later);
         let edit = crate::forge::PrEdit {
-            body: Some(body(&m.body, &issue)),
+            body: Some(body(&m.body, &issue, last)),
             title: Some(m.title.trim().to_owned()),
             ..Default::default()
         };
@@ -1240,61 +1540,109 @@ impl GoalsServer {
         let has_ci = crate::local::checks::workflows_at(&r.worktree, &head)
             .await
             .is_some();
+        let stacked = self.stacked_on(&url).await?.is_some();
         if !has_ci {
             gate.ci_at = Some(head.clone());
         }
         gate.described = Some(head);
-        gate.awaits_ci |= first && has_ci;
+        gate.awaits_ci |= first && (has_ci || stacked);
         self.keep_gate(&r.goal, &gate, "pr_described", &Actor::Session(m.session))
             .await?;
-        if first && !has_ci {
+        if first && !has_ci && !stacked {
             self.tell_ready(&r.goal, &gate, CiEnd::NoneRan).await?;
         }
-        Ok(())
+        Ok((r.goal, r.n))
     }
 
-    /// The goal's gate as last kept.
-    pub(super) async fn gate(&self, goal: &str) -> Result<Option<Gate>, AppError> {
-        self.latest(goal, "final")
-            .await?
-            .map(|(_, json)| serde_json::from_value(json))
-            .transpose()
-            .map_err(|e| {
-                AppError::Precondition(format!("Goal {goal}'s final gate is stored wrongly: {e}"))
-            })
+    /// The gate of the PR that group `n` ends, as last kept.
+    pub(super) async fn gate(&self, goal: &str, n: i64) -> Result<Option<Gate>, AppError> {
+        let Some(json) = kept_for(self.pool(), goal, n).await? else {
+            return Ok(None);
+        };
+        let gate: Gate = serde_json::from_value(json).map_err(|e| {
+            AppError::Precondition(format!("Goal {goal}'s final gate is stored wrongly: {e}"))
+        })?;
+        Ok(Some(Gate { group: n, ..gate }))
     }
 
-    /// A gate at `head` before anything ran: the accepted facts, and what the database says of completeness and
-    /// coherence.
-    async fn gate_facts(&self, session: &str, goal: &str, head: &str) -> Result<Gate, AppError> {
+    /// What the gates of the PRs before group `own` saw of each fact at their bases.
+    async fn earlier_gates(
+        &self,
+        goal: &str,
+        own: i64,
+    ) -> Result<HashMap<String, AtBase>, AppError> {
+        let mut seen = HashMap::new();
+        for n in 1..own {
+            let gate = self.gate(goal, n).await?;
+            // Only what that gate saw itself, not what it carried.
+            for f in gate
+                .into_iter()
+                .flat_map(|g| g.facts)
+                .filter(|f| !f.earlier)
+            {
+                seen.extend(f.at_base.map(|at| (f.id, at)));
+            }
+        }
+        Ok(seen)
+    }
+
+    /// The gate of the PR that group `last` ends, at `head`, before anything ran: its groups' accepted facts, and what the
+    /// database says of completeness and coherence. The goal's last one takes every group's, and the facts in no group.
+    async fn gate_facts(
+        &self,
+        session: &str,
+        goal: &str,
+        last: i64,
+        head: &str,
+    ) -> Result<Gate, AppError> {
         let got = self.get(goal).await?;
+        let own = first_on_pr(self.pool(), goal, last).await?;
+        let first = first_covered(self.pool(), goal, last).await?;
+        let ends = got.groups.iter().all(|g| i64::from(g.n) <= last);
         let steps: Vec<(String, String)> = sqlx::query_as(
             "SELECT s.id, s.text FROM goal_steps s JOIN goal_groups g ON g.goal_id = s.goal_id AND g.n = s.group_n \
-             WHERE s.goal_id = ? AND s.done_ms IS NULL AND s.replaced_ms IS NULL AND g.state = 'closed' ORDER BY s.group_n",
+             WHERE s.goal_id = ? AND s.group_n BETWEEN ? AND ? AND s.done_ms IS NULL AND s.replaced_ms IS NULL \
+             AND g.state = 'closed' ORDER BY s.group_n",
         )
         .bind(goal)
+        .bind(first)
+        .bind(last)
         .fetch_all(self.pool())
         .await?;
         let mut open: Vec<String> = steps
             .into_iter()
             .map(|(id, text)| format!("Step {id} is still open: {text}"))
             .collect();
-        let (mut held, mut groups) = (vec![], vec![]);
+        // The facts in any group, and those in another pull request's.
+        let (mut held, mut elsewhere, mut groups) = (vec![], vec![], vec![]);
+        // Those of this pull request's own groups.
+        let mut proves = vec![];
         // The facts of the group plans the reader approved with changed ones: these are the ones to prove.
         let mut changed: Vec<(String, String, Option<String>)> = vec![];
         for g in &got.groups {
             let n = i64::from(g.n);
+            let here = (first..=last).contains(&n);
             let departure = self
                 .approved_draft(goal, n)
                 .await?
                 .and_then(|d| d.departure)
                 .filter(|d| *d != Departure::Same);
             for (id, text) in self.group_facts(goal, n).await? {
+                if !here {
+                    elsewhere.push(id);
+                    continue;
+                }
                 held.push(id.clone());
+                if n >= own {
+                    proves.push(id.clone());
+                }
                 if departure == Some(Departure::Facts) {
                     let (text, test) = plan::fact_test(&text);
                     changed.push((id, text, test));
                 }
+            }
+            if !here {
+                continue;
             }
             groups.push(Kept {
                 n,
@@ -1326,15 +1674,21 @@ impl GoalsServer {
                 None => named.push((id, text, test.unwrap_or_default())),
             }
         }
+        let seen = self.earlier_gates(goal, own).await?;
         let facts: Vec<Proof> = named
             .into_iter()
-            .map(|(id, text, test)| Proof {
+            .filter(|(id, ..)| held.contains(id) || (ends && !elsewhere.contains(id)))
+            .map(|(id, text, test)| (held.contains(&id) && !proves.contains(&id), id, text, test))
+            .map(|(earlier, id, text, test)| Proof {
+                // It merged ungated, so this PR's base has its change too: running it there would prove nothing.
+                at_base: (earlier && proof::named(&test).is_some())
+                    .then(|| seen.get(&id).copied().unwrap_or(AtBase::NotProven)),
+                earlier,
                 id,
                 text,
                 test,
                 command: None,
                 at_head: None,
-                at_base: None,
                 output: String::new(),
             })
             .collect();
@@ -1346,6 +1700,7 @@ impl GoalsServer {
         );
         Ok(Gate {
             session: session.to_owned(),
+            group: last,
             head: head.to_owned(),
             at: String::new(),
             base: String::new(),
@@ -1362,6 +1717,26 @@ impl GoalsServer {
             awaits_ci: false,
             ci_at: None,
         })
+    }
+}
+
+impl HandleCall<goal::SyncOwed> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::SyncOwed,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::SyncOwed> {
+        let owed = async {
+            let Some(r) = self.at_gate(&m.session).await? else {
+                return Ok(None);
+            };
+            // What the session does on a branch it looks at goes up once its gate passed: merge_main takes it in there.
+            if self.looking(&r.goal).await?.is_some() {
+                return Ok(None);
+            }
+            Ok(behind(self.pool(), &r).await?.map(|_| r.goal))
+        };
+        Reply::now(owed.await)
     }
 }
 
@@ -1413,12 +1788,16 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            body("Text.\n", &forge(Some("#7"), "")),
+            body("Text.\n", &forge(Some("#7"), ""), true),
             "Text.\n\nCloses #7\n"
         );
-        assert_eq!(body("Text.", &forge(None, "")), "Text.\n");
         assert_eq!(
-            body("Text.", &forge(Some("#7"), "ANVIL-12")),
+            body("Text.\n", &forge(Some("#7"), ""), false),
+            "Text.\n\nPart of #7\n"
+        );
+        assert_eq!(body("Text.", &forge(None, ""), true), "Text.\n");
+        assert_eq!(
+            body("Text.", &forge(Some("#7"), "ANVIL-12"), true),
             "Text.\n\nCloses #7\n\nAnvil issue ANVIL-12\n"
         );
     }

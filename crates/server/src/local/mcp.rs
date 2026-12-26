@@ -823,13 +823,13 @@ fn group_tools() -> Vec<Tool> {
             "Once every step passes and everything is committed: Anvil runs the tests the group's commits touch \
              (scripts/test-changed.sh, in the repository's container) and, once they pass, the first time, starts a \
              review session on the commits (fresh, read-only, in the dock); it answers once that is done. Change \
-             nothing until it answers. It never waits on CI: the goal's pull request stays `WIP:`, and CI runs when \
-             the goal is done. Failing tests: their output; fix, commit and call again. Findings: call \
+             nothing until it answers. It never waits on CI: the pull request stays `WIP:`, and CI runs once its \
+             final gate passed. Failing tests: their output; fix, commit and call again. Findings: call \
              record_verdicts, fix every Confirmed and Partly one with a test, then call finish_group again (the \
              touched tests only, no second review). `finished`: the group is closed too (branch \
-             pushed, the goal's pull request updated), and the goal's next group has started in this \
-             session, worktree and branch: read its brief and go on; after the last group, call final_gate, then \
-             write_pr_description. Notes: short notes for the goal page (what changed, anything the reviewer should know).",
+             pushed, its pull request updated), and the answer says what comes next: the goal's next group has started \
+             in this session (read its brief and go on), or this was the last group on its pull request (call \
+             final_gate, then write_pr_description). Notes: short notes for the goal page (what changed, anything the reviewer should know).",
             json!({
                 "type": "object",
                 "properties": { "notes": { "type": "string" } },
@@ -838,11 +838,12 @@ fn group_tools() -> Vec<Tool> {
         ),
         tool(
             "final_gate",
-            "Once the goal's last group is closed: Anvil runs each fact's named test at the goal's head, where it must \
-             pass, and at the goal's base, where it must fail (one that passes there proves nothing; one that needs \
-             the goal's code to compile is marked), and lists steps still open and facts in no group. A goal of two or \
+            "Once the last group on a pull request is closed (the goal's last, or each one when every group has its \
+             own): Anvil runs each of its facts' named tests at the pull request's head, where it must pass, and at \
+             its base, where it must fail (one that passes there proves nothing; one that needs \
+             the change's code to compile is marked), and lists steps still open and facts in no group. A pull request of two or \
              more groups then gets one AI review of its whole diff, in the AI review panel; one that can't run never \
-             holds the goal, and the answer says why. On findings: record_verdicts, fix, commit, then call it again \
+             holds it, and the answer says why. On findings: record_verdicts, fix, commit, then call it again \
              (the fixes' touched tests and every fact's test run, no second review). Change nothing until it answers.",
             json!({ "type": "object", "properties": {} }),
         ),
@@ -863,10 +864,11 @@ fn group_tools() -> Vec<Tool> {
 fn write_pr_description_tool() -> Tool {
     tool(
         "write_pr_description",
-        "The goal's pull request title and description, once its final gate passed: `title` is main's squash-commit subject (one \
+        "The pull request's title and description, once its final gate passed: `title` is main's squash-commit subject (one \
          imperative line about what the change does, at most 72 characters, no `WIP:`, slug, group number or issue \
          key); `body` is the markdown for an outside reader. Anvil sets both on the PR in one edit, adds the forge \
-         issue's `Closes` line and takes it out of `WIP:`. A refused title gets an answer naming the fix: call again.",
+         issue's `Closes` line (`Part of` before the goal's last one) and takes it out of `WIP:`. With one pull \
+         request per group, the answer starts the goal's next group. A refused title gets an answer naming the fix: call again.",
         json!({
             "type": "object",
             "properties": { "title": { "type": "string" }, "body": { "type": "string" } },
@@ -1905,10 +1907,14 @@ impl Mcp {
                 .complete_step(&session, &field("id"), &field("evidence"), &field("ask"))
                 .await
             {
-                Ok((true, output)) => Ok(format!(
-                    "passed: step {} is ticked.\n\n{output}",
-                    field("id")
-                )),
+                Ok((true, output)) => {
+                    let large = self.goals.large_pr(&session).await.ok().flatten();
+                    let large = large.map_or_else(String::new, |l| format!("\n\n{l}"));
+                    Ok(format!(
+                        "passed: step {} is ticked.\n\n{output}{large}",
+                        field("id")
+                    ))
+                }
                 Ok((false, output)) => {
                     let failed = format!(
                         "failed: the verify command for step {} did not pass. Fix the cause and call \
@@ -1956,10 +1962,15 @@ impl Mcp {
             }
             // The reader's Close, done by the session: close() refuses anything but its own running group with every
             // step passed and finish_group finished.
-            "final_gate" => crate::local::goals::final_gate(&self.goals, &self.ai, &session).await,
+            "final_gate" => match crate::local::goals::final_gate(&self.goals, &self.ai, &session).await {
+                Ok((said, Some((goal, n)))) => self.start_next(&session, &goal, n, true).await.map(|next| {
+                    format!("{said}\n\n{}", next.unwrap_or_else(|| "Stop here.".into()))
+                }),
+                other => other.map(|(said, _)| said),
+            },
             "group_close" => self.goals.close_group(&session).await.map(|()| {
-                "closed: Anvil pushed the branch and updated the goal's pull request. When that was the goal's last \
-                 group, call final_gate now."
+                "closed: Anvil pushed the branch and updated the goal's pull request. When that was the last group on \
+                 its pull request, call final_gate now."
                     .to_owned()
             }),
             "record_verdicts" => self
@@ -2059,7 +2070,13 @@ impl Mcp {
         }
         let title = args["title"].as_str().unwrap_or_default();
         let body = args["body"].as_str().unwrap_or_default();
-        self.goals.write_description(session, title, body).await?;
+        let (goal, n) = self.goals.write_description(session, title, body).await?;
+        if let Some(next) = self.start_next(session, &goal, n, true).await? {
+            return Ok(format!(
+                "written: the pull request has its title and description and is out of WIP, which started its CI. Anvil \
+                 tells you if CI fails or the pull request needs a fix.\n\n{next}"
+            ));
+        }
         Ok("written: the pull request has its title and description and is out of WIP, which started its CI. End your turn in one or two lines: the work is done and its pull request waits on CI. Ask the reader for nothing and suggest no next step: Anvil wakes you if CI fails or the pull request needs a fix.".into())
     }
 
@@ -2099,46 +2116,97 @@ impl Mcp {
         let closed = format!(
             "{summary}, and group {n} is closed: Anvil pushed its branch and opened or updated the goal's pull request."
         );
-        // As stored, not as running: one paused while its finish_group ran is still the goal's.
-        let work = matches!(
-            self.terminals.purpose_session_state(session).await?,
-            Some((crate::local::terminals::Purpose::Work, state)) if state.live()
-        );
-        let got = self.goals.get(&goal).await?;
-        let kind = got.goal.as_option().map(|g| g.kind.clone());
-        let next = got
-            .groups
-            .iter()
-            .any(|g| i64::from(g.n) == n + 1 && g.state == "not_started");
-        if next && work {
-            return match self
-                .goals
-                .start_group(&goal, n + 1, &kind.unwrap_or_default(), None, false)
-                .await
-            {
-                Ok(_) => Ok(format!(
-                    "{closed}\n\nGroup {} has started in this session, worktree and branch: read \
-                     .anvil-goals/<slug>/brief.md again (it is the new group's), plan it against the code as it is now \
-                     and propose its plan (propose_steps), then build it (complete_step each step, then finish_group, as \
-                     before).",
-                    n + 1
-                )),
-                Err(e) => Ok(format!(
-                    "{closed}\n\nGroup {} did not start: {}. Stop here: the reader can start it from the goal page.",
-                    n + 1,
-                    message_of(e)
-                )),
-            };
+        let work = self.works(session).await?;
+        if let Some(next) = self.start_next(session, &goal, n, false).await? {
+            return Ok(format!("{closed}\n\n{next}"));
         }
         if work {
             return Ok(format!(
                 "{closed} That was the goal's last group. Now call final_gate: Anvil runs each fact's test at the \
-                 goal's head and at its base, then one AI review of the whole diff, and answers with what they found."
+                 pull request's head and at its base, then, when it holds two or more groups, one AI review of its whole \
+                 diff, and answers with what they found."
             ));
         }
         self.end_after_answer(session);
         Ok(format!(
             "{closed} That was the goal's last group: your work is done, and this session ends."
+        ))
+    }
+}
+
+impl Mcp {
+    /// Whether `session` is a goal's work session. As stored, not as running: one paused while its finish_group ran is
+    /// still the goal's.
+    async fn works(&self, session: &str) -> Result<bool, AppError> {
+        Ok(matches!(
+            self.terminals.purpose_session_state(session).await?,
+            Some((crate::local::terminals::Purpose::Work, state)) if state.live()
+        ))
+    }
+
+    /// What the work session does after group `n`: its pull request's final gate when it was the last group on it, else the
+    /// goal's next group, which starts in the session now. `gated`: that gate is over, so a pull request below that needs
+    /// the session comes before the next group. None: nothing is left.
+    async fn start_next(
+        &self,
+        session: &str,
+        goal: &str,
+        n: i64,
+        gated: bool,
+    ) -> Result<Option<String>, AppError> {
+        if gated
+            && self.works(session).await?
+            && let Some(look) = self.goals.next_look(goal, false).await?
+        {
+            return Ok(Some(format!(
+                "Before anything else: {look} Its answer says what comes next."
+            )));
+        }
+        let got = self.goals.get(goal).await?;
+        let next = got
+            .groups
+            .iter()
+            .find(|g| g.state == "not_started" && !got.groups.iter().any(|x| x.state == "running"));
+        let Some(next) = next else {
+            return Ok(None);
+        };
+        if !self.works(session).await? {
+            return Ok(None);
+        }
+        if gated && !next.locked.is_empty() {
+            return Ok(Some(format!(
+                "Group {} waits: {} Stop here.",
+                next.n, next.locked
+            )));
+        }
+        // Locked with group `n` closed: its pull request's gate comes first (`gate::holds`).
+        if !next.locked.is_empty() {
+            return Ok(Some(format!(
+                "Group {n} is the last on its pull request. Now call final_gate: Anvil runs each of its facts' tests at \
+                 the pull request's head and at its base. Then call write_pr_description: its answer starts group {}.",
+                next.n
+            )));
+        }
+        let kind = got.goal.as_option().map(|g| g.kind.clone());
+        let kind = kind.unwrap_or_default();
+        Ok(Some(
+            match self
+                .goals
+                .start_group(goal, next.n.into(), &kind, None, false)
+                .await
+            {
+                Ok(_) => format!(
+                    "Group {} has started in this session and worktree: read .anvil-goals/<slug>/brief.md again (it is \
+                     the new group's), plan it against the code as it is now and propose its plan (propose_steps), then \
+                     build it (complete_step each step, then finish_group, as before).",
+                    next.n
+                ),
+                Err(e) => format!(
+                    "Group {} did not start: {}. Stop here: the reader can start it from the goal page.",
+                    next.n,
+                    message_of(e)
+                ),
+            },
         ))
     }
 }
@@ -2982,6 +3050,11 @@ fn goal_status(
             // Closed without a PR (no commits, or not on Forgejo): only the reader's Group done ends it.
             // Closed without an open PR (no commits, not on Forgejo, or its PR closed unmerged): only the reader's
             // Group done ends it.
+            ("closed", _) if gr.pr_closed => Some(format!(
+                "the reader: {} was closed without a merge. Nothing above it merges and no group starts until it is \
+                 reopened (or its Group done)",
+                gr.pr_url
+            )),
             ("closed", _) if !gr.pr_open => {
                 Some(format!("the reader's Group done for group {}", gr.n))
             }
@@ -2994,6 +3067,18 @@ fn goal_status(
             )),
             _ => None,
         });
+    }
+    for gr in got.groups.iter().filter(|g| !g.look.is_empty()) {
+        out += &format!(
+            "PR {} needs the session before it merges: {}\n",
+            gr.pr_url, gr.look
+        );
+    }
+    if !got.waiting_prs.is_empty() {
+        out += &format!(
+            "PRs waiting for their merge, oldest first (only the first merges now): {}\n",
+            got.waiting_prs.join(", ")
+        );
     }
     // A stalled model is shown from its first miss: the setup session's, and each group's (its review's or its own).
     if g.stall_since_ms > 0 {
@@ -3444,7 +3529,15 @@ impl Mcp {
             ));
         }
         self.goals
-            .decide(target, decision, feedback, "", &conditions, by)
+            .decide(crate::local::goals::goal::Decide {
+                session: target.to_owned(),
+                decision,
+                feedback: feedback.to_owned(),
+                result: String::new(),
+                conditions,
+                prs: None,
+                by,
+            })
             .await?;
         Ok(format!(
             "decided: the {} proposal, {}.",

@@ -152,27 +152,29 @@ impl GoalsServer {
             to: serde_json::to_value(council).expect("serializes"),
         };
         let mut tx = crate::begin(self.pool()).await?;
-        self.keep_stage(&mut tx, "council", &council.markdown(), change, by)
+        self.keep_stage(&mut tx, "council", 1, &council.markdown(), change, by)
             .await?;
         self.ledger.commit(tx).await
     }
 
-    /// Keeps a goal's one row of `stage` as it is now, with its ledger event: `change` names the goal and holds the
+    /// Keeps row `n` of a goal's `stage` as it is now, with its ledger event: `change` names the goal and holds the
     /// row's json.
     pub(super) async fn keep_stage(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
         stage: &'static str,
+        n: i64,
         markdown: &str,
         change: Change<'_>,
         by: &Actor,
     ) -> Result<(), AppError> {
         sqlx::query(
-            "INSERT INTO goal_stages (goal_id, stage, n, markdown, json, created_ms) VALUES (?, ?, 1, ?, ?, ?) \
+            "INSERT INTO goal_stages (goal_id, stage, n, markdown, json, created_ms) VALUES (?, ?, ?, ?, ?, ?) \
              ON CONFLICT (goal_id, stage, n) DO UPDATE SET markdown = excluded.markdown, json = excluded.json",
         )
         .bind(change.id)
         .bind(stage)
+        .bind(n)
         .bind(markdown)
         .bind(change.to.to_string())
         .bind(now_ms())

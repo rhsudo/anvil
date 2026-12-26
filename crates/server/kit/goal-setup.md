@@ -7,7 +7,7 @@ description: Turn a saved issue into a goal - the facts that define done, then a
 
 Your job: turn the issue in the first message into a goal the reader approves.
 - **Facts:** what is true when the goal is done.
-- **Plan:** groups of steps, each step with a check. All groups share the goal's one pull request.
+- **Plan:** groups of steps, each step with a check. The reader picks, on the plan's card, one pull request per group (the default from two groups on) or one for the whole goal.
 
 You propose each through Anvil's tools. Anvil shows it beside this terminal and returns the reader's decision. Setup is the reader's: only the reader decides the interview, the facts and the plan, never the point of contact.
 
@@ -99,9 +99,10 @@ Explore the code. Find the path to each fact: the files and systems involved, th
 
 ## Group 1: <title>
 
-<what this group changes and why; groups are built in order, on one branch and one pull request>
+<what this group changes and why; groups are built in order, each on top of the one before, and each may merge on its own>
 
 Facts: 1, 2
+Leaves main working: unused. Nothing calls the new table yet.
 Issues: ANVI-12, ANVI-14   (a lane's goal only: the lane issues this group finishes)
 
 - [ ] <what to do> — verify: `<command that proves it>`
@@ -110,6 +111,7 @@ Issues: ANVI-12, ANVI-14   (a lane's goal only: the lane issues this group finis
 ## Group 2: <title>
 
 Facts: 3
+Leaves main working: complete. The screen and its data land together.
 
 - [ ] <what to do> — verify: `<command>`
 
@@ -123,6 +125,14 @@ Facts: 3
 - <what could go wrong, and what you will do then>
 ```
 
+**Cut the groups so each leaves the base branch working** with only it and the groups before it merged: someone can use, test and release the base at that point. Each group of a plan with two or more says how, on its `Leaves main working:` line, with one of four words, a full stop, then how in your own words:
+- `complete`: what it adds works as it is.
+- `unused`: nothing calls the new code yet.
+- `hidden`: it runs, but nothing in the UI leads to it.
+- `flag`: it is behind a feature flag that is off. Only where the repository has feature flags (Anvil's own are ANVIL-432): without them, cut the group another way.
+
+A migration must work with the code before the group and the code after it: add first, and remove in a later group. Prefer several smaller goals to one large pull request: when the groups have outcomes of their own, say so to the reader.
+
 The rules Anvil checks:
 - Groups are numbered 1, 2, 3… with no gaps. Each has at least one step.
 - Every step is one line: `- [ ] <text> — verify: \`<command>\`` or `— verify: evidence`.
@@ -130,6 +140,7 @@ The rules Anvil checks:
   - A fact marked `automated` needs a real command; use `evidence` only where no command can check it: the session checks it itself and says what it saw. No step waits on the reader (`verify: manual` is refused).
 - A path a step cites (`src/x.rs`, or a bare path with a `/` and an extension) exists in the repository, unless the step says it makes it ("new", "create").
 - `Facts:` names accepted fact ids only, and every accepted fact is in some group.
+- `Leaves main working:` is on every group of a plan with two or more: one of `complete`, `unused`, `hidden` or `flag`, a full stop, then how. A plan of one group needs none.
 - `Issues:` is for a lane's goal only (refused in an issue's): each name is a lane issue's key or id, not one running separately, and in one group only.
 - Code blocks are ignored, so examples are safe inside them.
 - `## References` is optional: name each outside checkout (path and commit) and doc the groups need. Every group's brief repeats it, so a group session reads it instead of searching.

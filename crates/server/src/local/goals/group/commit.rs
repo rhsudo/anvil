@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::local::{REPOSITORY, add_all, commit_of, git, git_output, git_with_index};
+use anvil_core::diff::size;
 
 /// How a merge of the default branch went.
 pub(super) enum Merged {
@@ -77,8 +78,9 @@ fn refused<T>(why: impl Into<String>) -> Result<T, AppError> {
     Err(AppError::Precondition(why.into()))
 }
 
-/// The default branch merged into the group's branch.
-async fn merge_main(
+/// The default branch merged into the group's branch; into one stacked on another group's, that branch, or only up to its
+/// merge once its pull request merged.
+pub(super) async fn merge_main(
     pool: &SqlitePool,
     forges: &Handle<Forges>,
     r: &Running,
@@ -92,7 +94,33 @@ async fn merge_main(
     if !status.is_empty() {
         return refused(format!("Commit or remove these first.\n\n{status}"));
     }
-    let start = start_branch(pool, forges, &r.goal, &r.cwd).await?;
+    let below = stack::behind(pool, r).await?;
+    let mut start = match &below {
+        // Its own diff would show the default branch's changes.
+        Some(stack::Behind::Moved { branch, commit }) => Start {
+            name: branch.clone(),
+            commit: commit.clone(),
+            note: None,
+        },
+        None | Some(stack::Behind::GivenUp(_)) if stack::stacked(pool, r).await? => {
+            return Ok(format!("Already up to date with {}.", r.base));
+        }
+        _ => start_branch(pool, forges, &r.goal, &r.cwd).await?,
+    };
+    // The pull request below merged: its merge is taken in as the sync takes it, so only what truly conflicts is left.
+    if let Some(stack::Behind::Merged(merged)) = below {
+        let landed = stack::landing(pool, forges, (&r.goal, &r.cwd), &merged, &start.name).await?;
+        let branch = [r.branch.clone()];
+        match sync::sync(&r.cwd, Some(&landed), &branch).await? {
+            None => {
+                return Ok(format!(
+                    "This branch has the merge of the pull request below, and {} up to it.",
+                    start.name
+                ));
+            }
+            Some(stop) => start.commit = stop.with,
+        }
+    }
     let before = git_text(wt, &["rev-parse", "HEAD"]).await?;
     let main = &start.name;
     let done = match merge(wt, &start).await? {
@@ -144,6 +172,15 @@ async fn commit(r: &Running, message: &str, paths: &[String]) -> Result<String, 
     git(wt, &["reset", "--quiet"]).await?;
     let made = git_text(wt, &["log", "-1", "--format=%h %s", "--shortstat"]).await?;
     Ok(format!("committed {made}"))
+}
+
+/// The changed lines of `r`'s pull request as committed. None when git can't say: it only feeds a warning.
+async fn changed_lines(pool: &SqlitePool, forges: &Handle<Forges>, r: &Running) -> Option<u64> {
+    let on = (r.branch.as_str(), r.base.as_str());
+    let into = pr_target(pool, forges, &r.goal, &r.cwd, on).await.ok()?;
+    let range = format!("{into}...HEAD");
+    let out = git_text(&r.worktree, &["diff", "--numstat", "-z", &range, "--"]).await;
+    Some(size::changed_lines(&out.ok()?))
 }
 
 /// Stages in `index`, checks what it holds, and commits it.
@@ -238,13 +275,49 @@ impl HandleCall<goal::Commit> for GoalsServer {
             Ok(r) => r,
             Err(e) => return Reply::now(Err(e)),
         };
+        let (pool, forges) = (self.pool.clone(), self.forges.clone());
         Reply::then(async move {
             let done = commit(&r, &m.message, &m.paths).await;
+            let lines = match &done {
+                Ok(_) => changed_lines(&pool, &forges, &r).await,
+                Err(_) => None,
+            };
             move |s: &mut GoalsServer| {
                 s.busy.remove(&r.goal);
-                done
+                let (goal, branch) = (r.goal, r.branch);
+                done.map(|said| goal::Committed {
+                    said,
+                    size: lines.map(|lines| goal::Counted {
+                        goal,
+                        branch,
+                        lines,
+                    }),
+                })
             }
         })
+    }
+}
+
+impl HandleCall<goal::Counted> for GoalsServer {
+    async fn handle_call(&mut self, m: goal::Counted, _: &Ctx<Self>) -> Reply<Self, goal::Counted> {
+        Reply::now(self.store_lines(&m.goal, &m.branch, m.lines).await)
+    }
+}
+
+impl HandleCall<goal::LargePr> for GoalsServer {
+    async fn handle_call(&mut self, m: goal::LargePr, _: &Ctx<Self>) -> Reply<Self, goal::LargePr> {
+        let lines: Result<Option<i64>, sqlx::Error> = sqlx::query_scalar(
+            "SELECT MAX(o.lines) FROM goal_groups gg JOIN goal_groups o ON o.goal_id = gg.goal_id \
+             AND o.branch = gg.branch WHERE gg.session_id = ? AND gg.state = 'running'",
+        )
+        .bind(&m.session)
+        .fetch_one(self.pool())
+        .await;
+        Reply::now(
+            lines
+                .map(|n| size::large_pr(n.unwrap_or_default() as u64))
+                .map_err(Into::into),
+        )
     }
 }
 

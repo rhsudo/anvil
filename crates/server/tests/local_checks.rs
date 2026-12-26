@@ -715,6 +715,7 @@ async fn local_checks_skip_a_wip_pr() {
                 number: n,
                 title: Some(title.into()),
                 body: None,
+                base: None,
             })
             .await
             .unwrap()

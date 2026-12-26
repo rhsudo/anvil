@@ -55,6 +55,7 @@ use anvil_core::workbench::{ReviewMember, Role};
 use crate::actors::{self, AppError};
 use crate::forge::job_logs;
 use crate::forge::{Forge, ForgeError, Forges, RepoForge, forge_for};
+use crate::local::goals::Goals;
 use crate::local::{self, LocalRef};
 use crate::otp::{Ctx, GenServer, Handle, HandleCall, INFINITY, Reply};
 use crate::proto::anvil::v1 as pb;
@@ -85,6 +86,8 @@ pub struct PrActor {
     pub(crate) pool: SqlitePool,
     pub(crate) queue: Handle<QueueActor>,
     pub(crate) forges: Handle<Forges>,
+    /// Says when a goal's PR waits for the one it is stacked on.
+    pub(crate) goals: Goals,
     /// By `owner/name#index`.
     pub(crate) diffs: HashMap<String, Arc<Loaded>>,
     /// After-side lines by (repo, head sha, path).
@@ -106,11 +109,17 @@ pub struct PrActor {
 }
 
 impl PrActor {
-    pub fn new(pool: SqlitePool, queue: Handle<QueueActor>, forges: Handle<Forges>) -> Self {
+    pub fn new(
+        pool: SqlitePool,
+        queue: Handle<QueueActor>,
+        forges: Handle<Forges>,
+        goals: Goals,
+    ) -> Self {
         Self {
             pool,
             queue,
             forges,
+            goals,
             diffs: HashMap::new(),
             afters: HashMap::new(),
             structures: HashMap::new(),
@@ -148,14 +157,14 @@ requests!(PrActor, Call {
 });
 
 impl GenServer for PrActor {
-    type Args = (SqlitePool, Handle<QueueActor>, Handle<Forges>);
+    type Args = (SqlitePool, Handle<QueueActor>, Handle<Forges>, Goals);
     type Call = Call;
     type Cast = Cast;
     type Info = ();
 
     /// Starts with nothing cached: a restart reads again what it needs.
-    async fn init((pool, queue, forges): Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
-        Ok(Self::new(pool, queue, forges))
+    async fn init((pool, queue, forges, goals): Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
+        Ok(Self::new(pool, queue, forges, goals))
     }
 }
 

@@ -1,6 +1,7 @@
 //! Goal state's one owner: every write to `goals` and `goal_groups` is a GoalsServer method here, run in its loop.
 
 use super::group::finish::Finishing;
+use super::group::stack::Synced;
 use super::group::{
     Cancelled, Closed, MergeRead, PrRead, Removal, Removed, Running, Started, close_group_issues,
     close_issue, goal_continues, group_change, to_build,
@@ -182,12 +183,15 @@ impl GoalsServer {
 
     /// A group's start, made off the loop, recorded: the group running in its session, worktree and branch, with the
     /// goal's PR it shares or opened. Only a group not started of a goal still ready: one that ended while the start
-    /// ran (its issue closed) is refused, and the caller ends the session.
+    /// ran (its issue closed) is refused, and the caller ends the session. A PR it kept from another branch stays with that
+    /// branch.
     pub(super) async fn start_running(&self, goal: &str, s: &Started) -> Result<(), AppError> {
         let mut tx = crate::begin(self.pool()).await?;
         let started = sqlx::query(
             "UPDATE goal_groups SET state = 'running', session_id = ?1, plan_session_id = '', \
-             planned_ms = NULL, branch = ?2, worktree = ?3, base = ?4, patch_path = '', finished_head = '', \
+             planned_ms = NULL, \
+             pr_number = CASE WHEN branch IN ('', ?2) THEN pr_number END, \
+             pr_url = CASE WHEN branch IN ('', ?2) THEN pr_url ELSE '' END, branch = ?2, worktree = ?3, base = ?4, patch_path = '', finished_head = '', \
              finishing = '' WHERE goal_id = ?5 AND n = ?6 \
              AND state = 'not_started' AND EXISTS (SELECT 1 FROM goals WHERE id = ?5 AND progress = ?7)",
         )
@@ -264,8 +268,11 @@ impl GoalsServer {
                 .await?;
         }
         let closed = sqlx::query(
-            "UPDATE goal_groups SET state = 'closed' WHERE goal_id = ? AND n = ? AND state = 'running'",
+            "UPDATE goal_groups SET state = 'closed', \
+             ends_pr = (SELECT prs = ? FROM goals WHERE id = goal_id) \
+             WHERE goal_id = ? AND n = ? AND state = 'running'",
         )
+        .bind(Prs::PerGroup.as_str())
         .bind(&r.goal)
         .bind(r.n)
         .execute(&mut *tx)
@@ -470,7 +477,8 @@ impl GoalsServer {
     }
 
     /// A merge check's reads (`group::read_merges`), applied: a merged PR marks its closed group done (`done_by =
-    /// merge`) and the goal done once its last group is; a PR closed without a merge is no longer watched. Only a
+    /// merge`) and the goal done once its last group is; a PR closed without a merge is no longer watched, but in a goal
+    /// with one per group, where the ones above wait for it. Only a
     /// group this changed frees its worktree, so a second check of the same merge removes nothing. The worktrees to
     /// remove off the loop, and how many PRs couldn't be read.
     pub(super) async fn apply_merges(
@@ -485,9 +493,30 @@ impl GoalsServer {
                     unread += 1;
                     continue;
                 }
-                PrRead::Open => continue,
-                PrRead::Merged(head) => Some(head),
-                PrRead::Closed => None,
+                PrRead::Open => {
+                    if w.pr_closed {
+                        self.pr_stands(goal, w.n, w.pr_number, false, &by).await?;
+                    }
+                    continue;
+                }
+                PrRead::Closed(_) if self.stays_watched(goal, w.pr_number).await? => {
+                    self.pr_stands(goal, w.n, w.pr_number, true, &by).await?;
+                    continue;
+                }
+                // Done with the one below, whose merge brings it to the default branch.
+                PrRead::Merged(_, base)
+                    if super::group::stack::merged_into_open(
+                        self.pool(),
+                        goal,
+                        &w.branch,
+                        &base,
+                    )
+                    .await? =>
+                {
+                    continue;
+                }
+                PrRead::Merged(head, _) => Some(head),
+                PrRead::Closed(_) => None,
             };
             let merged = head.is_some();
             let changed = if merged {
@@ -535,6 +564,163 @@ impl GoalsServer {
             });
         }
         Ok((removals, unread))
+    }
+
+    /// The branches a sync moved: each one's finished and gated heads follow, where they were its tip. The pull requests
+    /// of `onto`'s branches go into the ones named from now on.
+    pub(super) async fn store_sync(&self, goal: &str, done: &Synced) -> Result<(), AppError> {
+        let by = Actor::System("anvil");
+        let mut tx = crate::begin(self.pool()).await?;
+        for (n, from, to) in &done.moved {
+            let gate = self.gate(goal, *n).await?;
+            let finished: String = sqlx::query_scalar(
+                "SELECT finished_head FROM goal_groups WHERE goal_id = ? AND n = ?",
+            )
+            .bind(goal)
+            .bind(n)
+            .fetch_one(&mut *tx)
+            .await?;
+            if finished == *from {
+                self.ready(&mut tx, &by, goal, *n, to).await?;
+            }
+            if let Some(gate) = gate {
+                self.gate_moved(&mut tx, goal, gate, (from, to)).await?;
+            }
+            let tips = (json!({ "head": from }), json!({ "head": to }));
+            let change = group_change(goal, *n, "synced", tips.0, tips.1);
+            ledger::record(&mut tx, &by, change).await?;
+        }
+        if let Some(branch) = &done.back {
+            let change = Change {
+                subject: Subject::Goal,
+                id: goal,
+                action: "branch_back",
+                from: Value::Null,
+                to: json!({ "branch": branch }),
+            };
+            ledger::record(&mut tx, &by, change).await?;
+        }
+        for (branch, base) in &done.onto {
+            sqlx::query("UPDATE goal_groups SET base = ? WHERE goal_id = ? AND branch = ?")
+                .bind(base)
+                .bind(goal)
+                .bind(branch)
+                .execute(&mut *tx)
+                .await?;
+            let change = Change {
+                subject: Subject::Goal,
+                id: goal,
+                action: "pr_base",
+                from: Value::Null,
+                to: json!({ "branch": branch, "base": base }),
+            };
+            ledger::record(&mut tx, &by, change).await?;
+        }
+        self.ledger.commit(tx).await
+    }
+
+    /// The changed lines of the pull request on `branch`, on each of its groups.
+    pub(super) async fn store_lines(
+        &self,
+        goal: &str,
+        branch: &str,
+        lines: u64,
+    ) -> Result<(), AppError> {
+        let lines = lines as i64;
+        let mut tx = crate::begin(self.pool()).await?;
+        let last: Option<(i64, i64)> = sqlx::query_as(
+            "SELECT n, lines FROM goal_groups WHERE goal_id = ? AND branch = ? ORDER BY n DESC LIMIT 1",
+        )
+        .bind(goal)
+        .bind(branch)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((n, was)) = last.filter(|(_, was)| *was != lines) else {
+            return Ok(());
+        };
+        sqlx::query("UPDATE goal_groups SET lines = ? WHERE goal_id = ? AND branch = ?")
+            .bind(lines)
+            .bind(goal)
+            .bind(branch)
+            .execute(&mut *tx)
+            .await?;
+        let (from, to) = (json!({ "lines": was }), json!({ "lines": lines }));
+        let change = group_change(goal, n, "size", from, to);
+        ledger::record(&mut tx, &Actor::System("anvil"), change).await?;
+        self.ledger.commit(tx).await
+    }
+
+    /// What changed on group `n`'s PR, kept until the session can look.
+    pub(super) async fn store_look(&self, goal: &str, n: i64, said: &str) -> Result<(), AppError> {
+        let mut tx = crate::begin(self.pool()).await?;
+        let new = sqlx::query(
+            "UPDATE goal_groups SET look = CASE look WHEN '' THEN ?3 ELSE look || '; ' || ?3 END \
+             WHERE goal_id = ?1 AND n = ?2 AND instr(look, ?3) = 0",
+        )
+        .bind(goal)
+        .bind(n)
+        .bind(said)
+        .execute(&mut *tx)
+        .await?;
+        if new.rows_affected() > 0 {
+            let change = group_change(goal, n, "look_owed", Value::Null, json!({ "said": said }));
+            ledger::record(&mut tx, &Actor::System("anvil"), change).await?;
+        }
+        self.ledger.commit(tx).await
+    }
+
+    /// The session looks at group `n`'s PR for `said` now, or, with nothing said, has looked. What came since stays owed.
+    /// Whether that is news.
+    pub(super) async fn store_looking(
+        &self,
+        goal: &str,
+        n: i64,
+        said: &str,
+    ) -> Result<bool, AppError> {
+        let mut tx = crate::begin(self.pool()).await?;
+        let new = sqlx::query(
+            "UPDATE goal_groups SET looking = ?3, \
+             look = CASE WHEN ?3 != '' AND instr(look, ?3) = 1 THEN ltrim(substr(look, length(?3) + 1), '; ') ELSE look END \
+             WHERE goal_id = ?1 AND n = ?2 AND looking != ?3",
+        )
+        .bind(goal)
+        .bind(n)
+        .bind(said)
+        .execute(&mut *tx)
+        .await?;
+        if new.rows_affected() > 0 {
+            let change = group_change(goal, n, "looking", Value::Null, json!({ "said": said }));
+            ledger::record(&mut tx, &Actor::System("anvil"), change).await?;
+        }
+        self.ledger.commit(tx).await?;
+        Ok(new.rows_affected() > 0)
+    }
+
+    /// PR `number` of a goal with one per group was closed without a merge, or is open again: still watched either way.
+    async fn pr_stands(
+        &self,
+        goal: &str,
+        n: i64,
+        number: i64,
+        closed: bool,
+        by: &Actor,
+    ) -> Result<(), AppError> {
+        let mut tx = crate::begin(self.pool()).await?;
+        let new = sqlx::query(
+            "UPDATE goal_groups SET pr_closed = ?3 WHERE goal_id = ?1 AND pr_number = ?2 AND state = 'closed' \
+             AND pr_closed != ?3",
+        )
+        .bind(goal)
+        .bind(number)
+        .bind(closed)
+        .execute(&mut *tx)
+        .await?;
+        if new.rows_affected() > 0 {
+            let action = if closed { "pr_closed" } else { "pr_reopened" };
+            let change = group_change(goal, n, action, Value::Null, json!({ "pr": number }));
+            ledger::record(&mut tx, by, change).await?;
+        }
+        self.ledger.commit(tx).await
     }
 
     /// Group `n`'s PR `number` merged: the group, still closed, is done, and the goal once its last group is. Whether
@@ -653,6 +839,16 @@ impl GoalsServer {
             .await?;
         }
         let mut tx = crate::begin(self.pool()).await?;
+        if let Some((branch, _)) = &r.left {
+            let change = Change {
+                subject: Subject::Goal,
+                id: &r.goal,
+                action: "commits_left",
+                from: Value::Null,
+                to: json!({ "branch": branch }),
+            };
+            ledger::record(&mut tx, &r.actor, change).await?;
+        }
         let cleared = sqlx::query(
             "UPDATE goal_groups SET worktree = '', patch_path = COALESCE(NULLIF(?, ''), patch_path) \
              WHERE goal_id = ? AND n = ? AND worktree = ?",
@@ -664,7 +860,7 @@ impl GoalsServer {
         .execute(&mut *tx)
         .await?;
         if cleared.rows_affected() == 0 {
-            return Ok(());
+            return self.ledger.commit(tx).await;
         }
         let change = group_change(
             &r.goal,
@@ -913,6 +1109,55 @@ impl GoalsServer {
             .execute(&mut **tx)
             .await?;
         Ok(())
+    }
+
+    /// Stores the reader's choice of how many pull requests `goal` opens, with its event.
+    pub(super) async fn store_prs(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        goal: &str,
+        prs: Prs,
+    ) -> Result<(), AppError> {
+        let old: String = sqlx::query_scalar("SELECT prs FROM goals WHERE id = ?")
+            .bind(goal)
+            .fetch_one(&mut **tx)
+            .await?;
+        sqlx::query("UPDATE goals SET prs = ?, updated_ms = ? WHERE id = ?")
+            .bind(prs.as_str())
+            .bind(now_ms())
+            .bind(goal)
+            .execute(&mut **tx)
+            .await?;
+        let change = Change {
+            subject: Subject::Goal,
+            id: goal,
+            action: "prs",
+            from: json!({ "prs": old }),
+            to: json!({ "prs": prs.as_str() }),
+        };
+        ledger::record(tx, &Actor::Reader, change).await?;
+        Ok(())
+    }
+
+    /// The pull request that the closed groups share takes no more: false when it had ended, or no group waits on one.
+    pub(super) async fn end_shared_pr(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        goal: &str,
+    ) -> Result<bool, AppError> {
+        let ended: Option<i64> = sqlx::query_scalar(
+            "UPDATE goal_groups SET ends_pr = 1 WHERE goal_id = ?1 AND ends_pr = 0 \
+             AND n = (SELECT MAX(n) FROM goal_groups WHERE goal_id = ?1 AND state = 'closed') RETURNING n",
+        )
+        .bind(goal)
+        .fetch_optional(&mut **tx)
+        .await?;
+        let Some(n) = ended else {
+            return Ok(false);
+        };
+        let change = group_change(goal, n, "ends_pr", Value::Null, json!({ "ends_pr": true }));
+        ledger::record(tx, &Actor::Reader, change).await?;
+        Ok(true)
     }
 
     /// A finish_group or a verify that was running when this server stopped ended with it.

@@ -249,7 +249,21 @@ async fn write(
             p["state"] = json!("closed");
         }
         ("DELETE", Some("merge"), _) => scheduled = Some("pull_cancel_scheduled_merge"),
+        // As Forgejo's ChangeTargetBranch: only an open PR takes a new base.
+        ("PATCH", None, _)
+            if body["base"].is_string()
+                && body["state"].as_str().or(p["state"].as_str()) != Some("open") =>
+        {
+            return (
+                StatusCode::PRECONDITION_FAILED,
+                Json(json!({"message": "Issue is closed"})),
+            )
+                .into_response();
+        }
         ("PATCH", None, _) => {
+            if body["base"].is_string() {
+                p["base"]["ref"] = body["base"].clone();
+            }
             for field in ["title", "body", "state", "assignees"] {
                 if !body[field].is_null() {
                     p[field] = if field == "assignees" {

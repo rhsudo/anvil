@@ -187,6 +187,7 @@ async fn edit_close_and_reopen() {
             number: 1,
             title: Some("Renamed".into()),
             body: None,
+            base: None,
         })
         .await
         .unwrap()
@@ -424,6 +425,7 @@ async fn gate_a_wip_pr_is_refused() {
             number: 1,
             title: Some("WIP: Feature".into()),
             body: None,
+            base: None,
         })
         .await
         .unwrap()

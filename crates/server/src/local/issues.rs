@@ -1957,7 +1957,8 @@ impl Db {
         .bind(id)
         .fetch_one(&self.pool)
         .await?;
-        if by_goal {
+        // One a goal under way covers too: a session may have linked one group's PR to it.
+        if by_goal || self.goals.under_way(id).await? {
             return Ok(());
         }
         let links = self.links(id).await?;

@@ -18,6 +18,7 @@
 	import PiModel from '#lib/PiModel.svelte';
 	import Stats from '#lib/Stats.svelte';
 	import { GOAL_TONES, goalWords } from '#lib/board.ts';
+	import { PRS } from '#lib/goalPrs.ts';
 	import { STAGE_TONES, STAGE_WORDS } from '#lib/goalStages.ts';
 	import { stallLabel } from '#lib/stall.ts';
 	import { finishingText } from '#lib/finishing.ts';
@@ -26,7 +27,7 @@
 	import Editor from '#lib/Editor.svelte';
 	import { assistant, mode } from '#lib/mode.svelte.ts';
 	import { Mode } from '../../../client/anvil/v1/settings_pb.ts';
-	import type { GetGoalResponse, GoalGroupCounts } from '../../../client/anvil/v1/goal_pb.ts';
+	import { GoalPrs, type GetGoalResponse, type GoalGroupCounts } from '../../../client/anvil/v1/goal_pb.ts';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
 	let got = $state<GetGoalResponse>();
@@ -111,8 +112,16 @@
 			...(c.important || c.nit || c.preExisting ? [`${c.important} important · ${c.nit} nit · ${c.preExisting} pre-existing`] : [])
 		];
 	}
-	/** The final gate as last kept (crates/server/src/local/goals/gate.rs), once its first call found something or passed. */
-	const gate = $derived(JSON.parse(got?.stages.find((s) => s.stage === 'final')?.json || '{}') as { passed?: string; described?: string });
+	/** The last pull request's final gate as last kept (crates/server/src/local/goals/gate.rs), once its first call found
+	 * something or passed. One kept without its `group` is the goal's only one. */
+	type Gate = { group?: number; passed?: string; described?: string };
+	const lastClosed = $derived(got?.groups.findLast((x) => x.state === 'closed')?.n);
+	const gate = $derived(
+		(got?.stages ?? [])
+			.filter((s) => s.stage === 'final')
+			.map((s) => JSON.parse(s.json || '{}') as Gate)
+			.findLast((j) => (j.group ?? lastClosed) === lastClosed) ?? {}
+	);
 
 	async function act(work: () => Promise<unknown>) {
 		busy = true;
@@ -139,6 +148,10 @@
 		const timer = setInterval(() => void act(async () => {}), 60_000);
 		return () => clearInterval(timer);
 	});
+
+	/** What End goal keeps: the groups that merged, and the pull requests still open (groups can share one). */
+	const merged = $derived((got?.groups ?? []).filter((x) => x.state === 'done' && x.doneBy === 'merge'));
+	const openPrs = $derived([...new Set((got?.groups ?? []).filter((x) => x.prOpen && x.prUrl && x.state !== 'done').map((x) => x.prUrl))]);
 
 	const working = $derived(got?.groups.some((x) => x.state === 'running') ?? false);
 
@@ -183,11 +196,11 @@
 	});
 	const goalLink = (other: string) => `${resolve('/local/goal')}?id=${encodeURIComponent(other)}`;
 	function decision(stage: string, json: string) {
-		const j = JSON.parse(json || '{}') as { decision?: string; group?: number };
+		const j = JSON.parse(json || '{}') as { decision?: string; group?: number; passed?: string };
 		if (stage === 'review') return `group ${j.group}`;
 		// The council reports; no one decides it.
 		if (stage === 'council') return 'report';
-		if (stage === 'final') return gate.passed ? 'passed' : 'open';
+		if (stage === 'final') return j.passed ? 'passed' : 'open';
 		return (j.decision ?? 'not decided').replaceAll('_', ' ');
 	}
 	/** Group `n`'s plan: its plan session's, once approved in Anvil (or, from before the plan stage, a session's recorded one). */
@@ -275,7 +288,7 @@
 						<h1 class="m-0 text-[24px] font-semibold leading-tight tracking-[-.01em]">{g.title}</h1>
 						<!-- The one thing to do next, when there is one: what is happening on the left, its one action on the right
 						     (a split button: Claude Code, pi in its menu); narrow, the action goes under the words, whole. -->
-						{#if asked || (g.sessionId && g.progress === 'setup') || ready || next || g.endedReason || g.progress === 'ended' || g.progress === 'done'}
+						{#if asked || (g.sessionId && g.progress === 'setup') || got.waitingPrs.length || ready || next || g.endedReason || g.progress === 'ended' || g.progress === 'done'}
 							<div class="flex flex-col divide-y divide-border rounded-lg border border-border bg-card px-4">
 								{#if asked}
 									<div class={nextRow}><div class={nextWords}><span class="text-[12px] text-muted-foreground">Waits on</span><a data-testid="goal-waits-on" class="text-[15px] {toneText('warn')} hover:underline" href="{resolve('/inbox')}?thread={encodeURIComponent(asked.id)}">{asked.subject}</a></div></div>
@@ -287,6 +300,14 @@
 											{#if g.stallSinceMs}<p class="m-0 text-[13px]" data-testid="goal-stall" role="status">{stallLabel(false, g.stallSinceMs)}</p>{/if}
 										</div>
 										<button type="button" class={btn('primary')} onclick={() => openSession(g.sessionId)}>Open the setup session</button>
+									</div>
+								{/if}
+								{#if got.waitingPrs.length}
+									<div class={nextRow}>
+										<div class={nextWords}><span class="text-[12px] text-muted-foreground">Waiting for their merge, oldest first</span>
+											<p class="m-0 flex flex-wrap gap-x-3 text-[15px]" data-testid="goal-waiting-prs">{#each got.waitingPrs as url (url)}<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the goal's PR on Forgejo -->
+												<a class="text-[var(--ds-brand)] underline" href={localPr(url) ? prHref(url, resolve('/local/pr')) : url} target={localPr(url) ? undefined : '_blank'} rel="noreferrer">{localPr(url) ? 'Local PR' : 'PR'} {prLabel(url)}</a>{/each}</p>
+										</div>
 									</div>
 								{/if}
 								{#if ready}
@@ -336,6 +357,17 @@
 								>
 							</div>
 							<div class={propRow}><span class={propLabel}>Folder</span><span class="min-w-0 truncate font-mono text-[12px]" title={g.cwd}>{g.cwd}</span></div>
+							{#if got.groups.length > 1}
+								<div class={propRow} data-testid="goal-prs">
+									<span class={propLabel}>PRs</span>
+									{#if g.progress === 'ready' && got.groups.some((x) => x.state === 'not_started')}
+										<!-- A change reaches the groups not started; the others keep the PR they have. -->
+										<span class="justify-self-start"><SegmentedControl label="Pull requests" items={PRS.map((p) => ({ ...p, disabled: busy, title: 'Applies from the next group not started' }))} value={String(g.prs)} onchange={(to: string) => act(() => goal.setGoalPrs({ goalId: id, prs: Number(to) }))} /></span>
+									{:else}
+										<span>{PRS.find((p) => p.id === String(g.prs))?.label}</span>
+									{/if}
+								</div>
+							{/if}
 							<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- goalLink() resolves the route -->
 							{#if g.continuesId}<div class={propRow}><span class={propLabel}>Continues</span><a class="hover:underline" href={goalLink(g.continuesId)}>← Continues an earlier goal</a></div>{/if}
 							<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- goalLink() resolves the route -->
@@ -374,6 +406,19 @@
 										void act(() => goal.endGoal({ id, reason }));
 									}}
 								>
+									{#if merged.length || openPrs.length}
+										<div class="flex flex-col gap-1 text-[13px]" data-testid="end-keeps">
+											{#if merged.length}
+												<p class="m-0">Merged already, and staying on the default branch:</p>
+												<ul class="m-0 list-disc pl-5">{#each merged as x (x.n)}<li>Group {x.n}: {x.title}</li>{/each}</ul>
+											{/if}
+											{#if openPrs.length}
+												<p class="m-0">Still open, and staying open for you to merge or close:
+													{#each openPrs as url, i (url)}{i ? ', ' : ''}<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the goal's PR on Forgejo -->
+													<a class="text-[var(--ds-brand)] underline" href={localPr(url) ? prHref(url, resolve('/local/pr')) : url} target={localPr(url) ? undefined : '_blank'} rel="noreferrer">{localPr(url) ? 'Local PR' : 'PR'} {prLabel(url)}</a>{/each}</p>
+											{/if}
+										</div>
+									{/if}
 									<Editor bind:value={reason} label="Why it ends here" placeholder="Why the goal ends here. Markdown." height={90} />
 									<button type="submit" class="{btn()} self-start" disabled={busy || !reason.trim()}>End goal here</button>
 								</form>
@@ -446,9 +491,18 @@
 														{#each deciders(x.n, ['draft', 'verify']) as line (line)}<p class="m-0 {caption}">{line}</p>{/each}
 													</div>
 												{/if}
+												{#if x.largePr}<p class="m-0 text-[13px] text-[var(--ds-warning)]" data-testid="group-large-pr">{x.largePr}</p>{/if}
 												{#if x.state === 'closed'}
-													{#if x.prUrl && !x.prOpen}
+													{#if x.look}<p class="m-0 text-[13px] text-[var(--ds-warning)]" data-testid="group-look">Before its PR merges, the goal's session looks at: {x.look}.</p>{/if}
+													{#if x.prClosed}
+														<p class="m-0 text-[13px] text-[var(--ds-warning)]" data-testid="group-pr-closed">Its PR was closed without a merge: nothing above it merges and no group starts until you reopen it. Group done gives it up: its commits land with the next PR.</p>
+													{:else if x.prUrl && !x.prOpen}
 														<p class="m-0 text-[13px] text-[var(--ds-warning)]">Its PR was closed without a merge: Group done ends the group.</p>
+													{:else if x.prUrl && got.waitingPrs.includes(x.prUrl)}
+														{@const below = got.waitingPrs[got.waitingPrs.indexOf(x.prUrl) - 1]}
+														<p class="m-0 {caption}" data-testid="group-waits">{below ? `Its PR merges after ${prLabel(below)}.` : 'Its PR is the next to merge, once its CI passed (checked every minute).'}</p>
+													{:else if x.prUrl && g.prs === GoalPrs.PER_GROUP}
+														<p class="m-0 {caption}" data-testid="group-waits">Its PR goes through its final gate next, in the goal's session.</p>
 													{:else if x.prUrl}
 														<p class="m-0 {caption}">Its commits are on the goal's PR, waiting for your merge (checked every minute){ready ? '.' : '. The next group starts in the goal\'s session, on the same branch.'}</p>
 													{:else}

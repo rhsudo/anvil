@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use support::goals::*;
 
 /// `a.work` as a repository with one commit on main and no remote.
-fn bare_repository(a: &Anvil) {
+pub(crate) fn bare_repository(a: &Anvil) {
     let work = a.work.path();
     git(work, &["init", "-q", "-b", "main"]);
     git(work, &["config", "user.email", "me@example.com"]);
@@ -22,14 +22,14 @@ fn bare_repository(a: &Anvil) {
 }
 
 /// The Local PRs as kept: (head, base, state, title).
-async fn local_prs(a: &Anvil) -> Vec<(String, String, String, String)> {
+pub(crate) async fn local_prs(a: &Anvil) -> Vec<(String, String, String, String)> {
     sqlx::query_as("SELECT head, base, state, title FROM local_prs ORDER BY number")
         .fetch_all(&a.pool().await)
         .await
         .unwrap()
 }
 
-fn pr_url(got: &Value, n: i64) -> String {
+pub(crate) fn pr_url(got: &Value, n: i64) -> String {
     group(got, n)["prUrl"]
         .as_str()
         .unwrap_or_default()
@@ -179,7 +179,7 @@ fn closed_on_forgejo(shared: &support::Shared) -> bool {
 }
 
 /// Waits for what a goal's cleanup does off the loop.
-async fn until(what: &str, done: impl AsyncFn() -> bool) {
+pub(crate) async fn until(what: &str, done: impl AsyncFn() -> bool) {
     for _ in 0..200 {
         if done().await {
             return;
@@ -314,24 +314,28 @@ async fn finish_group_with_no_remote_opens_a_local_pr_and_pushes_nothing() {
     );
 }
 
-/// The reader marks the Local PR of `url` ready, approves its head and squashes it through the PR page's API.
-async fn reader_merges(a: &Anvil, url: &str) {
+/// The reader marks the Local PR of `url` ready if it is WIP, approves its head and squashes it through the PR page's
+/// API.
+pub(crate) async fn reader_merges(a: &Anvil, url: &str) {
     let (path, n) = url
         .strip_prefix("local:")
         .and_then(|u| u.rsplit_once('#'))
         .unwrap();
     let pr = json!({"local": {"path": path}, "index": n.parse::<u32>().unwrap()});
-    let head: String = sqlx::query_scalar("SELECT head FROM local_prs WHERE number = ?")
-        .bind(n.parse::<i64>().unwrap())
-        .fetch_one(&a.pool().await)
-        .await
-        .unwrap();
+    let (head, wip): (String, bool) =
+        sqlx::query_as("SELECT head, title LIKE 'WIP:%' FROM local_prs WHERE number = ?")
+            .bind(n.parse::<i64>().unwrap())
+            .fetch_one(&a.pool().await)
+            .await
+            .unwrap();
     let sha = git(a.work.path(), &["rev-parse", &head]);
-    a.ok(
-        "PrService/RunPrAction",
-        json!({"pr": pr, "kind": "mark-ready", "headSha": sha}),
-    )
-    .await;
+    if wip {
+        a.ok(
+            "PrService/RunPrAction",
+            json!({"pr": pr, "kind": "mark-ready", "headSha": sha}),
+        )
+        .await;
+    }
     a.ok(
         "PrService/SubmitReview",
         json!({"pr": pr, "event": "approve", "body": "Good.", "headSha": sha}),
@@ -383,7 +387,7 @@ async fn a_second_local_goal_starts_with_the_first_ones_squash() {
 }
 
 /// The goal's issue as a queue item that started at `at`: "Since you left" lists it with its goal's PR.
-async fn queued_at(a: &Anvil, goal: &str, at: i64) {
+pub(crate) async fn queued_at(a: &Anvil, goal: &str, at: i64) {
     let pool = a.pool().await;
     let (issue, cwd): (String, String) =
         sqlx::query_as("SELECT issue_id, cwd FROM goals WHERE id = ?")
@@ -413,7 +417,7 @@ async fn queued_at(a: &Anvil, goal: &str, at: i64) {
 }
 
 /// Group 1 of a GROUPS goal finished on Local: the goal, its slug and its Local PR's url.
-async fn local_group_one(a: &Anvil) -> (String, String, String) {
+pub(crate) async fn local_group_one(a: &Anvil) -> (String, String, String) {
     let (goal, slug) = ready_here(a, GROUPS).await;
     let session = start_group(a, &goal, 1).await;
     group_one_done(a, &goal, &session, "a\n").await;
@@ -577,20 +581,21 @@ async fn a_local_group_behind_origin_starts_from_the_local_main_and_says_so() {
 
 /// The point of contact answers everything, with "merges PRs" as `merges`.
 async fn set_contact(a: &Anvil, merges: bool) {
-    a.ok(
-        "SettingsService/UpdateSettings",
-        json!({ "settings": { "agents": { "contact": "AGENT_KIND_CLAUDE", "contactDecides": true, "contactMerges": merges } } }),
-    )
-    .await;
+    let mut settings = a.ok("SettingsService/GetSettings", json!({})).await["settings"].take();
+    settings["agents"]["contact"] = json!("AGENT_KIND_CLAUDE");
+    settings["agents"]["contactDecides"] = json!(true);
+    settings["agents"]["contactMerges"] = json!(merges);
+    let changed = json!({ "settings": settings });
+    a.ok("SettingsService/UpdateSettings", changed).await;
 }
 
 /// `set_contact`, then the point of contact's repository session.
-async fn contact(a: &Anvil, merges: bool) -> String {
+pub(crate) async fn contact(a: &Anvil, merges: bool) -> String {
     set_contact(a, merges).await;
     start(a, a.work.path(), "repo").await
 }
 
-async fn merge_pr(a: &Anvil, session: &str, issue: &str) -> String {
+pub(crate) async fn merge_pr(a: &Anvil, session: &str, issue: &str) -> String {
     mcp(
         &a.socket(),
         &a.token(),
@@ -615,7 +620,7 @@ async fn mark_ready(a: &Anvil, url: &str) {
     .await;
 }
 
-async fn issue_of(a: &Anvil, goal: &str) -> String {
+pub(crate) async fn issue_of(a: &Anvil, goal: &str) -> String {
     get_goal(a, goal).await["goal"]["issueId"]
         .as_str()
         .unwrap()
@@ -1117,13 +1122,13 @@ async fn lane_goal_group_merge_closes_its_issues_on_local() {
 }
 
 /// The folder of the cargo running these tests, for a verify's login shell (it may reset `PATH`).
-fn with_cargo(command: &str) -> String {
+pub(crate) fn with_cargo(command: &str) -> String {
     let bin = std::path::Path::new(env!("CARGO")).parent().unwrap();
     format!("PATH={}:$PATH {command}", bin.display())
 }
 
 /// `a.work` as a small cargo crate whose `value()` is 1, with a test that passes there.
-fn crate_repository(a: &Anvil) {
+pub(crate) fn crate_repository(a: &Anvil) {
     bare_repository(a);
     let work = a.work.path();
     std::fs::create_dir_all(work.join("src")).unwrap();
@@ -1147,7 +1152,7 @@ fn crate_repository(a: &Anvil) {
 }
 
 /// A goal on `a.work` with `facts` (`(id, test)`) and `plan`, its plan approved: its id.
-async fn ready_with(a: &Anvil, facts: &[(&str, &str)], plan: &str) -> String {
+pub(crate) async fn ready_with(a: &Anvil, facts: &[(&str, &str)], plan: &str) -> String {
     let issue = issue(a, true).await;
     let (goal, session) = start_setup(a, &issue).await;
     let list: Vec<Value> = facts
@@ -1177,12 +1182,12 @@ async fn ready_with(a: &Anvil, facts: &[(&str, &str)], plan: &str) -> String {
 }
 
 /// Calls a tool from `session` and waits for its answer.
-async fn call_tool(a: &Anvil, session: &str, name: &str, args: Value) -> String {
+pub(crate) async fn call_tool(a: &Anvil, session: &str, name: &str, args: Value) -> String {
     mcp(&a.socket(), &a.token(), session, name, args).await
 }
 
 /// Writes `files` in the goal's worktree and commits them.
-fn commit_files(wt: &std::path::Path, files: &[(&str, &str)], subject: &str) {
+pub(crate) fn commit_files(wt: &std::path::Path, files: &[(&str, &str)], subject: &str) {
     for (file, text) in files {
         std::fs::write(wt.join(file), text).unwrap();
     }
@@ -1191,7 +1196,7 @@ fn commit_files(wt: &std::path::Path, files: &[(&str, &str)], subject: &str) {
 }
 
 /// Passes `steps` in order and finishes the group with a clean review.
-async fn steps_and_finish(a: &Anvil, session: &str, steps: &[&str]) -> String {
+pub(crate) async fn steps_and_finish(a: &Anvil, session: &str, steps: &[&str]) -> String {
     for id in steps {
         let r = call_tool(a, session, "complete_step", json!({ "id": id })).await;
         assert!(r.starts_with("passed"), "{r}");
@@ -1226,9 +1231,9 @@ async fn the_verify_runs_each_facts_test_against_the_base() {
         format!("pwd >> {} && {cargo}", ran.display())
     };
     let plan = format!(
-        "# Plan: a value\n\n## Group 1: The value\n\nFacts: 1, 2, 3, 4\n\n\
+        "# Plan: a value\n\n## Group 1: The value\n\nFacts: 1, 2, 3, 4\nLeaves main working: unused. Nothing reads it yet.\n\n\
          - [ ] Two — verify: `{}`\n- [ ] Positive — verify: `{}`\n- [ ] Twice — verify: `{}`\n\
-         - [ ] Alone — verify: `{}`\n\n## Group 2: The rest\n\nFacts: 5\n\n\
+         - [ ] Alone — verify: `{}`\n\n## Group 2: The rest\n\nFacts: 5\nLeaves main working: complete. It is the last part.\n\n\
          - [ ] Write b.txt — verify: `test -f b.txt`\n",
         // Its last part fails at the base: the test before it still runs there.
         run("new", "value_is_two") + " && grep -q twice src/lib.rs",
@@ -1345,12 +1350,11 @@ async fn built_goal_with(a: &Anvil, groups: usize, first: &str) -> (String, Stri
     let verify =
         first.to_owned() + &with_cargo("cargo test --offline --test missing twice_is_four");
     let mut plan = format!(
-        "# Plan: a value\n\nKeep `value()` as it is.\n\n## Group 1: Twice\n\nFacts: 1\n\n- [ ] Twice — verify: `{verify}`\n"
+        "# Plan: a value\n\nKeep `value()` as it is.\n\n## Group 1: Twice\n\nFacts: 1\nLeaves main working: unused. Nothing reads it yet.\n\n- [ ] Twice — verify: `{verify}`\n"
     );
     let mut facts = vec![("1", "tests/missing.rs › twice_is_four")];
     if groups == 2 {
-        plan +=
-            "\n## Group 2: The rest\n\nFacts: 2\n\n- [ ] Write b.txt — verify: `test -f b.txt`\n";
+        plan += "\n## Group 2: The rest\n\nFacts: 2\nLeaves main working: complete. It is the last part.\n\n- [ ] Write b.txt — verify: `test -f b.txt`\n";
         facts.push(("2", "checked by hand"));
     }
     let goal = ready_with(a, &facts, &plan).await;
@@ -1388,10 +1392,10 @@ async fn built_goal_with(a: &Anvil, groups: usize, first: &str) -> (String, Stri
 }
 
 /// A model the fake pi lists.
-const MODEL: &str = "local/fast";
+pub(crate) const MODEL: &str = "local/fast";
 
 /// Chooses pi's model, for the AI review.
-async fn choose_model(a: &Anvil, model: &str) {
+pub(crate) async fn choose_model(a: &Anvil, model: &str) {
     a.ok(
         "SettingsService/UpdateSettings",
         json!({ "settings": { "ai": { "model": model } } }),
@@ -1572,8 +1576,8 @@ async fn the_final_gate_runs_once_after_the_last_group() {
     let _shared = crate_on_forgejo(&a).await;
     let verify = with_cargo("cargo test --offline --test new value_is_two");
     let plan = format!(
-        "# Plan: a value\n\n## Group 1: The value\n\nFacts: 1\n\n- [ ] Two — verify: `{verify}`\n\n\
-         ## Group 2: The rest\n\nFacts: 2\n\n- [ ] Write b.txt — verify: `test -f b.txt`\n"
+        "# Plan: a value\n\n## Group 1: The value\n\nFacts: 1\nLeaves main working: unused. Nothing reads it yet.\n\n- [ ] Two — verify: `{verify}`\n\n\
+         ## Group 2: The rest\n\nFacts: 2\nLeaves main working: complete. It is the last part.\n\n- [ ] Write b.txt — verify: `test -f b.txt`\n"
     );
     let facts = [
         ("1", "tests/new.rs › value_is_two"),

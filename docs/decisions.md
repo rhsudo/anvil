@@ -1470,3 +1470,22 @@ the app's own do.
 - *What it costs.* A screenshot or badge hosted elsewhere takes a click, and so does one on the forge when its author
   pasted another address of it than the one in Settings.
 - *Not covered.* Mermaid's image shape loads a remote image as it draws (ANVIL-425).
+
+## One PR per group is stacked, and merges while the goal is built (ANVIL-430, decided 2026-12-25)
+
+A goal of two or more groups opens one PR per group by default, each on the branch of the group before, merged oldest first
+as soon as it passes. One PR for the whole goal stays a choice. The flow is in `docs/goal-spec-workflow.md`.
+
+- *Not one PR, merged at the end.* It grew to thousands of lines, nobody reads that well, and nothing landed before the last
+  group.
+- *Not waiting for each merge before the next group.* The session would stand still until the reader merged. Stacked, it goes
+  on, and only the merges wait.
+- *Not merging newest first into one last PR.* Every branch would need the ones below reviewed anyway, and the last PR would
+  be the large one again.
+- *What it costs.* A merge brings the branches above up to date, so CI runs again on the next PR. An earlier PR's fix waits
+  until the group being built is finished. The whole-goal review can find a bug that is merged already: its fix goes into the
+  last PR.
+- *A squash without a conflict.* Merging the default branch into the branch above conflicts wherever two groups changed the
+  same line. Anvil merges the squash's parent, then records the squash with the branch's own files unchanged when it holds
+  exactly the merged PR's work (`crates/server/src/local/goals/group/sync.rs`). It never pushes by force.
+- *The large PR's figure*, 5,000 lines, only warns. It leaves out what nobody reads: lockfiles, generated files and fixtures.

@@ -18,6 +18,7 @@ use crate::actors::AppError;
 use crate::forge::{
     ActionSources, Forge, MergeMethod, PrEdit, PrWrite, RepoForge, UpdateStyle, forge_for,
 };
+use crate::local::goals::Goals;
 use crate::otp::{Ctx, Handle, HandleCall, Reply};
 use crate::proto::anvil::v1 as pb;
 use crate::review::pr::{PrActor, host_error};
@@ -76,7 +77,13 @@ impl Effect {
     }
 }
 
-async fn read(f: &RepoForge, repo: &str, number: u64, account: &str) -> Result<Now, AppError> {
+async fn read(
+    f: &RepoForge,
+    goals: &Goals,
+    repo: &str,
+    number: u64,
+    account: &str,
+) -> Result<Now, AppError> {
     let err = host_error(repo);
     let member = f.pull(repo, number, Role::Watched).await.map_err(&err)?;
     let (sources, checks, rules, behind) = futures::try_join!(
@@ -90,6 +97,11 @@ async fn read(f: &RepoForge, repo: &str, number: u64, account: &str) -> Result<N
         (true, _) => Lifecycle::Merged,
         (false, PrState::Closed) => Lifecycle::Closed,
         _ => Lifecycle::Open,
+    };
+    // The reader's button too: another group's pull request goes first.
+    let stacked = match lifecycle {
+        Lifecycle::Open => goals.stacked_on(&member.url).await?,
+        _ => None,
     };
     let head_repo = member.head_repo.clone().unwrap_or_else(|| repo.to_string());
     let cross_repository = !head_repo.eq_ignore_ascii_case(repo);
@@ -120,7 +132,7 @@ async fn read(f: &RepoForge, repo: &str, number: u64, account: &str) -> Result<N
         cross_repository,
         head_is_default: !cross_repository && r["default_branch"] == member.head_branch.as_str(),
         methods: methods(r),
-        held: sources.held.clone(),
+        held: stacked.or_else(|| sources.held.clone()),
     };
     // Readiness from what was just read: opinions are each reviewer's standing decision.
     let opinions: Vec<SignalReview> = verdicts
@@ -417,11 +429,12 @@ pub struct PrCandidates {
 impl HandleCall<PrActions> for PrActor {
     async fn handle_call(&mut self, msg: PrActions, _: &Ctx<Self>) -> Reply<Self, PrActions> {
         let (forges, queue) = (self.forges.clone(), self.queue.clone());
+        let goals = self.goals.clone();
         Reply::off(async move {
             let PrActions { repo, number, op } = msg;
             let account = account(&queue, &repo).await?;
             let f = forge_for(&forges, &repo).await?;
-            let now = read(&f, &repo, number, &account).await?;
+            let now = read(&f, &goals, &repo, number, &account).await?;
             let writes = match op {
                 Op::Get => return Ok(answer(&now, &repo)),
                 Op::Run(r) => plan_action(&now, r)?,
@@ -444,7 +457,7 @@ impl HandleCall<PrActions> for PrActor {
             // with a proxy's timeout), so a read that fails, or that doesn't yet show a failed write's effect, is
             // tried once more a second later.
             let pause = || tokio::time::sleep(std::time::Duration::from_secs(1));
-            let mut after = read(&f, &repo, number, &account).await;
+            let mut after = read(&f, &goals, &repo, number, &account).await;
             let shown = |a: &Result<Now, AppError>| match (&failed, a) {
                 (Some((_, Some(effect))), Ok(a)) => effect.shown(&now, a),
                 _ => false,
@@ -452,7 +465,7 @@ impl HandleCall<PrActions> for PrActor {
             let unseen = matches!(&failed, Some((_, Some(_)))) && !shown(&after);
             if after.is_err() || unseen {
                 pause().await;
-                after = read(&f, &repo, number, &account).await;
+                after = read(&f, &goals, &repo, number, &account).await;
             }
             if let Some((e, _)) = &failed
                 && !shown(&after)

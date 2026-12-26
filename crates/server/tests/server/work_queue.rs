@@ -571,7 +571,7 @@ async fn a_queued_group_the_reader_cancels_leaves_the_queue() {
 }
 
 /// Waits until the goal's group `n` runs; its session.
-async fn group_runs(a: &Anvil, goal: &str, n: i64) -> String {
+pub(crate) async fn group_runs(a: &Anvil, goal: &str, n: i64) -> String {
     let pool = a.pool().await;
     let mut last = (String::new(), String::new());
     for _ in 0..300 {
@@ -1729,6 +1729,7 @@ async fn since_you_left_lists_what_ran_what_the_contact_decided_and_what_waits()
         json!({ "group": 1, "step": "1.3", "done": true, "evidence": "seen" }),
     )
     .await;
+    let pr = pr_number(&a, "g-ran").await;
     event(
         &a,
         T + 40,
@@ -1736,7 +1737,7 @@ async fn since_you_left_lists_what_ran_what_the_contact_decided_and_what_waits()
         ("goal", "g-ran"),
         "pr_event",
         null.clone(),
-        json!({ "kind": "merged", "group": 1 }),
+        json!({ "kind": "merged", "group": 1, "pr": pr }),
     )
     .await;
     event(
@@ -2544,8 +2545,17 @@ async fn open_pr(a: &Anvil, dir: &std::path::Path) -> String {
     goal
 }
 
+async fn pr_number(a: &Anvil, goal: &str) -> i64 {
+    sqlx::query_scalar("SELECT pr_number FROM goal_groups WHERE goal_id = ? AND n = 1")
+        .bind(goal)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap()
+}
+
 /// The watcher's record that `goal`'s PR merged or closed, then a comment on `issue`, which runs the queue.
 async fn pr_ended(a: &Anvil, goal: &str, kind: &str, issue: &str) {
+    let pr = pr_number(a, goal).await;
     event(
         a,
         0,
@@ -2553,7 +2563,7 @@ async fn pr_ended(a: &Anvil, goal: &str, kind: &str, issue: &str) {
         ("goal", goal),
         "pr_event",
         serde_json::Value::Null,
-        json!({ "kind": kind, "group": 1 }),
+        json!({ "kind": kind, "group": 1, "pr": pr }),
     )
     .await;
     a.ok(
@@ -3046,7 +3056,7 @@ async fn an_archived_lanes_ready_goal_is_not_queued() {
 // page, decided by the runner and pushed through WatchWork.
 
 /// The status of the repository at `dir` once the live list shows one `ok` accepts.
-async fn status_until(
+pub(crate) async fn status_until(
     a: &Anvil,
     dir: &std::path::Path,
     ok: impl Fn(&serde_json::Value) -> bool,
@@ -3077,7 +3087,7 @@ async fn status_until(
 }
 
 /// The status once it is of `kind`.
-async fn status_of(a: &Anvil, dir: &std::path::Path, kind: &str) -> serde_json::Value {
+pub(crate) async fn status_of(a: &Anvil, dir: &std::path::Path, kind: &str) -> serde_json::Value {
     let kind = format!("WORK_STATUS_KIND_{kind}");
     status_until(a, dir, |s| s["kind"] == kind.as_str()).await
 }
@@ -4041,7 +4051,7 @@ async fn settled_when_the_agent_runs_again() {
 }
 
 /// The queue runs a goal whose group 1 is planned and built, ready for finish_group: its issue, goal and work session.
-async fn queued_and_built(a: &Anvil) -> (String, String, String) {
+pub(crate) async fn queued_and_built(a: &Anvil) -> (String, String, String) {
     crate::goals::repository(a);
     printing_cli(a).await;
     let mine = issue(a, true).await;
@@ -4061,7 +4071,7 @@ async fn in_state(a: &Anvil, session: &str, state: &str) {
 }
 
 /// Longer than two rounds of the terminals actor: what would reopen has by now.
-async fn stays(a: &Anvil, session: &str, state: &str) {
+pub(crate) async fn stays(a: &Anvil, session: &str, state: &str) {
     tokio::time::sleep(std::time::Duration::from_millis(4500)).await;
     let s = session_until(&a.base, session, |_| true).await;
     assert_eq!(s["state"], state, "{s}");
@@ -4072,7 +4082,7 @@ async fn set_mode(a: &Anvil, mode: &str) {
         .await;
 }
 
-async fn group_state(a: &Anvil, goal: &str, n: i64) -> String {
+pub(crate) async fn group_state(a: &Anvil, goal: &str, n: i64) -> String {
     sqlx::query_scalar("SELECT state FROM goal_groups WHERE goal_id = ? AND n = ?")
         .bind(goal)
         .bind(n)

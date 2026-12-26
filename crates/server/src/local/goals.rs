@@ -15,6 +15,7 @@ pub use council::Resolution;
 pub use gate::{final_gate, gate_passed};
 pub(crate) use group::add_worktree;
 pub use group::finish::finish_group;
+pub use group::sync::{Landed, Stop, sync};
 pub use group::trusted;
 pub(crate) use work::OPEN_PR_LIMIT;
 
@@ -35,12 +36,12 @@ use crate::otp::{
 };
 use crate::proto::anvil::v1::{
     Decision, GetGoalResponse, GetIssueResponse, GetLaneGoalResponse, Goal, GoalCorrection,
-    GoalDeviation, GoalGroup, GoalHistoryLine, GoalStage, GoalStep, LaneIssueMark, Proposal,
-    StepRun,
+    GoalDeviation, GoalGroup, GoalHistoryLine, GoalPrs, GoalStage, GoalStep, LaneIssueMark,
+    Proposal, StepRun,
 };
 use crate::review::queue::Clock;
 use crate::{casts, requests};
-use anvil_core::local::goal::{LaneMark, Owner, Progress};
+use anvil_core::local::goal::{LaneMark, Owner, Progress, Prs};
 use anvil_core::local::issue::{State as IssueState, Type as IssueType};
 use anvil_core::local::plan::{self, Departure, Plan};
 use anvil_core::local::terminal::{Kind, TypeOutcome, uuid_v4};
@@ -459,6 +460,8 @@ pub struct GoalsServer {
     verifies: HashMap<String, group::Verifying>,
     /// Goals whose merge check runs off the loop, and who waits for it (a second check joins it).
     merges: HashMap<String, group::MergeCheck>,
+    /// What each goal's last sync that conflicted started from: the same is not tried again.
+    stuck: HashMap<String, String>,
     /// Goals whose group_adopt reads its PR off the loop, and who waits for it (one at a time).
     adopts: HashMap<String, group::Adopting>,
     /// Sessions whose `continue` retry task is running off the loop, so a stall tick doesn't start another.
@@ -568,6 +571,50 @@ impl Goals {
     ) -> Result<crate::local::merge::Target, AppError> {
         self.server
             .send(goal::MergeTarget(issue_id.to_owned()))
+            .await
+            .map_err(down)?
+    }
+
+    /// Whether a goal that has groups left to build or merge is for this issue, or covers it.
+    pub async fn under_way(&self, issue: &str) -> Result<bool, AppError> {
+        self.server
+            .send(goal::UnderWay(issue.to_owned()))
+            .await
+            .map_err(down)?
+    }
+
+    /// Something changed on the goal's PR `number` that its session must act on. True: the goal keeps it until the
+    /// session can look (`next_look`), so the caller doesn't wake it.
+    pub async fn owes_look(&self, goal: &str, number: i64, said: &str) -> Result<bool, AppError> {
+        let msg = goal::OwesLook {
+            goal: goal.to_owned(),
+            number,
+            said: said.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// The next of the goal's PRs that owes a look, with the worktree on its branch: what its session is told. `wake`: only
+    /// for a session at rest.
+    pub async fn next_look(&self, goal: &str, wake: bool) -> Result<Option<String>, AppError> {
+        let msg = goal::NextLook {
+            goal: goal.to_owned(),
+            wake,
+        };
+        let Some(look) = self.server.send(msg).await.map_err(down)?? else {
+            return Ok(None);
+        };
+        let line = look.line.clone();
+        // Claimed only now: a stop before this leaves it owed.
+        let msg = goal::Looks(look);
+        self.server.send(msg).await.map_err(down)??;
+        Ok(Some(line))
+    }
+
+    /// Why the PR at `url` can't merge yet: it is stacked on another group's, was closed, or owes the session a look.
+    pub async fn stacked_on(&self, url: &str) -> Result<Option<String>, AppError> {
+        self.server
+            .send(goal::StackedOn(url.to_owned()))
             .await
             .map_err(down)?
     }
@@ -973,26 +1020,8 @@ impl Goals {
 
     /// The reader's decision on a setup session's waiting proposal (or the point of contact's, in their place: `by`):
     /// recorded with its stage, and sent to the agent.
-    pub async fn decide(
-        &self,
-        session: &str,
-        decision: Decision,
-        feedback: &str,
-        result: &str,
-        conditions: &[String],
-        by: Actor,
-    ) -> Result<(), AppError> {
-        self.server
-            .send(goal::Decide {
-                session: session.to_owned(),
-                decision,
-                feedback: feedback.to_owned(),
-                result: result.to_owned(),
-                conditions: conditions.to_vec(),
-                by,
-            })
-            .await
-            .map_err(down)?
+    pub async fn decide(&self, m: goal::Decide) -> Result<(), AppError> {
+        self.server.send(m).await.map_err(down)?
     }
 
     /// The decision already stored on proposal `p` (a call open across a restart, made again): `None` while it waits.
@@ -1160,23 +1189,31 @@ impl Goals {
         self.server.send(msg).await.map_err(down)?
     }
 
-    /// The goal's PR has no CI left to wait for at `head`: "Ready to merge" goes out, once (the PR watcher).
-    pub async fn ci_ended(&self, goal: &str, head: &str, ci: CiEnd) -> Result<(), AppError> {
+    /// The PR that group `n` ends has no CI left to wait for at `head`: "Ready to merge" goes out, once (the PR watcher).
+    pub async fn ci_ended(
+        &self,
+        goal: &str,
+        n: i64,
+        head: &str,
+        ci: CiEnd,
+    ) -> Result<(), AppError> {
         let msg = goal::CiEnded {
             goal: goal.to_owned(),
+            n,
             head: head.to_owned(),
             ci,
         };
         self.server.send(msg).await.map_err(down)?
     }
 
-    /// `write_pr_description`, from the goal's work session once its final gate passed.
+    /// `write_pr_description`, from the goal's work session once its final gate passed: the goal, and the last group on
+    /// that pull request.
     pub async fn write_description(
         &self,
         session: &str,
         title: &str,
         body: &str,
-    ) -> Result<(), AppError> {
+    ) -> Result<(String, i64), AppError> {
         let msg = goal::WriteDescription {
             session: session.to_owned(),
             title: title.to_owned(),
@@ -1263,6 +1300,23 @@ impl Goals {
             message: message.to_owned(),
             paths,
         };
+        let made = self.server.send(msg).await.map_err(down)??;
+        let Some(size) = made.size else {
+            return Ok(made.said);
+        };
+        let large = anvil_core::diff::size::large_pr(size.lines);
+        // The commit is made: a count that isn't kept is counted again at the next one.
+        if let Err(e) = self.server.send(size).await.map_err(down).flatten() {
+            eprintln!("anvil: keeping a pull request's size failed: {e:?}");
+        }
+        Ok(made.said + &large.map_or_else(String::new, |l| format!("\n\n{l}")))
+    }
+
+    /// What to say of the size of the pull request `session` builds; None when it isn't a large one.
+    pub async fn large_pr(&self, session: &str) -> Result<Option<String>, AppError> {
+        let msg = goal::LargePr {
+            session: session.to_owned(),
+        };
         self.server.send(msg).await.map_err(down)?
     }
 
@@ -1331,6 +1385,15 @@ impl Goals {
         let msg = goal::AcceptCorrection {
             goal: goal.to_owned(),
             issue: issue.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// The reader changes how many pull requests a ready goal opens, for its groups not started.
+    pub async fn set_prs(&self, goal: &str, prs: Prs) -> Result<Goal, AppError> {
+        let msg = goal::SetPrs {
+            goal: goal.to_owned(),
+            prs,
         };
         self.server.send(msg).await.map_err(down)?
     }
@@ -1971,7 +2034,13 @@ pub mod goal {
         pub feedback: String,
         pub result: String,
         pub conditions: Vec<String>,
+        /// An approved plan's choice, if one was made.
+        pub prs: Option<Prs>,
         pub by: Actor,
+    }
+    pub struct SetPrs {
+        pub goal: String,
+        pub prs: Prs,
     }
     /// A stored proposal's decision, if it has one: `(goal, stage, n)`.
     pub struct StoredAnswer(pub String, pub String, pub i32);
@@ -2092,6 +2161,10 @@ pub mod goal {
         /// A run_tests that ended, with the manual step it was made for.
         pub run: Option<(String, StepRun)>,
     }
+    /// The goal whose pull request at its final gate hasn't taken in the merge of the one below.
+    pub struct SyncOwed {
+        pub session: String,
+    }
     pub struct GateBegin {
         pub session: String,
     }
@@ -2168,6 +2241,7 @@ pub mod goal {
     /// The goal's PR has no CI left to wait for at `head`.
     pub struct CiEnded {
         pub goal: String,
+        pub n: i64,
         pub head: String,
         pub ci: super::CiEnd,
     }
@@ -2188,6 +2262,40 @@ pub mod goal {
     }
     /// A queued item's PR and what Anvil's own records say of merging it (`merge::check`).
     pub struct MergeTarget(pub String);
+    /// Whether a goal with groups left is for this issue, or covers it.
+    pub struct UnderWay(pub String);
+    /// Why the PR at this url can't merge yet: another group's goes first, it was closed, or the session looks first.
+    pub struct StackedOn(pub String);
+    /// A commit made: what to answer, and its pull request's size when git could say.
+    pub struct Committed {
+        pub said: String,
+        pub size: Option<Counted>,
+    }
+    pub struct Counted {
+        pub goal: String,
+        pub branch: String,
+        pub lines: u64,
+    }
+    pub struct LargePr {
+        pub session: String,
+    }
+    /// `said` changed on the goal's PR.
+    pub struct OwesLook {
+        pub goal: String,
+        pub number: i64,
+        pub said: String,
+    }
+    pub struct NextLook {
+        pub goal: String,
+        pub wake: bool,
+    }
+    /// The session is told of this look.
+    pub struct Looks(pub(in crate::local::goals) super::group::stack::Look);
+    /// Group `n`'s final gate passed with nothing left to do: whether that ended a look.
+    pub struct Looked {
+        pub goal: String,
+        pub n: i64,
+    }
     pub struct MergeCandidates;
     /// A goal in `cwd` whose group worked on `branch` has an important finding with no verdict (a Local PR's merge).
     pub struct Unanswered {
@@ -2282,7 +2390,7 @@ pub mod goal {
         StopDecision => Result<crate::local::goals::StopOutcome, AppError>;
         CompleteStep => Result<(bool, String), AppError>, timeout = INFINITY;
         RunTests => Result<(bool, String), AppError>, timeout = INFINITY;
-        Commit => Result<String, AppError>, timeout = INFINITY;
+        Commit => Result<Committed, AppError>, timeout = INFINITY;
         MergeMain => Result<String, AppError>, timeout = INFINITY;
         PrCommented => Result<(), AppError>, timeout = INFINITY;
         RecordDeviation => Result<(), AppError>, timeout = INFINITY;
@@ -2290,12 +2398,14 @@ pub mod goal {
         FinishBegin => Result<super::group::finish::Job, AppError>, timeout = INFINITY;
         FinishStep => Result<(), AppError>, timeout = INFINITY;
         FinishEnd => (), timeout = INFINITY;
+        SyncOwed => Result<Option<String>, AppError>;
         GateBegin => Result<super::gate::Job, AppError>, timeout = INFINITY;
         GateKeep => Result<(), AppError>, timeout = INFINITY;
         RecordVerdicts => Result<Owed, AppError>, timeout = INFINITY;
         StopFinish => Result<(), AppError>, timeout = INFINITY;
         TickStep => Result<Option<String>, AppError>, timeout = INFINITY;
         AcceptCorrection => Result<(), AppError>;
+        SetPrs => Result<Goal, AppError>;
         GroupDone => Result<(), AppError>, timeout = INFINITY;
         CloseGroup => Result<(), AppError>, timeout = INFINITY;
         CancelGroup => Result<(), AppError>, timeout = INFINITY;
@@ -2303,7 +2413,7 @@ pub mod goal {
         RecordReview => Result<(), AppError>, timeout = INFINITY;
         ReviewResult => Result<Option<String>, AppError>, timeout = INFINITY;
         StopReview => Result<(), AppError>, timeout = INFINITY;
-        WriteDescription => Result<(), AppError>, timeout = INFINITY;
+        WriteDescription => Result<(String, i64), AppError>, timeout = INFINITY;
         CiEnded => Result<(), AppError>, timeout = INFINITY;
         AddWork => Result<(), AppError>;
         SetWorkMerge => Result<(), AppError>;
@@ -2312,6 +2422,14 @@ pub mod goal {
         MergeTarget => Result<crate::local::merge::Target, AppError>;
         MergeCandidates => Result<Vec<String>, AppError>;
         Unanswered => Result<bool, AppError>;
+        StackedOn => Result<Option<String>, AppError>;
+        Counted => Result<(), AppError>;
+        LargePr => Result<Option<String>, AppError>;
+        OwesLook => Result<bool, AppError>;
+        NextLook => Result<Option<super::group::stack::Look>, AppError>, timeout = INFINITY;
+        Looks => Result<bool, AppError>;
+        Looked => Result<bool, AppError>;
+        UnderWay => Result<bool, AppError>;
         SinceReport => Result<crate::proto::anvil::v1::GetSinceReportResponse, AppError>;
         Timings => Result<Vec<Value>, AppError>;
         Dashboard => Result<super::dashboard::Dashboard, AppError>, timeout = INFINITY;
@@ -2382,6 +2500,7 @@ impl GenServer for GoalsServer {
             closes: HashMap::new(),
             verifies: HashMap::new(),
             merges: HashMap::new(),
+            stuck: HashMap::new(),
             adopts: HashMap::new(),
             continuing: HashSet::new(),
             reported: HashMap::new(),
@@ -2469,6 +2588,16 @@ impl GenServer for GoalsServer {
             work::Info::StepVerified { goal, ran } => self.step_verified(&goal, ran).await,
             work::Info::Cleaned { goal, cleaned } => self.cleaned(&goal, cleaned).await,
             work::Info::MergesRead { goal, reads } => self.merges_read(&goal, reads, me).await,
+            work::Info::Synced {
+                goal,
+                done,
+                holds,
+                removals,
+                unread,
+            } => {
+                self.branches_synced(&goal, done, holds, (removals, unread), me)
+                    .await
+            }
             work::Info::WorktreesRemoved {
                 goal,
                 removed,
@@ -2609,18 +2738,15 @@ impl HandleCall<goal::AcceptCorrection> for GoalsServer {
     }
 }
 
+impl HandleCall<goal::SetPrs> for GoalsServer {
+    async fn handle_call(&mut self, m: goal::SetPrs, _: &Ctx<Self>) -> Reply<Self, goal::SetPrs> {
+        Reply::now(self.set_prs(&m.goal, m.prs).await)
+    }
+}
+
 impl HandleCall<goal::Decide> for GoalsServer {
     async fn handle_call(&mut self, m: goal::Decide, me: &Ctx<Self>) -> Reply<Self, goal::Decide> {
-        let decided = self
-            .decide(
-                &m.session,
-                m.decision,
-                &m.feedback,
-                &m.result,
-                &m.conditions,
-                &m.by,
-            )
-            .await;
+        let decided = self.decide(&m).await;
         if decided.is_ok() {
             self.nudges.remove(&m.session);
         }
@@ -2799,13 +2925,13 @@ impl HandleCall<goal::End> for GoalsServer {
                 "This goal's group is starting, closing or verifying a step: End goal once that is over.".into(),
             )));
         }
-        // Read before the end carries them: what the cleanup cancels, and the closed groups' kept worktrees (nothing
-        // removes a carried group's worktree later).
+        // Read before the end carries them: what the cleanup cancels, and the kept worktree of the groups that closed or
+        // merged (nothing removes it later).
         let read = async {
             let running = self.running_groups(&m.id).await?;
             let kept: Vec<(i64, String, String)> = sqlx::query_as(
                 "SELECT gg.n, gg.worktree, g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
-                 WHERE gg.goal_id = ? AND gg.state = 'closed' AND gg.worktree != ''",
+                 WHERE gg.goal_id = ? AND gg.state IN ('closed', 'done') AND gg.worktree != ''",
             )
             .bind(&m.id)
             .fetch_all(self.pool())
@@ -2892,6 +3018,7 @@ struct Row {
     kind: String,
     model: String,
     progress: String,
+    prs: Prs,
     ended_reason: String,
     created_ms: i64,
     updated_ms: i64,
@@ -2914,6 +3041,8 @@ impl sqlx::FromRow<'_, sqlx::sqlite::SqliteRow> for Row {
             kind: r.try_get("kind")?,
             model: r.try_get("model")?,
             progress: r.try_get("progress")?,
+            prs: Prs::parse(r.try_get("prs")?)
+                .ok_or_else(|| sqlx::Error::Decode("a goal's prs is not a known choice".into()))?,
             ended_reason: r.try_get("ended_reason")?,
             created_ms: r.try_get("created_ms")?,
             updated_ms: r.try_get("updated_ms")?,
@@ -2946,7 +3075,7 @@ pub(super) fn step_run(command: &str, passed: bool, output: &str) -> Option<Step
     })
 }
 
-const COLUMNS: &str = "id, issue_id, lane_id, continues_id, session_id, slug, title, cwd, kind, model, progress, \
+const COLUMNS: &str = "id, issue_id, lane_id, continues_id, session_id, slug, title, cwd, kind, model, progress, prs, \
                        ended_reason, created_ms, updated_ms";
 
 /// A goal's row by id, read through the pool (used off the actor loop too).
@@ -2990,6 +3119,11 @@ async fn goal_of_row(pool: &SqlitePool, r: Row) -> Result<Goal, AppError> {
         kind: r.kind,
         model: r.model,
         progress: r.progress,
+        prs: match r.prs {
+            Prs::PerGroup => GoalPrs::GOAL_PRS_PER_GROUP,
+            Prs::WholeGoal => GoalPrs::GOAL_PRS_WHOLE_GOAL,
+        }
+        .into(),
         ended_reason: r.ended_reason,
         created_ms: r.created_ms,
         updated_ms: r.updated_ms,
@@ -4304,15 +4438,16 @@ impl GoalsServer {
     }
 
     /// The reader's decision on a setup session's waiting proposal: recorded with its stage, and sent to the agent.
-    async fn decide(
-        &self,
-        session: &str,
-        decision: Decision,
-        feedback: &str,
-        result: &str,
-        conditions: &[String],
-        by: &Actor,
-    ) -> Result<Option<String>, AppError> {
+    async fn decide(&self, m: &goal::Decide) -> Result<Option<String>, AppError> {
+        let goal::Decide {
+            session,
+            feedback,
+            result,
+            conditions,
+            by,
+            ..
+        } = m;
+        let (decision, prs) = (m.decision, m.prs);
         let w = word(decision).ok_or_else(|| AppError::Invalid("Choose a decision.".into()))?;
         let Some(p) = self
             .board
@@ -4339,7 +4474,21 @@ impl GoalsServer {
                     .into(),
             ));
         }
-        let result: Value = if result.trim().is_empty() {
+        if prs.is_some() {
+            let groups = serde_json::from_str::<Value>(&p.json)
+                .ok()
+                .and_then(|j| j["groups"].as_array().map(Vec::len))
+                .unwrap_or_default();
+            if kind != Some(ProposalKind::Plan) || !approved || groups < 2 {
+                return Err(AppError::Precondition(
+                    "How many pull requests the goal opens is chosen only with an approved plan of two or more groups."
+                        .into(),
+                ));
+            }
+        }
+        let result: Value = if kind == Some(ProposalKind::Plan) {
+            prs.map_or(Value::Null, |p| json!({ "prs": p.as_str() }))
+        } else if result.trim().is_empty() {
             Value::Null
         } else {
             serde_json::from_str(result)
@@ -4480,6 +4629,7 @@ impl GoalsServer {
 
     /// Close on a setup session: the approved plan's groups and steps are stored and the goal is ready.
     /// The approved plan's groups and steps stored, the goal ready: its id, for its PR to open (`opens_pr`).
+    /// The choice made with the approval is read from its record, whichever call closes; none keeps the goal's own.
     async fn close_setup(&self, session: &str) -> Result<String, AppError> {
         let goal = self.setup_goal(session).await?;
         let approved = self.latest(&goal, "plan").await?.filter(|(_, j)| {
@@ -4538,8 +4688,72 @@ impl GoalsServer {
             to: json!({ "progress": "ready", "groups": parsed.groups.len() }),
         };
         ledger::record(&mut tx, &Actor::Reader, change).await?;
+        let chosen = record["result"]["prs"].as_str().and_then(Prs::parse);
+        let default = (parsed.groups.len() > 1).then_some(Prs::PerGroup);
+        if let Some(prs) = chosen.or(default) {
+            self.store_prs(&mut tx, &goal, prs).await?;
+        }
         self.ledger.commit(tx).await?;
         Ok(goal)
+    }
+
+    /// Changes how many pull requests a ready goal opens, for its groups not started.
+    async fn set_prs(&self, goal: &str, prs: Prs) -> Result<Goal, AppError> {
+        let row = self.row(goal).await?;
+        let (groups, left): (i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*), COUNT(CASE WHEN state = 'not_started' THEN 1 END) FROM goal_groups WHERE goal_id = ?",
+        )
+        .bind(goal)
+        .fetch_one(self.pool())
+        .await?;
+        let refused = if Progress::parse(&row.progress) != Some(Progress::Ready) {
+            Some("Only a goal being worked on can change how many pull requests it opens.")
+        } else if groups < 2 {
+            Some("A goal of one group opens one pull request.")
+        } else if left == 0 {
+            Some("Every group of this goal has started: the change would reach none.")
+        } else {
+            None
+        };
+        if let Some(why) = refused {
+            return Err(AppError::Precondition(why.into()));
+        }
+        let running: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM goal_groups WHERE goal_id = ? AND state = 'running')",
+        )
+        .bind(goal)
+        .fetch_one(self.pool())
+        .await?;
+        // A start under way has read the choice already, and joins the pull request this would end.
+        if self.busy.contains(goal) && !running {
+            return Err(AppError::Precondition(
+                "This goal is busy (a group is starting): try again in a moment.".into(),
+            ));
+        }
+        let mut tx = crate::begin(self.pool()).await?;
+        self.store_prs(&mut tx, goal, prs).await?;
+        let ended = prs == Prs::PerGroup && !running && self.end_shared_pr(&mut tx, goal).await?;
+        self.ledger.commit(tx).await?;
+        if ended {
+            self.gate_comes_first(goal).await?;
+        }
+        self.goal(goal).await
+    }
+
+    /// The closed groups' shared pull request ended (`set_prs`): its gate comes before the next group, so the work session
+    /// is told, or the reader when it has ended.
+    async fn gate_comes_first(&self, goal: &str) -> Result<(), AppError> {
+        match self.live_work_session(goal).await? {
+            Some((session, _)) => group::tell(
+                self.terminals.clone(),
+                session,
+                "[Anvil] Each group left opens its own pull request now, so the closed groups' one ends here: call \
+                 final_gate, then write_pr_description, whose answer starts the next group."
+                    .into(),
+            ),
+            None => gate::waits(self.pool(), &self.terminals, &self.inbox, goal).await?,
+        }
+        Ok(())
     }
 
     /// Cancel on a setup session: the goal stays, "setup cancelled"; its issue can be set up again. An issue this setup
@@ -4638,6 +4852,15 @@ impl GoalsServer {
             return Ok(());
         }
         let running = self.running_groups(goal).await?;
+        // The worktree of groups that merged, unless one still waits for its merge, which removes it.
+        let kept: Vec<(i64, String, String)> = sqlx::query_as(
+            "SELECT gg.n, gg.worktree, g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
+             WHERE gg.goal_id = ?1 AND gg.state = 'done' AND gg.worktree != '' AND NOT EXISTS \
+             (SELECT 1 FROM goal_groups WHERE goal_id = ?1 AND state = 'closed')",
+        )
+        .bind(goal)
+        .fetch_all(self.pool())
+        .await?;
         let to = GoalEnd::Ended {
             reason: closed_issue_reason(&got),
             carry: false,
@@ -4650,7 +4873,7 @@ impl GoalsServer {
             return Ok(());
         }
         let work = self
-            .end_cleanup(goal, running, vec![], &Actor::System("anvil"))
+            .end_cleanup(goal, running, kept, &Actor::System("anvil"))
             .await;
         self.clean_up(goal, work, me);
         self.cleanups.insert(goal.to_owned(), Cleanup::Closed);
@@ -4982,15 +5205,27 @@ impl GoalsServer {
             String,
             String,
             bool,
+            bool,
+            String,
         );
         let groups: Vec<GroupRow> = sqlx::query_as(
             "SELECT n, title, summary, state, pr_url, session_id, branch, patch_path, notes, done_by, \
-             finishing, finished_head, verifying, pr_number IS NOT NULL FROM goal_groups \
+             finishing, finished_head, verifying, pr_number IS NOT NULL AND NOT pr_closed, pr_closed, \
+             CASE state WHEN 'closed' THEN COALESCE(NULLIF(looking, ''), look) ELSE '' END FROM goal_groups \
              WHERE goal_id = ? ORDER BY n",
         )
         .bind(id)
         .fetch_all(self.pool())
         .await?;
+        // Groups on one branch are one pull request; a merged one is past reviewing.
+        let sizes: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT gg.n, MAX(o.lines) FROM goal_groups gg JOIN goal_groups o ON o.goal_id = gg.goal_id \
+             AND o.branch = gg.branch WHERE gg.goal_id = ? AND gg.state IN ('running', 'closed') GROUP BY gg.n",
+        )
+        .bind(id)
+        .fetch_all(self.pool())
+        .await?;
+        let sizes: HashMap<i64, i64> = sizes.into_iter().collect();
         let steps: Vec<StepRow> = sqlx::query_as(
             "SELECT group_n, id, text, verify, done_ms, output, ticked_reason, ticked_by, ticked_command, \
              run_command, run_passed, run_output FROM goal_steps WHERE goal_id = ? \
@@ -5000,6 +5235,7 @@ impl GoalsServer {
         .fetch_all(self.pool())
         .await?;
         let states: Vec<(i64, String)> = groups.iter().map(|g| (g.0, g.3.clone())).collect();
+        let held = gate::holds(self.pool(), id).await?;
         let groups = groups
             .into_iter()
             .map(
@@ -5018,6 +5254,8 @@ impl GoalsServer {
                     head,
                     verifying,
                     pr_open,
+                    pr_closed,
+                    look,
                 )| {
                     let group_session = session.as_deref().unwrap_or_default().to_owned();
                     let review_stall = review_session_by_group
@@ -5040,12 +5278,23 @@ impl GoalsServer {
                     GoalGroup {
                         verifying,
                         pr_open,
+                        pr_closed: pr_closed && state == "closed",
+                        look,
+                        large_pr: sizes
+                            .get(&n)
+                            .and_then(|lines| anvil_core::diff::size::large_pr(*lines as u64))
+                            .unwrap_or_default(),
                         stall_since_ms,
                         stall_review,
                         review_active: active_review_by_group.contains_key(&(id.to_owned(), n)),
                         finishing: group::finish::shown(&finishing),
                         finished: !head.is_empty(),
-                        locked: group::locked(Progress::parse(&goal.progress), &states, n),
+                        locked: group::locked(
+                            Progress::parse(&goal.progress),
+                            &states,
+                            held.as_ref(),
+                            n,
+                        ),
                         n: n as i32,
                         title,
                         summary,
@@ -5125,6 +5374,7 @@ impl GoalsServer {
             corrections,
             deviations,
             history,
+            waiting_prs: group::stack::waiting(self.pool(), id).await?,
             covers: sqlx::query_as::<_, (String, String, Option<String>)>(
                 "SELECT i.id, i.title, i.state FROM goal_covers c JOIN issues i ON i.id = c.issue_id \
                  WHERE c.goal_id = ? ORDER BY i.title",
@@ -5496,6 +5746,7 @@ mod tests {
             closes: HashMap::new(),
             verifies: HashMap::new(),
             merges: HashMap::new(),
+            stuck: HashMap::new(),
             adopts: HashMap::new(),
             continuing: HashSet::new(),
             reported: HashMap::new(),

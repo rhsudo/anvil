@@ -437,13 +437,14 @@ impl super::Forge for LocalForge {
                 if e.assignees.is_some() || e.milestone.is_some() {
                     return Err(no("Local PRs have no assignees or milestones."));
                 }
-                if e.title.is_some() || e.body.is_some() {
+                if e.title.is_some() || e.body.is_some() || e.base.is_some() {
                     self.prs
                         .send(prs::Edit {
                             repo: pr.repo.clone(),
                             number,
                             title: e.title,
                             body: e.body,
+                            base: e.base,
                         })
                         .await
                         .map_err(prs::down)

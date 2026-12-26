@@ -26,6 +26,7 @@ A challenge is something that would make the built goal wrong or incomplete:
 - a fact no step proves, or a named test that can't prove its fact (it would pass with the behaviour missing);
 - a verify that can't fail, or that checks something other than its step;
 - an order that can't work: a group that needs what a later one builds;
+- a group whose `Leaves main working:` line doesn't hold: with only it and the groups before it merged, something is broken, half-shown or called too early, a migration breaks the code before or after it, or it names a feature flag the repository doesn't have;
 - a broken rule of the repository's `AGENTS.md` or `CLAUDE.md`;
 - a much simpler way to make the same facts true.
 

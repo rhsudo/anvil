@@ -12,7 +12,9 @@
 	import { exportAnnotations, type Annotation } from './annotations.ts';
 	import { fences } from './diagrams/fences.ts';
 	import { startRequest } from './optimistic.ts';
-	import { btn, Icon } from '@anvil/design-system';
+	import { btn, Icon, SegmentedControl, toneText } from '@anvil/design-system';
+	import { GoalPrs } from '../client/anvil/v1/goal_pb.ts';
+	import { PRS } from './goalPrs.ts';
 	import { Decision, type Proposal } from '../client/anvil/v1/issue_pb.ts';
 
 	let { proposal, onapproved }: { proposal: Proposal; onapproved?: (issueId: string) => void } = $props();
@@ -26,6 +28,9 @@
 	let body = $state<HTMLDivElement>();
 	let panel = $state<HTMLDivElement>();
 
+	/** How many pull requests the goal opens: a choice from two groups on, one per group until the reader picks. */
+	let prs = $state(GoalPrs.PER_GROUP);
+
 	// A newer proposal (after a deny) starts with no annotations.
 	let seen = '';
 	$effect.pre(() => {
@@ -35,6 +40,7 @@
 			annotations = [];
 			overall = '';
 			pick = draft = null;
+			prs = GoalPrs.PER_GROUP;
 		}
 	});
 
@@ -162,7 +168,8 @@
 		startRequest(
 			async () => {
 				const { issueId, sessionId } = proposal;
-				if (!forIssue) return void (await goal.decideGoalProposal({ sessionId, decision, feedback }));
+				const choice = groups.length > 1 && decision !== Decision.DENY ? prs : GoalPrs.UNSPECIFIED;
+				if (!forIssue) return void (await goal.decideGoalProposal({ sessionId, decision, feedback, prs: choice }));
 				await issue.decideProposal({ sessionId, decision, feedback });
 				if (decision !== Decision.DENY) onapproved?.(issueId);
 			},
@@ -287,6 +294,21 @@
 			</details>
 		{/if}
 		<NoteField bind:value={overall} label="Overall comment" placeholder="Anything about the {noun} as a whole." />
+		{#if groups.length > 1}
+			<div class="flex flex-col gap-1">
+				<div class="flex flex-wrap items-center gap-2">
+					<span class="text-[length:var(--type-control)]">Pull requests</span>
+					<SegmentedControl label="Pull requests" items={PRS} value={String(prs)} onchange={(to: string) => (prs = Number(to))} />
+				</div>
+				{#if prs === GoalPrs.PER_GROUP}
+					<p class="m-0 text-[length:var(--type-caption)] text-muted-foreground">Each builds on the one before. They merge oldest first, while later groups are built.</p>
+				{:else if groups.length > 2}
+					<p class="m-0 text-[length:var(--type-caption)] {toneText('warn')}" data-testid="one-pr-warning">All {groups.length} groups land in one pull request: it is large to review, and nothing merges before the last group.</p>
+				{:else}
+					<p class="m-0 text-[length:var(--type-caption)] text-muted-foreground">Nothing merges before the last group.</p>
+				{/if}
+			</div>
+		{/if}
 		{#if error}<p role="alert" class="m-0 text-[var(--ds-danger)]">{error}</p>{/if}
 		<div class="flex flex-wrap gap-2">
 			<button type="button" class={btn('primary')} disabled={sending === 'pending'} onclick={() => decide(Decision.APPROVE)}>Approve</button>

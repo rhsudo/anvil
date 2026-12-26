@@ -29,6 +29,10 @@ pub struct Target {
     pub unanswered: bool,
     /// The head the goal's last closed group finished at: the one its review read. Empty while none closed.
     pub reviewed: String,
+    /// Why it can't merge yet, when it goes into another group's branch.
+    pub stacked: Option<String>,
+    /// The pull requests stacked on it, lowest first: the head each finished at, and whether a finding is unanswered.
+    pub above: Vec<(String, bool)>,
 }
 
 /// A PR every gate lets through.
@@ -65,6 +69,9 @@ pub async fn check(
     let target = goals.merge_target(issue_id).await?;
     if target.reader_merges {
         return refuse("the reader marked it \"I merge this one\"");
+    }
+    if let Some(why) = &target.stacked {
+        return Err(AppError::Precondition(format!("Not merged: {why}")));
     }
     if target.unanswered {
         return refuse("an important review finding has no verdict yet");
@@ -107,7 +114,14 @@ pub async fn check(
     if checks.running > 0 || !checks.checks.iter().any(|c| c.group == "passed") {
         return refuse("CI hasn't passed at its head yet");
     }
-    if target.reviewed != now.head_sha {
+    let read = match target.reviewed == now.head_sha {
+        true => &[][..],
+        false => with_above(&target, &now.head_branch, &now.head_sha).await?,
+    };
+    if read.iter().any(|(_, unanswered)| *unanswered) {
+        return refuse("an important review finding has no verdict yet");
+    }
+    if target.reviewed != now.head_sha && read.is_empty() {
         return refuse(
             "its head isn't the one the goal's last group finished at, which its review read",
         );
@@ -124,6 +138,32 @@ pub async fn check(
         method,
         home: PrHome::Forgejo(repo),
     })
+}
+
+/// The pull requests above that were merged into this one's branch, when that is all its new head holds: the same files as
+/// the last of them finished at, which its review read. Else none.
+async fn with_above<'a>(
+    target: &'a Target,
+    branch: &str,
+    head: &str,
+) -> Result<&'a [(String, bool)], AppError> {
+    if target.above.is_empty() {
+        return Ok(&[]);
+    }
+    let from = format!("refs/heads/{branch}");
+    // No remote-tracking branch moves: the sync reads those.
+    let fetch = ["fetch", "-q", "--no-tags", "--refmap=", "origin", &from];
+    crate::local::git(&target.cwd, &fetch).await?;
+    let tree = async |sha: &str| {
+        crate::local::git_text(&target.cwd, &["rev-parse", &format!("{sha}^{{tree}}")]).await
+    };
+    let now = tree(head).await?;
+    for (i, (finished, _)) in target.above.iter().enumerate() {
+        if tree(finished).await? == now {
+            return Ok(&target.above[..=i]);
+        }
+    }
+    Ok(&[])
 }
 
 /// A Local PR's gates, as Local PRs check them for the point of contact (every gate but the reader's approval), then

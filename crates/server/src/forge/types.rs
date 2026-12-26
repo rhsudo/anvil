@@ -104,6 +104,8 @@ pub struct PrEdit {
     pub state: Option<PrState>,
     pub assignees: Option<Vec<String>>,
     pub milestone: Option<i64>,
+    /// The branch it goes into. A forge refuses it on a closed or merged PR.
+    pub base: Option<String>,
 }
 
 /// One PR write (G11). Each is sent once; a failure is the forge's words.

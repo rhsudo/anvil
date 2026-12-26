@@ -533,7 +533,11 @@ impl NotifyServer {
         self.read.clear();
         // Groups share their goal's PR: its comments and conflicts are the last closed group's to record.
         let mut shared = HashSet::new();
+        let mut goals: Vec<(String, String)> = vec![];
         for g in groups {
+            if goals.last().is_none_or(|(id, _)| *id != g.goal_id) {
+                goals.push((g.goal_id.clone(), g.goal_session.clone()));
+            }
             let seen = self.seen(&g).await?;
             if seen.ended {
                 continue;
@@ -562,16 +566,29 @@ impl NotifyServer {
                 .purpose_session_state(&g.goal_session)
                 .await?;
             let work = work.is_some_and(|(p, state)| p == Purpose::Work && state.live());
+            let join = |keep: fn(&Found) -> bool| -> Vec<String> {
+                found
+                    .iter()
+                    .filter(|f| keep(f))
+                    .map(|f| f.said.clone())
+                    .collect()
+            };
+            // A finished one of a stack is looked at when its session has time for it. Kept before the event is recorded:
+            // a crash in between says it twice rather than never.
+            let mut wakes = join(|f| f.wakes);
+            if work && !wakes.is_empty() {
+                let said = wakes.join("; ");
+                match self.goals.owes_look(&g.goal_id, g.pr_number, &said).await {
+                    Ok(true) => wakes.clear(),
+                    Ok(false) => {}
+                    Err(e) => {
+                        eprintln!("anvil: keeping what {} needs failed: {e:?}", g.pr_url);
+                        continue;
+                    }
+                }
+            }
             let mut tx = crate::begin(&self.pool).await?;
             if work && found.iter().any(|f| f.wakes || f.reports) {
-                let join = |keep: fn(&Found) -> bool| -> Vec<String> {
-                    found
-                        .iter()
-                        .filter(|f| keep(f))
-                        .map(|f| f.said.clone())
-                        .collect()
-                };
-                let wakes = join(|f| f.wakes);
                 sqlx::query(
                     "INSERT INTO notify_handoffs (session_id, repo, said, wakes) VALUES (?, ?, ?, ?)",
                 )
@@ -608,6 +625,23 @@ impl NotifyServer {
                 let q = self.pending.entry(session.clone()).or_default();
                 q.extend(found.into_iter().map(|f| f.said));
                 me.send_after(Duration::ZERO, Info::Flush);
+            }
+        }
+        for (goal, session) in goals {
+            let woken = match self.goals.next_look(&goal, true).await {
+                Ok(Some(said)) => {
+                    let said = said.replace('\n', " ");
+                    self.terminals
+                        .wake(&session, &format!("[Anvil] {said}"))
+                        .await
+                }
+                Ok(None) => Ok(()),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = woken {
+                eprintln!(
+                    "anvil: having goal {goal}'s session look at a pull request failed: {e:?}"
+                );
             }
         }
         if stored {
@@ -1131,6 +1165,16 @@ impl NotifyServer {
             return Ok(found);
         }
         if pr.state == PrState::Closed {
+            // Its forge closed it with the merged branch below, and the goal's sync opens it again; or the ones above it
+            // wait for its reopening.
+            let got = self.goals.get(&g.goal_id).await?;
+            if got
+                .groups
+                .iter()
+                .any(|x| i64::from(x.n) == g.n && (x.pr_open || x.pr_closed))
+            {
+                return Ok(found);
+            }
             found.push(Found {
                 kind: PrChange::Closed,
                 to: with(json!({ "kind": PrChange::Closed.as_str() })),
@@ -1146,7 +1190,11 @@ impl NotifyServer {
         // Said at every look, so one that failed is said again; the goals actor tells the reader once.
         if !pr.is_draft {
             let told = match self.ci_end(g, &got).await {
-                Ok(Some(ci)) => self.goals.ci_ended(&g.goal_id, &got.head_sha, ci).await,
+                Ok(Some(ci)) => {
+                    self.goals
+                        .ci_ended(&g.goal_id, g.n, &got.head_sha, ci)
+                        .await
+                }
                 Ok(None) => Ok(()),
                 Err(e) => Err(e),
             };

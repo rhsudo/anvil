@@ -31,6 +31,9 @@ service GoalService {
   // Ticks a running group's next open step: a manual one (the reader checked it), or one whose verify command can't
   // pass, with the reader's reason.
   rpc TickStep(TickStepRequest) returns (TickStepResponse);
+  // Changes how many pull requests a ready goal opens, for its groups not started. Refused for a goal of one group, or
+  // with no group left to start.
+  rpc SetGoalPrs(SetGoalPrsRequest) returns (SetGoalPrsResponse);
   // Accepts a correction: its text replaces the fact it names (`replaces`) wherever the goal's facts are checked.
   rpc AcceptCorrection(AcceptCorrectionRequest) returns (AcceptCorrectionResponse);
   // Marks a closed group done without a merge: the next group starts from its branch.
@@ -39,6 +42,15 @@ service GoalService {
   rpc StopFinish(StopFinishRequest) returns (StopFinishResponse);
   // One-shot: a saved issue becomes a one-group goal (no setup session) and that group's session starts, in plan mode.
   rpc OneShot(OneShotRequest) returns (OneShotResponse);
+}
+
+// How many pull requests a goal opens.
+enum GoalPrs {
+  GOAL_PRS_UNSPECIFIED = 0;
+  // Each group opens its own.
+  GOAL_PRS_PER_GROUP = 1;
+  // One for the whole goal.
+  GOAL_PRS_WHOLE_GOAL = 2;
 }
 
 message Goal {
@@ -75,6 +87,8 @@ message Goal {
   // waiting_on_ci | waiting_to_merge | done | ended. Worked out from `progress` ("ready" is the five in the middle), its
   // groups, final gate and PR.
   string state = 20;
+  // Chosen with the plan's approval; the whole goal's for a goal of one group.
+  GoalPrs prs = 21;
 }
 
 message GoalStage {
@@ -148,6 +162,13 @@ message GoalGroup {
   // Its PR is open and watched: its merge makes the group done. False once the PR merged or was closed unmerged
   // (pr_url stays, as the group's link).
   bool pr_open = 18;
+  // With one PR per group: its PR was closed without a merge and is still watched. Nothing above it merges and no group
+  // starts until it is reopened.
+  bool pr_closed = 24;
+  // With one PR per group: what the goal's session has to look at on its PR, as the session is told it; empty when nothing.
+  string look = 25;
+  // While its PR isn't merged: that it has over 5,000 changed lines, as the session is told it; empty when it hasn't.
+  string large_pr = 26;
   // Its stages, each a stretch: group_plan · build · review · ci (crates/server/src/local/goals/timings.rs). Review and
   // CI can overlap, so the totals are time per stage; lead and cycle are 0.
   Stats stats = 19;
@@ -266,6 +287,8 @@ message DecideGoalProposalRequest {
   string json = 4;
   // Conditions the builder must meet, for an approved group plan (draft) only; reasons and comments stay in feedback.
   repeated string conditions = 5;
+  // For an approved plan of several groups only. Unset: one per group.
+  GoalPrs prs = 6;
 }
 
 message DecideGoalProposalResponse {}
@@ -305,6 +328,8 @@ message GetGoalResponse {
   Stats setup_stats = 13;
   // Every proposal of the goal, oldest first.
   repeated GoalProposal proposals = 14;
+  // With one pull request per group: the urls of those that wait for their merge, oldest first. Only the first merges now.
+  repeated string waiting_prs = 15;
 }
 
 message CoveredIssue {
@@ -362,6 +387,15 @@ message StartGroupRequest {
 
 message StartGroupResponse {
   string session_id = 1;
+}
+
+message SetGoalPrsRequest {
+  string goal_id = 1;
+  GoalPrs prs = 2;
+}
+
+message SetGoalPrsResponse {
+  Goal goal = 1;
 }
 
 message AcceptCorrectionRequest {

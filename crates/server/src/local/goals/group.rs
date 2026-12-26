@@ -14,6 +14,8 @@ use crate::local::terminals::{Driver, Purpose, SessionState, StartSession};
 
 mod commit;
 pub(super) mod finish;
+pub(super) mod stack;
+pub(super) mod sync;
 
 /// A change to a goal's group `n`, for the ledger.
 pub(super) fn group_change<'a>(
@@ -44,7 +46,13 @@ const PREPARE: &str = "scripts/prepare-worktree.sh";
 const OUTPUT_LINES: usize = 200;
 
 /// Why group `n` cannot start now; empty when it can. `groups` are `(n, state)`.
-pub(super) fn locked(progress: Option<Progress>, groups: &[(i64, String)], n: i64) -> String {
+/// `held`: what of the goal's pull requests comes first (`gate::holds`).
+pub(super) fn locked(
+    progress: Option<Progress>,
+    groups: &[(i64, String)],
+    held: Option<&super::gate::Held>,
+    n: i64,
+) -> String {
     match progress {
         Some(Progress::Ready) => {}
         Some(p) => return format!("The goal is {}: no group starts.", p.words()),
@@ -62,6 +70,26 @@ pub(super) fn locked(progress: Option<Progress>, groups: &[(i64, String)], n: i6
     }
     if let Some((m, s)) = groups.iter().find(|(m, s)| *m != n && s == "running") {
         return format!("Group {m} is {s}: finish it first.");
+    }
+    use super::gate::Held;
+    match held {
+        Some(Held::Gate(m)) => {
+            return format!(
+                "Starts in the goal's session once group {m}'s pull request has passed its final gate and has its \
+                 description. If that session ended, Resume brings it back."
+            );
+        }
+        Some(Held::Look(pr)) => {
+            return format!(
+                "Starts once the goal's session has looked at {pr}, which needs it. If it ended, Resume brings it back."
+            );
+        }
+        Some(Held::Closed(pr)) => {
+            return format!(
+                "{pr} was closed without a merge: the goal goes on once it is reopened, or after its Group done."
+            );
+        }
+        None => {}
     }
     // A closed group's PR may still be open: the next starts from its branch, without waiting for the merge.
     if n > 1
@@ -120,6 +148,18 @@ pub(crate) async fn add_worktree(
         eprintln!("anvil: seeding worktree {path_s} from {cwd}: {e:?}");
     }
     Ok(())
+}
+
+/// The goal's worktree moves to `branch`, new at `from`. One left by a start that failed, or by a cancelled run (its work
+/// saved, then reset to its base), holds nothing `from` doesn't and starts again there; any other is refused.
+async fn switch_to(worktree: &str, branch: &str, from: &str) -> Result<(), AppError> {
+    let head = format!("refs/heads/{branch}");
+    let empty = crate::local::git(worktree, &["merge-base", "--is-ancestor", &head, from])
+        .await
+        .is_ok();
+    let create = if empty { "-C" } else { "-c" };
+    let args = ["switch", "--quiet", "--no-track", create, branch, from];
+    crate::local::git(worktree, &args).await.map(|_| ())
 }
 
 /// What a new worktree starts with from the main checkout at `main`, as a branch there would: each ignored `node_modules`
@@ -434,8 +474,10 @@ struct StartJob {
     cwd: String,
     slug: String,
     data: PathBuf,
-    /// The previous group's branch after a Group done; `None`: the default branch, fetched.
+    /// The branch below: the latest earlier group's that hasn't merged. `None`: the default branch, fetched.
     base: Option<String>,
+    /// The group works on a branch of its own, stacked on `base`, with a pull request of its own.
+    own: bool,
     command: String,
     /// The start's own pick, else the goal's model when the group runs the goal's CLI.
     model: String,
@@ -576,15 +618,23 @@ async fn origin_default(cwd: &str) -> Result<(String, String), AppError> {
     }
 }
 
-/// Where a group's PR goes: a group on the goal's branch has a commit as its base, so its PR goes into the default
-/// branch; otherwise into its base branch. Only its name: nothing is fetched, since the final gate asks in the loop.
+/// Where the PR of a group's `(branch, base)` goes: into the base of the branch's first group. A commit there (an older
+/// goal) is the default branch's. Only its name: nothing is fetched, since the final gate asks in the loop.
 pub(super) async fn pr_target(
     pool: &SqlitePool,
     forges: &Handle<Forges>,
     goal: &str,
     cwd: &str,
-    base: &str,
+    (branch, base): (&str, &str),
 ) -> Result<String, AppError> {
+    let first: Option<String> = sqlx::query_scalar(
+        "SELECT base FROM goal_groups WHERE goal_id = ? AND branch = ? AND base != '' ORDER BY n LIMIT 1",
+    )
+    .bind(goal)
+    .bind(branch)
+    .fetch_optional(pool)
+    .await?;
+    let base = first.as_deref().unwrap_or(base);
     let commit = git_text(
         cwd,
         &[
@@ -831,6 +881,11 @@ async fn prepare(pool: &SqlitePool, goal: &str, n: i64, path: &Path) -> String {
 }
 
 impl StartJob {
+    /// The branch a group gets when it doesn't share one.
+    fn own_branch(&self) -> String {
+        format!("{}{}-{}", self.prefix, self.slug, self.n)
+    }
+
     /// The group's worktree: `<data>/worktrees/<goal>/<n>/<repo>`; the one the goal was set up in, group 1's, while it is
     /// there, since the goal's session works in that one (group 1 may be done without a start).
     fn path(&self) -> PathBuf {
@@ -839,6 +894,18 @@ impl StartJob {
             return setup;
         }
         worktree_path(&self.data, &self.goal, self.n, &self.cwd)
+    }
+
+    /// Whether `branch` was cut from another group's, not merged yet.
+    async fn stacked(&self, pool: &SqlitePool, branch: &str) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM goal_groups f JOIN goal_groups b ON b.goal_id = f.goal_id AND b.branch = f.base \
+             WHERE f.goal_id = ? AND f.branch = ? AND b.branch != '' AND b.done_by != 'merge')",
+        )
+        .bind(&self.goal)
+        .bind(branch)
+        .fetch_one(pool)
+        .await
     }
 
     /// Makes (or reuses) the worktree, writes the goal's copy into it, and starts the group session: what it made,
@@ -851,15 +918,35 @@ impl StartJob {
         let path_s = path.to_string_lossy().into_owned();
         // A worktree already there (the goal's setup made it, or an earlier start left it) keeps its own branch.
         let reused = shared.is_none() && path.is_dir();
+        let named = self.own_branch();
         let branch = match &shared {
+            Some(_) if self.own => named,
             Some(s) => s.branch.clone(),
             None if reused => git_text(&path_s, &["rev-parse", "--abbrev-ref", "HEAD"]).await?,
-            None => format!("{}{}-{}", self.prefix, self.slug, self.n),
+            None => named,
         };
         // Its files are the default branch's alone: no session has written there, nor any commit it is cut from.
         let untouched = shared.is_none() && !reused && self.base.is_none();
         // The group's base, and what a new worktree is cut from.
         let (base, from) = match (&shared, self.base.clone()) {
+            (Some(_), below) if self.own => {
+                let (base, from) = match below {
+                    Some(below) => (below.clone(), below),
+                    None => {
+                        let start =
+                            start_branch(&pool, &self.forges, &self.goal, &self.cwd).await?;
+                        self.brief += start.note.as_deref().unwrap_or_default();
+                        (start.name, start.commit)
+                    }
+                };
+                switch_to(&path_s, &branch, &from).await?;
+                (base, from)
+            }
+            // A shared branch stacked on another group's: the default branch merged into it would show as this PR's work.
+            (Some(_), _) if self.stacked(&pool, &branch).await? => {
+                let base = git_text(&path_s, &["rev-parse", "HEAD"]).await?;
+                (base.clone(), base)
+            }
             (Some(_), _) => {
                 let base = self.merge_default(&pool, &path_s, &branch).await?;
                 (base.clone(), base)
@@ -876,7 +963,7 @@ impl StartJob {
                 (start.name, start.commit)
             }
         };
-        let pr = shared.and_then(|s| s.pr);
+        let pr = shared.filter(|_| !self.own).and_then(|s| s.pr);
         if !reused && !path.is_dir() {
             add_worktree(&self.cwd, &path, &branch, &from).await?;
         } else if let Err(e) = seed(&self.cwd, &path).await {
@@ -1037,8 +1124,8 @@ fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64, comments: 
     let title = mine.map(|g| g.title.as_str()).unwrap_or_default();
     let mut out = format!(
         "# Group {n} of {}: {title}\n\n## The goal\n\n{}\n\nThe goal is done when every group's steps pass. This \
-         group closes when every step below passes and finish_group passes; the goal's next group then starts in this \
-         session, worktree and branch, with its own brief.\n",
+         group closes when every step below passes and finish_group passes; its answer says what comes next: the goal's \
+         next group in this session and worktree, or this pull request's final gate first.\n",
         goal.slug, goal.title
     );
     if let Some(g) = mine {
@@ -1171,11 +1258,11 @@ fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64, comments: 
             4. Call record_deviation when the work departs from the plan. Record a bug, an idea or a correction \
             with issue_create, never in a file.\n\
             5. When every step passes and everything is committed, call finish_group with short notes for the goal \
-            page: Anvil runs the tests your commits touch, then one review, and pushes to the goal's PR when it \
+            page: Anvil runs the tests your commits touch, then one review, and pushes to its PR when it \
             closes the group. Failing tests: fix and call it again. Findings: call record_verdicts first, then fix \
             every Confirmed and Partly one with a test, then call finish_group again (the touched tests only). When it \
-            says finished, do what its answer says next: the goal's next group, or after the last one final_gate, \
-            then write_pr_description.\n";
+            says finished, do what its answer says next: the goal's next group, or after the last one on this pull request \
+            final_gate, then write_pr_description.\n";
     out
 }
 
@@ -1209,8 +1296,18 @@ impl GoalIssue {
 /// The PR's text: the goal's title and its approved goal plan (`plan`; empty for a one-shot, whose issue's first line
 /// stands for it), the forge's own issue reference (`issue.forge`): `Closes` for a one-group goal, `Part of`
 /// otherwise, so no group's merge closes a goal half built; and the Anvil key.
-fn pr_text(got: &GetGoalResponse, plan: &str, issue: &GoalIssue) -> Pr {
+fn pr_text(got: &GetGoalResponse, plan: &str, issue: &GoalIssue, n: i64) -> Pr {
     let goal = got.goal.as_option().cloned().unwrap_or_default();
+    // A PR that holds one group of several is titled by it too.
+    let mine = got.groups.iter().find(|g| i64::from(g.n) == n);
+    let alone = |g: &&GoalGroup| {
+        let shares = |o: &GoalGroup| o.n != g.n && !g.branch.is_empty() && o.branch == g.branch;
+        got.groups.len() > 1 && !got.groups.iter().any(shares)
+    };
+    let title = match mine.filter(|_| goal.prs == GoalPrs::GOAL_PRS_PER_GROUP) {
+        Some(g) if alone(&g) => format!("WIP: {}: {}", goal.title, g.title),
+        _ => format!("WIP: {}", goal.title),
+    };
     let mut body = format!("**{}**\n", goal.title);
     let line = || {
         let mut lines = issue.body.lines().map(str::trim);
@@ -1232,10 +1329,7 @@ fn pr_text(got: &GetGoalResponse, plan: &str, issue: &GoalIssue) -> Pr {
         body += &format!("\n{verb} {forge}\n");
     }
     body += &issue.line();
-    Pr {
-        title: format!("WIP: {}", goal.title),
-        body,
-    }
+    Pr { title, body }
 }
 
 /// The goal's issue as a Forgejo reference from a PR in `repo`: `#N` in the same repository, `owner/name#N` in
@@ -1545,12 +1639,13 @@ impl GoalsServer {
         }
     }
 
-    pub(super) async fn pr_text(&self, goal: &str) -> Result<Pr, AppError> {
+    /// The text of the PR group `n` works on.
+    pub(super) async fn pr_text(&self, goal: &str, n: i64) -> Result<Pr, AppError> {
         let got = self.get(goal).await?;
         let g = got.goal.as_option().cloned().unwrap_or_default();
         let plan_md = self.approved_plan(goal).await?;
         let issue = self.goal_issue(&g).await?;
-        Ok(pr_text(&got, &plan_md, &issue))
+        Ok(pr_text(&got, &plan_md, &issue, n))
     }
 
     /// The goal plan as approved ("": none is).
@@ -1719,12 +1814,39 @@ impl GoalsServer {
             return Err(AppError::Precondition(group.locked.clone()));
         }
         let previous = got.groups.iter().find(|g| i64::from(g.n) == m.n - 1);
+        // A PR that passed its gate takes no more groups, whatever the goal's choice is now. A group cancelled on its own
+        // branch goes back to it, whatever the goal's choice is now: its PR is still open.
+        let own = m.n > 1
+            && (goal.prs == GoalPrs::GOAL_PRS_PER_GROUP
+                || !group.branch.is_empty()
+                    && previous.is_some_and(|p| p.branch != group.branch)
+                || sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM goal_groups WHERE goal_id = ? AND n = ? - 1 AND ends_pr = 1)",
+                )
+                .bind(&m.goal_id)
+                .bind(m.n)
+                .fetch_one(self.pool())
+                .await?);
         // Without the earlier group's worktree (removed by hand, or by an older build), the group starts a branch of
         // its own: from that group's while its PR waits (closed), else from the default branch. A Group done branch
         // may never have been pushed or reviewed, so neither its commits nor a PR into it are this group's.
-        let base = previous
-            .filter(|p| p.state == "closed" && !p.branch.is_empty())
-            .map(|p| p.branch.clone());
+        let base = if own {
+            // Merged work is in the default branch already. The latest closed group's that isn't is the branch below, its PR
+            // open, closed unmerged or never opened, so no group's work drops out of the stack.
+            sqlx::query_scalar(
+                "SELECT branch FROM goal_groups WHERE goal_id = ? AND n < ? AND branch != '' \
+                 AND (state = 'closed' OR state = 'done' AND pr_number IS NOT NULL AND done_by != 'merge') \
+                 ORDER BY n DESC LIMIT 1",
+            )
+            .bind(&m.goal_id)
+            .bind(m.n)
+            .fetch_optional(self.pool())
+            .await?
+        } else {
+            previous
+                .filter(|p| p.state == "closed" && !p.branch.is_empty())
+                .map(|p| p.branch.clone())
+        };
         let plan: Plan = self
             .latest(&m.goal_id, "groups")
             .await?
@@ -1772,6 +1894,7 @@ impl GoalsServer {
             slug: goal.slug,
             data: self.data_dir(),
             base,
+            own,
             command: self.terminals.command(kind).await?,
             model: match &m.model {
                 Some(picked) => picked.trim().to_owned(),
@@ -2504,7 +2627,7 @@ impl GoalsServer {
 
 /// A closed group's worktree to remove off the loop (`remove_worktree`), and the merged branch to delete after it ("":
 /// the branch stays).
-pub(super) struct Removal {
+pub struct Removal {
     pub(super) goal: String,
     pub(super) n: i64,
     pub(super) cwd: String,
@@ -2552,7 +2675,8 @@ pub(super) async fn remove_worktree(rm: Removal, data: PathBuf) -> Option<Remove
             eprintln!("anvil: deleting merged branch {} failed: {e:?}", rm.branch);
         }
     }
-    removed.map(|patch| Removed {
+    let patch = removed.or_else(|| left.as_ref().map(|_| String::new()))?;
+    Some(Removed {
         left,
         goal: rm.goal,
         n: rm.n,
@@ -2739,14 +2863,16 @@ pub struct Waiting {
     pub(super) branch: String,
     pub(super) worktree: String,
     pub(super) cwd: String,
+    /// Its PR was closed at the last look.
+    pub(super) pr_closed: bool,
 }
 
 /// `goal`'s closed groups waiting for their PRs to merge.
 pub(super) async fn waiting(pool: &SqlitePool, goal: &str) -> Result<Vec<Waiting>, AppError> {
     Ok(sqlx::query_as(
-        "SELECT gg.n, gg.pr_number, gg.pr_url, gg.branch, gg.worktree, g.cwd FROM goal_groups gg \
+        "SELECT gg.n, gg.pr_number, gg.pr_url, gg.branch, gg.worktree, g.cwd, gg.pr_closed FROM goal_groups gg \
          JOIN goals g ON g.id = gg.goal_id \
-         WHERE gg.goal_id = ? AND gg.state = 'closed' AND gg.pr_number IS NOT NULL",
+         WHERE gg.goal_id = ? AND gg.state = 'closed' AND gg.pr_number IS NOT NULL ORDER BY gg.n",
     )
     .bind(goal)
     .fetch_all(pool)
@@ -2755,10 +2881,10 @@ pub(super) async fn waiting(pool: &SqlitePool, goal: &str) -> Result<Vec<Waiting
 
 /// What a waiting group's PR is, read where it lives.
 pub enum PrRead {
-    /// At this head.
-    Merged(String),
-    /// Closed without a merge.
-    Closed,
+    /// At this head, into this branch.
+    Merged(String, String),
+    /// Closed without a merge; the branch it went into.
+    Closed(String),
     Open,
     /// Couldn't be read (signed out, unreachable, deleted): neither merged nor known unmerged.
     Unread,
@@ -2773,10 +2899,31 @@ pub struct MergeRead {
 
 /// The merge check's read, off the loop: each waiting group's PR, read where its url says (one goal may hold PRs of
 /// both homes). The loop applies it (`GoalsServer::apply_merges`).
-pub(super) async fn read_merges(forges: Handle<Forges>, waiting: Vec<Waiting>) -> Vec<MergeRead> {
-    let mut reads = vec![];
+pub(super) async fn read_merges(
+    pool: SqlitePool,
+    forges: Handle<Forges>,
+    goal: String,
+    waiting: Vec<Waiting>,
+) -> Vec<MergeRead> {
+    let mut reads: Vec<MergeRead> = vec![];
     for w in waiting {
-        let (by, read) = read_one(&forges, &w.pr_url).await;
+        let (by, mut read) = read_one(&forges, &w.pr_url).await;
+        // A forge closes the ones above a merged or given up one when that one's branch is deleted: not the reader's doing,
+        // so the sync opens it again. Only the reader closes a Local one.
+        let forge = crate::forge::local::parse_pr_url(&w.pr_url).is_none();
+        if let PrRead::Closed(base) = &read
+            && forge
+            && !w.pr_closed
+        {
+            let merged =
+                |r: &MergeRead| r.w.branch == *base && matches!(r.read, PrRead::Merged(..));
+            let below = stack::over(&pool, &goal, base).await;
+            if (reads.iter().any(merged) || matches!(below, Ok(true)))
+                && matches!(stack::on_origin(&w.cwd, base).await, Ok(false))
+            {
+                read = PrRead::Open;
+            }
+        }
         reads.push(MergeRead { w, by, read });
     }
     reads
@@ -2809,8 +2956,10 @@ async fn read_one(forges: &Handle<Forges>, url: &str) -> (Actor, PrRead) {
         .pull(&repo, at, anvil_core::workbench::Role::Author)
         .await
     {
-        Ok(pr) if pr.merged => (by, PrRead::Merged(pr.head_sha)),
-        Ok(pr) if pr.state == anvil_core::workbench::PrState::Closed => (by, PrRead::Closed),
+        Ok(pr) if pr.merged => (by, PrRead::Merged(pr.head_sha, pr.base_branch)),
+        Ok(pr) if pr.state == anvil_core::workbench::PrState::Closed => {
+            (by, PrRead::Closed(pr.base_branch))
+        }
         Ok(_) => (by, PrRead::Open),
         Err(e) => {
             eprintln!("anvil: reading {url} failed: {e:?}");
@@ -2865,7 +3014,7 @@ async fn publish(
     {
         let repo = home.key();
         let forge = forge_for(forges, &repo).await?;
-        let into = pr_target(pool, forges, &r.goal, &r.cwd, &r.base).await?;
+        let into = pr_target(pool, forges, &r.goal, &r.cwd, (&r.branch, &r.base)).await?;
         let base = into.strip_prefix("origin/").unwrap_or(&into);
         let (number, url) = open_pull(&forge, &repo, &r.branch, base, pr)
             .await
@@ -2929,43 +3078,33 @@ async fn close(
     Ok(closed)
 }
 
-/// When no group of the goal is still to run and its PR is out of `WIP:` with its CI ended well (or no PR), each
-/// group's review session checked that group's facts, so an inbox thread tells the reader it is ready to merge. Anvil is the
-/// author: a notice, not a session's question, so the goal waits on the merge, not on an answer. It asks the reader
-/// nothing when the point of contact merges it (`contact_merges`).
+/// When a PR (`name`, and its `url` unless there is none) is out of `WIP:` with its CI ended well, each group's review
+/// session checked that group's facts, so an inbox thread tells the reader it is ready to merge. Anvil is the author: a
+/// notice, not a session's question, so the goal waits on the merge, not on an answer. It asks the reader nothing when the
+/// point of contact merges it (`contact_merges`).
 pub(super) async fn ready_to_merge(
     pool: &SqlitePool,
     inbox: &crate::local::inbox::Inbox,
     goal: &str,
+    (name, url): (&str, Option<String>),
     missing: &str,
     ci: CiEnd,
     contact_merges: bool,
 ) -> Result<(), AppError> {
-    let left: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM goal_groups WHERE goal_id = ? AND state IN ('not_started', 'running'))",
-    )
-    .bind(goal)
-    .fetch_one(pool)
-    .await?;
-    if left {
-        return Ok(());
-    }
-    let (title, cwd): (String, String) =
-        sqlx::query_as("SELECT title, cwd FROM goals WHERE id = ?")
-            .bind(goal)
-            .fetch_one(pool)
-            .await?;
-    let url: Option<String> = sqlx::query_scalar(
-        "SELECT pr_url FROM goal_groups WHERE goal_id = ? AND pr_url != '' ORDER BY n DESC LIMIT 1",
-    )
-    .bind(goal)
-    .fetch_optional(pool)
-    .await?;
+    let cwd: String = sqlx::query_scalar("SELECT cwd FROM goals WHERE id = ?")
+        .bind(goal)
+        .fetch_one(pool)
+        .await?;
     let local = url
         .as_deref()
         .is_some_and(|u| crate::forge::local::parse_pr_url(u).is_some());
     // The contact's merge gate on a forge needs a passed CI run (`merge::check`): with none, the reader merges.
     let asks = !(contact_merges && (local || ci == CiEnd::Passed));
+    let number = url.as_deref().and_then(|u| u.rsplit(['#', '/']).next());
+    let settles = match number.and_then(|n| n.parse().ok()) {
+        Some(number) => Settles::Merge(goal.to_owned(), number),
+        None => Settles::Goal(goal.to_owned()),
+    };
     // A Local PR is named by its number: its url is a folder, not a page.
     let named = url.map(|url| match crate::forge::local::parse_pr_url(&url) {
         Some((_, n)) => format!("Local PR #{n}"),
@@ -2977,18 +3116,18 @@ pub(super) async fn ready_to_merge(
     };
     let body = match named {
         Some(pr) => format!(
-            "The final gate of **{title}** passed and its description is written: {pr} is ready to merge: {ci}.{missing}"
+            "The final gate of **{name}** passed and its description is written: {pr} is ready to merge: {ci}.{missing}"
         ),
         None => format!(
-            "The final gate of **{title}** passed. The goal has no pull request: its branch is ready.{missing}"
+            "The final gate of **{name}** passed. The goal has no pull request: its branch is ready.{missing}"
         ),
     };
     inbox
         .notice(
             &cwd,
-            Settles::Goal(goal.to_owned()),
+            settles,
             asks,
-            &format!("Ready to merge: {title}"),
+            &format!("Ready to merge: {name}"),
             body,
             vec![],
         )
@@ -3402,19 +3541,24 @@ impl GoalsServer {
         tokio::spawn(withdraw_pr(pool, forges, cwd, worktree, url));
     }
 
-    /// The PR a start of group 1 opens, with the goal's folder: only when it has none, because Cancel closed it or it
-    /// failed to open at the plan's approval.
-    async fn missing_pr(&self, goal: &str, n: i64) -> Result<Option<(String, Pr)>, AppError> {
+    /// The PR a start opens, with the goal's folder: group 1's when it has none, because Cancel closed it or it failed to
+    /// open at the plan's approval; and that of a group on a branch of its own, unless it goes back to one it opened. The
+    /// PR it has may be the one it shared before it was cancelled.
+    async fn missing_pr(&self, job: &StartJob) -> Result<Option<(String, Pr)>, AppError> {
+        let (goal, n) = (job.goal.as_str(), job.n);
         let cwd: Option<String> = sqlx::query_scalar(
             "SELECT g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
-             WHERE gg.goal_id = ? AND gg.n = ? AND gg.n = 1 AND gg.pr_url = ''",
+             WHERE gg.goal_id = ? AND gg.n = ? AND (gg.n = 1 AND gg.pr_url = '' \
+               OR ? AND (gg.pr_url = '' OR gg.branch != ?))",
         )
         .bind(goal)
         .bind(n)
+        .bind(job.own)
+        .bind(job.own_branch())
         .fetch_optional(self.pool())
         .await?;
         Ok(match cwd {
-            Some(cwd) => Some((cwd, self.pr_text(goal).await?)),
+            Some(cwd) => Some((cwd, self.pr_text(goal, n).await?)),
             None => None,
         })
     }
@@ -3480,7 +3624,7 @@ impl HandleCall<goal::StartGroup> for GoalsServer {
             Ok(j) => j,
             Err(e) => return Reply::now(Err(e)),
         };
-        let missing = match self.missing_pr(&m.goal_id, m.n).await {
+        let missing = match self.missing_pr(&job).await {
             Ok(pr) => pr,
             Err(e) => return Reply::now(Err(e)),
         };
@@ -3674,7 +3818,7 @@ impl GoalsServer {
         M: Request<Self, Out = Result<(), AppError>>,
     {
         let read = async {
-            let pr = self.pr_text(&goal).await?;
+            let pr = self.pr_text(&goal, 1).await?;
             Ok::<_, AppError>((pr, self.goal(&goal).await?.cwd))
         };
         let (pr, cwd) = match read.await {
@@ -3761,7 +3905,7 @@ impl HandleCall<goal::OneShot> for GoalsServer {
             let job = self.prepare_start(&start).await?;
             let goal = self.goal(&id).await?;
             let described = match m.open_pr {
-                true => self.pr_text(&id).await?.body,
+                true => self.pr_text(&id, 1).await?.body,
                 false => String::new(),
             };
             Ok::<_, AppError>((job, goal, described))
@@ -4429,6 +4573,8 @@ impl HandleCall<goal::CheckMerged> for GoalsServer {
 pub(super) struct MergeCheck {
     pub(super) waiting: Vec<ReplyTo<Result<(), AppError>>>,
     pub(super) end: bool,
+    /// A pull request closed without a merge is open again: the goal goes on.
+    pub(super) reopened: bool,
 }
 
 impl GoalsServer {
@@ -4440,11 +4586,16 @@ impl GoalsServer {
         me: &Ctx<Self>,
     ) -> Result<bool, AppError> {
         let rows = waiting(self.pool(), goal).await?;
-        if rows.is_empty() {
+        if rows.is_empty() && stack::held(self.pool(), goal).await?.is_none() {
             return Ok(false);
         }
-        let task = tokio::spawn(read_merges(self.forges.clone(), rows));
         let id = goal.to_owned();
+        let task = tokio::spawn(read_merges(
+            self.pool.clone(),
+            self.forges.clone(),
+            id.clone(),
+            rows,
+        ));
         me.monitor(task, move |got| work::Info::MergesRead {
             goal: id,
             reads: got.map_err(|e| e.to_string()),
@@ -4461,6 +4612,13 @@ impl GoalsServer {
         reads: Result<Vec<MergeRead>, String>,
         me: &Ctx<Self>,
     ) {
+        if let Ok(reads) = &reads
+            && let Some(check) = self.merges.get_mut(goal)
+        {
+            check.reopened = reads
+                .iter()
+                .any(|r| r.w.pr_closed && matches!(r.read, PrRead::Open));
+        }
         let applied = match reads {
             Ok(reads) => self.apply_merges(goal, reads).await,
             Err(e) => Err(AppError::Precondition(format!(
@@ -4468,18 +4626,80 @@ impl GoalsServer {
             ))),
         };
         match applied {
-            Ok((removals, unread)) if !removals.is_empty() => {
-                let task = tokio::spawn(remove_worktrees(removals, self.data_dir()));
-                let id = goal.to_owned();
-                me.monitor(task, move |got| work::Info::WorktreesRemoved {
-                    goal: id,
-                    removed: got.map_err(|e| e.to_string()),
-                    unread,
-                });
-            }
-            Ok((_, unread)) => self.merges_checked(goal, Ok(unread), me).await,
+            Ok((removals, unread)) => match self.owed_sync(goal).await {
+                Ok(Some(sync)) => {
+                    let (id, holds) = (goal.to_owned(), sync.holds);
+                    let task = tokio::spawn(sync.run());
+                    me.monitor(task, move |got| work::Info::Synced {
+                        goal: id,
+                        done: got
+                            .map_err(|e| e.to_string())
+                            .map_err(AppError::Precondition)
+                            .flatten(),
+                        holds,
+                        removals,
+                        unread,
+                    });
+                }
+                Ok(None) => self.free_merged(goal, removals, unread, me).await,
+                Err(e) => {
+                    eprintln!("anvil: reading what goal {goal}'s branches owe failed: {e:?}");
+                    self.free_merged(goal, removals, unread, me).await;
+                }
+            },
             Err(e) => self.merges_checked(goal, Err(e), me).await,
         }
+    }
+
+    /// A merge check's sync, recorded; then what the merges freed goes. One that failed is owed still: the next look
+    /// tries it again.
+    pub(super) async fn branches_synced(
+        &mut self,
+        goal: &str,
+        done: Result<stack::Synced, AppError>,
+        holds: bool,
+        (removals, unread): (Vec<Removal>, usize),
+        me: &Ctx<Self>,
+    ) {
+        if holds {
+            self.busy.remove(goal);
+        }
+        let recorded = match done {
+            Ok(done) => self.synced(goal, done).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = recorded {
+            eprintln!("anvil: syncing goal {goal}'s branches failed: {e:?}");
+        }
+        self.free_merged(goal, removals, unread, me).await;
+    }
+
+    /// The worktrees and branches the merges freed are removed off the loop (`Info::WorktreesRemoved`); with none the
+    /// check is over.
+    async fn free_merged(
+        &mut self,
+        goal: &str,
+        mut removals: Vec<Removal>,
+        unread: usize,
+        me: &Ctx<Self>,
+    ) {
+        match self.landed_branches(goal).await {
+            // The last merge's own removal has its branch already.
+            Ok(free) if removals.is_empty() => removals = free,
+            Ok(_) => {}
+            Err(e) => eprintln!("anvil: reading goal {goal}'s merged branches failed: {e:?}"),
+        }
+        if removals.is_empty() {
+            self.merges_checked(goal, Ok(unread), me).await;
+            return;
+        }
+        let task = tokio::spawn(remove_worktrees(removals, self.data_dir()));
+        let id = goal.to_owned();
+        me.monitor(task, move |got| work::Info::WorktreesRemoved {
+            goal: id,
+            removed: got.map_err(|e| e.to_string()),
+            unread,
+        });
     }
 
     /// A merge check's worktree removals, recorded; the check is over.
@@ -4521,6 +4741,11 @@ impl GoalsServer {
         me: &Ctx<Self>,
     ) {
         let check = self.merges.remove(goal).unwrap_or_default();
+        if check.reopened
+            && let Err(e) = self.go_on(goal, me).await
+        {
+            eprintln!("anvil: going on with goal {goal} after its PR's reopening failed: {e:?}");
+        }
         let failed = unread.as_ref().err().map(|e| format!("{e:?}"));
         for to in check.waiting {
             to.reply(match &failed {
@@ -4592,7 +4817,7 @@ impl HandleCall<goal::CloseGroup> for GoalsServer {
             }
             Ok(h) => h,
         };
-        let pr = match self.pr_text(&r.goal).await {
+        let pr = match self.pr_text(&r.goal, r.n).await {
             Ok(pr) => pr,
             Err(e) => return Reply::now(Err(e)),
         };
@@ -4726,6 +4951,7 @@ mod tests {
             &got,
             "# Plan: Speed up\n\nCache the diffs.\n",
             &forge(Some("#7"), ""),
+            1,
         );
         assert_eq!(
             one.body,
@@ -4740,11 +4966,11 @@ mod tests {
             groups: got.groups[..1].to_vec(),
             ..got.clone()
         };
-        let pr = pr_text(&single, "", &forge(Some("#7"), ""));
+        let pr = pr_text(&single, "", &forge(Some("#7"), ""), 1);
         assert_eq!(pr.body, "**Speed up reviews**\n\nCloses #7\n");
         assert_eq!(pr.title, "WIP: Speed up reviews");
         assert_eq!(
-            pr_text(&single, "", &forge(None, "")).body,
+            pr_text(&single, "", &forge(None, ""), 1).body,
             "**Speed up reviews**\n"
         );
         // No goal plan (a one-shot): the issue's first line.
@@ -4753,11 +4979,11 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            pr_text(&single, "", &bare).body,
+            pr_text(&single, "", &bare, 1).body,
             "**Speed up reviews**\n\nReviews are slow.\n"
         );
         // A keyed issue: the Anvil key, after the forge line, never in the title.
-        let keyed = pr_text(&single, "", &forge(Some("#7"), "ANVIL-12"));
+        let keyed = pr_text(&single, "", &forge(Some("#7"), "ANVIL-12"), 1);
         assert_eq!(
             keyed.body,
             "**Speed up reviews**\n\nCloses #7\n\nAnvil issue ANVIL-12\n"
@@ -4987,16 +5213,16 @@ mod tests {
     #[test]
     fn groups_start_one_at_a_time_in_order() {
         let g = groups(&["not_started", "not_started"]);
-        assert_eq!(locked(Some(Progress::Ready), &g, 1), "");
-        assert!(locked(Some(Progress::Ready), &g, 2).contains("when group 1 closes"));
-        assert!(locked(Some(Progress::SetupFailed), &g, 1).contains("setup failed"));
+        assert_eq!(locked(Some(Progress::Ready), &g, None, 1), "");
+        assert!(locked(Some(Progress::Ready), &g, None, 2).contains("when group 1 closes"));
+        assert!(locked(Some(Progress::SetupFailed), &g, None, 1).contains("setup failed"));
         let g = groups(&["running", "not_started"]);
-        assert!(locked(Some(Progress::Ready), &g, 2).starts_with("Group 1 is running"));
+        assert!(locked(Some(Progress::Ready), &g, None, 2).starts_with("Group 1 is running"));
         // A closed group's PR needn't merge first.
         let g = groups(&["closed", "not_started"]);
-        assert_eq!(locked(Some(Progress::Ready), &g, 2), "");
+        assert_eq!(locked(Some(Progress::Ready), &g, None, 2), "");
         let g = groups(&["done", "not_started", "not_started"]);
-        assert_eq!(locked(Some(Progress::Ready), &g, 2), "");
-        assert!(locked(Some(Progress::Ready), &g, 3).contains("when group 2 closes"));
+        assert_eq!(locked(Some(Progress::Ready), &g, None, 2), "");
+        assert!(locked(Some(Progress::Ready), &g, None, 3).contains("when group 2 closes"));
     }
 }

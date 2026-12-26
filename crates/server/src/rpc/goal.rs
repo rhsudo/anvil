@@ -1,4 +1,5 @@
 use super::*;
+use anvil_core::local::goal::Prs;
 
 pub struct GoalSvc {
     pub goals: crate::local::goals::Goals,
@@ -6,6 +7,15 @@ pub struct GoalSvc {
     pub notify: crate::local::notify::Notify,
     /// Quiet mode refuses every session start here, before the goal is touched.
     pub terminals: crate::local::terminals::Terminals,
+}
+
+/// The choice as sent; `None` when unset.
+fn prs(p: Option<GoalPrs>) -> Option<Prs> {
+    match p? {
+        GoalPrs::GOAL_PRS_PER_GROUP => Some(Prs::PerGroup),
+        GoalPrs::GOAL_PRS_WHOLE_GOAL => Some(Prs::WholeGoal),
+        GoalPrs::GOAL_PRS_UNSPECIFIED => None,
+    }
 }
 
 impl GoalService for GoalSvc {
@@ -64,14 +74,15 @@ impl GoalService for GoalSvc {
         let r = request.to_owned_message();
         let decision = r.decision.as_known().unwrap_or_default();
         self.goals
-            .decide(
-                &r.session_id,
+            .decide(crate::local::goals::goal::Decide {
+                session: r.session_id,
                 decision,
-                &r.feedback,
-                &r.json,
-                &r.conditions,
-                crate::local::ledger::Actor::Reader,
-            )
+                feedback: r.feedback,
+                result: r.json,
+                conditions: r.conditions,
+                prs: prs(r.prs.as_known()),
+                by: crate::local::ledger::Actor::Reader,
+            })
             .await
             .map_err(app_error)?;
         Response::ok(DecideGoalProposalResponse::default())
@@ -138,6 +149,28 @@ impl GoalService for GoalSvc {
             .map_err(app_error)?;
         Response::ok(StartGroupResponse {
             session_id,
+            ..Default::default()
+        })
+    }
+
+    async fn set_goal_prs(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SetGoalPrsRequest>,
+    ) -> ServiceResult<SetGoalPrsResponse> {
+        let r = request.to_owned_message();
+        let choice = prs(r.prs.as_known()).ok_or_else(|| {
+            app_error(AppError::Invalid(
+                "Choose one pull request per group, or one for the whole goal.".into(),
+            ))
+        })?;
+        let goal = self
+            .goals
+            .set_prs(&r.goal_id, choice)
+            .await
+            .map_err(app_error)?;
+        Response::ok(SetGoalPrsResponse {
+            goal: Some(goal).into(),
             ..Default::default()
         })
     }

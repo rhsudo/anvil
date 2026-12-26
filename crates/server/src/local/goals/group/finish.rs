@@ -825,7 +825,8 @@ impl GoalsServer {
     /// The verdicts on a group's review, or on what the final gate found; the tool to call after the fixes.
     async fn record_verdicts(&self, session: &str, report: &str) -> Result<Owed, AppError> {
         if let Some(r) = self.at_gate(session).await? {
-            self.gate_verdicts(session, &r.goal, report.trim()).await?;
+            self.gate_verdicts(session, &r.goal, r.n, report.trim())
+                .await?;
             return Ok(Owed::FinalGate);
         }
         let r = self.running(session).await?;

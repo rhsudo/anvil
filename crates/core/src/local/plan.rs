@@ -14,6 +14,7 @@
 //!
 //! Facts: 1, 2
 //! Issues: ANVI-12, ANVI-14   (a lane goal's group only: the lane issues it finishes)
+//! Leaves main working: unused. <how>   (each group of a plan of two or more; or complete, hidden, flag)
 //!
 //! - [ ] <what to do> — verify: `<command>`
 //! - [ ] <what the session checks and reports> — verify: evidence
@@ -31,6 +32,7 @@ use serde::{Deserialize, Serialize};
 pub const GROUP_LINE: &str = "## Group 1: <title>";
 pub const FACTS_LINE: &str = "Facts: 1, 2";
 pub const ISSUES_LINE: &str = "Issues: ANVI-12, ANVI-14";
+pub const LEAVES_LINE: &str = "Leaves main working: <complete | unused | hidden | flag>. <how>";
 /// No step waits on the reader: one without a command is checked by the session, which says what it saw.
 const MANUAL: &str = "`verify: manual` is gone: no step waits on the reader. Give a command, or write `verify: evidence` \
      for a step the session checks itself and reports what it saw.";
@@ -56,7 +58,42 @@ pub struct Group {
     /// A lane goal's group: the lane issues it finishes (`Issues:`), by id or Anvil key as written.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub issues: Vec<String>,
+    /// How it leaves main working once merged (its line stays in `summary`, with how). None in a one-group plan, or one
+    /// approved before the line was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaves: Option<Leaves>,
     pub steps: Vec<Step>,
+}
+
+/// How a group leaves main working when it merges before the groups after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Leaves {
+    /// What it adds works on its own.
+    Complete,
+    /// Nothing calls it yet.
+    Unused,
+    /// It runs, and nothing shows it yet.
+    Hidden,
+    /// Behind a feature flag that is off.
+    Flag,
+}
+
+impl Leaves {
+    pub const ALL: [Self; 4] = [Self::Complete, Self::Unused, Self::Hidden, Self::Flag];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Complete => "complete",
+            Self::Unused => "unused",
+            Self::Hidden => "hidden",
+            Self::Flag => "flag",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.as_str() == s)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -83,6 +120,10 @@ static FACTS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^Facts:\s*(.*?)\s*$").expect("valid"));
 static ISSUES: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^Issues:\s*(.*?)\s*$").expect("valid"));
+static LEAVES: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^Leaves main working:\s*(.*?)\s*$").expect("valid"));
+/// The word, then how.
+static LEAVES_HOW: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\w+)\.\s+\S").expect("valid"));
 static STEP: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^- \[ \] (\S.*?)\s+(?:—|–|--?)\s+verify:\s*(?:`([^`]+)`|(evidence|manual))\s*$")
         .expect("valid")
@@ -132,6 +173,8 @@ pub fn parse(md: &str, fact_ids: &[String]) -> Result<Plan, Vec<Issue>> {
     let mut in_other = false;
     let mut in_refs = false;
     let mut references = String::new();
+    // Groups whose `Leaves main working:` line is refused already: not refused again as missing.
+    let mut unclear: Vec<u32> = vec![];
     let issue = |line: usize, path: String, message: String| Issue {
         line,
         path,
@@ -247,6 +290,36 @@ pub fn parse(md: &str, fact_ids: &[String]) -> Result<Plan, Vec<Issue>> {
             }
             continue;
         }
+        if let Some(c) = LEAVES.captures(raw) {
+            let Some((_, g)) = groups.last_mut().filter(|_| in_group) else {
+                issues.push(issue(
+                    line,
+                    path,
+                    format!("A `Leaves main working:` line belongs under a group heading (`{GROUP_LINE}`), not outside one."),
+                ));
+                continue;
+            };
+            let leaves = LEAVES_HOW
+                .captures(&c[1])
+                .and_then(|h| Leaves::parse(&h[1]));
+            if leaves.is_none() {
+                issues.push(issue(
+                    line,
+                    path.clone(),
+                    format!("This line is unclear: {raw:?}. Write one of the four words, a full stop, then how: `{LEAVES_LINE}`."),
+                ));
+            } else if g.leaves.is_some() {
+                issues.push(issue(
+                    line,
+                    path.clone(),
+                    "This group says twice how it leaves main working. Say it once.".into(),
+                ));
+            }
+            g.leaves = g.leaves.or(leaves);
+            if leaves.is_none() {
+                unclear.push(g.n);
+            }
+        }
         if raw.trim_start().starts_with("- [") {
             let Some((_, g)) = groups.last_mut().filter(|_| in_group) else {
                 issues.push(issue(
@@ -304,6 +377,17 @@ pub fn parse(md: &str, fact_ids: &[String]) -> Result<Plan, Vec<Issue>> {
                 format!("Group {}", g.n),
                 format!(
                     "Group {} has no steps. Add at least one: `{STEP_LINE}`.",
+                    g.n
+                ),
+            ));
+        }
+        if groups.len() > 1 && g.leaves.is_none() && !unclear.contains(&g.n) {
+            issues.push(issue(
+                *line,
+                format!("Group {}", g.n),
+                format!(
+                    "Group {} doesn't say how it leaves main working when it merges before the groups after it. Add \
+                     the line: `{LEAVES_LINE}`.",
                     g.n
                 ),
             ));

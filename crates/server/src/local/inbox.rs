@@ -92,6 +92,8 @@ impl Author {
 pub enum Settles {
     /// The goal is done or ended.
     Goal(String),
+    /// The goal's pull request of this number merges. Or the goal is done or ended.
+    Merge(String, i64),
     /// The goal's work goes on: a session of it records something, or a group or review starts. Or it is done or ended.
     Work(String),
     /// The issue or lane (its id) is queued again, starts, or changes state.
@@ -116,6 +118,7 @@ impl Settles {
         let none = String::new;
         match self {
             Settles::Goal(goal) => ("goal", none(), goal.clone()),
+            Settles::Merge(goal, pr) => ("merge", pr.to_string(), goal.clone()),
             Settles::Work(goal) => ("work", none(), goal.clone()),
             Settles::Item(id) => ("item", id.clone(), none()),
             Settles::Agent(i) => ("agent", i.to_string(), none()),
@@ -130,6 +133,7 @@ impl Settles {
     fn parse(settles: &str, on: String, goal: String) -> Option<Self> {
         Some(match settles {
             "goal" => Settles::Goal(goal),
+            "merge" => Settles::Merge(goal, on.parse().ok()?),
             "work" => Settles::Work(goal),
             "item" => Settles::Item(on),
             "agent" => Settles::Agent(on.parse().ok()?),
@@ -145,6 +149,11 @@ impl Settles {
     /// The ledger events that settle it (a condition on `events`, and what it binds); `None` when no event does.
     fn events(&self) -> Option<(&'static str, String)> {
         match self {
+            Settles::Merge(goal, pr) => Some((
+                "subject = 'goal' AND action = 'group' AND json_extract(to_json, '$.by') = 'merge' \
+                 AND subject_id || '#' || json_extract(to_json, '$.pr') = ?",
+                format!("{goal}#{pr}"),
+            )),
             Settles::Work(goal) => Some((
                 "subject = 'goal' AND subject_id = ? AND (actor = 'session' OR action IN ('group', 'review_start'))",
                 goal.clone(),

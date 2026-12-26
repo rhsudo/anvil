@@ -1347,7 +1347,7 @@ fn edit_option(edit: PrEdit) -> forgejo_api::structs::EditPullRequestOption {
         allow_maintainer_edit: None,
         assignee: None,
         assignees: edit.assignees,
-        base: None,
+        base: edit.base,
         body: edit.body,
         due_date: None,
         labels: None,
@@ -1466,6 +1466,13 @@ mod tests {
                 json!({ "state": "open" }),
                 PrEdit {
                     state: Some(PrState::Open),
+                    ..Default::default()
+                },
+            ),
+            (
+                json!({ "base": "main" }),
+                PrEdit {
+                    base: Some("main".into()),
                     ..Default::default()
                 },
             ),

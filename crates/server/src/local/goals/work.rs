@@ -472,10 +472,10 @@ impl GoalsServer {
         let mut out = vec![];
         for goal in rows.chunk_by(|a, b| a.0 == b.0) {
             let groups: Vec<(i64, String)> = goal.iter().map(|r| (r.5, r.6.clone())).collect();
-            let Some((id, session, issue, lane, queued, n, _)) = goal
-                .iter()
-                .find(|r| super::group::locked(Some(Progress::Ready), &groups, r.5).is_empty())
-            else {
+            let held = super::gate::holds(&self.pool, &goal[0].0).await?;
+            let Some((id, session, issue, lane, queued, n, _)) = goal.iter().find(|r| {
+                super::group::locked(Some(Progress::Ready), &groups, held.as_ref(), r.5).is_empty()
+            }) else {
                 continue;
             };
             let state = super::gate::state_of(&self.pool, id, Progress::Ready).await?;
@@ -611,7 +611,7 @@ impl GoalsServer {
         contact: bool,
         proposals: &[pb::Proposal],
         steps: &[pb::InboxStep],
-    ) -> Result<Status, sqlx::Error> {
+    ) -> Result<Status, AppError> {
         let running = WorkState::WORK_STATE_RUNNING;
         if let Some(i) = r.items.iter().find(|i| i.state.as_known() == Some(running)) {
             let goal = i.goal_id.clone();
@@ -659,6 +659,16 @@ impl GoalsServer {
                     .map(|st| format!("step {}", st.step_id)),
             );
             what.dedup();
+            // The reader's alone, whoever answers the rest.
+            let stands: Vec<String> = self
+                .standing()
+                .await?
+                .into_iter()
+                .filter(|(g, _)| *g == goal)
+                .map(|(_, why)| why)
+                .collect();
+            let contact = contact && stands.is_empty();
+            what.extend(stands);
             return Ok(Status::Running {
                 title: i.title.clone(),
                 phase,
@@ -1035,10 +1045,11 @@ impl GoalsServer {
             .await?;
             let ended: Option<String> = sqlx::query_scalar(
                 "SELECT pr FROM (SELECT json_extract(to_json, '$.kind') AS pr FROM events WHERE subject = 'goal' \
-                 AND subject_id = ? AND action = 'pr_event' AND json_extract(to_json, '$.kind') IN ('merged', 'closed') \
-                 ORDER BY id DESC LIMIT 1)",
+                 AND subject_id = ? AND action = 'pr_event' AND json_extract(to_json, '$.pr') = ? \
+                 AND json_extract(to_json, '$.kind') IN ('merged', 'closed') ORDER BY id DESC LIMIT 1)",
             )
             .bind(&goal_id)
+            .bind(pr.as_ref().map(|p| p.0))
             .fetch_optional(&self.pool)
             .await?;
             let pr_state = match (&pr, ended.as_deref()) {
@@ -1180,9 +1191,10 @@ impl GoalsServer {
         let rows: Vec<(String, String, String)> = sqlx::query_as(
             "SELECT w.issue_id, w.goal_id, w.cwd FROM work_queue w WHERE w.issue_id IS NOT NULL AND w.goal_id != '' \
              AND NOT w.reader_merges AND EXISTS \
-             (SELECT 1 FROM goal_groups gg WHERE gg.goal_id = w.goal_id AND gg.state = 'closed' AND gg.pr_number IS NOT NULL) \
+             (SELECT 1 FROM goal_groups gg WHERE gg.goal_id = w.goal_id AND gg.state = 'closed' AND gg.pr_number IS NOT NULL \
              AND NOT EXISTS (SELECT 1 FROM events e WHERE e.subject = 'goal' AND e.subject_id = w.goal_id \
-               AND e.action = 'pr_event' AND json_extract(e.to_json, '$.kind') = 'merged')",
+               AND e.action = 'pr_event' AND json_extract(e.to_json, '$.pr') = gg.pr_number \
+               AND json_extract(e.to_json, '$.kind') = 'merged'))",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -1213,6 +1225,19 @@ impl GoalsServer {
                 "That issue has no goal from the work queue: only a queued item's PR is merged here.".into(),
             ));
         };
+        if let Some(first) = self.oldest(&goal_id).await? {
+            return Ok(crate::local::merge::Target {
+                cwd,
+                goal_id,
+                number: u64::try_from(first.number).unwrap_or_default(),
+                pr_url: first.url,
+                reader_merges,
+                unanswered: first.unanswered,
+                reviewed: first.finished,
+                stacked: first.held,
+                above: first.above,
+            });
+        }
         let pr: Option<(i64, String)> = sqlx::query_as(
             "SELECT pr_number, pr_url FROM goal_groups WHERE goal_id = ? AND pr_number IS NOT NULL \
              ORDER BY n DESC LIMIT 1",
@@ -1225,7 +1250,7 @@ impl GoalsServer {
                 "Its goal has no pull request yet.".into(),
             ));
         };
-        let unanswered = self.unanswered(&goal_id).await?;
+        let unanswered = self.unanswered(&goal_id, None).await?;
         let reviewed: Option<String> = sqlx::query_scalar(
             "SELECT finished_head FROM goal_groups WHERE goal_id = ? AND state IN ('closed', 'done') \
              ORDER BY n DESC LIMIT 1",
@@ -1241,18 +1266,26 @@ impl GoalsServer {
             pr_url,
             reader_merges,
             unanswered,
+            ..Default::default()
         })
     }
 
-    /// A goal's group review has an important finding and no verdict report.
-    async fn unanswered(&self, goal_id: &str) -> Result<bool, AppError> {
+    /// A goal's group review has an important finding and no verdict report; `on`: only of the groups on that branch.
+    pub(super) async fn unanswered(
+        &self,
+        goal_id: &str,
+        on: Option<&str>,
+    ) -> Result<bool, AppError> {
         // The latest review of each group.
         let reviews: Vec<String> = sqlx::query_scalar(
-            "SELECT s.json FROM goal_stages s WHERE s.goal_id = ? AND s.stage = 'review' AND s.n = \
+            "SELECT s.json FROM goal_stages s WHERE s.goal_id = ?1 AND s.stage = 'review' AND s.n = \
              (SELECT MAX(s2.n) FROM goal_stages s2 WHERE s2.goal_id = s.goal_id AND s2.stage = 'review' \
-              AND json_extract(s2.json, '$.group') = json_extract(s.json, '$.group'))",
+              AND json_extract(s2.json, '$.group') = json_extract(s.json, '$.group')) \
+             AND (?2 IS NULL OR json_extract(s.json, '$.group') IN \
+              (SELECT n FROM goal_groups WHERE goal_id = ?1 AND branch = ?2))",
         )
         .bind(goal_id)
+        .bind(on)
         .fetch_all(&self.pool)
         .await?;
         Ok(reviews.iter().any(|j| {
@@ -1267,16 +1300,16 @@ impl GoalsServer {
 
     /// Whether a goal in `cwd` whose group worked on `branch` has an unanswered important finding (a Local PR's merge).
     async fn unanswered_on(&self, cwd: &str, branch: &str) -> Result<bool, AppError> {
-        let goals: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT g.id FROM goals g JOIN goal_groups gg ON gg.goal_id = g.id \
+        let goals: Vec<(String, bool)> = sqlx::query_as(
+            "SELECT DISTINCT g.id, EXISTS (SELECT 1 FROM goal_groups e WHERE e.goal_id = g.id AND e.ends_pr = 1) FROM goals g JOIN goal_groups gg ON gg.goal_id = g.id \
              WHERE g.cwd = ? AND gg.branch = ?",
         )
         .bind(cwd)
         .bind(branch)
         .fetch_all(&self.pool)
         .await?;
-        for g in goals {
-            if self.unanswered(&g).await? {
+        for (g, per_group) in goals {
+            if self.unanswered(&g, per_group.then_some(branch)).await? {
                 return Ok(true);
             }
         }
@@ -1639,6 +1672,34 @@ impl HandleCall<goal::Unanswered> for GoalsServer {
     }
 }
 
+impl HandleCall<goal::UnderWay> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        goal::UnderWay(issue): goal::UnderWay,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::UnderWay> {
+        let found = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM goals g WHERE g.progress = ?1 AND (g.issue_id = ?2 \
+             OR EXISTS (SELECT 1 FROM goal_covers c WHERE c.goal_id = g.id AND c.issue_id = ?2)))",
+        )
+        .bind(Progress::Ready.as_str())
+        .bind(&issue)
+        .fetch_one(&self.pool)
+        .await;
+        Reply::now(found.map_err(AppError::from))
+    }
+}
+
+impl HandleCall<goal::StackedOn> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        goal::StackedOn(url): goal::StackedOn,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::StackedOn> {
+        Reply::now(self.stacked_on(&url).await)
+    }
+}
+
 impl HandleCall<goal::MergeTarget> for GoalsServer {
     async fn handle_call(
         &mut self,
@@ -1881,6 +1942,15 @@ pub enum Info {
     MergesRead {
         goal: String,
         reads: Result<Vec<super::group::MergeRead>, String>,
+    },
+    /// A merge check brought the branches above a merge up to date off the loop: what it did, to record; then `removals`
+    /// go. `holds`: the goal was marked busy for it.
+    Synced {
+        goal: String,
+        done: Result<super::group::stack::Synced, AppError>,
+        holds: bool,
+        removals: Vec<super::group::Removal>,
+        unread: usize,
     },
     /// The worktrees a merge check freed are removed off the loop: to record; `unread`: the PRs it couldn't read.
     WorktreesRemoved {
@@ -2417,7 +2487,7 @@ impl GoalsServer {
     /// contact to tick when it answers everything. A goal that waits holds neither `busy_goal` nor `runs_item`, and
     /// answers arrive to its own live session: each running item settles on its own row, so the goal goes on beside
     /// the item that started past it.
-    async fn waiting_goals(&self) -> Result<HashSet<String>, sqlx::Error> {
+    async fn waiting_goals(&self) -> Result<HashSet<String>, AppError> {
         let decides = crate::actors::contact(&self.pool)
             .await?
             .is_some_and(|c| c.decides);
@@ -2440,7 +2510,49 @@ impl GoalsServer {
             .await?;
             set.extend(asked);
         }
+        set.extend(self.standing().await?.into_iter().map(|(goal, _)| goal));
         Ok(set)
+    }
+
+    /// The goals with one PR per group that go on only once the reader acts, and on what: a pull request closed without a
+    /// merge, or a work session that ended before what its next group waits for.
+    async fn standing(&self) -> Result<Vec<(String, String)>, AppError> {
+        let closed: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT DISTINCT gg.goal_id, gg.pr_number FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
+             WHERE gg.pr_closed AND gg.state = 'closed' AND gg.pr_number IS NOT NULL AND g.progress = 'ready'",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut stand: Vec<(String, String)> = closed
+            .into_iter()
+            .map(|(goal, pr)| (goal, format!("#{pr}, closed without a merge")))
+            .collect();
+        let between: Vec<(String, String)> = sqlx::query_as(
+            "SELECT g.id, COALESCE(g.session_id, '') FROM goals g WHERE g.progress = 'ready' AND EXISTS \
+             (SELECT 1 FROM goal_groups WHERE goal_id = g.id AND state = 'closed' AND ends_pr = 1) AND NOT EXISTS \
+             (SELECT 1 FROM goal_groups WHERE goal_id = g.id AND state = 'running')",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        for (goal, session) in between {
+            use super::gate::Held;
+            let before = match super::gate::holds(&self.pool, &goal).await? {
+                Some(Held::Gate(n)) => format!("group {n}'s final gate"),
+                Some(Held::Look(pr)) => format!("it looked at {pr}"),
+                Some(Held::Closed(_)) | None => continue,
+            };
+            // One left crashing isn't started again either.
+            let state = self.terminals.purpose_session_state(&session).await?;
+            if state.is_some_and(|(_, s)| {
+                s.live() && s != crate::local::terminals::SessionState::Crashing
+            }) {
+                continue;
+            }
+            let why =
+                format!("its work session, which ended before {before} (Resume brings it back)");
+            stand.push((goal, why));
+        }
+        Ok(stand)
     }
 
     /// A head's first hold this pass; a later one doesn't replace it.
@@ -2467,9 +2579,10 @@ impl GoalsServer {
     async fn open_pr_urls(&self, cwd: &str) -> Result<Vec<String>, sqlx::Error> {
         let urls: Vec<String> = sqlx::query_scalar(
             "SELECT gg.pr_url FROM work_queue w JOIN goal_groups gg ON gg.goal_id = w.goal_id \
-             WHERE w.cwd = ? AND gg.pr_number IS NOT NULL AND COALESCE(gg.pr_url, '') != '' \
+             WHERE w.cwd = ? AND gg.pr_number IS NOT NULL AND NOT gg.pr_closed AND COALESCE(gg.pr_url, '') != '' \
              AND NOT EXISTS (SELECT 1 FROM events e WHERE e.subject = 'goal' AND e.subject_id = w.goal_id \
-               AND e.action = 'pr_event' AND json_extract(e.to_json, '$.kind') IN ('merged', 'closed')) \
+               AND e.action = 'pr_event' AND json_extract(e.to_json, '$.pr') = gg.pr_number \
+               AND json_extract(e.to_json, '$.kind') IN ('merged', 'closed')) \
              GROUP BY gg.pr_url ORDER BY MIN(w.position), gg.pr_url",
         )
         .bind(cwd)
@@ -2537,10 +2650,10 @@ impl GoalsServer {
     async fn open_prs(&self, cwd: &str) -> Result<i64, sqlx::Error> {
         let rows: Vec<(i64, String, String)> = sqlx::query_as(
             "SELECT w.rowid, w.state, COALESCE(gg.pr_url, '') FROM work_queue w LEFT JOIN goal_groups gg \
-               ON gg.goal_id = w.goal_id AND gg.pr_number IS NOT NULL \
+               ON gg.goal_id = w.goal_id AND gg.pr_number IS NOT NULL AND NOT gg.pr_closed \
              WHERE w.cwd = ? AND (w.state = ? OR (gg.pr_number IS NOT NULL AND NOT EXISTS (SELECT 1 FROM events e \
                WHERE e.subject = 'goal' AND e.subject_id = w.goal_id AND e.action = 'pr_event' \
-               AND json_extract(e.to_json, '$.kind') IN ('merged', 'closed'))))",
+               AND json_extract(e.to_json, '$.pr') = gg.pr_number AND json_extract(e.to_json, '$.kind') IN ('merged', 'closed'))))",
         )
         .bind(cwd)
         .bind(Stage::Running.as_str())
@@ -2677,34 +2790,13 @@ impl GoalsServer {
         if progress == Some(Progress::Ready)
             && !stopped
             && let Some(n) = next
+            // A closed group's pull request is at its final gate: finish_group's session goes on from there.
+            && super::gate::holds(&self.pool, &r.goal_id).await?.is_none()
             // Its PR is still opening: the queue looks again once that is over.
             && !self.busy.contains(&r.goal_id)
             && self.starting.insert(r.goal_id.clone())
         {
-            let (handle, goal) = (me.handle(), r.goal_id.clone());
-            let failed = goal.clone();
-            let start = tokio::spawn(async move {
-                let msg = goal::StartGroup {
-                    goal_id: goal.clone(),
-                    n,
-                    kind,
-                    model: None,
-                    tell: true,
-                };
-                let result = match handle.send(msg).await {
-                    Ok(r) => r,
-                    Err(e) => Err(super::down(e)),
-                };
-                (goal, result)
-            });
-            me.monitor(start, move |got| match got {
-                Ok((goal, result)) => Info::Started { goal, n, result },
-                Err(e) => Info::Started {
-                    goal: failed,
-                    n,
-                    result: Err(AppError::Precondition(format!("The start stopped: {e}"))),
-                },
-            });
+            self.send_start(&r.goal_id, n, kind, me);
         }
         // A group already under way in a session the reader steered: the queue takes it over once no verify or
         // finish_group runs in it.
@@ -2717,6 +2809,34 @@ impl GoalsServer {
         }
         self.tell_stops(r).await?;
         Ok(Settled::Runs)
+    }
+
+    /// Starts the goal's group `n`, sent to this server from a task: `Info::Started` brings the answer.
+    pub(super) fn send_start(&self, goal: &str, n: i64, kind: String, me: &Ctx<Self>) {
+        let (handle, goal) = (me.handle(), goal.to_owned());
+        let failed = goal.clone();
+        let start = tokio::spawn(async move {
+            let msg = goal::StartGroup {
+                goal_id: goal.clone(),
+                n,
+                kind,
+                model: None,
+                tell: true,
+            };
+            let result = match handle.send(msg).await {
+                Ok(r) => r,
+                Err(e) => Err(super::down(e)),
+            };
+            (goal, result)
+        });
+        me.monitor(start, move |got| match got {
+            Ok((goal, result)) => Info::Started { goal, n, result },
+            Err(e) => Info::Started {
+                goal: failed,
+                n,
+                result: Err(AppError::Precondition(format!("The start stopped: {e}"))),
+            },
+        });
     }
 
     /// The queue's goal's running group, built by its work session the reader steered: relaunched unattended (no

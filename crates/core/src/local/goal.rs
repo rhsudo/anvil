@@ -118,6 +118,28 @@ impl GoalState {
     }
 }
 
+/// How many pull requests a goal opens: one per group, or one for the whole goal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Prs {
+    PerGroup,
+    WholeGoal,
+}
+
+impl Prs {
+    pub const ALL: [Prs; 2] = [Prs::PerGroup, Prs::WholeGoal];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Prs::PerGroup => "per_group",
+            Prs::WholeGoal => "whole_goal",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Prs> {
+        Prs::ALL.into_iter().find(|p| p.as_str() == s)
+    }
+}
+
 /// Whose goal it is: one issue's, or a lane's (its issues, group by group). The goals table keeps exactly one of
 /// `issue_id` and `lane_id`.
 #[derive(Clone, Debug, PartialEq, Eq)]

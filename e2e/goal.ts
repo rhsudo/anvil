@@ -16,12 +16,14 @@ Virtualise the diff.
 ## Group 1: Virtual list
 
 Facts: 1
+Leaves main working: unused. Nothing reads it yet.
 
 - [ ] Render only the visible rows — verify: \`true\`
 
 ## Group 2: Progress
 
 Facts: 2
+Leaves main working: complete. It is the last part.
 
 - [ ] Show a progress bar — verify: evidence
 `;
@@ -125,11 +127,17 @@ export async function acceptedFacts(page: Page, dir: string, sessions: string[])
 	await expect(screen(page)).toContainText('answer: accepted');
 }
 
-/** A saved issue set up as a goal (facts accepted, plan approved): the goal page. */
+/** A saved issue set up as a goal (facts accepted, plan approved with one pull request for the goal): the goal page. */
 export async function setUpGoal(page: Page, dir: string, sessions: string[]) {
 	await acceptedFacts(page, dir, sessions);
 	await say(page, 'plan plan.md');
-	await page.getByRole('region', { name: 'Proposed plan' }).getByRole('button', { name: 'Approve', exact: true }).click();
+	const card = page.getByRole('region', { name: 'Proposed plan' });
+	const approve = card.getByRole('button', { name: 'Approve', exact: true });
+	await expect(approve).toBeVisible();
+	// A one-group plan has no choice.
+	const whole = card.getByRole('button', { name: 'One for the goal' });
+	if (await whole.isVisible()) await whole.click();
+	await approve.click();
 	// Approved, the goal is ready; its work session stays, waiting for group 1's plan.
 	await expect(screen(page)).toContainText('the goal is ready');
 	await page.getByRole('link', { name: 'Open the goal' }).click();

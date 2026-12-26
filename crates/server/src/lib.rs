@@ -306,7 +306,11 @@ pub async fn start_actors_with_search(
                     sync_every,
                 ),
             ),
-            ChildSpec::worker("pr", &pr, (pool.clone(), queue.clone(), forges.clone())),
+            ChildSpec::worker(
+                "pr",
+                &pr,
+                (pool.clone(), queue.clone(), forges.clone(), goals.clone()),
+            ),
             // Pair reads Settings and calls Search and Agent, all started above; its writes go only through itself.
             pair.child_spec(ai::pair::Args {
                 pool: pool.clone(),

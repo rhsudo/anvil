@@ -163,6 +163,7 @@ const GROUPS = `# Plan: one file
 ## Group 1: The file
 
 Facts: 1
+Leaves main working: unused. Nothing reads it yet.
 
 - [ ] Make made.txt — verify: \`test -f made.txt\`
 - [ ] Look at it — verify: evidence
@@ -170,6 +171,7 @@ Facts: 1
 ## Group 2: Progress
 
 Facts: 2
+Leaves main working: complete. It is the last part.
 
 - [ ] Show a progress bar — verify: evidence
 `;
@@ -374,6 +376,137 @@ test('the plan card shows the council', async ({ page }) => {
 	}
 });
 
+/** Approves the goal's plan on its card, `pick`ed or as it stands, and opens the goal page. */
+async function approvePlan(page: Page, card: ReturnType<Page['getByRole']>) {
+	await card.getByRole('button', { name: 'Approve', exact: true }).click();
+	await expect(screen(page)).toContainText('the goal is ready');
+	await page.getByRole('link', { name: 'Open the goal' }).click();
+}
+
+/** What GetGoal answers from now on, `change`d on its way to the page. */
+async function changeGoal(page: Page, change: (goal: { groups: Record<string, unknown>[]; waitingPrs?: string[] }) => void) {
+	await page.route('**/api/anvil.v1.GoalService/GetGoal', async (route) => {
+		const response = await route.fetch();
+		const json = await response.json();
+		change(json);
+		await route.fulfill({ response, json });
+	});
+	await page.reload();
+}
+
+/** A goal whose facts are accepted, on `dir`: `body` runs with the plan's card once `plan.md` is proposed. */
+async function withPlanCard(page: Page, dir: string, body: (card: ReturnType<Page['getByRole']>) => Promise<void>) {
+	await setCommands(page, fake);
+	const sessions: string[] = [];
+	try {
+		await acceptedFacts(page, dir, sessions);
+		await say(page, 'plan plan.md');
+		const card = page.getByRole('region', { name: 'Proposed plan' });
+		await expect(card).toBeVisible();
+		await body(card);
+	} finally {
+		await page.unrouteAll({ behavior: 'ignoreErrors' });
+		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });
+		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+		await setCommands(page, '');
+	}
+}
+
+/** A plan of `count` groups, the first two with a fact each. */
+const planOf = (count: number) =>
+	'# Plan: parts\n' +
+	Array.from({ length: count }, (_, i) => i + 1)
+		.map((n) => `\n## Group ${n}: Part ${n}\n\n${n < 3 ? `Facts: ${n}\n` : ''}Leaves main working: unused. Nothing reads it yet.\n\n- [ ] Write ${n} — verify: evidence\n`)
+		.join('');
+
+// ANVIL-430 fact 1.
+test('the plan card offers one pull request per group or one for the goal', async ({ page }) => {
+	test.setTimeout(180_000);
+	const choice = (at: Page | ReturnType<Page['getByRole']>) => at.getByRole('group', { name: 'Pull requests' });
+	const per = { name: 'One per group' };
+	const whole = { name: 'One for the goal' };
+	await withPlanCard(page, repo(planOf(2)), async (card) => {
+		await expect(choice(card).getByRole('button', per)).toHaveAttribute('aria-pressed', 'true');
+		await choice(card).getByRole('button', whole).click();
+		await expect(choice(card).getByRole('button', whole)).toHaveAttribute('aria-pressed', 'true');
+		await choice(card).getByRole('button', per).click();
+		await approvePlan(page, card);
+		// The goal page shows it, and changes it while a group is left to start.
+		await expect(choice(page).getByRole('button', per)).toHaveAttribute('aria-pressed', 'true');
+		await choice(page).getByRole('button', whole).click();
+		await expect(choice(page).getByRole('button', whole)).toHaveAttribute('aria-pressed', 'true');
+		await page.reload();
+		await expect(choice(page).getByRole('button', whole)).toHaveAttribute('aria-pressed', 'true');
+		await choice(page).getByRole('button', per).click();
+		await expect(choice(page).getByRole('button', per)).toHaveAttribute('aria-pressed', 'true');
+
+		// Every group closed: the choice is only shown. Each says what its pull request waits on, and that it is large.
+		const large = 'This pull request has 5,001 changed lines, over 5,000.';
+		await changeGoal(page, (goal) => {
+			goal.waitingPrs = ['local:/r#7', 'local:/r#8'];
+			goal.groups.forEach((g, i) => Object.assign(g, { state: 'closed', prUrl: goal.waitingPrs![i], prOpen: true, largePr: i ? large : '' }));
+		});
+		await expect(page.getByTestId('goal-prs')).toContainText('One per group');
+		await expect(choice(page)).toHaveCount(0);
+		const one = await pickGroup(page, 0);
+		await expect(one).toContainText('Local PR #7');
+		await expect(one.getByTestId('group-waits')).toContainText('the next to merge');
+		await expect(one.getByTestId('group-large-pr')).toHaveCount(0);
+		const two = await pickGroup(page, 1);
+		await expect(two.getByTestId('group-waits')).toHaveText('Its PR merges after #7.');
+		await expect(two.getByTestId('group-large-pr')).toHaveText(large);
+	});
+	await withPlanCard(page, repo('# Plan: one\n\n## Group 1: All\n\nFacts: 1, 2\n\n- [ ] Write it — verify: evidence\n'), async (card) => {
+		await expect(choice(card)).toHaveCount(0);
+		await approvePlan(page, card);
+		await expect(page.getByTestId('goal-state')).toHaveText('not started');
+		await expect(page.getByTestId('goal-prs')).toHaveCount(0);
+	});
+});
+
+// ANVIL-430 fact 16.
+test('one pull request for three or more groups warns on the plan card', async ({ page }) => {
+	test.setTimeout(180_000);
+	for (const count of [2, 3])
+		await withPlanCard(page, repo(planOf(count)), async (card) => {
+			const warning = card.getByTestId('one-pr-warning');
+			await expect(warning).toHaveCount(0);
+			await card.getByRole('button', { name: 'One for the goal' }).click();
+			if (count === 2) await expect(card).toContainText('Nothing merges before the last group.');
+			else await expect(warning).toContainText('All 3 groups land in one pull request');
+			await expect(warning).toHaveCount(count - 2);
+			await approvePlan(page, card);
+			await expect(page.getByRole('button', { name: 'One for the goal' })).toHaveAttribute('aria-pressed', 'true');
+		});
+});
+
+// ANVIL-430 fact 15.
+test('End goal says which groups stay on main', async ({ page }) => {
+	test.setTimeout(120_000);
+	await withPlanCard(page, repo(planOf(4)), async (card) => {
+		await approvePlan(page, card);
+		const end = page.getByRole('button', { name: 'End goal here…' });
+		const keeps = page.getByRole('form', { name: 'End goal' }).getByTestId('end-keeps');
+		await end.click();
+		await expect(page.getByRole('form', { name: 'End goal' })).toBeVisible();
+		// Group 1's pull request is open from the plan's approval; nothing merged yet.
+		await expect(keeps.getByRole('link')).toHaveCount(1);
+		await expect(keeps).not.toContainText('Merged already');
+
+		await changeGoal(page, ({ groups }) => {
+			Object.assign(groups[0], { state: 'done', doneBy: 'merge', prUrl: 'local:/r#7' });
+			Object.assign(groups[1], { state: 'done', doneBy: 'reader' });
+			Object.assign(groups[2], { state: 'closed', prUrl: 'local:/r#8', prOpen: true });
+			Object.assign(groups[3], { state: 'running', prUrl: 'local:/r#9', prOpen: true });
+		});
+		await end.click();
+		await expect(keeps.getByRole('listitem')).toHaveText(['Group 1: Part 1']);
+		await expect(keeps).toContainText('Merged already, and staying on the default branch');
+		await expect(keeps.getByRole('link')).toHaveText(['Local PR #8', 'Local PR #9']);
+	});
+});
+
 // ANVIL-365 facts 12 and 13: after the last group the work session's final_gate shows on the goal page while it runs,
 // with Stop, then under Decisions with each fact's result and the verdicts on what it found.
 test('the goal page shows the final gate', async ({ page }) => {
@@ -417,7 +550,7 @@ test('the goal page shows the final gate', async ({ page }) => {
 		const stage = page.getByTestId('stage');
 		await expect(stage).toContainText('passes at the head, passes at the base');
 		await expect(stage).toContainText('checked by hand');
-		await expect(stage).toContainText('Not needed: the goal has one group');
+		await expect(stage).toContainText('Not needed: the pull request has one group');
 		await page.goto(session);
 		await say(page, 'verdicts Fact 1: Intended, a stand-in test.');
 		await expect(screen(page)).toContainText('call final_gate again');

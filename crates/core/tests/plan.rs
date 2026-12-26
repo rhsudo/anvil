@@ -1,6 +1,6 @@
 //! The plan parser (goals/group-sessions): a valid plan, and each refusal with its line.
 
-use anvil_core::local::plan::{Issue, Step, missing_paths, parse, steps};
+use anvil_core::local::plan::{Issue, Leaves, Plan, Step, missing_paths, parse, steps};
 
 fn facts(ids: &[&str]) -> Vec<String> {
     ids.iter().map(|s| (*s).to_owned()).collect()
@@ -20,6 +20,7 @@ Adds the endpoint.
 ```
 
 Facts: 1, 2
+Leaves main working: unused. Nothing calls the route yet.
 
 - [ ] Add the route — verify: `cargo test -p anvil-server --test api`
 - [ ] Check it by hand — verify: evidence
@@ -27,6 +28,7 @@ Facts: 1, 2
 ## Group 2: UI
 
 Facts: 3
+Leaves main working: complete. The last part.
 
 - [ ] Show it — verify: `npm run check`
 
@@ -85,18 +87,17 @@ fn no_groups() {
 
 #[test]
 fn a_numbering_gap() {
-    let md = "## Group 1: A\nFacts: 1\n- [ ] a — verify: `true`\n\n## Group 3: B\n- [ ] b — verify: `true`\n";
+    let md = "## Group 1: A\nFacts: 1\nLeaves main working: unused. No caller.\n- [ ] a — verify: `true`\n\n## Group 3: B\nLeaves main working: complete. All of it.\n- [ ] b — verify: `true`\n";
     let i = one(md, &["1"]);
-    assert_eq!((i.line, i.path.as_str()), (5, "Group 3"));
+    assert_eq!((i.line, i.path.as_str()), (6, "Group 3"));
     assert!(i.message.contains("no gaps"), "{}", i.message);
 }
 
 #[test]
 fn a_group_without_steps() {
-    let md =
-        "## Group 1: A\nFacts: 1\n- [ ] a — verify: `true`\n## Group 2: Empty\nNothing here.\n";
+    let md = "## Group 1: A\nFacts: 1\nLeaves main working: unused. No caller.\n- [ ] a — verify: `true`\n## Group 2: Empty\nLeaves main working: complete. Nothing here.\n";
     let i = one(md, &["1"]);
-    assert_eq!((i.line, i.path.as_str()), (4, "Group 2"));
+    assert_eq!((i.line, i.path.as_str()), (5, "Group 2"));
     assert!(i.message.contains("no steps"), "{}", i.message);
 }
 
@@ -537,7 +538,7 @@ mod issues_line {
 
     use super::{VALID, facts, one};
 
-    const LANE: &str = "## Group 1: A\nFacts: 1\nIssues: ANVI-1, b2\n- [ ] a — verify: `true`\n\n## Group 2: B\nIssues: ANVI-3\n- [ ] b — verify: `true`\n";
+    const LANE: &str = "## Group 1: A\nFacts: 1\nIssues: ANVI-1, b2\nLeaves main working: unused. No caller.\n- [ ] a — verify: `true`\n\n## Group 2: B\nIssues: ANVI-3\nLeaves main working: complete. All of it.\n- [ ] b — verify: `true`\n";
 
     fn lane() -> Vec<(String, String)> {
         [
@@ -630,4 +631,73 @@ fn one_issue_by_id_and_key_in_one_group_is_named_twice_in_it() {
         "{}",
         issues[0].message
     );
+}
+
+/// Two groups, the first with `line` as its `Leaves main working:` line.
+fn leaving(line: &str) -> String {
+    format!(
+        "## Group 1: A\nFacts: 1\n{line}\n- [ ] a — verify: `true`\n\n## Group 2: B\nLeaves main working: complete. \
+         The rest.\n- [ ] b — verify: `true`\n"
+    )
+}
+
+#[test]
+fn each_group_of_several_says_how_it_leaves_main_working() {
+    for (word, leaves) in [
+        ("complete", Leaves::Complete),
+        ("unused", Leaves::Unused),
+        ("hidden", Leaves::Hidden),
+        ("flag", Leaves::Flag),
+    ] {
+        let line = format!("Leaves main working: {word}. Nothing calls it.");
+        let plan = parse(&leaving(&line), &facts(&["1"])).unwrap();
+        assert_eq!(plan.groups[0].leaves, Some(leaves));
+        assert!(
+            plan.groups[0].summary.contains(&line),
+            "the card and the brief show it: {}",
+            plan.groups[0].summary
+        );
+    }
+    let refused = |line: &str| {
+        let issues = parse(&leaving(line), &facts(&["1"])).unwrap_err();
+        assert_eq!(issues.len(), 1, "{line:?}: {issues:?}");
+        assert!(
+            issues[0].message.contains("Leaves main working: <complete"),
+            "it gives the fix: {issues:?}"
+        );
+        (issues[0].line, issues[0].path.clone())
+    };
+    assert_eq!(refused(""), (1, "Group 1".into()), "missing");
+    for unclear in [
+        "Leaves main working:",
+        "Leaves main working: fine. It works.",
+        "Leaves main working: unused",
+        "Leaves main working: unused.",
+        "Leaves main working: unused — nothing calls it",
+    ] {
+        assert_eq!(refused(unclear), (3, "Group 1".into()), "{unclear}");
+    }
+    let twice = "Leaves main working: unused. No caller.\nLeaves main working: flag. Off.";
+    let issues = parse(&leaving(twice), &facts(&["1"])).unwrap_err();
+    assert!(
+        issues.len() == 1 && issues[0].line == 4 && issues[0].message.contains("twice"),
+        "{issues:?}"
+    );
+}
+
+#[test]
+fn a_one_group_plan_needs_no_line() {
+    let plan = parse(
+        "## Group 1: A\nFacts: 1\n- [ ] a — verify: `true`\n",
+        &facts(&["1"]),
+    )
+    .unwrap();
+    assert_eq!(plan.groups[0].leaves, None);
+}
+
+#[test]
+fn a_plan_stored_before_the_line_reads_back() {
+    let stored = r#"{"groups":[{"n":1,"title":"A","summary":"","facts":["1"],"steps":[]}]}"#;
+    let plan: Plan = serde_json::from_str(stored).unwrap();
+    assert_eq!(plan.groups[0].leaves, None);
 }

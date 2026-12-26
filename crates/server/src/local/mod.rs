@@ -301,6 +301,26 @@ pub(crate) async fn commit_of(cwd: &str, rev: &str) -> Option<String> {
     .filter(|s| !s.is_empty())
 }
 
+/// The tree that merging `theirs` into `ours` gives, or `None` when they conflict. No ref and no worktree is touched.
+pub(crate) async fn merge_tree(
+    repo: &str,
+    ours: &str,
+    theirs: &str,
+) -> Result<Option<String>, AppError> {
+    // A conflict exits 1 with nothing on stderr. Anything git says on stderr is a failure, even with exit 0: a tree it
+    // could not read is left out of the result, and committing that would drop files.
+    let args = ["merge-tree", "--write-tree", ours, theirs];
+    let out = git_output(repo, &args).await?;
+    if !out.stderr.is_empty() {
+        return Err(git_failed(&args, &out.stderr));
+    }
+    if !out.status.success() {
+        return Ok(None);
+    }
+    let tree = String::from_utf8_lossy(&out.stdout);
+    Ok(Some(tree.lines().next().unwrap_or_default().to_owned()))
+}
+
 /// Fetches `branch` from origin into `refs/remotes/origin/<branch>`, which every worktree of the clone shares: no local
 /// branch or checkout moves (no tags, no submodules, no gc).
 pub(crate) async fn fetch_branch(cwd: &str, branch: &str) -> Result<(), AppError> {
