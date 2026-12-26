@@ -198,7 +198,9 @@ async fn connection(stream: UnixStream, mut mcp: Mcp) {
             Ok(text) => json!({ "text": text }),
             Err(e) => json!({ "error": crate::ai::pair::message(e) }),
         };
-        let _ = write.write_all(reply(answer).as_bytes()).await;
+        if let Err(e) = write.write_all(reply(answer).as_bytes()).await {
+            eprintln!("anvil: answering Pair's tool call: {e}");
+        }
         return;
     }
     // `sudo anvil access`: no session's, so no token. An agent's session runs as the reader, never as root.
@@ -212,7 +214,9 @@ async fn connection(stream: UnixStream, mut mcp: Mcp) {
             Ok(text) => json!({ "text": text }),
             Err(e) => json!({ "error": e }),
         };
-        let _ = write.write_all(reply(answer).as_bytes()).await;
+        if let Err(e) = write.write_all(reply(answer).as_bytes()).await {
+            eprintln!("anvil: answering `anvil access`: {e}");
+        }
         return;
     }
     // The token is made from the session's id, so a hello can only speak for the session its CLI was started as.

@@ -12,6 +12,7 @@ use argon2::Argon2;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash};
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
+use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::local::terminals::random_hex;
@@ -150,11 +151,23 @@ pub enum Who {
     Browser,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Admitted {
     /// Whether access is on, so a request needs to be someone's.
     pub on: bool,
     pub who: Option<Who>,
+    /// A browser's: what stays open after the request ends with it. The desktop's pane has none, so it is never cut.
+    pub signed_in: Option<SignedIn>,
+}
+
+/// A browser's sign-in, as an open stream or socket watches it.
+#[derive(Clone)]
+pub struct SignedIn(watch::Receiver<()>);
+
+impl SignedIn {
+    /// Returns once the sign-in has ended.
+    pub async fn ended(mut self) {
+        while self.0.changed().await.is_ok() {}
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,6 +180,16 @@ pub struct Status {
 struct Browser {
     /// As stored: up to an hour behind.
     used_at: i64,
+    /// Never sent on: dropping it, by whatever takes this entry away, ends every `SignedIn`. A restart of the access
+    /// server does too, and the browser, still in the table, connects again.
+    open: watch::Sender<()>,
+}
+
+impl Browser {
+    fn new(used_at: i64) -> Self {
+        let open = watch::Sender::new(());
+        Self { used_at, open }
+    }
 }
 
 pub struct Access {
@@ -197,6 +220,10 @@ pub struct TradeTicket(pub String);
 pub struct Admit(pub Vec<String>);
 /// Turns browser access on or off. Off signs every browser out.
 pub struct SetState(pub State);
+/// Signs out the browser these cookies are (a request's `Cookie` headers).
+pub struct SignOut(pub Vec<String>);
+/// Signs every browser out; access stays on.
+pub struct SignOutEverywhere;
 pub struct GetStatus;
 /// Counts a try and gives what to check it against. Only `checked` sends it.
 pub struct Try {
@@ -228,6 +255,8 @@ requests!(Access, Call {
     TradeTicket => Option<SetCookie>;
     Admit => Admitted;
     SetState => Result<(), Refused>;
+    SignOut => Result<(), Refused>;
+    SignOutEverywhere => Result<(), Refused>;
     GetStatus => Status;
     Try => Result<Against, Refused>;
     Tried => Result<Option<SetCookie>, Refused>;
@@ -240,6 +269,14 @@ fn hashed(cookie: &str) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// The cookies in a request's `Cookie` headers.
+fn cookies(headers: &[String]) -> impl Iterator<Item = (&str, &str)> {
+    headers
+        .iter()
+        .flat_map(|h| h.split(';'))
+        .filter_map(|c| c.trim().split_once('='))
 }
 
 /// Hashing is slow on purpose, so it runs beside the server's loop.
@@ -363,10 +400,11 @@ impl Access {
     }
 
     async fn sign_everyone_out(&mut self) -> Result<(), Refused> {
+        // First: a database that fails keeps nobody in.
+        self.browsers.clear();
         sqlx::query("DELETE FROM sign_ins")
             .execute(&self.pool)
             .await?;
-        self.browsers.clear();
         Ok(())
     }
 
@@ -400,7 +438,7 @@ impl Access {
             .bind(now)
             .execute(&self.pool)
             .await?;
-        self.browsers.insert(hash, Browser { used_at: now });
+        self.browsers.insert(hash, Browser::new(now));
         // Lax: a link to Anvil from another page opens signed in. `http` refuses everything else from another site.
         // The server ends a sign-in; the cookie itself lasts as long as browsers let one.
         Ok(SetCookie(format!(
@@ -409,13 +447,12 @@ impl Access {
         )))
     }
 
-    /// Whether `cookie` is a signed-in browser's; notes that it was used.
-    async fn browser(&mut self, cookie: &str) -> bool {
+    /// The sign-in `cookie` is, if any; notes that it was used.
+    async fn browser(&mut self, cookie: &str) -> Option<SignedIn> {
         let hash = hashed(cookie);
         let now = (self.now)();
-        let Some(browser) = self.browsers.get_mut(&hash) else {
-            return false;
-        };
+        let browser = self.browsers.get_mut(&hash)?;
+        let signed_in = SignedIn(browser.open.subscribe());
         let since = now - browser.used_at;
         let write = if since >= UNUSED_MS {
             self.browsers.remove(&hash);
@@ -426,12 +463,12 @@ impl Access {
                 .bind(now)
                 .bind(&hash)
         } else {
-            return true;
+            return Some(signed_in);
         };
         if let Err(e) = write.execute(&self.pool).await {
             eprintln!("anvil: noting when a browser was last used: {e}");
         }
-        since < UNUSED_MS
+        (since < UNUSED_MS).then_some(signed_in)
     }
 }
 
@@ -466,7 +503,7 @@ impl GenServer for Access {
             password,
             browsers: browsers
                 .into_iter()
-                .map(|(cookie, used_at)| (cookie, Browser { used_at }))
+                .map(|(cookie, used_at)| (cookie, Browser::new(used_at)))
                 .collect(),
             pool,
             now,
@@ -515,16 +552,13 @@ impl HandleCall<Admit> for Access {
             format!("{PANE_COOKIE}_{}", self.id),
             format!("{BROWSER_COOKIE}_{}", self.id),
         );
-        let mut who = None;
-        for (name, value) in headers
-            .iter()
-            .flat_map(|h| h.split(';'))
-            .filter_map(|c| c.trim().split_once('='))
-        {
+        let (mut who, mut signed_in) = (None, None);
+        for (name, value) in cookies(&headers) {
             if name == pane && self.panes.contains(&hashed(value)) {
                 who = Some(Who::Pane);
-            } else if name == browser && self.browser(value).await {
-                who = Some(Who::Browser);
+            } else if name == browser {
+                signed_in = self.browser(value).await;
+                who = signed_in.as_ref().map(|_| Who::Browser);
             }
             if who.is_some() {
                 break;
@@ -533,7 +567,40 @@ impl HandleCall<Admit> for Access {
         Reply::now(Admitted {
             on: self.state != State::Off,
             who,
+            signed_in,
         })
+    }
+}
+
+impl HandleCall<SignOut> for Access {
+    async fn handle_call(
+        &mut self,
+        SignOut(headers): SignOut,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, SignOut> {
+        let ours = format!("{BROWSER_COOKIE}_{}", self.id);
+        for (_, value) in cookies(&headers).filter(|(name, _)| *name == ours) {
+            let hash = hashed(value);
+            // First, as in `sign_everyone_out`; signing out again deletes a row that stayed.
+            self.browsers.remove(&hash);
+            let gone = sqlx::query("DELETE FROM sign_ins WHERE cookie = ?")
+                .bind(&hash)
+                .execute(&self.pool);
+            if let Err(e) = gone.await {
+                return Reply::now(Err(e.into()));
+            }
+        }
+        Reply::now(Ok(()))
+    }
+}
+
+impl HandleCall<SignOutEverywhere> for Access {
+    async fn handle_call(
+        &mut self,
+        _: SignOutEverywhere,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, SignOutEverywhere> {
+        Reply::now(self.sign_everyone_out().await)
     }
 }
 

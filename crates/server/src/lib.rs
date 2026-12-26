@@ -25,7 +25,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 use axum::{
     Router,
-    extract::{Path as UrlPath, Request, ws::WebSocketUpgrade},
+    extract::{Path as UrlPath, Request},
     http::{HeaderMap, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -567,8 +567,8 @@ fn routes(actors: &Actors) -> Vec<(&'static str, MethodRouter)> {
         (
             "/terminal/{id}",
             get(
-                move |UrlPath(id): UrlPath<String>, headers: HeaderMap, ws: WebSocketUpgrade| {
-                    local::terminals::socket(sessions.clone(), id, headers, ws)
+                move |UrlPath(id): UrlPath<String>, headers: HeaderMap, signed_in, ws| {
+                    local::terminals::socket(sessions.clone(), id, headers, signed_in, ws)
                 },
             ),
         ),
@@ -592,11 +592,12 @@ fn routes(actors: &Actors) -> Vec<(&'static str, MethodRouter)> {
         ),
         (
             "/workbench/socket",
-            get(move |uri: Uri, headers: HeaderMap, ws: WebSocketUpgrade| {
+            get(move |uri: Uri, headers: HeaderMap, signed_in, ws| {
                 workbench::relay(
                     workbench.clone(),
                     uri.query().unwrap_or_default().to_owned(),
                     headers,
+                    signed_in,
                     ws,
                 )
             }),

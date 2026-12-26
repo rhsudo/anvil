@@ -15,6 +15,7 @@ use std::time::Duration;
 use anvil_core::local::terminal::{
     Activity, Kind, TypeOutcome, argv, attention, resume_argv, uuid_v4,
 };
+use axum::Extension;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -3109,6 +3110,7 @@ pub async fn socket(
     terminals: Terminals,
     id: String,
     headers: HeaderMap,
+    signed_in: Option<Extension<crate::access::SignedIn>>,
     ws: WebSocketUpgrade,
 ) -> Response {
     let text = |h| {
@@ -3131,8 +3133,9 @@ pub async fn socket(
     };
     let view = View { output, input };
     // The protocol must be echoed back or the browser drops the socket.
-    ws.protocols([token.to_owned()])
-        .on_upgrade(move |socket| over_socket(view, socket))
+    ws.protocols([token.to_owned()]).on_upgrade(move |socket| {
+        crate::access::http::while_signed_in(signed_in, over_socket(view, socket))
+    })
 }
 
 /// What a view sends a session: keys and paste, or its new size.

@@ -1,14 +1,16 @@
 //! The check in front of everything Anvil serves over HTTP (`crate::served`, `crate::webview_host`). IPC doesn't pass
 //! here: only the app's own window reaches it.
 
-use axum::Form;
+use axum::body::{Body, HttpBody};
 use axum::extract::Request;
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Form};
+use futures::StreamExt;
 use url::form_urlencoded;
 
-use super::{Access, Admit, Password, Refused, SetCookie, TradeTicket};
+use super::{Access, Admit, Password, Refused, SetCookie, SignedIn, TradeTicket};
 use crate::otp::Handle;
 
 /// Where the password page sends the password.
@@ -52,7 +54,7 @@ fn proves_itself(method: &Method, uri: &Uri) -> bool {
 
 /// Lets a request through when browser access is off, or when it is signed in; everything else gets the password page
 /// or a refusal.
-pub async fn check(access: Handle<Access>, request: Request, next: Next) -> Response {
+pub async fn check(access: Handle<Access>, mut request: Request, next: Next) -> Response {
     if !own_page(request.headers()) && !opens_a_page(request.method(), request.headers()) {
         return (StatusCode::FORBIDDEN, "Not from Anvil's page").into_response();
     }
@@ -66,7 +68,13 @@ pub async fn check(access: Handle<Access>, request: Request, next: Next) -> Resp
         .filter_map(|c| c.to_str().ok().map(str::to_owned))
         .collect();
     match access.send(Admit(cookies)).await {
-        Ok(a) if a.who.is_some() || !a.on => next.run(request).await,
+        Ok(a) if a.who.is_some() || !a.on => {
+            let Some(signed_in) = a.signed_in else {
+                return next.run(request).await;
+            };
+            request.extensions_mut().insert(signed_in.clone());
+            cut_off(next.run(request).await, signed_in)
+        }
         Ok(_) => {
             let page = request.method() == Method::GET
                 && text(request.headers(), header::ACCEPT).is_some_and(|a| a.contains("text/html"));
@@ -87,6 +95,33 @@ pub async fn check(access: Handle<Access>, request: Request, next: Next) -> Resp
             eprintln!("anvil: checking a request: {e}");
             StatusCode::SERVICE_UNAVAILABLE.into_response()
         }
+    }
+}
+
+/// Ends a stream with its browser's sign-in. An answer that is whole already is left alone, or signing out would cut
+/// its own: one in memory, or a unary RPC's (connectrpc gives those no size, only their content type).
+fn cut_off(response: Response, signed_in: SignedIn) -> Response {
+    let unary = matches!(
+        text(response.headers(), header::CONTENT_TYPE),
+        Some("application/json" | "application/proto")
+    );
+    if unary || response.body().size_hint().exact().is_some() {
+        return response;
+    }
+    response.map(|body| Body::from_stream(body.into_data_stream().take_until(signed_in.ended())))
+}
+
+/// Runs a WebSocket, which `check` can't end from outside, until its browser's sign-in ends. Every one must run in this.
+pub async fn while_signed_in(
+    signed_in: Option<Extension<SignedIn>>,
+    socket: impl Future<Output = ()>,
+) {
+    match signed_in {
+        Some(Extension(signed_in)) => tokio::select! {
+            () = signed_in.ended() => {}
+            () = socket => {}
+        },
+        None => socket.await,
     }
 }
 

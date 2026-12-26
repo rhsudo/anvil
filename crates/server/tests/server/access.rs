@@ -6,15 +6,21 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use anvil_server::access::{
-    self, Access, Admit, By, GetStatus, PaneTicket, Password, Refused, SetState, State, Who,
+    self, Access, Admit, By, GetStatus, PaneTicket, Password, Refused, SetState, SignOut,
+    SignOutEverywhere, State, Who,
 };
+use anvil_server::actors::{Event, EventBus, Publish};
 use anvil_server::otp::Handle;
+use anvil_server::workbench::Workbench;
+use futures::{SinkExt, StreamExt};
 use reqwest::header::{
     ACCEPT, CONTENT_TYPE, COOKIE, HeaderMap, LOCATION, ORIGIN, RETRY_AFTER, SET_COOKIE,
 };
 use reqwest::{Client, Method, Response};
+use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
-use crate::support;
+use crate::{local_prs, support, terminals};
 
 const PASSWORD: &str = "correct-horse-7c1f";
 const FORM: &str = "application/x-www-form-urlencoded";
@@ -49,7 +55,10 @@ struct Served {
 async fn served() -> Served {
     let dir = tempfile::tempdir().unwrap();
     let (clock, now) = support::clock(1_800_000_000_000);
-    let anvil = support::anvil(&dir.path().join("anvil.db"), clock).await;
+    let mut anvil = support::anvil(&dir.path().join("anvil.db"), clock).await;
+    // VS Code's server is the stand-in: it says what it was asked, then echoes.
+    let vscode = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/fake-reh");
+    anvil.actors.workbench = Workbench::new(dir.path(), vscode);
     let base = anvil_server::serve_loopback(&anvil.actors, "127.0.0.1:0")
         .await
         .unwrap();
@@ -103,6 +112,134 @@ impl Served {
     async fn who(&self, cookie: &str) -> Option<Who> {
         let admitted = self.access.send(Admit(vec![cookie.to_owned()])).await;
         admitted.unwrap().who
+    }
+
+    async fn call(&self, cookie: &str, method: &str, body: Value) -> (u16, Value) {
+        let res = http()
+            .post(format!("{}/api/anvil.v1.{method}", self.base))
+            .header(COOKIE, cookie)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = res.status().as_u16();
+        (status, res.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn ok(&self, cookie: &str, method: &str, body: Value) -> Value {
+        let (status, v) = self.call(cookie, method, body).await;
+        assert_eq!(status, 200, "{method}: {v}");
+        v
+    }
+
+    /// Starts a session whose program prints back each line it is sent.
+    async fn session(&self, cookie: &str) -> String {
+        anvil_server::local::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
+        let cli = r#"sh -c 'while IFS= read -r l; do printf "got %s\n" "$l"; done' fake"#;
+        let settings = json!({ "settings": { "terminals": { "claudeCommand": cli } } });
+        self.ok(cookie, "SettingsService/UpdateSettings", settings)
+            .await;
+        let start = json!({ "kind": "claude", "cwd": self.dir.path(), "prompt": "", "cols": 80, "rows": 24 });
+        let v = self
+            .ok(cookie, "TerminalService/StartTerminal", start)
+            .await;
+        v["session"]["id"].as_str().unwrap().to_owned()
+    }
+
+    async fn socket(&self, cookie: &str, path: &str, token: &Value) -> terminals::Socket {
+        let mut req = format!("{}{path}", self.base.replace("http://", "ws://"))
+            .into_client_request()
+            .unwrap();
+        for (name, value) in [
+            ("origin", self.base.as_str()),
+            ("cookie", cookie),
+            ("sec-websocket-protocol", token.as_str().unwrap()),
+        ] {
+            req.headers_mut().insert(name, value.parse().unwrap());
+        }
+        tokio_tungstenite::connect_async(req).await.unwrap().0
+    }
+
+    /// Everything a page keeps open: live updates, a terminal on `session`, and VS Code.
+    async fn open(&self, cookie: &str, session: &str) -> Open {
+        let updates = http()
+            .post(format!("{}/api/anvil.v1.HealthService/Watch", self.base))
+            .header(COOKIE, cookie)
+            .header(CONTENT_TYPE, "application/connect+json")
+            .body(b"\0\0\0\0\x02{}".to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(updates.status(), 200);
+        let terminal = self
+            .ok(cookie, "TerminalService/GetTerminalToken", json!({}))
+            .await;
+        let vscode = self
+            .ok(cookie, "WorkbenchService/StartWorkbench", json!({}))
+            .await;
+        let mut open = Open {
+            bus: self.actors.bus.clone(),
+            updates,
+            terminal: self
+                .socket(cookie, &format!("/terminal/{session}"), &terminal["token"])
+                .await,
+            vscode: self
+                .socket(
+                    cookie,
+                    "/workbench/socket?reconnectionToken=r1&reconnection=false&skipWebSocketFrames=false",
+                    &vscode["token"],
+                )
+                .await,
+        };
+        open.works("hello").await;
+        open
+    }
+}
+
+struct Open {
+    bus: Handle<EventBus>,
+    updates: Response,
+    terminal: terminals::Socket,
+    vscode: terminals::Socket,
+}
+
+impl Open {
+    /// Each of the three still answers.
+    async fn works(&mut self, say: &str) {
+        let wait = Duration::from_secs(10);
+        // As the clock's next tick, which every open page gets.
+        self.bus.cast(Publish(Event::Tick(1))).unwrap();
+        let tick = tokio::time::timeout(wait, self.updates.chunk()).await;
+        assert!(tick.unwrap().unwrap().is_some(), "{say}: updates");
+        for (what, socket) in [
+            ("terminal", &mut self.terminal),
+            ("VS Code", &mut self.vscode),
+        ] {
+            let line = Message::Binary(format!("{say}\n").into_bytes().into());
+            socket.send(line).await.unwrap();
+            let mut seen = String::new();
+            let answer = async {
+                while !seen.contains(say) {
+                    let bytes = socket.next().await.unwrap().unwrap().into_data();
+                    seen.push_str(&String::from_utf8_lossy(&bytes));
+                }
+            };
+            let done = tokio::time::timeout(wait, answer).await;
+            assert!(done.is_ok(), "{say}: {what} said only {seen:?}");
+        }
+    }
+
+    /// Each of the three ends by itself, at once.
+    async fn ends(mut self, why: &str) {
+        let wait = Duration::from_secs(2);
+        let updates = async { while let Ok(Some(_)) = self.updates.chunk().await {} };
+        let done = tokio::time::timeout(wait, updates).await;
+        assert!(done.is_ok(), "{why}: updates stayed open");
+        for (what, mut socket) in [("terminal", self.terminal), ("VS Code", self.vscode)] {
+            let rest = async { while let Some(Ok(Message::Binary(_))) = socket.next().await {} };
+            let done = tokio::time::timeout(wait, rest).await;
+            assert!(done.is_ok(), "{why}: {what} stayed open");
+        }
     }
 }
 
@@ -747,4 +884,181 @@ async fn the_password_is_replaced_from_the_desktop_or_with_sudo() {
     assert_eq!(s.type_password("from-a-browser").await.status(), 401);
     change("from-the-app").await.unwrap();
     assert_eq!(s.type_password("from-a-browser").await.status(), 303);
+}
+
+#[tokio::test]
+async fn signing_out_everywhere_closes_open_streams_and_sockets() {
+    if !terminals::may_open_pty() {
+        return;
+    }
+    let s = on().await;
+    let pane = s.pane().await;
+    let session = s.session(&pane).await;
+    let mut desktop = s.open(&pane, &session).await;
+
+    // Signing out ends that browser alone.
+    let (one, other) = (s.browser().await, s.browser().await);
+    let ones = s.open(&one, &session).await;
+    let mut others = s.open(&other, &session).await;
+    s.access
+        .send(SignOut(vec![format!("a=b; {one}")]))
+        .await
+        .unwrap()
+        .unwrap();
+    ones.ends("signed out").await;
+    assert_eq!(s.who(&one).await, None);
+    others.works("other").await;
+    assert_eq!(s.who(&other).await, Some(Who::Browser));
+
+    // Everywhere, a new password and access off end every browser's.
+    let (a, b) = (s.browser().await, s.browser().await);
+    let open = [
+        others,
+        s.open(&a, &session).await,
+        s.open(&b, &session).await,
+    ];
+    s.access.send(SignOutEverywhere).await.unwrap().unwrap();
+    for o in open {
+        o.ends("signed out everywhere").await;
+    }
+    for cookie in [&other, &a, &b] {
+        assert_eq!(s.who(cookie).await, None);
+    }
+
+    let open = s.open(&s.browser().await, &session).await;
+    access::set_password(&s.access, password(PASSWORD), By::Desktop)
+        .await
+        .unwrap();
+    open.ends("a new password").await;
+
+    let open = s.open(&s.browser().await, &session).await;
+    s.access.send(SetState(State::Off)).await.unwrap().unwrap();
+    open.ends("access off").await;
+
+    // A database that fails keeps nobody in; signing out again, once it works, deletes the row too.
+    s.access
+        .send(SetState(State::ThisMac))
+        .await
+        .unwrap()
+        .unwrap();
+    let sql = async |sql: &'static str| {
+        sqlx::query(sql).execute(&s.actors.pool).await.unwrap();
+    };
+    let (a, b) = (s.browser().await, s.browser().await);
+    sql("CREATE TRIGGER full BEFORE DELETE ON sign_ins BEGIN SELECT RAISE(ABORT, 'full'); END")
+        .await;
+    let one = s.access.send(SignOut(vec![a.clone()])).await.unwrap();
+    assert!(matches!(one, Err(Refused::Failed(_))), "{one:?}");
+    assert_eq!(s.who(&a).await, None);
+    assert_eq!(s.who(&b).await, Some(Who::Browser));
+    let all = s.access.send(SignOutEverywhere).await.unwrap();
+    assert!(matches!(all, Err(Refused::Failed(_))), "{all:?}");
+    assert_eq!(s.who(&b).await, None);
+    sql("DROP TRIGGER full").await;
+    for cookie in [a, b] {
+        s.access.send(SignOut(vec![cookie])).await.unwrap().unwrap();
+    }
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sign_ins")
+        .fetch_one(&s.actors.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+
+    // The call that signs out is still answered: only a stream is cut. connectrpc gives neither's size.
+    for (kind, body) in [
+        ("application/json", "done"),
+        ("application/connect+json", ""),
+    ] {
+        let (out, access) = (s.access.clone(), s.access.clone());
+        let sign_out = axum::routing::get(async move || {
+            out.send(SignOutEverywhere).await.unwrap().unwrap();
+            let body = futures::stream::iter([Ok::<_, std::io::Error>("done")]);
+            ([(CONTENT_TYPE, kind)], axum::body::Body::from_stream(body))
+        });
+        let app = axum::Router::new().route("/", sign_out);
+        let app = app.layer(axum::middleware::from_fn(move |request, next| {
+            access::http::check(access.clone(), request, next)
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let res = http().get(at).header(COOKIE, s.browser().await).send();
+        assert_eq!(res.await.unwrap().text().await.unwrap(), body, "{kind}");
+    }
+
+    // The desktop noticed nothing, and the session behind the terminals went on.
+    desktop.works("desktop").await;
+    assert_eq!(s.who(&pane).await, Some(Who::Pane));
+}
+
+/// The name is from before the reader changed this: nothing asks for the password again. The goal's final gate finds
+/// the test by its name.
+#[tokio::test]
+async fn a_merge_an_approval_and_a_terminal_need_a_recent_password() {
+    if !terminals::may_open_pty() {
+        return;
+    }
+    let s = on().await;
+    let days = |n| {
+        s.now
+            .fetch_add(n * DAY_MS, std::sync::atomic::Ordering::SeqCst)
+    };
+    let browser = s.browser().await;
+    // The password was typed 58 days ago, and the browser used since.
+    days(29);
+    assert_eq!(s.who(&browser).await, Some(Who::Browser));
+    days(29);
+
+    let repo = local_prs::repo(s.dir.path());
+    let path = repo.display().to_string();
+    let head = local_prs::git(&repo, &["rev-parse", "feature"]);
+    let pr = json!({ "local": { "path": path }, "index": 1 });
+    let create = json!({ "path": path, "head": "feature", "base": "main", "title": "Feature", "body": "Why." });
+    s.ok(&browser, "LocalService/CreateLocalPr", create).await;
+    let approve = json!({ "pr": pr, "event": "approve", "body": "Good.", "headSha": head });
+    s.ok(&browser, "PrService/SubmitReview", approve).await;
+    let merge = json!({ "pr": pr, "kind": "merge", "headSha": head, "method": "squash" });
+    let v = s.ok(&browser, "PrService/RunPrAction", merge).await;
+    assert_eq!(v["actions"]["state"], "merged", "{v}");
+    // A terminal and VS Code.
+    let session = s.session(&browser).await;
+    s.open(&browser, &session).await;
+    // A card's approval: no card waits here, and the browser is told just what the desktop's pane is.
+    let pane = s.pane().await;
+    for card in [
+        "IssueService/DecideProposal",
+        "GoalService/DecideGoalProposal",
+    ] {
+        let decide = json!({ "sessionId": session, "decision": "DECISION_APPROVE" });
+        let said = s.call(&browser, card, decide.clone()).await;
+        assert_eq!(said, s.call(&pane, card, decide).await, "{card}");
+        assert!(![401, 403].contains(&said.0), "{card}: {said:?}");
+    }
+
+    // The server ends a sign-in, whatever the page does: on signing out, a new password, and 30 days unused.
+    let refused = async |cookie: &str| {
+        let (status, _) = s
+            .call(cookie, "TerminalService/GetTerminalToken", json!({}))
+            .await;
+        status == 401
+    };
+    assert!(!refused(&browser).await);
+    let signed_out = s.access.send(SignOut(vec![browser.clone()])).await;
+    signed_out.unwrap().unwrap();
+    assert!(refused(&browser).await, "signed out");
+    let browser = s.browser().await;
+    let change = async |current: &str| {
+        let by = By::Browser {
+            current: password(current),
+        };
+        access::set_password(&s.access, password("new-one"), by).await
+    };
+    // Only this needs the current password.
+    assert_eq!(change("not-it").await, Err(Refused::Wrong(None)));
+    assert!(!refused(&browser).await);
+    change(PASSWORD).await.unwrap();
+    assert!(refused(&browser).await, "a new password");
+    let browser = cookie(s.type_password("new-one").await.headers());
+    days(30);
+    assert!(refused(&browser).await, "unused for 30 days");
 }

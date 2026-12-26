@@ -11,6 +11,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Extension;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -19,7 +20,7 @@ use tokio::net::UnixStream;
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
-use crate::access::{Access, http};
+use crate::access::{Access, SignedIn, http};
 use crate::otp::Handle;
 
 /// The only variables the server gets from Anvil's environment; it sets its own (`VSCODE_*`) itself.
@@ -390,6 +391,7 @@ pub async fn relay(
     workbench: Workbench,
     query: String,
     headers: HeaderMap,
+    signed_in: Option<Extension<SignedIn>>,
     ws: WebSocketUpgrade,
 ) -> Response {
     let text = |h| {
@@ -414,7 +416,7 @@ pub async fn relay(
     };
     // The protocol must be echoed back or the browser drops the socket.
     ws.protocols([token])
-        .on_upgrade(move |socket| over_socket(stream, socket))
+        .on_upgrade(move |socket| http::while_signed_in(signed_in, over_socket(stream, socket)))
 }
 
 /// Copies the page's binary messages to the server and the server's bytes back, until either side closes.
