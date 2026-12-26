@@ -8,6 +8,7 @@
 //! The window starts hidden: `tauri_plugin_window_state` puts it back where it was as it is built, then `setup` shows it.
 
 use anvil_server::Actors;
+use anvil_server::access::PaneTicket;
 use anvil_server::ipc::{Frame, Ipc, Request, TerminalViews};
 use anvil_server::local::terminals::{self, Input};
 use anvil_server::startup::{self, Lock, Started};
@@ -71,7 +72,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     app.manage(Backend {
                         ipc: Ipc::new(anvil_server::app(&actors)),
                         terminals: TerminalViews::new(actors.terminals.clone()),
-                        _actors: actors,
+                        actors,
                         _lock: lock,
                         http,
                     });
@@ -94,7 +95,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             terminal_open,
             terminal_send,
             terminal_close,
-            http_origin
+            http_origin,
+            workbench_ticket
         ])
         .run(tauri::generate_context!())?;
     Ok(())
@@ -146,7 +148,7 @@ fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 struct Backend {
     ipc: Ipc,
     terminals: TerminalViews,
-    _actors: Actors,
+    actors: Actors,
     _lock: Lock,
     /// `serve_loopback`'s origin, or why it could not serve.
     http: Result<String, String>,
@@ -157,6 +159,14 @@ struct Backend {
 fn http_origin(app: AppHandle) -> Result<String, String> {
     let backend = app.try_state::<Backend>().ok_or("Anvil did not start")?;
     backend.http.clone()
+}
+
+/// A ticket that signs the Workbench sub-tab's iframe in (`anvil_server::access`), good for one load.
+#[tauri::command]
+async fn workbench_ticket(app: AppHandle) -> Result<String, String> {
+    let backend = app.try_state::<Backend>().ok_or("Anvil did not start")?;
+    let ticket = backend.actors.access.send(PaneTicket).await;
+    ticket.map_err(|e| format!("Anvil gave the workbench no ticket: {e}"))
 }
 
 #[derive(Deserialize)]

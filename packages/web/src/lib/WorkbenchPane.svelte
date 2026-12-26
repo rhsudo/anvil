@@ -33,6 +33,15 @@
 	const src = $derived(base && `${base}${resolve('/workbench')}?${new URLSearchParams({ path: folder })}`);
 	/** The page the iframe has: `src` once the folder before it has saved its state (its open editors). */
 	let shown = $state(untrack(() => src));
+	/** Where a frame loads `page` from: in the app with a new ticket, which works once and signs the frame in
+	 * (crates/server/src/access.rs). */
+	function address(page: string): string | Promise<string> {
+		if (!page || !inTauri()) return page;
+		return invoke<string>('workbench_ticket').then(
+			(ticket) => `${page}&${new URLSearchParams({ ticket })}`,
+			(e: unknown) => ((error = String(e)), '')
+		);
+	}
 	/** Answers the workbench's `saved`. */
 	let onSaved: (() => void) | undefined;
 
@@ -84,7 +93,9 @@
 
 <div class="relative flex min-h-0 flex-1 flex-col" data-testid="workbench" data-folder={folder}>
 	{#key `${shown}#${attempt}`}
-		<iframe bind:this={frame} src={shown || undefined} title="Workbench" class="min-h-0 w-full flex-1 border-0 {ready ? '' : 'invisible'}"></iframe>
+		{#await address(shown) then url}
+			<iframe bind:this={frame} src={url || undefined} title="Workbench" class="min-h-0 w-full flex-1 border-0 {ready ? '' : 'invisible'}"></iframe>
+		{/await}
 	{/key}
 	{#if !ready}
 		<!-- The workbench's own layout while it starts: the activity bar on top, the explorer, the editor, the status bar. -->

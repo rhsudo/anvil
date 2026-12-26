@@ -1,6 +1,7 @@
 // `briefings::Work` holds the Overview report's owners: the lib test's `Send` proofs nest past the default 128.
 #![recursion_limit = "256"]
 
+pub mod access;
 pub mod actors;
 pub mod ai;
 pub mod flags;
@@ -101,6 +102,8 @@ pub struct Actors {
     /// Resolves a repository to its forges.
     pub forges: Handle<forge::Forges>,
     pub auth: Handle<AuthActor>,
+    /// Who may use Anvil over HTTP: the one owner of the sign-ins.
+    pub access: Handle<access::Access>,
     pub bus: Handle<EventBus>,
     pub queue: Handle<QueueActor>,
     pub pr: Handle<PrActor>,
@@ -205,6 +208,7 @@ pub async fn start_actors_with_search(
         Handle::<PrActor>::new(),
     );
     let search_actor = Handle::<search::actor::SearchActor>::new();
+    let access = Handle::<access::Access>::new();
     // The mode as stored, before any server starts: the supervisor's first tick already sees Quiet mode.
     let mode = actors::mode(&pool).await.map_err(|e| format!("{e:?}"))?;
     let (mode_tx, mode_rx) = tokio::sync::watch::channel(mode);
@@ -260,6 +264,8 @@ pub async fn start_actors_with_search(
     let root = Root::start(
         ROOT_FLAGS,
         vec![
+            // First, so no other server's crash restarts it: its sign-ins are in memory only.
+            ChildSpec::worker("access", &access, ()),
             ChildSpec::worker("event_bus", &bus, tick_every),
             ChildSpec::worker(
                 "settings",
@@ -400,6 +406,7 @@ pub async fn start_actors_with_search(
         notify,
         stats,
         auth,
+        access,
         ai_reviews,
         guides,
         briefings,
@@ -548,6 +555,7 @@ pub fn app(actors: &Actors) -> Router {
     let sessions = actors.terminals.clone();
     let workbench = actors.workbench.clone();
     let resources = actors.workbench.clone();
+    let access = actors.access.clone();
     Router::new()
         .route("/api/health", get(|| async { "ok" }))
         .nest_service("/api", connect.into_axum_service())
@@ -558,6 +566,10 @@ pub fn app(actors: &Actors) -> Router {
                     local::terminals::socket(sessions.clone(), id, headers, ws)
                 },
             ),
+        )
+        .route(
+            "/workbench",
+            get(move |uri: Uri| access::workbench_page(access.clone(), uri)),
         )
         .route(
             "/workbench/resource",

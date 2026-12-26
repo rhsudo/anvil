@@ -8,6 +8,7 @@ mod support;
 #[path = "../../../core/tests/support/syntax_scope_fixture.rs"]
 mod syntax_scope_fixture;
 
+mod access;
 mod ai_review;
 mod api;
 mod auth;
