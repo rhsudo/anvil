@@ -7,6 +7,7 @@
 -->
 <script lang="ts">
 	import { goal, issue } from './api.ts';
+	import Challenges from './Challenges.svelte';
 	import Editor from './Editor.svelte';
 	import NoteField from './NoteField.svelte';
 	import { TALK_HINT } from './board.ts';
@@ -224,12 +225,7 @@
 				{:else if !council.challenges.length}
 					<p class="m-0 text-muted-foreground">No challenges.</p>
 				{/if}
-				{#each council.challenges as c (c.id)}
-					<div data-testid="challenge">
-						<p class="m-0 whitespace-pre-wrap">{c.id}. {c.text}</p>
-						<p class="m-0 ml-4 text-[length:var(--type-control)] whitespace-pre-wrap"><span class="text-muted-foreground">Resolution:</span> {c.resolution}</p>
-					</div>
-				{/each}
+				<Challenges challenges={council.challenges} />
 			</section>
 		{/if}
 		{#if groups.length}

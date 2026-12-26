@@ -10,6 +10,7 @@
 	import { ConnectError } from '@connectrpc/connect';
 	import { btn, Button, Checkbox, Icon, input } from '@anvil/design-system';
 	import { goal } from './api.ts';
+	import LeadText from './LeadText.svelte';
 	import { tickedLabel } from './ticked.ts';
 	import type { GoalStep } from '../client/anvil/v1/goal_pb.ts';
 
@@ -51,24 +52,27 @@
 	</details>
 {/snippet}
 
-<!-- A checklist: each step its own line, its verify command (or "evidence") on a quiet mono line under it. -->
-<ul class="m-0 flex list-none flex-col gap-3.5 pl-0 text-[14px]">
+<!-- A checklist: each step under a thin line, what it does first, then its details and its check (a command, or "evidence"). -->
+<ul class="m-0 flex list-none flex-col pl-0 text-[14px]">
 	{#each steps as st (st.id)}
-		<li class="flex flex-col gap-1" data-testid="step">
+		<li class="flex flex-col gap-2 border-t border-[var(--ds-line)] py-3.5 first:border-t-0 first:pt-0 last:pb-0" data-testid="step">
 			<div class="flex items-start gap-2.5">
 				{#if running && st.manual && st.id === next}
-					<Checkbox full disabled={ticking} onchange={() => tick(st.id)}><span class="font-mono text-[12px] text-muted-foreground">{st.id}</span> {st.text}</Checkbox>
+					<Checkbox full disabled={ticking} onchange={() => tick(st.id)}><LeadText id={st.id} text={st.text} quiet={!!st.doneMs} /></Checkbox>
 				{:else}
 					<span
 						class="mt-[3px] grid size-4 flex-none place-items-center rounded-full border {st.doneMs ? 'border-[var(--ds-success)] bg-[var(--ds-success)] text-background' : st.id === next ? 'border-foreground' : 'border-muted-foreground/60'}"
 						aria-label={st.doneMs ? 'done' : 'open'}
 						>{#if st.doneMs}<Icon name="check" size={10} />{/if}</span
 					>
-					<span class="min-w-0 flex-1 leading-[1.5] {st.doneMs ? 'text-muted-foreground' : ''}"><span class="font-mono text-[12px] text-muted-foreground">{st.id}</span> {st.text}</span>
+					<LeadText id={st.id} text={st.text} quiet={!!st.doneMs} />
 				{/if}
 			</div>
 			<div class="flex flex-wrap items-center gap-x-3 gap-y-1 pl-[26px]">
-				<code class="min-w-0 font-mono text-[12px] break-all text-muted-foreground">{st.manual ? 'evidence' : st.verify}</code>
+				<span class="flex min-w-0 items-baseline gap-2 rounded-md border border-[var(--ds-line)] bg-background px-2 py-1 text-[12px] text-muted-foreground">
+					Check
+					<code class="min-w-0 font-mono [overflow-wrap:anywhere]">{st.manual ? 'evidence' : st.verify}</code>
+				</span>
 				{#if running && st.id === verifying}
 					<span role="status" class="text-[13px] text-muted-foreground">Checking… the agent is running its verify.</span>
 				{:else if running && !st.manual && st.id === next && past !== st.id}
@@ -95,7 +99,7 @@
 			{#if tickedLabel(st)}<span class="pl-[26px] text-[13px] text-muted-foreground">{tickedLabel(st)}</span>{/if}
 			{#if st.output}{@render box(st.manual ? "The session's report" : 'Output', st.output)}{/if}
 			{#if st.run}
-				<p class="m-0 pl-[26px] text-[13px] text-muted-foreground"><code class="font-mono text-[12px] break-all">{st.run.command}</code> {st.run.passed ? 'passed' : 'failed'}</p>
+				<p class="m-0 pl-[26px] text-[13px] text-muted-foreground"><code class="font-mono text-[12px] [overflow-wrap:anywhere]">{st.run.command}</code> {st.run.passed ? 'passed' : 'failed'}</p>
 				{@render box('Output', st.run.output)}
 			{:else if st.manual && st.doneMs && st.output}
 				<span class="pl-[26px] text-[13px] text-muted-foreground">No test run recorded</span>

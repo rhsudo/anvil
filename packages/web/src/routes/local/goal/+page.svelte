@@ -16,6 +16,7 @@
 	import { ConnectError } from '@connectrpc/connect';
 	import { fences } from '#lib/diagrams/fences.ts';
 	import { goal, issue, work } from '#lib/api.ts';
+	import Challenges from '#lib/Challenges.svelte';
 	import GroupSteps from '#lib/GroupSteps.svelte';
 	import SessionPanels from '#lib/SessionPanels.svelte';
 	import PiModel from '#lib/PiModel.svelte';
@@ -215,8 +216,24 @@
 		if (stage === 'review') return `group ${j.group}`;
 		// The council reports; no one decides it.
 		if (stage === 'council') return 'report';
+		// Read from the approved plan: nothing left to decide.
+		if (stage === 'groups') return 'from the plan';
 		if (stage === 'final') return j.passed ? 'passed' : 'open';
 		return (j.decision ?? 'not decided').replaceAll('_', ' ');
+	}
+	/** What a stage holds as a list, drawn as cards; any other stage shows its markdown. */
+	type Listed = {
+		proposal?: { facts?: { id: string; text: string; test?: string }[] };
+		challenges?: { id: string; text: string; resolution: string }[] | null;
+		groups?: { n: number; title: string; facts: string[]; steps: unknown[] }[];
+	};
+	function listOf(stage: string, json: string) {
+		const j = JSON.parse(json || '{}') as Listed;
+		return {
+			facts: (stage === 'facts' && j.proposal?.facts) || [],
+			challenges: (stage === 'council' && j.challenges) || [],
+			groups: (stage === 'groups' && j.groups) || []
+		};
 	}
 	/** Group `n`'s plan: its plan session's, once approved in Anvil (or, from before the plan stage, a session's recorded one). */
 	function approvedDraft(n: number) {
@@ -299,7 +316,7 @@
 			     narrower (a terminal docked beside the page), one column in that order. -->
 			<div class="grid min-h-full grid-cols-1 @3xl:grid-cols-[minmax(0,1fr)_340px] @3xl:grid-rows-[auto_1fr]">
 				<div class="min-w-0 px-6 pt-8 pb-9 @3xl:col-start-1 @3xl:row-start-1 @3xl:px-10">
-					<div class="mx-auto flex max-w-[760px] flex-col gap-5">
+					<div class="mx-auto flex max-w-[1200px] flex-col gap-5">
 						<h1 class="m-0 text-[24px] font-semibold leading-tight tracking-[-.01em]">{g.title}</h1>
 						<!-- The one thing to do next, when there is one: what is happening on the left, its one action on the right
 						     (a split button: Claude Code, pi in its menu); narrow, the action goes under the words, whole. -->
@@ -380,11 +397,12 @@
 							</div>
 							<div class={propRow}><span class={propLabel}>Folder</span><span class="min-w-0 truncate font-mono text-[12px]" title={g.cwd}>{g.cwd}</span></div>
 							{#if got.groups.length > 1}
-								<div class={propRow} data-testid="goal-prs">
+								<div class="{propRow} gap-y-1.5" data-testid="goal-prs">
 									<span class={propLabel}>PRs</span>
 									{#if g.progress === 'ready' && got.groups.some((x) => x.state === 'not_started')}
 										<!-- A change reaches the groups not started; the others keep the PR they have. -->
-										<span class="justify-self-start"><SegmentedControl label="Pull requests" items={PRS.map((p) => ({ ...p, disabled: busy, title: 'Applies from the next group not started' }))} value={String(g.prs)} onchange={(to: string) => act(() => goal.setGoalPrs({ goalId: id, prs: Number(to) }))} /></span>
+										<!-- Under its label: beside it, the panel is too narrow for both choices. -->
+										<span class="col-span-2 justify-self-start"><SegmentedControl label="Pull requests" items={PRS.map((p) => ({ ...p, disabled: busy, title: 'Applies from the next group not started' }))} value={String(g.prs)} onchange={(to: string) => act(() => goal.setGoalPrs({ goalId: id, prs: Number(to) }))} /></span>
 									{:else}
 										<span>{PRS.find((p) => p.id === String(g.prs))?.label}</span>
 									{/if}
@@ -450,14 +468,14 @@
 				</aside>
 
 				<div class="min-w-0 px-6 py-8 @3xl:col-start-1 @3xl:row-start-2 @3xl:px-10 @3xl:pt-0">
-					<div class="mx-auto flex max-w-[760px] flex-col gap-9">
+					<div class="mx-auto flex max-w-[1200px] flex-col gap-9">
 						<!-- Progress: the groups as a list and the picked one beside it; Decisions: the record, a kind at a time. -->
 						<section class="flex flex-col gap-4">
 							<PRTabs label="Goal sections" bind:value={tab} items={[{ id: 'progress', label: 'Progress', count: got.groups.length }, { id: 'decisions', label: 'Decisions', count: got.stages.length + got.corrections.length }]} />
 							{#if tab === 'progress'}
 								{#if got.groups.length}
 									<div class="@container">
-										<div class="grid gap-4 @2xl:grid-cols-[210px_minmax(0,1fr)]">
+										<div class="grid gap-4 @2xl:grid-cols-[210px_minmax(0,1fr)] @4xl:grid-cols-[280px_minmax(0,1fr)]">
 											<!-- Narrow, the list is a row of numbered chips above the group. -->
 											<ol class="m-0 flex list-none flex-wrap gap-1 pl-0 @2xl:flex-col @2xl:flex-nowrap" aria-label="Groups">
 												{#each got.groups as x (x.n)}
@@ -583,7 +601,8 @@
 									</div>
 								{/if}
 							{:else}
-								<div class="flex flex-col gap-4">
+								<!-- Prose, so its lines stay short enough to read. -->
+								<div class="flex max-w-[900px] flex-col gap-4">
 									<div class="overflow-x-auto"><SegmentedControl label="Decision kinds" items={kindItems} value={shownKind} onchange={(k: string) => (kind = k)} /></div>
 									{#if shownKind === 'corrections'}
 										<section aria-label="Corrections" class="flex flex-col gap-3">
@@ -632,6 +651,7 @@
 									{:else if shownStage}
 										{@const s = shownStage}
 										{@const by = proposedBy(s.json)}
+										{@const list = listOf(s.stage, s.json)}
 										<div class="flex flex-col gap-3" data-testid="stage">
 											<div class="flex flex-wrap items-center gap-2">
 												<span class="text-[14px] font-medium">{KINDS[s.stage] ?? s.stage}</span>
@@ -649,10 +669,36 @@
 												{/if}
 											</div>
 											<Copyable text={s.markdown}>
-												<div {@attach fences} class="anvil-markdown rounded-lg border border-border bg-card px-5 py-4">
-													<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
-													{@html s.html}
-												</div>
+												{#if list.facts.length}
+													<ol class="m-0 flex list-none flex-col gap-2 pl-0" aria-label="Facts">
+														{#each list.facts as f (f.id)}
+															<li class="flex gap-3 rounded-lg border border-border bg-card px-4 py-3" data-testid="fact-card">
+																<span class="w-5 flex-none text-right font-mono text-[12px] leading-[22px] text-muted-foreground">{f.id}</span>
+																<div class="flex min-w-0 flex-1 flex-col gap-1.5">
+																	<p class="m-0 text-[14px] leading-[1.55]">{f.text}</p>
+																	{#if f.test}<p class="m-0 font-mono text-[12px] text-muted-foreground [overflow-wrap:anywhere]">{f.test}</p>{/if}
+																</div>
+															</li>
+														{/each}
+													</ol>
+												{:else if list.challenges.length}
+													<Challenges challenges={list.challenges} />
+												{:else if list.groups.length}
+													<ol class="m-0 flex list-none flex-col gap-2 pl-0" aria-label="Groups">
+														{#each list.groups as x (x.n)}
+															<li class="flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-lg border border-border bg-card px-4 py-3" data-testid="group-card">
+																<span class="w-5 flex-none text-right font-mono text-[12px] text-muted-foreground">{x.n}</span>
+																<span class="min-w-0 flex-1 basis-60 text-[14px] font-medium">{x.title}</span>
+																<span class={caption}>{x.steps.length} {x.steps.length === 1 ? 'step' : 'steps'}{x.facts.length ? ` · ${x.facts.length === 1 ? 'fact' : 'facts'} ${x.facts.join(', ')}` : ''}</span>
+															</li>
+														{/each}
+													</ol>
+												{:else}
+													<div {@attach fences} class="anvil-markdown rounded-lg border border-border bg-card px-5 py-4">
+														<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
+														{@html s.html}
+													</div>
+												{/if}
 											</Copyable>
 										</div>
 									{/if}

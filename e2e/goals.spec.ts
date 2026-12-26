@@ -188,7 +188,10 @@ test('facts show their test names', async ({ page }) => {
 		await setUpGoal(page, dir, sessions);
 		await page.getByRole('tab', { name: /^Decisions/ }).click();
 		await page.getByRole('button', { name: /^Facts/ }).click();
-		for (const name of FACT_TESTS) await expect(page.getByTestId('stage')).toContainText(name);
+		// Each fact is a card, its test under its words.
+		const cards = page.getByTestId('fact-card');
+		await expect(cards).toHaveCount(FACT_TESTS.length);
+		for (const [i, name] of FACT_TESTS.entries()) await expect(cards.nth(i).getByText(name, { exact: true })).toBeVisible();
 	} finally {
 		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });
 		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
@@ -430,7 +433,12 @@ test('the plan card shows the council', async ({ page }) => {
 		await page.getByRole('link', { name: 'Open the goal' }).click();
 		await page.getByRole('tab', { name: /^Decisions/ }).click();
 		await page.getByRole('button', { name: 'Council 1', exact: true }).click();
-		await expect(page.getByTestId('stage')).toContainText('Its verify looks for the file.');
+		await expect(page.getByTestId('stage').getByTestId('challenge')).toContainText('Resolution: Its verify looks for the file.');
+		await expect(page.getByTestId('stage')).not.toContainText('not decided');
+		// Each group is a card, with its size and the facts it makes true.
+		await page.getByRole('button', { name: 'Groups 1', exact: true }).click();
+		await expect(page.getByTestId('group-card')).toHaveCount(2);
+		await expect(page.getByTestId('group-card').first()).toContainText(/2 steps · facts? 1/);
 		await expect(page.getByTestId('stage')).not.toContainText('not decided');
 	} finally {
 		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });
@@ -505,6 +513,17 @@ test('the plan card offers one pull request per group or one for the goal', asyn
 		await choice(page).getByRole('button', per).click();
 		await expect(choice(page).getByRole('button', per)).toHaveAttribute('aria-pressed', 'true');
 
+		// The choice fits its panel.
+		expect(await choice(page).evaluate((el) => el.getBoundingClientRect().right <= el.closest('[data-testid="goal-prs"]')!.getBoundingClientRect().right)).toBe(true);
+
+		// A step: what it does, then its details, with `code` drawn as code.
+		await changeGoal(page, (goal) => {
+			goal.groups[0].steps = [{ id: '1.1', text: 'Bring `a.b: c` in as it is: the app never builds it. It has a `README.md`', verify: 'npm test' }];
+		});
+		const step = page.getByTestId('step');
+		await expect(step.locator('code')).toHaveText(['a.b: c', 'README.md', 'npm test']);
+		await expect(step.getByText('the app never builds it. It has a')).toHaveText('the app never builds it. It has a README.md');
+		await page.unrouteAll();
 		// Every group closed: the choice is only shown. Each says what its pull request waits on, and that it is large.
 		const large = 'This pull request has 5,001 changed lines, over 5,000.';
 		await changeGoal(page, (goal) => {
