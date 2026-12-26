@@ -10,14 +10,17 @@ use axum::{Extension, Form};
 use futures::StreamExt;
 use url::form_urlencoded;
 
-use super::{Access, Admit, GetStatus, Password, Refused, SetCookie, SignedIn, TradeTicket};
+use super::{
+    Access, Admit, Admitted, At, GetStatus, Password, Refused, SetCookie, SignedIn, State,
+    TradeTicket,
+};
 use crate::otp::Handle;
 
 /// Where the password page sends the password.
 pub const SIGN_IN: &str = "/sign-in";
 pub const WORKBENCH: &str = "/workbench";
 /// On every refusal of `check`'s own, so Anvil's page knows to go to `SIGN_IN`: a forge's 401 comes through without it.
-const SIGN_IN_FIRST: &str = "x-anvil-sign-in";
+pub(super) const SIGN_IN_FIRST: &str = "x-anvil-sign-in";
 
 fn text(headers: &HeaderMap, name: impl header::AsHeaderName) -> Option<&str> {
     headers.get(name)?.to_str().ok()
@@ -32,12 +35,31 @@ pub fn cookies(headers: &HeaderMap) -> Vec<String> {
         .collect()
 }
 
+/// Which address a request came to, by its `Host`; `None` for one that Anvil never answers at. Any other name than
+/// loopback's reaches Anvil through Tailscale, which itself says whether the browser used HTTPS, and marks a request
+/// from the public internet. A page that rebinds its own name to this machine gets no further than `Admit`.
+pub fn at(headers: &HeaderMap) -> Option<At> {
+    let host = text(headers, header::HOST)?;
+    if crate::is_loopback(host) {
+        return Some(At::Loopback);
+    }
+    let https = text(headers, "x-forwarded-proto") == Some("https");
+    let public = headers.contains_key("tailscale-funnel-request");
+    // Whichever port Tailscale answered on: the entry decides what it leads to.
+    let name = host.split(':').next().unwrap_or_default().to_lowercase();
+    (https && !public).then_some(At::Name(name))
+}
+
 /// Whether the page that sent a request is at the address it was sent to; `None` when the request names no page.
 pub fn own_origin(headers: &HeaderMap) -> Option<bool> {
     // Not `text`: an `Origin` that can't be read is one that isn't ours.
     let origin = headers.get(header::ORIGIN)?;
     let host = text(headers, header::HOST).unwrap_or_default();
-    Some(origin.as_bytes() == format!("http://{host}").as_bytes())
+    let scheme = match crate::is_loopback(host) {
+        true => "http",
+        false => "https",
+    };
+    Some(origin.as_bytes() == format!("{scheme}://{host}").as_bytes())
 }
 
 /// Whether one of Anvil's own pages asks, or no page does. `Sec-Fetch-Site` is the browser's own word: a page can't set
@@ -63,16 +85,25 @@ fn proves_itself(method: &Method, uri: &Uri) -> bool {
         || (method == Method::GET && uri.path() == WORKBENCH && ticket(uri).0.is_some())
 }
 
-/// Lets a signed-in request through. Everything else gets a refusal or, opening a page, the password page; with browser
-/// access off, where to turn it on.
+/// Lets a signed-in request through, at the chosen address, and the desktop's pane at loopback. Everything else gets a
+/// refusal or, opening a page, the password page; with browser access off, where to turn it on.
 pub async fn check(access: Handle<Access>, mut request: Request, next: Next) -> Response {
+    let Some(at) = at(request.headers()) else {
+        return not_here();
+    };
     if !own_page(request.headers()) && !opens_a_page(request.method(), request.headers()) {
         return (StatusCode::FORBIDDEN, "Not from Anvil's page").into_response();
     }
-    if proves_itself(request.method(), request.uri()) {
-        return next.run(request).await;
-    }
-    match access.send(Admit(cookies(request.headers()))).await {
+    let pane = request.uri().path() == WORKBENCH && at == At::Loopback;
+    let itself = proves_itself(request.method(), request.uri());
+    match access
+        .send(Admit(cookies(request.headers()), at.clone()))
+        .await
+    {
+        // The password counts at the chosen address, the pane's ticket at loopback.
+        Ok(a) if itself && (a.here || pane || (a.state == State::Off && at == At::Loopback)) => {
+            next.run(request).await
+        }
         Ok(a) if a.who.is_some() => {
             let Some(signed_in) = a.signed_in else {
                 return next.run(request).await;
@@ -80,7 +111,10 @@ pub async fn check(access: Handle<Access>, mut request: Request, next: Next) -> 
             request.extensions_mut().insert(signed_in.clone());
             cut_off(next.run(request).await, signed_in)
         }
-        Ok(a) => refuse(&access, request, a.on).await,
+        Ok(a) if at != At::Loopback && !a.here => not_here(),
+        Ok(a) => refuse(&access, request, a).await,
+        // Its page says that this went wrong; without the access server nobody gets in.
+        Err(_) if itself && at == At::Loopback => next.run(request).await,
         // Closed when the access server can't answer.
         Err(e) => {
             eprintln!("anvil: checking a request: {e}");
@@ -89,25 +123,52 @@ pub async fn check(access: Handle<Access>, mut request: Request, next: Next) -> 
     }
 }
 
-async fn refuse(access: &Handle<Access>, request: Request, on: bool) -> Response {
-    let page = request.method() == Method::GET
-        && text(request.headers(), header::ACCEPT).is_some_and(|a| a.contains("text/html"));
-    let uri = request.uri();
-    let mut response = match (page, on) {
-        (true, true) if uri.path() == SIGN_IN => {
-            password_page(access, StatusCode::UNAUTHORIZED, &next_page(uri), None).await
-        }
-        (true, true) => {
-            let to = uri.path_and_query().map_or("/", |p| p.as_str());
-            password_page(access, StatusCode::UNAUTHORIZED, to, None).await
-        }
-        (true, false) => html(StatusCode::FORBIDDEN, include_str!("off.html").to_owned()),
-        (false, true) => (StatusCode::UNAUTHORIZED, "Sign in to Anvil first").into_response(),
-        (false, false) => (StatusCode::FORBIDDEN, "Browser access is off").into_response(),
-    };
+/// The same words for every name that isn't the chosen one: a page that rebinds its name learns nothing.
+fn not_here() -> Response {
+    let mut response = (
+        StatusCode::FORBIDDEN,
+        "Anvil doesn't answer at this address",
+    )
+        .into_response();
+    mark(&mut response);
+    response
+}
+
+fn mark(response: &mut Response) {
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(SIGN_IN_FIRST, HeaderValue::from_static("1"));
+}
+
+async fn refuse(access: &Handle<Access>, request: Request, admitted: Admitted) -> Response {
+    let page = request.method() == Method::GET
+        && text(request.headers(), header::ACCEPT).is_some_and(|a| a.contains("text/html"));
+    let uri = request.uri();
+    let mut response = match (page, admitted.state) {
+        (true, State::Off) => html(StatusCode::FORBIDDEN, include_str!("off.html").to_owned()),
+        (false, State::Off) => (StatusCode::FORBIDDEN, "Browser access is off").into_response(),
+        (true, _) if admitted.here && uri.path() == SIGN_IN => {
+            password_page(access, StatusCode::UNAUTHORIZED, &next_page(uri), None).await
+        }
+        (true, _) if admitted.here => {
+            let to = uri.path_and_query().map_or("/", |p| p.as_str());
+            password_page(access, StatusCode::UNAUTHORIZED, to, None).await
+        }
+        (false, _) if admitted.here => {
+            (StatusCode::UNAUTHORIZED, "Sign in to Anvil first").into_response()
+        }
+        (true, _) => {
+            let address = escaped(&admitted.address.unwrap_or_default());
+            let page = include_str!("elsewhere.html").replace("{{address}}", &address);
+            html(StatusCode::FORBIDDEN, page)
+        }
+        (false, _) => (
+            StatusCode::FORBIDDEN,
+            "Browser access is at another address",
+        )
+            .into_response(),
+    };
+    mark(&mut response);
     response
 }
 

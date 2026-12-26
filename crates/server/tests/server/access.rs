@@ -6,8 +6,9 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use anvil_server::access::{
-    self, Access, Admit, By, GetStatus, PaneTicket, Password, Refused, SetState, SignOut,
-    SignOutEverywhere, State, Who,
+    self, Access, Admit, At, By, GetStatus, PaneTicket, Password, Refused, SetState, SignOut,
+    SignOutEverywhere, State, Status, TurnOn, Uses, Who,
+    tailscale::{self, Offer, Step, Tailscale},
 };
 use anvil_server::actors::{Event, EventBus, Publish};
 use anvil_server::ipc::{Frame, Ipc, Request};
@@ -111,7 +112,10 @@ impl Served {
     }
 
     async fn who(&self, cookie: &str) -> Option<Who> {
-        let admitted = self.access.send(Admit(vec![cookie.to_owned()])).await;
+        let admitted = self
+            .access
+            .send(Admit(vec![cookie.to_owned()], At::Loopback))
+            .await;
         admitted.unwrap().who
     }
 
@@ -809,6 +813,10 @@ struct Binary {
 
 impl Binary {
     async fn start(dir: &Path) -> Self {
+        Self::with(dir, &[]).await
+    }
+
+    async fn with(dir: &Path, env: &[(&str, &str)]) -> Self {
         let said = dir.join("output");
         let output = std::fs::File::create(&said).unwrap();
         let db = dir.join("anvil.db");
@@ -816,6 +824,8 @@ impl Binary {
             .env("ANVIL_DB", &db)
             .env("ANVIL_ADDR", "127.0.0.1:0")
             .env("ANVIL_SESSION_TOOLS", "off")
+            .env_remove("ANVIL_TAILSCALE")
+            .envs(env.iter().copied())
             .stdout(output.try_clone().unwrap())
             .stderr(output)
             .kill_on_drop(true)
@@ -1215,9 +1225,9 @@ async fn only_the_app_sets_a_password_without_the_current_one() {
 async fn the_password_page_has_a_name_when_the_access_server_is_gone() {
     let mut s = served().await;
     s.actors.access = Handle::new();
-    let base = anvil_server::serve_loopback(&s.actors, "127.0.0.1:0")
-        .await
-        .unwrap();
+    let listener = anvil_server::bind_loopback("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, anvil_server::served(&s.actors)).await });
     let page = http()
         .post(format!("{base}/sign-in"))
         .header(CONTENT_TYPE, FORM)
@@ -1231,4 +1241,547 @@ async fn the_password_page_has_a_name_when_the_access_server_is_gone() {
         page.contains("<title>This machine · Anvil</title>"),
         "{page}"
     );
+}
+
+const NAME: &str = "studio.tail1234.ts.net";
+
+/// The stand-in for Tailscale (tests/fake-tailscale), in a folder of its own.
+struct Fake(tempfile::TempDir);
+
+impl Fake {
+    /// Connected as `NAME`, with someone else's pages there already: on 443, on another name's 8443, and 8444 public.
+    fn new() -> Self {
+        let fake = Self(tempfile::tempdir().unwrap());
+        // A link, not a copy: a program just written can be "busy" while another test starts one.
+        let program = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fake-tailscale/tailscale.mjs")
+            .canonicalize()
+            .unwrap();
+        std::os::unix::fs::symlink(program, fake.program()).unwrap();
+        fake.put(
+            "status.json",
+            &json!({
+                "BackendState": "Running",
+                "Self": { "DNSName": format!("{NAME}.") },
+                "CertDomains": [NAME],
+            }),
+        );
+        fake.put("serve.json", &Self::theirs());
+        fake
+    }
+
+    fn theirs() -> Value {
+        json!({
+            "TCP": { "443": { "HTTPS": true } },
+            "Web": { format!("{NAME}:443"): { "Handlers": { "/": { "Proxy": "http://127.0.0.1:3000" } } } },
+            "AllowFunnel": { format!("{NAME}:8444"): true },
+        })
+    }
+
+    fn program(&self) -> std::path::PathBuf {
+        self.0.path().join("tailscale")
+    }
+
+    fn put(&self, name: &str, value: &Value) {
+        std::fs::write(self.0.path().join(name), value.to_string()).unwrap();
+    }
+
+    fn remove(&self, name: &str) {
+        std::fs::remove_file(self.0.path().join(name)).unwrap();
+    }
+
+    fn serve(&self) -> Value {
+        serde_json::from_slice(&std::fs::read(self.0.path().join("serve.json")).unwrap()).unwrap()
+    }
+
+    /// The calls that change something.
+    fn changes(&self) -> Vec<Vec<String>> {
+        std::fs::read_to_string(self.0.path().join("calls.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str::<Vec<String>>(l).unwrap())
+            .filter(|args| args[0] == "serve" && args[1] != "status")
+            .collect()
+    }
+}
+
+/// `served`, with a password and the stand-in.
+async fn beside(fake: &Fake) -> Served {
+    let s = served().await;
+    access::set_password(&s.access, password(PASSWORD), By::Desktop)
+        .await
+        .unwrap();
+    let uses = Uses(Tailscale::at(fake.program()));
+    s.access.send(uses).await.unwrap();
+    s
+}
+
+/// `beside`, with browser access on through Tailscale.
+async fn on_tailscale(fake: &Fake) -> Served {
+    let s = beside(fake).await;
+    s.agree().await;
+    let now = s.settled().await;
+    assert_eq!((now.state, &now.problem), (State::Tailscale, &None));
+    s
+}
+
+impl Served {
+    async fn agree(&self) -> Offer {
+        let offer = tailscale::offer(&self.access).await.unwrap();
+        self.access
+            .send(TurnOn(offer.clone()))
+            .await
+            .unwrap()
+            .unwrap();
+        offer
+    }
+
+    async fn status(&self) -> Status {
+        self.access.send(GetStatus).await.unwrap()
+    }
+
+    async fn until(&self, what: &str, holds: impl Fn(&Status) -> bool) -> Status {
+        for _ in 0..500 {
+            let now = self.status().await;
+            if holds(&now) {
+                return now;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("never {what}");
+    }
+
+    async fn settled(&self) -> Status {
+        self.until("settled", |s| s.step.is_none()).await
+    }
+
+    async fn turn(&self, state: State) {
+        self.access.send(SetState(state)).await.unwrap().unwrap();
+    }
+
+    /// A request as Tailscale passes it on: to `host`, over HTTPS.
+    fn through(&self, method: Method, host: &str, path: &str) -> reqwest::RequestBuilder {
+        http()
+            .request(method, format!("{}{path}", self.base))
+            .header("host", host)
+            .header("x-forwarded-proto", "https")
+    }
+
+    /// What signing in at `host`, through Tailscale, answers.
+    async fn sign_in_through(&self, host: &str) -> Response {
+        self.through(Method::POST, host, "/sign-in")
+            .header(ORIGIN, format!("https://{host}"))
+            .header(CONTENT_TYPE, FORM)
+            .body(form(PASSWORD))
+            .send()
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn tests_never_find_the_real_tailscale() {
+    use std::os::unix::fs::PermissionsExt;
+    const DEBUG: &str = "This is a debug build of Anvil, which never looks for Tailscale";
+    // As installed: first on PATH, and it leaves a mark when it runs.
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("bin");
+    std::fs::create_dir(&real).unwrap();
+    let ran = dir.path().join("ran");
+    let program = real.join("tailscale");
+    std::fs::write(&program, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", real.display(), std::env::var("PATH").unwrap());
+
+    let offered = async |env: &[(&str, &str)]| {
+        let dir = tempfile::tempdir().unwrap();
+        let anvil = Binary::with(dir.path(), env).await;
+        anvil.access(&["password"], PASSWORD);
+        anvil.access(&["on"], "");
+        let cookie = cookie(anvil.sign_in(PASSWORD).await.headers());
+        let url = format!("{}/api/anvil.v1.AccessService/OfferTailscale", anvil.base);
+        let asked = http().post(url).header(COOKIE, cookie).json(&json!({}));
+        asked.send().await.unwrap().text().await.unwrap()
+    };
+    let said = offered(&[("PATH", &path)]).await;
+    assert!(said.contains(DEBUG), "{said}");
+    // The stand-in it is given is the one it runs.
+    let fake = Fake::new();
+    let given = fake.program();
+    let said = offered(&[
+        ("PATH", &path),
+        ("ANVIL_TAILSCALE", given.to_str().unwrap()),
+    ])
+    .await;
+    assert!(said.contains(NAME), "{said}");
+    assert!(!ran.exists(), "the installed Tailscale ran");
+
+    // A server a test starts has none at all.
+    let s = served().await;
+    let said = tailscale::offer(&s.access).await.unwrap_err();
+    assert!(said.contains(DEBUG), "{said}");
+}
+
+#[tokio::test]
+async fn tailscale_gets_only_what_was_agreed_and_loses_only_that() {
+    let fake = Fake::new();
+    let s = beside(&fake).await;
+    let theirs = Fake::theirs();
+
+    // Looking changes nothing. 443 is someone's, and 8444 would be public.
+    let offer = tailscale::offer(&s.access).await.unwrap();
+    assert_eq!(offer.anvil, format!("https://{NAME}:8443"));
+    assert_eq!(offer.previews, format!("https://{NAME}:8445"));
+    assert_eq!(fake.changes(), Vec::<Vec<String>>::new());
+    assert_eq!(s.status().await.state, State::Off);
+
+    // Agreed to something else, or not through the agreement at all: nothing is added.
+    let other = Offer {
+        previews: format!("https://{NAME}:9000"),
+        ..offer.clone()
+    };
+    s.access.send(TurnOn(other)).await.unwrap().unwrap();
+    let now = s.settled().await;
+    assert!(now.problem.unwrap().contains("added nothing"));
+    let direct = s.access.send(SetState(State::Tailscale)).await.unwrap();
+    assert!(matches!(direct, Err(Refused::Tailscale(_))), "{direct:?}");
+    assert_eq!(fake.changes(), Vec::<Vec<String>>::new());
+
+    // Agreed: those two and no more, on once Anvil answered there. Whoever was signed in on this Mac is out.
+    s.turn(State::ThisMac).await;
+    let browser = s.browser().await;
+    std::fs::write(fake.0.path().join("hold"), "").unwrap();
+    s.agree().await;
+    let connecting = s
+        .until("connecting", |s| s.step == Some(Step::Connecting))
+        .await;
+    assert_eq!(connecting.state, State::ThisMac);
+    let twice = s.access.send(TurnOn(offer.clone())).await.unwrap();
+    assert_eq!(twice, Err(Refused::Busy));
+    fake.remove("hold");
+    let now = s.settled().await;
+    assert_eq!((now.state, now.problem), (State::Tailscale, None));
+    assert_eq!(now.address, Some(offer.anvil.clone()));
+    assert_eq!(s.who(&browser).await, None);
+    assert_eq!(now.browsers, 0);
+    let on = fake.serve();
+    let page = |port: u16| on["Web"][format!("{NAME}:{port}")]["Handlers"]["/"]["Proxy"].clone();
+    assert_eq!(page(443), "http://127.0.0.1:3000");
+    assert_eq!(page(8443), s.base);
+    assert_ne!(page(8445), Value::Null);
+    assert_eq!(on["Web"].as_object().unwrap().len(), 3);
+    assert_eq!(on["AllowFunnel"], theirs["AllowFunnel"]);
+
+    // Off: both go, and nothing else.
+    s.turn(State::Off).await;
+    let now = s.settled().await;
+    assert_eq!((now.state, now.problem), (State::Off, None));
+    assert_eq!(fake.serve(), theirs);
+
+    // One that someone changed since is theirs; the other page they put beside Anvil's stays too.
+    s.agree().await;
+    s.settled().await;
+    let mut changed = fake.serve();
+    changed["Web"][format!("{NAME}:8443")]["Handlers"]["/"] =
+        json!({ "Proxy": "http://127.0.0.1:9" });
+    changed["Web"][format!("{NAME}:8445")]["Handlers"]["/mine"] = json!({ "Text": "hi" });
+    fake.put("serve.json", &changed);
+    s.turn(State::Off).await;
+    assert_eq!(s.settled().await.problem, None);
+    changed["Web"][format!("{NAME}:8445")]["Handlers"] = json!({ "/mine": { "Text": "hi" } });
+    assert_eq!(fake.serve(), changed);
+    fake.put("serve.json", &theirs);
+
+    // Half-way failures: the second entry, then the first call. What was added goes again, and the reason is said.
+    for part in ["--https=8445 http", "call"] {
+        fake.put("fail.json", &json!([part, "no luck today"]));
+        s.agree().await;
+        let now = s.settled().await;
+        assert_eq!(now.state, State::Off, "{part}");
+        assert!(now.problem.unwrap().contains("no luck today"), "{part}");
+        assert_eq!(fake.serve(), theirs, "{part}");
+    }
+    fake.remove("fail.json");
+
+    // Turned off meanwhile: it ends without being on.
+    std::fs::write(fake.0.path().join("hold"), "").unwrap();
+    s.agree().await;
+    s.until("connecting", |s| s.step == Some(Step::Connecting))
+        .await;
+    s.turn(State::Off).await;
+    fake.remove("hold");
+    let now = s.settled().await;
+    assert_eq!((now.state, now.problem), (State::Off, None));
+    assert_eq!(fake.serve(), theirs);
+
+    // Tailscale doesn't let go: access is off all the same, it says so, and turning off again tries again.
+    s.agree().await;
+    s.settled().await;
+    fake.put("fail.json", &json!(["off", "not now"]));
+    s.turn(State::Off).await;
+    let now = s.settled().await;
+    assert_eq!(now.state, State::Off);
+    assert!(now.problem.unwrap().contains("not now"));
+    fake.remove("fail.json");
+    s.turn(State::Off).await;
+    assert_eq!(s.settled().await.problem, None);
+    assert_eq!(fake.serve(), theirs);
+
+    // Tailscale that can't do it says why before anything is added.
+    let before = fake.changes().len();
+    for (status, why) in [
+        (json!({ "BackendState": "Stopped" }), "isn't connected"),
+        (
+            json!({ "BackendState": "Running", "Self": { "DNSName": format!("{NAME}.") } }),
+            "HTTPS is off",
+        ),
+    ] {
+        fake.put("status.json", &status);
+        let said = tailscale::offer(&s.access).await.unwrap_err();
+        assert!(said.contains(why), "{said}");
+    }
+    assert_eq!(fake.changes().len(), before);
+}
+
+#[tokio::test]
+async fn what_a_stopped_anvil_left_in_tailscale_waits_for_the_reader() {
+    let fake = Fake::new();
+    let s = beside(&fake).await;
+    std::fs::write(fake.0.path().join("hold"), "").unwrap();
+    s.agree().await;
+    s.until("connecting", |s| s.step == Some(Step::Connecting))
+        .await;
+    // The database as an Anvil that stops now leaves it, opened by the next one.
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("anvil.db");
+    sqlx::query("VACUUM INTO ?")
+        .bind(db.to_str().unwrap())
+        .execute(&s.actors.pool)
+        .await
+        .unwrap();
+    s.turn(State::Off).await;
+    let left = fake.serve();
+    let (clock, now) = support::clock(1_800_000_000_000);
+    let actors = support::anvil(&db, clock).await.actors;
+    let base = anvil_server::serve_loopback(&actors, "127.0.0.1:0")
+        .await
+        .unwrap();
+    let next = Served {
+        access: actors.access.clone(),
+        dir,
+        actors,
+        base,
+        now,
+    };
+    let uses = Uses(Tailscale::at(fake.program()));
+    next.access.send(uses).await.unwrap();
+    let status = next.status().await;
+    assert_eq!((status.state, status.step), (State::Off, None));
+    let said = status.problem.unwrap();
+    assert!(said.contains(&format!("https://{NAME}:8443")), "{said}");
+    assert_eq!(fake.serve(), left, "nothing changes by itself");
+    next.turn(State::Off).await;
+    assert_eq!(next.settled().await.problem, None);
+    assert_eq!(fake.serve(), Fake::theirs());
+}
+
+#[tokio::test]
+async fn vs_code_previews_use_an_address_the_caller_can_reach() {
+    const START: &str = "WorkbenchService/StartWorkbench";
+    let fake = Fake::new();
+    let s = on_tailscale(&fake).await;
+    let previews = format!("https://{NAME}:8445");
+    let webviews = fake.serve()["Web"][format!("{NAME}:8445")]["Handlers"]["/"]["Proxy"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let host = format!("{NAME}:8443");
+    let browser = cookie(s.sign_in_through(&host).await.headers());
+    let res = s
+        .through(Method::POST, &host, &format!("/api/anvil.v1.{START}"))
+        .header(COOKIE, &browser)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    let said: Value = res.json().await.unwrap();
+    assert_eq!(said["webviewOrigin"], previews);
+    // That port answers the browser's own cookie, and nobody without it.
+    for (cookie, status) in [(browser.as_str(), 404), ("a=1", 401)] {
+        let asked = http()
+            .get(format!("{webviews}/"))
+            .header("host", format!("{NAME}:8445"))
+            .header("x-forwarded-proto", "https")
+            .header(COOKIE, cookie);
+        assert_eq!(asked.send().await.unwrap().status(), status);
+    }
+
+    // The desktop's pane stays on loopback, by the name its page has; so does a browser on this Mac.
+    let pane = s.pane().await;
+    assert_eq!(
+        s.ok(&pane, START, json!({})).await["webviewOrigin"],
+        webviews
+    );
+    s.turn(State::ThisMac).await;
+    s.settled().await;
+    let browser = s.browser().await;
+    let on_mac = s.ok(&browser, START, json!({})).await;
+    assert_eq!(on_mac["webviewOrigin"], webviews);
+    let by_name = http()
+        .post(format!("{}/api/anvil.v1.{START}", s.base))
+        .header("host", s.base.replace("http://127.0.0.1", "localhost"))
+        .header(COOKIE, &browser)
+        .json(&json!({}));
+    let by_name: Value = by_name.send().await.unwrap().json().await.unwrap();
+    assert_eq!(
+        by_name["webviewOrigin"],
+        webviews.replace("127.0.0.1", "localhost")
+    );
+
+    // The port is kept: the next Anvil on this database takes it again, or another while it is taken.
+    drop(s);
+    let dir = tempfile::tempdir().unwrap();
+    let port = async |anvil: Binary| {
+        anvil.access(&["password"], PASSWORD);
+        anvil.access(&["on"], "");
+        let cookie = cookie(anvil.sign_in(PASSWORD).await.headers());
+        let url = format!("{}/api/anvil.v1.{START}", anvil.base);
+        let said = http().post(url).header(COOKIE, cookie).json(&json!({}));
+        let said: Value = said.send().await.unwrap().json().await.unwrap();
+        said["webviewOrigin"].as_str().unwrap().to_owned()
+    };
+    let first = port(Binary::start(dir.path()).await).await;
+    let taken = first.replace("http://", "");
+    let again = port(free_again(&taken, dir.path()).await).await;
+    assert_eq!(again, first);
+    wait_free(&taken).await;
+    let _other = std::net::TcpListener::bind(&taken).unwrap();
+    assert_ne!(port(Binary::start(dir.path()).await).await, first);
+}
+
+/// Waits until a killed Anvil's port is free.
+async fn wait_free(addr: &str) {
+    for _ in 0..200 {
+        if std::net::TcpListener::bind(addr).is_ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("{addr} stays taken");
+}
+
+async fn free_again(addr: &str, dir: &Path) -> Binary {
+    wait_free(addr).await;
+    Binary::start(dir).await
+}
+
+#[tokio::test]
+async fn only_the_chosen_address_is_answered() {
+    let fake = Fake::new();
+    let s = beside(&fake).await;
+    let host = format!("{NAME}:8443");
+    const HEALTH: &str = "/api/health";
+    let status = async |req: reqwest::RequestBuilder| req.send().await.unwrap().status().as_u16();
+    // The desktop's pane, by ticket on loopback, works in every state.
+    let pane_works = async || {
+        let pane = s.pane().await;
+        s.ok(&pane, "SettingsService/GetSettings", json!({})).await;
+        // It is loopback's alone.
+        let elsewhere = s.through(Method::GET, &host, HEALTH).header(COOKIE, &pane);
+        assert!([401, 403].contains(&status(elsewhere).await));
+    };
+    // A name Anvil isn't at gets the same few words, whatever it asks and whatever cookie it has.
+    let nowhere = async |req: reqwest::RequestBuilder, what: &str| {
+        let res = req.header(ACCEPT, HTML).send().await.unwrap();
+        assert_eq!(res.status(), 403, "{what}");
+        assert!(!res.headers().contains_key(SET_COOKIE), "{what}");
+        let said = res.text().await.unwrap();
+        assert_eq!(said, "Anvil doesn't answer at this address", "{what}");
+    };
+
+    // Off, then this Mac only: no name answers, even with a signed-in browser's cookie or the password.
+    pane_works().await;
+    nowhere(s.through(Method::GET, &host, "/"), "off").await;
+    s.turn(State::ThisMac).await;
+    pane_works().await;
+    let signed_in = s.type_password(PASSWORD).await;
+    let set = signed_in.headers()[SET_COOKIE].to_str().unwrap();
+    assert!(!set.contains("Secure"), "http: {set}");
+    let here = cookie(signed_in.headers());
+    let url = format!("{}{HEALTH}", s.base);
+    assert_eq!(status(http().get(&url).header(COOKIE, &here)).await, 200);
+    nowhere(
+        s.through(Method::GET, &host, "/").header(COOKIE, &here),
+        "this Mac",
+    )
+    .await;
+    assert_eq!(s.sign_in_through(&host).await.status(), 403);
+
+    // Tailscale: that name over HTTPS, and no other way in.
+    s.agree().await;
+    assert_eq!(s.settled().await.state, State::Tailscale);
+    pane_works().await;
+    let page = s.through(Method::GET, &host, "/").header(ACCEPT, HTML);
+    let page = page.send().await.unwrap();
+    assert_eq!(page.status(), 401);
+    assert!(page.text().await.unwrap().contains("type=\"password\""));
+    let signed_in = s.sign_in_through(&host).await;
+    assert_eq!(signed_in.status(), 303);
+    let set = signed_in.headers()[SET_COOKIE].to_str().unwrap();
+    assert!(set.ends_with("; Secure"), "https: {set}");
+    let browser = cookie(signed_in.headers());
+    let with = |req: reqwest::RequestBuilder| req.header(COOKIE, &browser);
+    assert_eq!(
+        status(with(s.through(Method::GET, &host, HEALTH))).await,
+        200
+    );
+    let shouting = host.to_uppercase();
+    assert_eq!(
+        status(with(s.through(Method::GET, &shouting, HEALTH))).await,
+        200
+    );
+    // A page of that address may call; one of this Mac, of plain HTTP or of the previews' port may not.
+    for (origin, expected) in [
+        (format!("https://{host}"), 200),
+        (format!("http://{host}"), 403),
+        (format!("https://{NAME}:8445"), 403),
+        (s.base.clone(), 403),
+    ] {
+        let call = with(s.through(Method::GET, &host, HEALTH)).header(ORIGIN, &origin);
+        assert_eq!(status(call).await, expected, "{origin}");
+    }
+    let plain = http().get(&url).header("host", &host);
+    nowhere(with(plain), "http").await;
+    let public = s.through(Method::GET, &host, "/");
+    nowhere(
+        with(public.header("tailscale-funnel-request", "?1")),
+        "public",
+    )
+    .await;
+    for other in ["100.101.102.103", "studio", "evil.example", "[fd7a::1]"] {
+        nowhere(with(s.through(Method::GET, other, "/")), other).await;
+    }
+    // Loopback says where Anvil is, takes no password and no browser, and still no page of another origin.
+    let mac = with(http().get(format!("{}/pr/1", s.base))).header(ACCEPT, HTML);
+    let mac = mac.send().await.unwrap();
+    assert_eq!(mac.status(), 403);
+    let said = mac.text().await.unwrap();
+    assert!(said.contains(&format!("href=\"https://{host}\"")), "{said}");
+    assert!(!said.contains("<form"), "{said}");
+    assert_eq!(status(with(http().get(&url))).await, 403);
+    let typed = s.type_password(PASSWORD).await;
+    assert_eq!(typed.status(), 403);
+    assert!(!typed.headers().contains_key(SET_COOKIE));
+
+    // Started again on another port: Tailscale leads nowhere, Settings says so, and nothing changes by itself.
+    let before = fake.serve();
+    assert_eq!(s.status().await.problem, None);
+    anvil_server::serve_loopback(&s.actors, "127.0.0.1:0")
+        .await
+        .unwrap();
+    let now = s.status().await;
+    assert_eq!((now.state, now.step), (State::Tailscale, None));
+    assert!(now.problem.unwrap().contains("This address is down"));
+    assert_eq!(fake.serve(), before);
 }

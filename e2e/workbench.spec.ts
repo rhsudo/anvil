@@ -493,11 +493,19 @@ test("webviews in the app: they render with WebKit's tauri:// service-worker fau
 	test.setTimeout(240_000);
 	installTheme();
 	let faulted = 0;
+	let build = 1;
 	await page.context().route('**/_app/immutable/assets/service-worker.*.js*', async (route) => {
 		faulted++;
 		const response = await route.fetch();
 		const faults = ['self.clients.matchAll = async () => [];', 'self.clients.claim = async () => {};', 'Client.prototype.postMessage = () => {};'].join('\n');
 		await route.fulfill({ response, body: `${faults}\n${await response.text()}` });
+	});
+	// Another build's worker has another address: this page registers it so.
+	await page.context().route('**/anvil-webview-host.js', async (route) => {
+		const response = await route.fetch();
+		const script = await response.text();
+		expect(script).toContain('register(url, {');
+		await route.fulfill({ response, body: script.replace('register(url, {', `register(\`\${url}&build=${build}\`, {`) });
 	});
 	try {
 		// As the app's pane: in by a ticket, not a sign-in.
@@ -506,6 +514,15 @@ test("webviews in the app: they render with WebKit's tauri:// service-worker fau
 		await page.getByRole('treeitem', { name: 'README.md' }).dblclick({ timeout: 120_000 });
 		await page.locator('a.action-label[aria-label^="Open Preview to the Side"]').first().click({ timeout: 30_000 });
 		const webview = page.frameLocator('iframe.webview').first().frameLocator('iframe#active-frame');
+		await expect(webview.getByRole('heading', { name: 'Hello from the workbench' })).toBeVisible({ timeout: 30_000 });
+		expect(faulted).toBeGreaterThan(0);
+
+		// The next Anvil, on the same port, with another worker: it takes over from the one the browser kept.
+		build = 2;
+		faulted = 0;
+		await page.reload();
+		await page.getByRole('treeitem', { name: 'README.md' }).dblclick({ timeout: 120_000 });
+		await page.locator('a.action-label[aria-label^="Open Preview to the Side"]').first().click({ timeout: 30_000 });
 		await expect(webview.getByRole('heading', { name: 'Hello from the workbench' })).toBeVisible({ timeout: 30_000 });
 		expect(faulted).toBeGreaterThan(0);
 

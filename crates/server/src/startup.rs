@@ -138,6 +138,13 @@ pub async fn start(db: &Path, who: &str) -> io::Result<Started> {
     let mut actors = crate::start_actors(pool, Duration::from_secs(1))
         .await
         .map_err(|e| io::Error::other(format!("starting Anvil's servers failed: {e}")))?;
+    actors
+        .access
+        .send(crate::access::Uses(
+            crate::access::tailscale::Tailscale::of_this_build(),
+        ))
+        .await
+        .map_err(|e| io::Error::other(e.to_string()))?;
     // pi's config directory sits beside the database, so a copy of the database gets its own.
     if let Some(dir) = db.parent() {
         actors.set_agent(

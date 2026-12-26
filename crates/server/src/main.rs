@@ -24,10 +24,10 @@ fn run() -> std::io::Result<()> {
         let started = anvil_server::startup::start(&db, &format!("the server at {addr}")).await?;
         let listener = anvil_server::bind_loopback(&addr).await?;
         let served = format!("http://{}", listener.local_addr()?);
-        let address = started.actors.address.get_or_init(|| served);
-        println!("Anvil: {address}  (db: {})", db.display());
+        let app = anvil_server::serving(&started.actors, &listener).await?;
+        println!("Anvil: {served}  (db: {})", db.display());
         // `started` holds the database lock for as long as this serves.
-        axum::serve(listener, anvil_server::served(&started.actors))
+        axum::serve(listener, app)
             .with_graceful_shutdown(stopped())
             .await?;
         // The workbench server runs in its own process group: stop it, or it outlives Anvil. Terminal sessions are

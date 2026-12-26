@@ -198,7 +198,7 @@ as author): saved and open at once, no session, no model.*
 **Anvil's MCP server is `/mcp` on Anvil's own address** (`local/mcp.rs`, `rmcp` 3.12, streamable HTTP, stateless: `with_legacy_session_mode(false)`, JSON responses). HTTP rather than a stdio bridge or a Unix socket, so it keeps working when Anvil later runs behind an HTTPS proxy. Any local process or web page can reach 127.0.0.1, so it is guarded like the terminal socket:
 - a bearer token, compared in constant time (`mcp::guard`, 401 without it);
 - a foreign `Origin` is refused (403); a CLI sends none;
-- `loopback_only` limits `Host` for the whole app, so rmcp's own host check is off.
+- `access::http::check` limits `Host` for the whole app, so rmcp's own host check is off.
 
 *Since 2026-12-22 each session has its own token ("One MCP token per session", below); until then one token, `cli/mcp-token`, served them all.* The token lived in `cli/mcp-token` beside the database (0600) and stayed across restarts, so a session that outlived an Anvil restart in the pty helper can still call (since group 5, through its relay, which reconnects). It is never logged, printed or returned (invariant 7). A tool learns its caller from `X-Anvil-Session`, which must name a running session of the tool's purpose (`Terminals::purpose_session`).
 
@@ -648,8 +648,8 @@ workspace is `vscode-remote`.
   *site* than the page framing it, so previews were blank.
   - **The app serves Anvil on loopback HTTP** (`anvil_server::serve_loopback`): `ANVIL_ADDR`, else `127.0.0.1:7878`,
     else any free port when that one is taken (one app runs at a time: the database lock). A fixed port keeps the
-    workbench's per-origin state across runs. The same server and guards as the command-line Anvil: a loopback `Host`
-    only, the relay's Origin and token, `Sec-Fetch-Site` on extension files.
+    workbench's per-origin state across runs. The same server and guards as the command-line Anvil: the chosen
+    address only (below, "Other devices, through Tailscale"), the relay's Origin and token, `Sec-Fetch-Site` on extension files.
   - **Only the workbench moves.** Anvil's window stays on `tauri://` with IPC. The Workbench sub-tab's iframe loads
     `/workbench` from the loopback origin (`http_origin`) and runs exactly as in a browser tab; IPC is the top window's
     only (`inTauri`). Anvil's pages allow framing by `tauri://localhost` (and the dev server in a debug build).
@@ -657,8 +657,8 @@ workspace is `vscode-remote`.
     ANVIL-173). Tauri's own drop handler is on by default and takes every drag, so the page gets no `dragover` or
     `drop`: a tab dragged in the workbench never split the editor and opened a new window. The cost is Tauri's
     `DragDrop` events (a dropped file's path), which nothing in Anvil uses.
-  - **Webviews on a second port** (`anvil_server::webview_host`, started on first use; `StartWorkbench` returns its
-    origin), serving only the UI build's static assets. Another port is another origin, so an extension's webview
+  - **Webviews on a second port** (`anvil_server::webview_host`; it keeps the port it got first, since Tailscale leads there;
+    `StartWorkbench` returns its origin), serving only the UI build's static assets. Another port is another origin, so an extension's webview
     can't reach Anvil's pages; the same host is the same site, so WebKit renders it. In a browser tab too.
   - **WebKit under `tauri://`** (found with a WKWebView harness; Playwright's WebKit can't have a `tauri://` top page):
     a service worker in a frame there gets an empty `clients.matchAll()`, its `clients.claim()` takes no page, and its
@@ -667,7 +667,8 @@ workspace is `vscode-remote`.
     build patches VS Code's page and worker with Anvil's workaround (`packages/web/src/webview/`, a Vite plugin):
     - the host hands the worker a `MessageChannel` port, and when `matchAll` finds no page the worker uses stand-in
       clients that post through the ports. The host passes what arrives on as the worker's own messages;
-    - on a first install (every start: the webview host's port is new), the host loads a hidden relay page of its
+    - on a first install (a browser's first preview; the port is kept, so later starts find the worker there, and a new build's
+      worker takes the page over), the host loads a hidden relay page of its
       origin after the worker is active, so the relay is controlled, and talks to the worker through it.
 
     - `fake.html` is also emitted under its own name: in WebKit a webview without scripts (an extension's page)
@@ -686,6 +687,16 @@ workspace is `vscode-remote`.
       faults it knows; a new WebKit quirk shows only there.
   - The WebKit spec in `e2e/workbench.spec.ts` checks the rest of the arrangement: the top page on another site, the
     workbench and the webview host on two loopback ports.
+- **Other devices, through Tailscale** (decided 2026-12-26; `crates/server/src/access/tailscale.rs`). Anvil listens on
+  loopback only; `tailscale serve` puts it on the Mac's own HTTPS name, for the reader's Tailscale network.
+  - **Only the reader changes Tailscale.** Anvil shows the two addresses first, adds exactly those after the OK, and
+    removes only an entry that is still what it added. A port in use, or marked public (Funnel), is skipped.
+  - **A debug build never looks for the installed program**: it runs `ANVIL_TAILSCALE` (the stand-in,
+    `tests/fake-tailscale/`) or none, so no test, demo or agent reaches the real one. `just app` builds a release.
+  - **One address answers.** With Tailscale on, browsers get that name over HTTPS, with a `Secure` cookie, and
+    loopback only says where to go. The desktop's pane stays on loopback in every state, in by its ticket.
+  - **Two ports, one name:** cookies are per host name, not port, so one sign-in covers VS Code's previews too.
+  - *Not Anvil's own TLS or listener on the network:* it would need a certificate and a firewall story of its own.
 - **Extension files by URL** (icons, themes, grammars; decided 2026-12-11, ANVI-136). VS Code turns a file on the
   server into a URL through `resourceUriProvider`. The server's own `/vscode-remote-resource` would serve any file the
   reader can read, so Anvil serves these itself, read from disk, and only from the server's extension folders (its

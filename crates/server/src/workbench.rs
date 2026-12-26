@@ -20,8 +20,7 @@ use tokio::net::UnixStream;
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
-use crate::access::{Access, SignedIn, http};
-use crate::otp::Handle;
+use crate::access::{SignedIn, http};
 
 /// The only variables the server gets from Anvil's environment; it sets its own (`VSCODE_*`) itself.
 const KEPT_ENV: [&str; 3] = ["PATH", "HOME", "LANG"];
@@ -41,8 +40,6 @@ struct Inner {
     /// The secret the browser's relay requires (`StartWorkbench` hands it to the page), new each time Anvil starts.
     token: String,
     child: Mutex<Option<Child>>,
-    /// Where its webviews load their frame: another origin than the page's (`crate::webview_host`).
-    webview: crate::WebviewHost,
 }
 
 impl Drop for Inner {
@@ -130,14 +127,8 @@ impl Workbench {
                 data: dir.join("workbench"),
                 token: crate::local::terminals::random_hex(32),
                 child: Mutex::new(None),
-                webview: Default::default(),
             }),
         }
-    }
-
-    /// The webview host's origin, starting it on first use.
-    pub async fn webview_origin(&self, access: &Handle<Access>) -> std::io::Result<String> {
-        self.inner.webview.origin(access).await
     }
 
     pub fn data_dir(&self) -> &Path {

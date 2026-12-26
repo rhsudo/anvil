@@ -6,15 +6,26 @@
 	import { onMount } from 'svelte';
 	import { ConnectError } from '@connectrpc/connect';
 	import { btn, CopyButton, TextField } from '@anvil/design-system';
-	import { AccessState } from '../client/anvil/v1/access_pb.ts';
+	import { AccessState, TailscaleStep, type TailscaleOffer } from '../client/anvil/v1/access_pb.ts';
 	import { access } from '#lib/api.ts';
-	import { accessCall, browserAccess, loadAccess } from '#lib/access.svelte.ts';
+	import { accessCall, browserAccess, loadAccess, watchAccess } from '#lib/access.svelte.ts';
 	import { inTauri } from '#lib/ipc.ts';
 	import { toSignIn } from '#lib/signIn.ts';
 
 	const inApp = inTauri();
 	const now = $derived(browserAccess.now);
-	const on = $derived(now?.state === AccessState.THIS_MAC);
+	const tailscale = $derived(now?.state === AccessState.TAILSCALE);
+	const on = $derived(tailscale || now?.state === AccessState.THIS_MAC);
+	/** What Anvil would add to Tailscale, waiting for the reader's OK. */
+	let offer = $state<TailscaleOffer>();
+	let offerFailed = $state('');
+	const problem = $derived(offerFailed || now?.problem);
+	const steps: Partial<Record<TailscaleStep, string>> = {
+		[TailscaleStep.ADDING]: 'Adding Anvil to Tailscale…',
+		[TailscaleStep.CONNECTING]: 'Connecting for the first time. Tailscale gets a certificate, which can take 2 minutes…',
+		[TailscaleStep.REMOVING]: "Removing Anvil's addresses from Tailscale…"
+	};
+	const step = $derived(steps[now?.step ?? TailscaleStep.UNSPECIFIED]);
 	let password = $state('');
 	let current = $state('');
 	/** Made here, so shown: until the reader leaves this section. A typed one never is. */
@@ -24,7 +35,11 @@
 	let error = $state('');
 	let said = $state('');
 
-	onMount(() => void run('', async () => (await loadAccess(), (name = now?.name ?? ''))));
+	onMount(() => {
+		const gone = new AbortController();
+		void run('', async () => (await loadAccess(), (name = now?.name ?? ''))).then(() => watchAccess(gone.signal));
+		return () => gone.abort();
+	});
 
 	/** Five groups of five, over 120 bits. No letters that look alike (i l o 0 1): the reader may type it on a phone. */
 	function generate() {
@@ -60,6 +75,30 @@
 			if (password) await savePassword();
 			await accessCall(access.setAccess({ state: AccessState.THIS_MAC }));
 		});
+	/** Looks only: nothing is added before the reader agrees to what this shows. */
+	const lookAtTailscale = () =>
+		run('', async () => {
+			offerFailed = '';
+			offer = undefined;
+			if (!now?.passwordSet) await savePassword();
+			try {
+				offer = (await access.offerTailscale({})).offer;
+			} catch (e) {
+				offerFailed = ConnectError.from(e).rawMessage;
+			}
+		});
+	const agree = () =>
+		run('', async () => {
+			const agreed = offer;
+			offer = undefined;
+			await accessCall(access.turnOnTailscale({ agreed }));
+		});
+	/** Stops a set-up, or drops a failed one: Anvil removes what it added, and access stays as it was. */
+	const dropTailscale = () =>
+		run('', async () => {
+			offerFailed = '';
+			await accessCall(access.setAccess({ state: now?.state }));
+		});
 	function turnOff() {
 		if (!confirm(inApp ? 'Turn browser access off? Every browser is signed out.' : 'Turn browser access off? Every browser is signed out, this one too. Only the Anvil app or “sudo anvil access on” turns it on again.')) return;
 		void run('', async () => {
@@ -80,7 +119,7 @@
 {#if now}
 	<div class={row}>
 		<span class="grid gap-0.5">
-			<span class="text-[13px] font-medium text-foreground" data-testid="access-state">{on ? 'On, for this Mac only' : 'Off'}</span>
+			<span class="text-[13px] font-medium text-foreground" data-testid="access-state">{tailscale ? 'On, through Tailscale' : on ? 'On, for this Mac only' : 'Off'}</span>
 			<span class={small}>
 				{#if !on}No browser can use Anvil. {now.passwordSet ? '' : 'Set a password below to turn it on.'}
 				{:else}{now.browsers === 1 ? '1 browser is' : `${now.browsers} browsers are`} signed in. A browser stays signed in until you sign it out, change the password, or don't use it for 30 days.{/if}
@@ -89,6 +128,46 @@
 		{#if on}<button type="button" class={btn()} disabled={busy} onclick={turnOff}>Turn off</button>
 		{:else}<button type="button" class={btn('primary')} disabled={busy || !(password || now.passwordSet)} onclick={turnOn}>Turn on</button>{/if}
 	</div>
+	{#if !tailscale || step || problem}
+		<div class="grid gap-2 border-b border-[var(--ds-line)] py-3.5 font-sans" role="group" aria-label="Tailscale" data-testid="access-tailscale">
+			<span class="text-[13px] font-medium text-foreground">Your other devices, through Tailscale</span>
+			{#if step}
+				<span class="flex items-center justify-between gap-8">
+					<span role="status" class={small}>{step}</span>
+					{#if now.step !== TailscaleStep.REMOVING}<button type="button" class={btn()} disabled={busy} onclick={dropTailscale}>Stop</button>{/if}
+				</span>
+			{:else if offer}
+				<span class={small}>Anvil will add these two addresses to Tailscale on this Mac, and nothing else:</span>
+				<dl class="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-[12px]">
+					<dt class="text-muted-foreground">Anvil</dt>
+					<dd class="m-0 font-mono text-foreground [overflow-wrap:anywhere]">{offer.anvil}</dd>
+					<dt class="text-muted-foreground">VS Code previews</dt>
+					<dd class="m-0 font-mono text-foreground [overflow-wrap:anywhere]">{offer.previews}</dd>
+				</dl>
+				<span class={small}>
+					Only devices on your Tailscale network reach them, and they need the password. This Mac's name appears in a public log of certificates, for good.
+					Browsers then use the first address only, and every browser signs in again.
+				</span>
+				<span class="flex justify-end gap-2">
+					<button type="button" class={btn()} disabled={busy} onclick={() => (offer = undefined)}>Cancel</button>
+					<button type="button" class={btn('primary')} disabled={busy} onclick={agree}>Add to Tailscale</button>
+				</span>
+			{:else if problem}
+				<span role="alert" class="text-[12px] text-[var(--ds-danger)] [overflow-wrap:anywhere]">{problem}</span>
+				{#if !tailscale}
+					<span class="flex justify-end gap-2">
+						<button type="button" class={btn()} disabled={busy} onclick={dropTailscale}>Cancel</button>
+						<button type="button" class={btn()} disabled={busy} onclick={lookAtTailscale}>Retry</button>
+					</span>
+				{/if}
+			{:else}
+				<span class="flex items-center justify-between gap-8">
+					<span class={small}>Anvil gets an HTTPS address that only devices on your Tailscale network reach. You see what is added first.</span>
+					<button type="button" class={btn()} disabled={busy || !(password || now.passwordSet)} onclick={lookAtTailscale}>Set up</button>
+				</span>
+			{/if}
+		</div>
+	{/if}
 	{#if on}
 		<div class={row}>
 			<span class="grid gap-0.5">

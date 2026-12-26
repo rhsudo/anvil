@@ -21,11 +21,7 @@ pub mod proto {
     connectrpc::include_generated!();
 }
 
-use std::{
-    path::Path,
-    sync::{Arc, OnceLock},
-    time::Duration,
-};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use axum::{
     Router,
@@ -108,8 +104,6 @@ pub struct Actors {
     pub auth: Handle<AuthActor>,
     /// Who may use Anvil over HTTP: the one owner of the sign-ins.
     pub access: Handle<access::Access>,
-    /// Where Anvil serves over HTTP (`http://127.0.0.1:7878`), set once it does.
-    pub address: Arc<OnceLock<String>>,
     pub bus: Handle<EventBus>,
     pub queue: Handle<QueueActor>,
     pub pr: Handle<PrActor>,
@@ -271,7 +265,11 @@ pub async fn start_actors_with_search(
         ROOT_FLAGS,
         vec![
             // First, so no other server's crash restarts it: the pane's sign-ins are in memory only.
-            ChildSpec::worker("access", &access, (pool.clone(), now.clone())),
+            ChildSpec::worker(
+                "access",
+                &access,
+                (pool.clone(), now.clone(), Default::default()),
+            ),
             ChildSpec::worker("event_bus", &bus, tick_every),
             ChildSpec::worker(
                 "settings",
@@ -413,7 +411,6 @@ pub async fn start_actors_with_search(
         stats,
         auth,
         access,
-        address: Arc::default(),
         ai_reviews,
         guides,
         briefings,
@@ -551,7 +548,6 @@ fn api(actors: &Actors) -> connectrpc::Router {
     .register(connect);
     let connect = Arc::new(rpc::AccessSvc {
         access: actors.access.clone(),
-        address: actors.address.clone(),
     })
     .register(connect);
     Arc::new(rpc::WorkbenchSvc {
@@ -628,6 +624,10 @@ pub fn ways_in(actors: &Actors) -> Vec<String> {
 
 /// Anvil's router, for the app's own window over IPC. Over HTTP it is only ever `served`.
 pub fn app(actors: &Actors) -> Router {
+    all(actors).layer(middleware::from_fn(loopback_only))
+}
+
+fn all(actors: &Actors) -> Router {
     routes(actors)
         .into_iter()
         .fold(Router::new(), |router, (path, route)| {
@@ -635,23 +635,19 @@ pub fn app(actors: &Actors) -> Router {
         })
         .nest_service("/api", api(actors).into_axum_service())
         .fallback(ui)
-        .layer(middleware::from_fn(loopback_only))
 }
 
-/// `app` as it is served over HTTP: behind the check of who is asking.
+/// The same as it is served over HTTP: behind the check of who is asking, and at which address.
 pub fn served(actors: &Actors) -> Router {
-    checked(app(actors), &actors.access)
+    checked(all(actors), &actors.access)
 }
 
 /// Around a whole router, so a route added to it later is closed too.
 fn checked(router: Router, access: &Handle<access::Access>) -> Router {
     let access = access.clone();
-    router
-        .layer(middleware::from_fn(move |request: Request, next: Next| {
-            access::http::check(access.clone(), request, next)
-        }))
-        // Outermost: a DNS-rebinding page doesn't get the password page either.
-        .layer(middleware::from_fn(loopback_only))
+    router.layer(middleware::from_fn(move |request: Request, next: Next| {
+        access::http::check(access.clone(), request, next)
+    }))
 }
 
 /// The workbench's webview host (docs/decisions.md, "Workbench on loopback HTTP"): the UI build's static assets only,
@@ -675,29 +671,51 @@ pub fn webview_host(access: &Handle<access::Access>) -> Router {
     checked(files, access)
 }
 
-/// The webview host, started the first time a workbench asks for it.
-#[derive(Default)]
-pub struct WebviewHost(tokio::sync::OnceCell<String>);
-
-impl WebviewHost {
-    /// Its origin, starting it if it is not running.
-    pub async fn origin(&self, access: &Handle<access::Access>) -> std::io::Result<String> {
-        let start = || start_webview_host(access);
-        self.0.get_or_try_init(start).await.cloned()
-    }
-}
-
-/// Starts `webview_host` on a free loopback port; its origin (`http://127.0.0.1:<port>`).
+/// Starts `webview_host` on the port it had last, else on any free loopback port, and tells the access server; its
+/// origin (`http://127.0.0.1:<port>`). It keeps its port because Tailscale's entry leads there.
 pub async fn start_webview_host(access: &Handle<access::Access>) -> std::io::Result<String> {
     let host = webview_host(access);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let origin = format!("http://{}", listener.local_addr()?);
+    let last = access
+        .send(access::WebviewPort)
+        .await
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let listener = match tokio::net::TcpListener::bind(("127.0.0.1", last.unwrap_or(0))).await {
+        Err(e) if last.is_some() => {
+            eprintln!("anvil: the webview host's usual port: {e}");
+            tokio::net::TcpListener::bind("127.0.0.1:0").await?
+        }
+        bound => bound?,
+    };
+    let at = listener.local_addr()?;
     tokio::spawn(async move {
         if let Err(e) = axum::serve(listener, host).await {
             eprintln!("anvil: the webview host stopped: {e}");
         }
     });
-    Ok(origin)
+    match access.send(access::ServesWebviews(at)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => eprintln!("anvil: keeping the webview host's port: {e}"),
+        Err(e) => return Err(std::io::Error::other(e.to_string())),
+    }
+    Ok(format!("http://{at}"))
+}
+
+/// `served`, for a listener that is about to serve it: the access server learns where, and the webview host starts.
+pub async fn serving(
+    actors: &Actors,
+    listener: &tokio::net::TcpListener,
+) -> std::io::Result<Router> {
+    let at = listener.local_addr()?;
+    actors
+        .access
+        .send(access::Serves(at))
+        .await
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    // Without it only VS Code's previews are missing.
+    if let Err(e) = start_webview_host(&actors.access).await {
+        eprintln!("anvil: the webview host didn't start: {e}");
+    }
+    Ok(served(actors))
 }
 
 /// Listens on `addr` (`ANVIL_ADDR`), which must be this machine's own: other devices never reach Anvil directly.
@@ -721,8 +739,7 @@ pub async fn serve_loopback(actors: &Actors, addr: &str) -> std::io::Result<Stri
         bound => bound?,
     };
     let origin = format!("http://{}", listener.local_addr()?);
-    actors.address.get_or_init(|| origin.clone());
-    let app = served(actors);
+    let app = serving(actors, &listener).await?;
     tokio::spawn(async move {
         if let Err(e) = axum::serve(listener, app).await {
             eprintln!("anvil: the loopback server stopped: {e}");
@@ -738,16 +755,21 @@ async fn loopback_only(request: Request, next: Next) -> Response {
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or_default();
+    if is_loopback(host) {
+        next.run(request).await
+    } else {
+        (StatusCode::FORBIDDEN, "Anvil only answers on localhost").into_response()
+    }
+}
+
+/// Whether a `Host` header is one of this machine's own names.
+pub(crate) fn is_loopback(host: &str) -> bool {
     // Strip the port; IPv6 hosts arrive bracketed ("[::1]:7878").
     let name = match host.strip_prefix('[') {
         Some(v6) => v6.split(']').next().unwrap_or_default(),
         None => host.split(':').next().unwrap_or_default(),
     };
-    if matches!(name, "localhost" | "127.0.0.1" | "::1") {
-        next.run(request).await
-    } else {
-        (StatusCode::FORBIDDEN, "Anvil only answers on localhost").into_response()
-    }
+    matches!(name, "localhost" | "127.0.0.1" | "::1")
 }
 
 #[derive(RustEmbed)]

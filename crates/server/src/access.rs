@@ -4,8 +4,11 @@
 //! pane's first request trades it for a cookie. Passwords, tickets and cookies are never logged; only hashes are stored.
 
 pub mod http;
+pub mod tailscale;
 
 use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use argon2::Argon2;
@@ -19,6 +22,7 @@ use crate::local::terminals::random_hex;
 use crate::otp::{CallError, Ctx, GenServer, Handle, HandleCall, Reply};
 use crate::review::queue::Clock;
 use crate::{casts, requests};
+use tailscale::{Entry, Offer, Step, Stopped, Tailscale, What};
 
 const TICKET_LIFE: Duration = Duration::from_secs(60);
 const HOUR_MS: i64 = 60 * 60 * 1000;
@@ -39,6 +43,16 @@ pub enum State {
     Off,
     /// At Anvil's loopback address.
     ThisMac,
+    /// At this machine's HTTPS name on the reader's Tailscale network, and nowhere else.
+    Tailscale,
+}
+
+/// Which of Anvil's addresses a request came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum At {
+    Loopback,
+    /// This name, over HTTPS.
+    Name(String),
 }
 
 impl State {
@@ -46,11 +60,12 @@ impl State {
         match self {
             State::Off => "off",
             State::ThisMac => "this_mac",
+            State::Tailscale => "tailscale",
         }
     }
 
     fn parse(text: &str) -> Result<Self, String> {
-        [State::Off, State::ThisMac]
+        [State::Off, State::ThisMac, State::Tailscale]
             .into_iter()
             .find(|s| s.as_str() == text)
             .ok_or_else(|| format!("unknown access state {text:?}"))
@@ -100,6 +115,10 @@ pub enum Refused {
     /// Access is off, or no password is set yet.
     NotOn,
     NoPassword,
+    /// Anvil is still at work with Tailscale, or it is on already.
+    Busy,
+    /// Tailscale's reason, in plain words.
+    Tailscale(String),
     Failed(String),
 }
 
@@ -122,6 +141,10 @@ impl std::fmt::Display for Refused {
             ),
             Refused::NotOn => f.write_str("Browser access is off."),
             Refused::NoPassword => f.write_str("Set a password first."),
+            Refused::Busy => f.write_str(
+                "Anvil is setting Tailscale up or using it already. Turn browser access off first.",
+            ),
+            Refused::Tailscale(why) => f.write_str(why),
             Refused::Failed(e) => write!(f, "Anvil could not do it: {e}"),
         }
     }
@@ -159,8 +182,11 @@ pub enum Who {
 }
 
 pub struct Admitted {
-    /// Whether access is on, so a password would let it in.
-    pub on: bool,
+    pub state: State,
+    /// Whether a password lets a browser in at the address this request came to.
+    pub here: bool,
+    /// Where it does; `None` while access is off.
+    pub address: Option<String>,
     pub who: Option<Who>,
     /// A browser's: what stays open after the request ends with it. The desktop's pane has none, so it is never cut.
     pub signed_in: Option<SignedIn>,
@@ -184,6 +210,50 @@ pub struct Status {
     pub state: State,
     pub password_set: bool,
     pub browsers: usize,
+    /// Where browsers open Anvil, or would once access is on; `None` when it serves nowhere.
+    pub address: Option<String>,
+    /// What Anvil is doing with Tailscale now.
+    pub step: Option<Step>,
+    /// What the reader should know: a set-up that failed, or an address that is down.
+    pub problem: Option<String>,
+}
+
+/// What this server is told as Anvil starts, kept when it restarts.
+#[derive(Clone, Default)]
+pub struct Ground {
+    pub tailscale: Tailscale,
+    /// Where Anvil listens.
+    pub anvil: Option<SocketAddr>,
+    /// Where VS Code's webview host does.
+    pub webview: Option<SocketAddr>,
+}
+pub type SharedGround = Arc<Mutex<Ground>>;
+
+/// What a job with Tailscale works from.
+pub struct Work {
+    pub tailscale: Tailscale,
+    pub anvil: Option<SocketAddr>,
+    pub webview: Option<SocketAddr>,
+    pub entries: Vec<Entry>,
+}
+
+/// Anvil's work with Tailscale. One job at a time.
+enum Setup {
+    Idle,
+    /// `dropped`: the reader turned access off meanwhile, so it ends by removing what it added.
+    Running {
+        step: Step,
+        dropped: bool,
+    },
+    Failed(String),
+}
+
+fn urls(entries: &[Entry]) -> String {
+    entries
+        .iter()
+        .map(Entry::url)
+        .collect::<Vec<_>>()
+        .join(" and ")
 }
 
 /// The machine's own name: on a Mac the one in System Settings, else the host name.
@@ -242,16 +312,51 @@ pub struct Access {
     /// The tickets not traded yet, and when each was given out.
     tickets: HashMap<String, Instant>,
     panes: HashSet<String>,
+    ground: SharedGround,
+    webview_port: Option<u16>,
+    /// What Anvil added to Tailscale, or is adding.
+    entries: Vec<Entry>,
+    setup: Setup,
+    /// Tells every `Watch` to read the status again.
+    changed: watch::Sender<()>,
 }
 
 /// A ticket for one load of the desktop's pane. Only the app's window may ask, over IPC.
 pub struct PaneTicket;
 /// Trades a ticket for the pane's cookie; `None` when it is unknown, used or too old.
 pub struct TradeTicket(pub String);
-/// Whose cookies these are (a request's `Cookie` headers).
-pub struct Admit(pub Vec<String>);
-/// Turns browser access on or off. Off signs every browser out.
+/// Whose cookies these are (a request's `Cookie` headers), at the address the request came to.
+pub struct Admit(pub Vec<String>, pub At);
+/// Turns browser access on for this Mac, or off. A change signs every browser out: a sign-in is for one address.
+/// Tailscale has its own way on, `TurnOn`.
 pub struct SetState(pub State);
+/// Turns it on through Tailscale, adding what `tailscale::offer` showed. Answers at once; `Watch` tells how it goes.
+pub struct TurnOn(pub Offer);
+/// The Tailscale program, as Anvil starts.
+pub struct Uses(pub Tailscale);
+/// Anvil listens here.
+pub struct Serves(pub SocketAddr);
+/// The port VS Code's webview host had last; `None` before the first.
+pub struct WebviewPort;
+/// The webview host listens here.
+pub struct ServesWebviews(pub SocketAddr);
+/// Where a caller at this address reaches the webview host.
+pub struct Previews(pub At);
+/// A change since the last look; ends when this server does.
+pub struct Watch;
+/// Only a job with Tailscale (`tailscale`) sends these three.
+pub struct GetGround;
+pub struct GetEntries;
+pub enum Report {
+    /// About to add these.
+    Adding(Vec<Entry>),
+    Connecting,
+    /// All of it is there and answers.
+    On,
+    Removed(What),
+    /// The job is over, with nothing of Anvil's left in Tailscale unless it says so.
+    Ended(Option<String>),
+}
 /// Signs out the browser these cookies are (a request's `Cookie` headers).
 pub struct SignOut(pub Vec<String>);
 /// Names this Anvil; empty is the machine's own name again.
@@ -289,6 +394,16 @@ requests!(Access, Call {
     TradeTicket => Option<SetCookie>;
     Admit => Admitted;
     SetState => Result<(), Refused>;
+    TurnOn => Result<(), Refused>;
+    Uses => ();
+    Serves => ();
+    WebviewPort => Option<u16>;
+    ServesWebviews => Result<(), Refused>;
+    Previews => Option<String>;
+    Watch => watch::Receiver<()>;
+    GetGround => Work;
+    GetEntries => Vec<Entry>;
+    Report => Result<(), Stopped>;
     SignOut => Result<(), Refused>;
     SignOutEverywhere => Result<(), Refused>;
     SetName => Result<(), Refused>;
@@ -412,11 +527,17 @@ pub async fn command(access: &Handle<Access>, input: serde_json::Value) -> Resul
                 let on = match s.state {
                     State::Off => "off",
                     State::ThisMac => "on, for this Mac only",
+                    State::Tailscale => "on, through Tailscale",
                 };
+                let more = [
+                    s.address.map(|a| format!("\nAddress: {a}")),
+                    s.problem.map(|p| format!("\nProblem: {p}")),
+                ];
                 let password = if s.password_set { "set" } else { "not set" };
                 format!(
-                    "Browser access: {on}\nPassword: {password}\nSigned-in browsers: {}",
-                    s.browsers
+                    "Browser access: {on}\nPassword: {password}\nSigned-in browsers: {}{}",
+                    s.browsers,
+                    more.into_iter().flatten().collect::<String>()
                 )
             }
         })
@@ -439,6 +560,107 @@ impl Access {
             let wait = Duration::from_secs(1 << over.min(16)).min(LONGEST_WAIT);
             self.wait_until = Some(Instant::now() + wait);
         }
+    }
+
+    fn ground(&self) -> MutexGuard<'_, Ground> {
+        self.ground.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn entry(&self, what: What) -> Option<&Entry> {
+        self.entries.iter().find(|e| e.what == what)
+    }
+
+    fn loopback(&self) -> Option<String> {
+        self.ground().anvil.map(|a| format!("http://{a}"))
+    }
+
+    /// Where browsers open Anvil while access is on.
+    fn address(&self) -> Option<String> {
+        match self.state {
+            State::Tailscale => self.entry(What::Anvil).map(Entry::url),
+            State::Off | State::ThisMac => self.loopback(),
+        }
+    }
+
+    /// Whether the chosen address is `at`.
+    fn here(&self, at: &At) -> bool {
+        match (self.state, at) {
+            (State::ThisMac, At::Loopback) => true,
+            (State::Tailscale, At::Name(name)) => self.entries.iter().any(|e| e.name == *name),
+            _ => false,
+        }
+    }
+
+    /// Whether Tailscale's entries point at a port that Anvil could not get this time.
+    fn down(&self) -> bool {
+        let ground = self.ground();
+        let served = |what| match what {
+            What::Anvil => ground.anvil,
+            What::Previews => ground.webview,
+        };
+        self.state == State::Tailscale
+            && !self
+                .entries
+                .iter()
+                .all(|e| served(e.what).is_some_and(|a| e.target == format!("http://{a}")))
+    }
+
+    fn problem(&self) -> Option<String> {
+        match &self.setup {
+            Setup::Failed(why) => Some(why.clone()),
+            _ if self.down() => Some(
+                "This address is down: Anvil could not get the port that Tailscale leads to. Quit the program that has \
+                 it and start Anvil again, or turn browser access off and on."
+                    .into(),
+            ),
+            _ => None,
+        }
+    }
+
+    async fn store_state(&mut self, state: State) -> Result<(), Refused> {
+        sqlx::query("UPDATE access SET state = ?")
+            .bind(state.as_str())
+            .execute(&self.pool)
+            .await?;
+        let moved = self.state != state;
+        self.state = state;
+        self.epoch += 1;
+        if moved || state == State::Off {
+            self.sign_everyone_out().await?;
+        }
+        Ok(())
+    }
+
+    async fn store_webview_port(&mut self, port: Option<u16>) -> Result<(), Refused> {
+        if self.webview_port != port {
+            sqlx::query("UPDATE access SET webview_port = ?")
+                .bind(port)
+                .execute(&self.pool)
+                .await?;
+            self.webview_port = port;
+        }
+        Ok(())
+    }
+
+    async fn store_entries(&mut self, entries: Vec<Entry>) -> Result<(), Refused> {
+        let mut tx = crate::begin(&self.pool).await?;
+        sqlx::query("DELETE FROM tailscale_entries")
+            .execute(&mut *tx)
+            .await?;
+        for e in &entries {
+            sqlx::query(
+                "INSERT INTO tailscale_entries (what, name, port, target) VALUES (?, ?, ?, ?)",
+            )
+            .bind(e.what.as_str())
+            .bind(&e.name)
+            .bind(e.port)
+            .bind(&e.target)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        self.entries = entries;
+        Ok(())
     }
 
     async fn sign_everyone_out(&mut self) -> Result<(), Refused> {
@@ -483,8 +705,13 @@ impl Access {
         self.browsers.insert(hash, Browser::new(now));
         // Lax: a link to Anvil from another page opens signed in. `http` refuses everything else from another site.
         // The server ends a sign-in; the cookie itself lasts as long as browsers let one.
+        let secure = match self.state {
+            State::Tailscale => "; Secure",
+            // WebKit keeps no `Secure` cookie from http.
+            State::Off | State::ThisMac => "",
+        };
         Ok(SetCookie(format!(
-            "{BROWSER_COOKIE}_{}={cookie}; Path=/; HttpOnly; SameSite=Lax; Max-Age=34560000",
+            "{BROWSER_COOKIE}_{}={cookie}; Path=/; HttpOnly; SameSite=Lax; Max-Age=34560000{secure}",
             self.id
         )))
     }
@@ -515,18 +742,36 @@ impl Access {
 }
 
 impl GenServer for Access {
-    type Args = (SqlitePool, Clock);
+    type Args = (SqlitePool, Clock, SharedGround);
     type Call = Call;
     type Cast = Cast;
     type Info = ();
 
-    async fn init((pool, now): Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
+    async fn init((pool, now, ground): Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
         let failed = |e: sqlx::Error| format!("reading browser access: {e}");
-        let (state, password, name): (String, Option<String>, Option<String>) =
-            sqlx::query_as("SELECT state, password, name FROM access")
+        type Row = (String, Option<String>, Option<String>, Option<u16>);
+        let (state, password, name, webview_port): Row =
+            sqlx::query_as("SELECT state, password, name, webview_port FROM access")
                 .fetch_one(&pool)
                 .await
                 .map_err(failed)?;
+        let state = State::parse(&state)?;
+        let entries: Vec<(String, String, u16, String)> =
+            sqlx::query_as("SELECT what, name, port, target FROM tailscale_entries ORDER BY what")
+                .fetch_all(&pool)
+                .await
+                .map_err(failed)?;
+        let entries = entries
+            .into_iter()
+            .map(|(what, name, port, target)| {
+                Ok(Entry {
+                    what: What::parse(&what)?,
+                    name,
+                    port,
+                    target,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         sqlx::query("DELETE FROM sign_ins WHERE used_at <= ?")
             .bind(now() - UNUSED_MS)
             .execute(&pool)
@@ -541,7 +786,19 @@ impl GenServer for Access {
         let path = path.canonicalize().unwrap_or(path);
         Ok(Self {
             id: hashed(&path.to_string_lossy())[..8].to_owned(),
-            state: State::parse(&state)?,
+            // Only the reader changes Tailscale, so what is left waits for them.
+            setup: match state != State::Tailscale && !entries.is_empty() {
+                true => Setup::Failed(format!(
+                    "Anvil stopped while it was changing Tailscale. What it added may still be there: {}.",
+                    urls(&entries)
+                )),
+                false => Setup::Idle,
+            },
+            state,
+            ground,
+            webview_port,
+            entries,
+            changed: watch::Sender::new(()),
             password,
             name,
             browsers: browsers
@@ -590,16 +847,21 @@ impl HandleCall<TradeTicket> for Access {
 }
 
 impl HandleCall<Admit> for Access {
-    async fn handle_call(&mut self, Admit(headers): Admit, _: &Ctx<Self>) -> Reply<Self, Admit> {
+    async fn handle_call(
+        &mut self,
+        Admit(headers, at): Admit,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, Admit> {
+        let here = self.here(&at);
         let (pane, browser) = (
             format!("{PANE_COOKIE}_{}", self.id),
             format!("{BROWSER_COOKIE}_{}", self.id),
         );
         let (mut who, mut signed_in) = (None, None);
         for (name, value) in cookies(&headers) {
-            if name == pane && self.panes.contains(&hashed(value)) {
+            if name == pane && at == At::Loopback && self.panes.contains(&hashed(value)) {
                 who = Some(Who::Pane);
-            } else if name == browser {
+            } else if name == browser && here {
                 signed_in = self.browser(value).await;
                 who = signed_in.as_ref().map(|_| Who::Browser);
             }
@@ -608,7 +870,9 @@ impl HandleCall<Admit> for Access {
             }
         }
         Reply::now(Admitted {
-            on: self.state != State::Off,
+            state: self.state,
+            here,
+            address: (self.state != State::Off).then(|| self.address()).flatten(),
             who,
             signed_in,
         })
@@ -669,24 +933,32 @@ impl HandleCall<SetState> for Access {
     async fn handle_call(
         &mut self,
         SetState(state): SetState,
-        _: &Ctx<Self>,
+        me: &Ctx<Self>,
     ) -> Reply<Self, SetState> {
+        if state == State::Tailscale {
+            return Reply::now(Err(Refused::Tailscale(
+                "Look at what Anvil will add to Tailscale first.".into(),
+            )));
+        }
         if state != State::Off && self.password.is_none() {
             return Reply::now(Err(Refused::NoPassword));
         }
-        let done = async {
-            sqlx::query("UPDATE access SET state = ?")
-                .bind(state.as_str())
-                .execute(&self.pool)
-                .await?;
-            self.state = state;
-            self.epoch += 1;
-            match state {
-                State::Off => self.sign_everyone_out().await,
-                State::ThisMac => Ok(()),
+        // Browsers first: they are out even when Tailscale doesn't answer.
+        let done = self.store_state(state).await;
+        match &mut self.setup {
+            Setup::Running { step, dropped } => (*step, *dropped) = (Step::Removing, true),
+            Setup::Idle | Setup::Failed(_) if self.entries.is_empty() => self.setup = Setup::Idle,
+            Setup::Idle | Setup::Failed(_) => {
+                self.setup = Setup::Running {
+                    step: Step::Removing,
+                    dropped: true,
+                };
+                let tailscale = self.ground().tailscale.clone();
+                tokio::spawn(tailscale::clean_up(me.handle(), tailscale, None));
             }
-        };
-        Reply::now(done.await)
+        }
+        self.changed.send_replace(());
+        Reply::now(done)
     }
 }
 
@@ -701,6 +973,12 @@ impl HandleCall<GetStatus> for Access {
             state: self.state,
             password_set: self.password.is_some(),
             browsers: self.browsers.len(),
+            address: self.address(),
+            step: match self.setup {
+                Setup::Running { step, .. } => Some(step),
+                Setup::Idle | Setup::Failed(_) => None,
+            },
+            problem: self.problem(),
         })
     }
 }
@@ -730,15 +1008,156 @@ impl HandleCall<Tried> for Access {
             return Reply::now(Err(Refused::Wrong(self.wait())));
         }
         self.forget_tries();
-        Reply::now(match tried.then {
+        let done = match tried.then {
             Then::SignIn => self.new_browser().await.map(Some),
             Then::Replace(hash) => self.replace(hash).await.map(|()| None),
-        })
+        };
+        self.changed.send_replace(());
+        Reply::now(done)
     }
 }
 
 impl HandleCall<Store> for Access {
     async fn handle_call(&mut self, Store { hash }: Store, _: &Ctx<Self>) -> Reply<Self, Store> {
         Reply::now(self.replace(hash).await)
+    }
+}
+
+impl HandleCall<TurnOn> for Access {
+    async fn handle_call(&mut self, TurnOn(agreed): TurnOn, me: &Ctx<Self>) -> Reply<Self, TurnOn> {
+        if self.password.is_none() {
+            return Reply::now(Err(Refused::NoPassword));
+        }
+        if self.state == State::Tailscale || matches!(self.setup, Setup::Running { .. }) {
+            return Reply::now(Err(Refused::Busy));
+        }
+        self.setup = Setup::Running {
+            step: Step::Adding,
+            dropped: false,
+        };
+        self.changed.send_replace(());
+        let tailscale = self.ground().tailscale.clone();
+        tokio::spawn(tailscale::turn_on(me.handle(), tailscale, agreed));
+        Reply::now(Ok(()))
+    }
+}
+
+impl HandleCall<Report> for Access {
+    async fn handle_call(&mut self, report: Report, _: &Ctx<Self>) -> Reply<Self, Report> {
+        let dropped = matches!(self.setup, Setup::Running { dropped: true, .. });
+        let at = |step| Setup::Running { step, dropped };
+        let done = match report {
+            Report::Adding(_) | Report::Connecting | Report::On if dropped => {
+                self.setup = at(Step::Removing);
+                self.changed.send_replace(());
+                return Reply::now(Err(Stopped(None)));
+            }
+            Report::Adding(entries) => {
+                self.setup = at(Step::Adding);
+                self.store_entries(entries).await
+            }
+            Report::Connecting => {
+                self.setup = at(Step::Connecting);
+                Ok(())
+            }
+            Report::On => {
+                // The entries lead to the ports of now, so these are the ones to come back to.
+                let webview = self.ground().webview.map(|a| a.port());
+                let on = async {
+                    self.store_webview_port(webview).await?;
+                    self.store_state(State::Tailscale).await
+                };
+                let on = on.await;
+                if on.is_ok() {
+                    self.setup = Setup::Idle;
+                }
+                on
+            }
+            Report::Removed(what) => {
+                self.setup = at(Step::Removing);
+                let left = self.entries.iter().filter(|e| e.what != what);
+                self.store_entries(left.cloned().collect()).await
+            }
+            Report::Ended(why) => {
+                self.setup = why.map_or(Setup::Idle, Setup::Failed);
+                Ok(())
+            }
+        };
+        self.changed.send_replace(());
+        Reply::now(done.map_err(|e| Stopped(Some(e.to_string()))))
+    }
+}
+
+impl HandleCall<GetGround> for Access {
+    async fn handle_call(&mut self, _: GetGround, _: &Ctx<Self>) -> Reply<Self, GetGround> {
+        let ground = self.ground().clone();
+        Reply::now(Work {
+            tailscale: ground.tailscale,
+            anvil: ground.anvil,
+            webview: ground.webview,
+            entries: self.entries.clone(),
+        })
+    }
+}
+
+impl HandleCall<GetEntries> for Access {
+    async fn handle_call(&mut self, _: GetEntries, _: &Ctx<Self>) -> Reply<Self, GetEntries> {
+        Reply::now(self.entries.clone())
+    }
+}
+
+impl HandleCall<Uses> for Access {
+    async fn handle_call(&mut self, Uses(tailscale): Uses, _: &Ctx<Self>) -> Reply<Self, Uses> {
+        self.ground().tailscale = tailscale;
+        Reply::now(())
+    }
+}
+
+impl HandleCall<Serves> for Access {
+    async fn handle_call(&mut self, Serves(at): Serves, _: &Ctx<Self>) -> Reply<Self, Serves> {
+        self.ground().anvil = Some(at);
+        self.changed.send_replace(());
+        Reply::now(())
+    }
+}
+
+impl HandleCall<WebviewPort> for Access {
+    async fn handle_call(&mut self, _: WebviewPort, _: &Ctx<Self>) -> Reply<Self, WebviewPort> {
+        Reply::now(self.webview_port)
+    }
+}
+
+impl HandleCall<ServesWebviews> for Access {
+    async fn handle_call(
+        &mut self,
+        ServesWebviews(at): ServesWebviews,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, ServesWebviews> {
+        self.ground().webview = Some(at);
+        self.changed.send_replace(());
+        // Tailscale's entry points at the port it had: that one is kept, for the next start to try again.
+        Reply::now(match self.state {
+            State::Tailscale => Ok(()),
+            State::Off | State::ThisMac => self.store_webview_port(Some(at.port())).await,
+        })
+    }
+}
+
+impl HandleCall<Previews> for Access {
+    async fn handle_call(
+        &mut self,
+        Previews(at): Previews,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, Previews> {
+        Reply::now(match at {
+            At::Loopback => self.ground().webview.map(|a| format!("http://{a}")),
+            At::Name(_) => self.entry(What::Previews).map(Entry::url),
+        })
+    }
+}
+
+impl HandleCall<Watch> for Access {
+    async fn handle_call(&mut self, _: Watch, _: &Ctx<Self>) -> Reply<Self, Watch> {
+        Reply::now(self.changed.subscribe())
     }
 }

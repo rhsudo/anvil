@@ -10,7 +10,33 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/access.proto.
  */
 export const file_anvil_v1_access: GenFile = /*@__PURE__*/
-  fileDesc("ChVhbnZpbC92MS9hY2Nlc3MucHJvdG8SCGFudmlsLnYxInUKBkFjY2VzcxIkCgVzdGF0ZRgBIAEoDjIVLmFudmlsLnYxLkFjY2Vzc1N0YXRlEhQKDHBhc3N3b3JkX3NldBgCIAEoCBIPCgdhZGRyZXNzGAMgASgJEhAKCGJyb3dzZXJzGAQgASgNEgwKBG5hbWUYBSABKAkiEgoQR2V0QWNjZXNzUmVxdWVzdCI1ChFHZXRBY2Nlc3NSZXNwb25zZRIgCgZhY2Nlc3MYASABKAsyEC5hbnZpbC52MS5BY2Nlc3MiOAoQU2V0QWNjZXNzUmVxdWVzdBIkCgVzdGF0ZRgBIAEoDjIVLmFudmlsLnYxLkFjY2Vzc1N0YXRlIjUKEVNldEFjY2Vzc1Jlc3BvbnNlEiAKBmFjY2VzcxgBIAEoCzIQLmFudmlsLnYxLkFjY2VzcyI3ChJTZXRQYXNzd29yZFJlcXVlc3QSEAoIcGFzc3dvcmQYASABKAkSDwoHY3VycmVudBgCIAEoCSI3ChNTZXRQYXNzd29yZFJlc3BvbnNlEiAKBmFjY2VzcxgBIAEoCzIQLmFudmlsLnYxLkFjY2VzcyIQCg5TaWduT3V0UmVxdWVzdCIRCg9TaWduT3V0UmVzcG9uc2UiGgoYU2lnbk91dEV2ZXJ5d2hlcmVSZXF1ZXN0Ij0KGVNpZ25PdXRFdmVyeXdoZXJlUmVzcG9uc2USIAoGYWNjZXNzGAEgASgLMhAuYW52aWwudjEuQWNjZXNzIh4KDlNldE5hbWVSZXF1ZXN0EgwKBG5hbWUYASABKAkiMwoPU2V0TmFtZVJlc3BvbnNlEiAKBmFjY2VzcxgBIAEoCzIQLmFudmlsLnYxLkFjY2VzcypcCgtBY2Nlc3NTdGF0ZRIcChhBQ0NFU1NfU1RBVEVfVU5TUEVDSUZJRUQQABIUChBBQ0NFU1NfU1RBVEVfT0ZGEAESGQoVQUNDRVNTX1NUQVRFX1RISVNfTUFDEAIyxQMKDUFjY2Vzc1NlcnZpY2USRAoJR2V0QWNjZXNzEhouYW52aWwudjEuR2V0QWNjZXNzUmVxdWVzdBobLmFudmlsLnYxLkdldEFjY2Vzc1Jlc3BvbnNlEkQKCVNldEFjY2VzcxIaLmFudmlsLnYxLlNldEFjY2Vzc1JlcXVlc3QaGy5hbnZpbC52MS5TZXRBY2Nlc3NSZXNwb25zZRJKCgtTZXRQYXNzd29yZBIcLmFudmlsLnYxLlNldFBhc3N3b3JkUmVxdWVzdBodLmFudmlsLnYxLlNldFBhc3N3b3JkUmVzcG9uc2USPgoHU2lnbk91dBIYLmFudmlsLnYxLlNpZ25PdXRSZXF1ZXN0GhkuYW52aWwudjEuU2lnbk91dFJlc3BvbnNlElwKEVNpZ25PdXRFdmVyeXdoZXJlEiIuYW52aWwudjEuU2lnbk91dEV2ZXJ5d2hlcmVSZXF1ZXN0GiMuYW52aWwudjEuU2lnbk91dEV2ZXJ5d2hlcmVSZXNwb25zZRI+CgdTZXROYW1lEhguYW52aWwudjEuU2V0TmFtZVJlcXVlc3QaGS5hbnZpbC52MS5TZXROYW1lUmVzcG9uc2ViBnByb3RvMw");
+  fileDesc("ChVhbnZpbC92MS9hY2Nlc3MucHJvdG8SCGFudmlsLnYxIjEKDlRhaWxzY2FsZU9mZmVyEg0KBWFudmlsGAEgASgJEhAKCHByZXZpZXdzGAIgASgJIq0BCgZBY2Nlc3MSJAoFc3RhdGUYASABKA4yFS5hbnZpbC52MS5BY2Nlc3NTdGF0ZRIUCgxwYXNzd29yZF9zZXQYAiABKAgSDwoHYWRkcmVzcxgDIAEoCRIQCghicm93c2VycxgEIAEoDRIMCgRuYW1lGAUgASgJEiUKBHN0ZXAYBiABKA4yFy5hbnZpbC52MS5UYWlsc2NhbGVTdGVwEg8KB3Byb2JsZW0YByABKAkiEgoQR2V0QWNjZXNzUmVxdWVzdCI1ChFHZXRBY2Nlc3NSZXNwb25zZRIgCgZhY2Nlc3MYASABKAsyEC5hbnZpbC52MS5BY2Nlc3MiFAoSV2F0Y2hBY2Nlc3NSZXF1ZXN0IjcKE1dhdGNoQWNjZXNzUmVzcG9uc2USIAoGYWNjZXNzGAEgASgLMhAuYW52aWwudjEuQWNjZXNzIhcKFU9mZmVyVGFpbHNjYWxlUmVxdWVzdCJBChZPZmZlclRhaWxzY2FsZVJlc3BvbnNlEicKBW9mZmVyGAEgASgLMhguYW52aWwudjEuVGFpbHNjYWxlT2ZmZXIiQgoWVHVybk9uVGFpbHNjYWxlUmVxdWVzdBIoCgZhZ3JlZWQYASABKAsyGC5hbnZpbC52MS5UYWlsc2NhbGVPZmZlciI7ChdUdXJuT25UYWlsc2NhbGVSZXNwb25zZRIgCgZhY2Nlc3MYASABKAsyEC5hbnZpbC52MS5BY2Nlc3MiOAoQU2V0QWNjZXNzUmVxdWVzdBIkCgVzdGF0ZRgBIAEoDjIVLmFudmlsLnYxLkFjY2Vzc1N0YXRlIjUKEVNldEFjY2Vzc1Jlc3BvbnNlEiAKBmFjY2VzcxgBIAEoCzIQLmFudmlsLnYxLkFjY2VzcyI3ChJTZXRQYXNzd29yZFJlcXVlc3QSEAoIcGFzc3dvcmQYASABKAkSDwoHY3VycmVudBgCIAEoCSI3ChNTZXRQYXNzd29yZFJlc3BvbnNlEiAKBmFjY2VzcxgBIAEoCzIQLmFudmlsLnYxLkFjY2VzcyIQCg5TaWduT3V0UmVxdWVzdCIRCg9TaWduT3V0UmVzcG9uc2UiGgoYU2lnbk91dEV2ZXJ5d2hlcmVSZXF1ZXN0Ij0KGVNpZ25PdXRFdmVyeXdoZXJlUmVzcG9uc2USIAoGYWNjZXNzGAEgASgLMhAuYW52aWwudjEuQWNjZXNzIh4KDlNldE5hbWVSZXF1ZXN0EgwKBG5hbWUYASABKAkiMwoPU2V0TmFtZVJlc3BvbnNlEiAKBmFjY2VzcxgBIAEoCzIQLmFudmlsLnYxLkFjY2Vzcyp4CgtBY2Nlc3NTdGF0ZRIcChhBQ0NFU1NfU1RBVEVfVU5TUEVDSUZJRUQQABIUChBBQ0NFU1NfU1RBVEVfT0ZGEAESGQoVQUNDRVNTX1NUQVRFX1RISVNfTUFDEAISGgoWQUNDRVNTX1NUQVRFX1RBSUxTQ0FMRRADKoYBCg1UYWlsc2NhbGVTdGVwEh4KGlRBSUxTQ0FMRV9TVEVQX1VOU1BFQ0lGSUVEEAASGQoVVEFJTFNDQUxFX1NURVBfQURESU5HEAESHQoZVEFJTFNDQUxFX1NURVBfQ09OTkVDVElORxACEhsKF1RBSUxTQ0FMRV9TVEVQX1JFTU9WSU5HEAMywAUKDUFjY2Vzc1NlcnZpY2USRAoJR2V0QWNjZXNzEhouYW52aWwudjEuR2V0QWNjZXNzUmVxdWVzdBobLmFudmlsLnYxLkdldEFjY2Vzc1Jlc3BvbnNlEkwKC1dhdGNoQWNjZXNzEhwuYW52aWwudjEuV2F0Y2hBY2Nlc3NSZXF1ZXN0Gh0uYW52aWwudjEuV2F0Y2hBY2Nlc3NSZXNwb25zZTABEkQKCVNldEFjY2VzcxIaLmFudmlsLnYxLlNldEFjY2Vzc1JlcXVlc3QaGy5hbnZpbC52MS5TZXRBY2Nlc3NSZXNwb25zZRJTCg5PZmZlclRhaWxzY2FsZRIfLmFudmlsLnYxLk9mZmVyVGFpbHNjYWxlUmVxdWVzdBogLmFudmlsLnYxLk9mZmVyVGFpbHNjYWxlUmVzcG9uc2USVgoPVHVybk9uVGFpbHNjYWxlEiAuYW52aWwudjEuVHVybk9uVGFpbHNjYWxlUmVxdWVzdBohLmFudmlsLnYxLlR1cm5PblRhaWxzY2FsZVJlc3BvbnNlEkoKC1NldFBhc3N3b3JkEhwuYW52aWwudjEuU2V0UGFzc3dvcmRSZXF1ZXN0Gh0uYW52aWwudjEuU2V0UGFzc3dvcmRSZXNwb25zZRI+CgdTaWduT3V0EhguYW52aWwudjEuU2lnbk91dFJlcXVlc3QaGS5hbnZpbC52MS5TaWduT3V0UmVzcG9uc2USXAoRU2lnbk91dEV2ZXJ5d2hlcmUSIi5hbnZpbC52MS5TaWduT3V0RXZlcnl3aGVyZVJlcXVlc3QaIy5hbnZpbC52MS5TaWduT3V0RXZlcnl3aGVyZVJlc3BvbnNlEj4KB1NldE5hbWUSGC5hbnZpbC52MS5TZXROYW1lUmVxdWVzdBoZLmFudmlsLnYxLlNldE5hbWVSZXNwb25zZWIGcHJvdG8z");
+
+/**
+ * The addresses Anvil adds to Tailscale.
+ *
+ * @generated from message anvil.v1.TailscaleOffer
+ */
+export type TailscaleOffer = Message<"anvil.v1.TailscaleOffer"> & {
+  /**
+   * @generated from field: string anvil = 1;
+   */
+  anvil: string;
+
+  /**
+   * VS Code's previews.
+   *
+   * @generated from field: string previews = 2;
+   */
+  previews: string;
+};
+
+/**
+ * Describes the message anvil.v1.TailscaleOffer.
+ * Use `create(TailscaleOfferSchema)` to create a new message.
+ */
+export const TailscaleOfferSchema: GenMessage<TailscaleOffer> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_access, 0);
 
 /**
  * @generated from message anvil.v1.Access
@@ -46,6 +72,18 @@ export type Access = Message<"anvil.v1.Access"> & {
    * @generated from field: string name = 5;
    */
   name: string;
+
+  /**
+   * @generated from field: anvil.v1.TailscaleStep step = 6;
+   */
+  step: TailscaleStep;
+
+  /**
+   * What the reader should know: a set-up that failed, or an address that is down. Empty when all is well.
+   *
+   * @generated from field: string problem = 7;
+   */
+  problem: string;
 };
 
 /**
@@ -53,7 +91,7 @@ export type Access = Message<"anvil.v1.Access"> & {
  * Use `create(AccessSchema)` to create a new message.
  */
 export const AccessSchema: GenMessage<Access> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_access, 0);
+  messageDesc(file_anvil_v1_access, 1);
 
 /**
  * @generated from message anvil.v1.GetAccessRequest
@@ -66,7 +104,7 @@ export type GetAccessRequest = Message<"anvil.v1.GetAccessRequest"> & {
  * Use `create(GetAccessRequestSchema)` to create a new message.
  */
 export const GetAccessRequestSchema: GenMessage<GetAccessRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_access, 1);
+  messageDesc(file_anvil_v1_access, 2);
 
 /**
  * @generated from message anvil.v1.GetAccessResponse
@@ -83,7 +121,103 @@ export type GetAccessResponse = Message<"anvil.v1.GetAccessResponse"> & {
  * Use `create(GetAccessResponseSchema)` to create a new message.
  */
 export const GetAccessResponseSchema: GenMessage<GetAccessResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_access, 2);
+  messageDesc(file_anvil_v1_access, 3);
+
+/**
+ * @generated from message anvil.v1.WatchAccessRequest
+ */
+export type WatchAccessRequest = Message<"anvil.v1.WatchAccessRequest"> & {
+};
+
+/**
+ * Describes the message anvil.v1.WatchAccessRequest.
+ * Use `create(WatchAccessRequestSchema)` to create a new message.
+ */
+export const WatchAccessRequestSchema: GenMessage<WatchAccessRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_access, 4);
+
+/**
+ * @generated from message anvil.v1.WatchAccessResponse
+ */
+export type WatchAccessResponse = Message<"anvil.v1.WatchAccessResponse"> & {
+  /**
+   * @generated from field: anvil.v1.Access access = 1;
+   */
+  access?: Access | undefined;
+};
+
+/**
+ * Describes the message anvil.v1.WatchAccessResponse.
+ * Use `create(WatchAccessResponseSchema)` to create a new message.
+ */
+export const WatchAccessResponseSchema: GenMessage<WatchAccessResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_access, 5);
+
+/**
+ * @generated from message anvil.v1.OfferTailscaleRequest
+ */
+export type OfferTailscaleRequest = Message<"anvil.v1.OfferTailscaleRequest"> & {
+};
+
+/**
+ * Describes the message anvil.v1.OfferTailscaleRequest.
+ * Use `create(OfferTailscaleRequestSchema)` to create a new message.
+ */
+export const OfferTailscaleRequestSchema: GenMessage<OfferTailscaleRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_access, 6);
+
+/**
+ * @generated from message anvil.v1.OfferTailscaleResponse
+ */
+export type OfferTailscaleResponse = Message<"anvil.v1.OfferTailscaleResponse"> & {
+  /**
+   * @generated from field: anvil.v1.TailscaleOffer offer = 1;
+   */
+  offer?: TailscaleOffer | undefined;
+};
+
+/**
+ * Describes the message anvil.v1.OfferTailscaleResponse.
+ * Use `create(OfferTailscaleResponseSchema)` to create a new message.
+ */
+export const OfferTailscaleResponseSchema: GenMessage<OfferTailscaleResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_access, 7);
+
+/**
+ * @generated from message anvil.v1.TurnOnTailscaleRequest
+ */
+export type TurnOnTailscaleRequest = Message<"anvil.v1.TurnOnTailscaleRequest"> & {
+  /**
+   * As OfferTailscale answered: refused when it is no longer what Anvil would add.
+   *
+   * @generated from field: anvil.v1.TailscaleOffer agreed = 1;
+   */
+  agreed?: TailscaleOffer | undefined;
+};
+
+/**
+ * Describes the message anvil.v1.TurnOnTailscaleRequest.
+ * Use `create(TurnOnTailscaleRequestSchema)` to create a new message.
+ */
+export const TurnOnTailscaleRequestSchema: GenMessage<TurnOnTailscaleRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_access, 8);
+
+/**
+ * @generated from message anvil.v1.TurnOnTailscaleResponse
+ */
+export type TurnOnTailscaleResponse = Message<"anvil.v1.TurnOnTailscaleResponse"> & {
+  /**
+   * @generated from field: anvil.v1.Access access = 1;
+   */
+  access?: Access | undefined;
+};
+
+/**
+ * Describes the message anvil.v1.TurnOnTailscaleResponse.
+ * Use `create(TurnOnTailscaleResponseSchema)` to create a new message.
+ */
+export const TurnOnTailscaleResponseSchema: GenMessage<TurnOnTailscaleResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_access, 9);
 
 /**
  * @generated from message anvil.v1.SetAccessRequest
@@ -100,7 +234,7 @@ export type SetAccessRequest = Message<"anvil.v1.SetAccessRequest"> & {
  * Use `create(SetAccessRequestSchema)` to create a new message.
  */
 export const SetAccessRequestSchema: GenMessage<SetAccessRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_access, 3);
+  messageDesc(file_anvil_v1_access, 10);
 
 /**
  * @generated from message anvil.v1.SetAccessResponse
@@ -117,7 +251,7 @@ export type SetAccessResponse = Message<"anvil.v1.SetAccessResponse"> & {
  * Use `create(SetAccessResponseSchema)` to create a new message.
  */
 export const SetAccessResponseSchema: GenMessage<SetAccessResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_access, 4);
+  messageDesc(file_anvil_v1_access, 11);
 
 /**
  * @generated from message anvil.v1.SetPasswordRequest
@@ -141,7 +275,7 @@ export type SetPasswordRequest = Message<"anvil.v1.SetPasswordRequest"> & {
  * Use `create(SetPasswordRequestSchema)` to create a new message.
  */
 export const SetPasswordRequestSchema: GenMessage<SetPasswordRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_access, 5);
+  messageDesc(file_anvil_v1_access, 12);
 
 /**
  * @generated from message anvil.v1.SetPasswordResponse
@@ -158,7 +292,7 @@ export type SetPasswordResponse = Message<"anvil.v1.SetPasswordResponse"> & {
  * Use `create(SetPasswordResponseSchema)` to create a new message.
  */
 export const SetPasswordResponseSchema: GenMessage<SetPasswordResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_access, 6);
+  messageDesc(file_anvil_v1_access, 13);
 
 /**
  * @generated from message anvil.v1.SignOutRequest
@@ -171,7 +305,7 @@ export type SignOutRequest = Message<"anvil.v1.SignOutRequest"> & {
  * Use `create(SignOutRequestSchema)` to create a new message.
  */
 export const SignOutRequestSchema: GenMessage<SignOutRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_access, 7);
+  messageDesc(file_anvil_v1_access, 14);
 
 /**
  * @generated from message anvil.v1.SignOutResponse
@@ -184,7 +318,7 @@ export type SignOutResponse = Message<"anvil.v1.SignOutResponse"> & {
  * Use `create(SignOutResponseSchema)` to create a new message.
  */
 export const SignOutResponseSchema: GenMessage<SignOutResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_access, 8);
+  messageDesc(file_anvil_v1_access, 15);
 
 /**
  * @generated from message anvil.v1.SignOutEverywhereRequest
@@ -197,7 +331,7 @@ export type SignOutEverywhereRequest = Message<"anvil.v1.SignOutEverywhereReques
  * Use `create(SignOutEverywhereRequestSchema)` to create a new message.
  */
 export const SignOutEverywhereRequestSchema: GenMessage<SignOutEverywhereRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_access, 9);
+  messageDesc(file_anvil_v1_access, 16);
 
 /**
  * @generated from message anvil.v1.SignOutEverywhereResponse
@@ -214,7 +348,7 @@ export type SignOutEverywhereResponse = Message<"anvil.v1.SignOutEverywhereRespo
  * Use `create(SignOutEverywhereResponseSchema)` to create a new message.
  */
 export const SignOutEverywhereResponseSchema: GenMessage<SignOutEverywhereResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_access, 10);
+  messageDesc(file_anvil_v1_access, 17);
 
 /**
  * @generated from message anvil.v1.SetNameRequest
@@ -231,7 +365,7 @@ export type SetNameRequest = Message<"anvil.v1.SetNameRequest"> & {
  * Use `create(SetNameRequestSchema)` to create a new message.
  */
 export const SetNameRequestSchema: GenMessage<SetNameRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_access, 11);
+  messageDesc(file_anvil_v1_access, 18);
 
 /**
  * @generated from message anvil.v1.SetNameResponse
@@ -248,7 +382,7 @@ export type SetNameResponse = Message<"anvil.v1.SetNameResponse"> & {
  * Use `create(SetNameResponseSchema)` to create a new message.
  */
 export const SetNameResponseSchema: GenMessage<SetNameResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_access, 12);
+  messageDesc(file_anvil_v1_access, 19);
 
 /**
  * @generated from enum anvil.v1.AccessState
@@ -270,6 +404,13 @@ export enum AccessState {
    * @generated from enum value: ACCESS_STATE_THIS_MAC = 2;
    */
   THIS_MAC = 2,
+
+  /**
+   * At this machine's HTTPS name on the reader's Tailscale network, and nowhere else.
+   *
+   * @generated from enum value: ACCESS_STATE_TAILSCALE = 3;
+   */
+  TAILSCALE = 3,
 }
 
 /**
@@ -277,6 +418,43 @@ export enum AccessState {
  */
 export const AccessStateSchema: GenEnum<AccessState> = /*@__PURE__*/
   enumDesc(file_anvil_v1_access, 0);
+
+/**
+ * What Anvil is doing with Tailscale.
+ *
+ * @generated from enum anvil.v1.TailscaleStep
+ */
+export enum TailscaleStep {
+  /**
+   * Nothing.
+   *
+   * @generated from enum value: TAILSCALE_STEP_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: TAILSCALE_STEP_ADDING = 1;
+   */
+  ADDING = 1,
+
+  /**
+   * The first HTTPS call, which waits for a certificate.
+   *
+   * @generated from enum value: TAILSCALE_STEP_CONNECTING = 2;
+   */
+  CONNECTING = 2,
+
+  /**
+   * @generated from enum value: TAILSCALE_STEP_REMOVING = 3;
+   */
+  REMOVING = 3,
+}
+
+/**
+ * Describes the enum anvil.v1.TailscaleStep.
+ */
+export const TailscaleStepSchema: GenEnum<TailscaleStep> = /*@__PURE__*/
+  enumDesc(file_anvil_v1_access, 1);
 
 /**
  * Who may use Anvil over HTTP. The password only goes in: neither it nor a browser's sign-in ever comes back out.
@@ -293,7 +471,18 @@ export const AccessService: GenService<{
     output: typeof GetAccessResponseSchema;
   },
   /**
-   * Turns browser access on or off. On needs a password. Off signs every browser out.
+   * The same, now and after every change.
+   *
+   * @generated from rpc anvil.v1.AccessService.WatchAccess
+   */
+  watchAccess: {
+    methodKind: "server_streaming";
+    input: typeof WatchAccessRequestSchema;
+    output: typeof WatchAccessResponseSchema;
+  },
+  /**
+   * Turns browser access on for this Mac, or off. On needs a password. A change signs every browser out. Tailscale has
+   * its own way on: OfferTailscale, then TurnOnTailscale.
    *
    * @generated from rpc anvil.v1.AccessService.SetAccess
    */
@@ -301,6 +490,26 @@ export const AccessService: GenService<{
     methodKind: "unary";
     input: typeof SetAccessRequestSchema;
     output: typeof SetAccessResponseSchema;
+  },
+  /**
+   * What turning access on through Tailscale would add to it. Changes nothing.
+   *
+   * @generated from rpc anvil.v1.AccessService.OfferTailscale
+   */
+  offerTailscale: {
+    methodKind: "unary";
+    input: typeof OfferTailscaleRequestSchema;
+    output: typeof OfferTailscaleResponseSchema;
+  },
+  /**
+   * Adds what the reader agreed to, and nothing else. Answers at once: the watch tells how it goes.
+   *
+   * @generated from rpc anvil.v1.AccessService.TurnOnTailscale
+   */
+  turnOnTailscale: {
+    methodKind: "unary";
+    input: typeof TurnOnTailscaleRequestSchema;
+    output: typeof TurnOnTailscaleResponseSchema;
   },
   /**
    * Signs every browser out. Asks for the current password, unless the app's own window calls.

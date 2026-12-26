@@ -263,6 +263,9 @@ async fn serve(server: std::path::PathBuf) -> (String, tempfile::TempDir) {
         .await
         .unwrap();
     actors.workbench = Workbench::new(dir.path(), server);
+    anvil_server::start_webview_host(&actors.access)
+        .await
+        .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = listener.local_addr().unwrap().to_string();
     tokio::spawn(async move {

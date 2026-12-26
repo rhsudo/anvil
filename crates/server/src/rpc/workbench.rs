@@ -1,4 +1,5 @@
 use super::*;
+use crate::access::{At, Previews};
 use crate::workbench::user_data;
 
 pub struct WorkbenchSvc {
@@ -32,11 +33,14 @@ impl WorkbenchService for WorkbenchSvc {
             .socket()
             .await
             .map_err(ConnectError::unavailable)?;
+        // `check` let it through, so it came to one of the two; the app's window comes to loopback.
+        let at = crate::access::http::at(ctx.headers()).unwrap_or(At::Loopback);
         let webview_origin = self
-            .workbench
-            .webview_origin(&self.access)
+            .access
+            .send(Previews(at))
             .await
-            .map_err(|e| ConnectError::unavailable(format!("the webview host: {e}")))?;
+            .map_err(unavailable)?
+            .ok_or_else(|| ConnectError::unavailable("the webview host isn't running"))?;
         // By the name the page has: a sign-in's cookie is for one host name.
         let localhost = ctx.headers().get("host").is_some_and(|h| {
             h.as_bytes() == b"localhost" || h.as_bytes().starts_with(b"localhost:")

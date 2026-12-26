@@ -5,8 +5,15 @@ package anvil.v1;
 // Who may use Anvil over HTTP. The password only goes in: neither it nor a browser's sign-in ever comes back out.
 service AccessService {
   rpc GetAccess(GetAccessRequest) returns (GetAccessResponse);
-  // Turns browser access on or off. On needs a password. Off signs every browser out.
+  // The same, now and after every change.
+  rpc WatchAccess(WatchAccessRequest) returns (stream WatchAccessResponse);
+  // Turns browser access on for this Mac, or off. On needs a password. A change signs every browser out. Tailscale has
+  // its own way on: OfferTailscale, then TurnOnTailscale.
   rpc SetAccess(SetAccessRequest) returns (SetAccessResponse);
+  // What turning access on through Tailscale would add to it. Changes nothing.
+  rpc OfferTailscale(OfferTailscaleRequest) returns (OfferTailscaleResponse);
+  // Adds what the reader agreed to, and nothing else. Answers at once: the watch tells how it goes.
+  rpc TurnOnTailscale(TurnOnTailscaleRequest) returns (TurnOnTailscaleResponse);
   // Signs every browser out. Asks for the current password, unless the app's own window calls.
   rpc SetPassword(SetPasswordRequest) returns (SetPasswordResponse);
   // Signs the calling browser out.
@@ -21,6 +28,25 @@ enum AccessState {
   ACCESS_STATE_OFF = 1;
   // At Anvil's address on this machine.
   ACCESS_STATE_THIS_MAC = 2;
+  // At this machine's HTTPS name on the reader's Tailscale network, and nowhere else.
+  ACCESS_STATE_TAILSCALE = 3;
+}
+
+// What Anvil is doing with Tailscale.
+enum TailscaleStep {
+  // Nothing.
+  TAILSCALE_STEP_UNSPECIFIED = 0;
+  TAILSCALE_STEP_ADDING = 1;
+  // The first HTTPS call, which waits for a certificate.
+  TAILSCALE_STEP_CONNECTING = 2;
+  TAILSCALE_STEP_REMOVING = 3;
+}
+
+// The addresses Anvil adds to Tailscale.
+message TailscaleOffer {
+  string anvil = 1;
+  // VS Code's previews.
+  string previews = 2;
 }
 
 message Access {
@@ -32,11 +58,35 @@ message Access {
   uint32 browsers = 4;
   // This Anvil's name, the machine's own until it is set: on the password page, in the app and in every title.
   string name = 5;
+  TailscaleStep step = 6;
+  // What the reader should know: a set-up that failed, or an address that is down. Empty when all is well.
+  string problem = 7;
 }
 
 message GetAccessRequest {}
 
 message GetAccessResponse {
+  Access access = 1;
+}
+
+message WatchAccessRequest {}
+
+message WatchAccessResponse {
+  Access access = 1;
+}
+
+message OfferTailscaleRequest {}
+
+message OfferTailscaleResponse {
+  TailscaleOffer offer = 1;
+}
+
+message TurnOnTailscaleRequest {
+  // As OfferTailscale answered: refused when it is no longer what Anvil would add.
+  TailscaleOffer agreed = 1;
+}
+
+message TurnOnTailscaleResponse {
   Access access = 1;
 }
 
