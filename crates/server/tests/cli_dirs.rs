@@ -454,6 +454,45 @@ fn commands_name_existing_tools() {
     }
 }
 
+/// ANVIL-451: each text a repository session reads says how to set a goal up without a work session, that only the
+/// reader's card decides, that nothing starts, and that nothing the reader asked for is dropped.
+#[test]
+fn a_repository_session_is_told_how_to_set_a_goal_up() {
+    home();
+    let text = |all: &[(&str, &'static str)], name: &str| {
+        all.iter().find(|(n, _)| *n == name).expect("installed").1
+    };
+    use anvil_server::local::cli_dirs::{COMMANDS, SKILLS};
+    for (name, text) in [
+        ("goal", text(&COMMANDS, "goal")),
+        ("orchestrator", text(&SKILLS, "orchestrator")),
+        ("goal-setup", text(&SKILLS, "goal-setup")),
+    ] {
+        for says in [
+            "`goal_create`",
+            "set_up_here",
+            "starts or queues",
+            "Never drop something the reader asked for",
+        ] {
+            let bold = says.replace('`', "**");
+            assert!(
+                text.contains(says) || text.contains(&bold),
+                "{name}: {says}"
+            );
+        }
+        assert!(
+            [
+                "Only that answer decides",
+                "only that answer counts",
+                "only an answer on a card decides"
+            ]
+            .iter()
+            .any(|w| text.contains(w)),
+            "{name}: who decides"
+        );
+    }
+}
+
 /// The inbox's pi extension (`kit/pi/anvil-inbox.ts`), as Anvil installs it, against a stand-in socket: what Anvil
 /// hands over reaches the agent after a tool and before pi settles, and its system prompt sends the agent to the inbox.
 #[test]

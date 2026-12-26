@@ -484,9 +484,9 @@ recorded as before; only "an agent per step" goes. Anvil issue `ae34ec31`, plan 
   session's context carries into it. The tools' replies name Anvil's skill files (goal-setup, group-session), which
   its own setup doesn't load.
 - **Binding is the existing columns.** A running group is the session in `goal_groups.session_id`: always the goal's
-  work session (ANVIL-365 group 4). A repository session sets up no goal and builds no group (2026-12-21): it starts
-  them, and the goal's work session does the work.
-- **Its own tools:** `goal_create` (Set up goal: starts the goal's work session in its worktree), `group_start` (Start
+  work session (ANVIL-365 group 4). A repository session builds no group (2026-12-21): it starts them, and the goal's
+  work session does the work. It can set a goal up (2026-12-26, "Setup from the repository session").
+- **Its own tools:** `goal_create` (Set up goal: starts the goal's work session in its worktree, or, with `set_up_here`, leaves the setup to this session), `group_start` (Start
   group: the worktree and branch, in the goal's work session, which the reply names), `group_adopt` (a group not
   started, done outside the flow by its merged PR: `done_by = merge`; the work session adopts its own running one),
   `goal_end` and `goal_continue` (the goal page's End goal and Continue as new goal; the continuation gets its own work
@@ -966,7 +966,7 @@ The reader queues issues and answers the inbox; agents do the rest. It replaces 
   issue's page links to its goal, where End goal here stops it. Marking the issue ready again doesn't queue it. Why: not
   ready means "don't work on this", and removing it took a second action.
 - **The runner** runs on the goals server after every queue change, ledger revision and terminals list change:
-  - A repository runs one goal at a time: no running item, and no goal in setup, or ready with a group started and not
+  - A repository runs one goal at a time: no running item, and no goal its work session sets up, or ready with a group started and not
     finished (a goal set up by hand counts too). A goal that waits on the reader alone is passed over, and goes on when
     answered. Repositories run side by side, one goal per agent.
   - The queue takes only a one-shot or an issue whose goal plan the reader approved (decided 2026-12-21, ANVIL-365
@@ -1404,6 +1404,19 @@ writes and pushes it before the switch's effects run).
   keeps the pool agent's model (before, it lost it).
 - **Ending a goal** ends its live work session first, then removes a worktree no group owns (uncommitted work kept as
   a patch); its branch goes only when it holds no commit of its own.
+
+## Setup from the repository session (decided 2026-12-26; ANVIL-451)
+
+- **A repository session can set a goal up with no work session** (`goal_create`'s `set_up_here`). Why: when the reader
+  settled the design in that conversation, a fresh work session had to ask for it all again.
+- **`goals.setup_by`** (`SetupBy`: `work_session` or `repository`) says who does. It becomes `repository` only once the
+  worktree exists, so a creation cut off by a restart still looks unstarted, fails and is cleaned up.
+- **Only a card's answer decides**, as for any setup. The proposal's session is in the record, and the answer returns to it.
+- **By goal, not by session.** The repository session names the goal on each call; Anvil accepts one in setup, of that
+  session's repository, that no work session sets up. Ending a goal withdraws that goal's cards and no other's.
+- **The approval starts nothing.** Group 1's start makes the work session, as for a one-shot, and its brief carries the
+  record that session never saw.
+- **It doesn't hold the queue.** A setup with no session of its own could stay open for days.
 
 ## One session until the issue closes (ANVIL-365 group 8, decided 2026-12-22)
 

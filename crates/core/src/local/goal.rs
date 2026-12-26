@@ -140,6 +140,30 @@ impl Prs {
     }
 }
 
+/// Who sets a goal up, chosen as it is created: its interview, facts and plan come from there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetupBy {
+    /// The goal's own work session, from its first question on.
+    WorkSession,
+    /// A session of its repository: the goal has no work session until a group starts.
+    Repository,
+}
+
+impl SetupBy {
+    pub const ALL: [SetupBy; 2] = [SetupBy::WorkSession, SetupBy::Repository];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SetupBy::WorkSession => "work_session",
+            SetupBy::Repository => "repository",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<SetupBy> {
+        SetupBy::ALL.into_iter().find(|b| b.as_str() == s)
+    }
+}
+
 /// Whose goal it is: one issue's, or a lane's (its issues, group by group). The goals table keeps exactly one of
 /// `issue_id` and `lane_id`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,6 +241,14 @@ mod tests {
         }
         assert_eq!(Progress::SetupFailed.words(), "setup failed");
         assert_eq!(Progress::parse("shaping"), None);
+    }
+
+    #[test]
+    fn each_setup_owner_round_trips() {
+        for b in SetupBy::ALL {
+            assert_eq!(SetupBy::parse(b.as_str()), Some(b));
+        }
+        assert_eq!(SetupBy::parse("contact"), None);
     }
 
     #[test]

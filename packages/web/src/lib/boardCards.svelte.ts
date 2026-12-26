@@ -62,7 +62,7 @@ export function boardCards() {
 	const cards = all.map(({ issue, goal }) => {
 		const gs = (goal && board.groups[goal.id]) ?? [];
 		const lane: Lane = laneOf(issue ?? { id: goal?.issueId ?? '', type: '', state: '' }, goal, gs);
-		const proposal = goal && proposals.list.find((p) => p.sessionId === goal.sessionId);
+		const proposal = goal && proposals.list.find((p) => p.goalId === goal.id);
 		const needs = proposal ? `Waiting on you: the ${proposal.kind}` : lane === 'review' ? 'A pull request is ready for you' : '';
 		return {
 			key: issue?.id ?? goal?.id ?? '',

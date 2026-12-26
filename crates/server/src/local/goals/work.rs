@@ -19,7 +19,7 @@ use crate::proto::anvil::v1::{
     Agent, AgentKind, Orchestration, WatchTerminalsResponse, WatchWorkResponse, WorkControl,
     WorkItem, WorkRepository, WorkState,
 };
-use anvil_core::local::goal::{Owner, Progress};
+use anvil_core::local::goal::{Owner, Progress, SetupBy};
 use anvil_core::local::issue::{State as IssueState, Type as IssueType};
 use anvil_core::local::terminal::Kind;
 use tokio::sync::watch;
@@ -1465,13 +1465,26 @@ impl GoalsServer {
 
     /// `goal_covers`: the goal this session sets up (or works on a group of) covers these issues too. Each must be
     /// an issue in its repository; the goal's own is left out. How many are recorded.
-    async fn cover(&self, session: &str, issues: &[String]) -> Result<usize, AppError> {
+    async fn cover(
+        &self,
+        session: &str,
+        named: &str,
+        issues: &[String],
+    ) -> Result<usize, AppError> {
+        use crate::local::terminals::Purpose;
+        // A repository session names the goal it sets up; a work session has its own.
+        let repo = self.terminals.purpose_session(session, Purpose::Repo).await;
+        let set_up = match repo {
+            Some(_) => self.setup_goal(session, named).await?,
+            None => String::new(),
+        };
         let goal: Option<(String, Option<String>, String)> = sqlx::query_as(
-            "SELECT id, issue_id, cwd FROM goals WHERE session_id = ?1 AND progress = 'setup' UNION ALL \
+            "SELECT id, issue_id, cwd FROM goals WHERE (session_id = ?1 OR id = ?2) AND progress = 'setup' UNION ALL \
              SELECT g.id, g.issue_id, g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
              WHERE gg.session_id = ?1 AND gg.state = 'running' LIMIT 1",
         )
         .bind(session)
+        .bind(set_up)
         .fetch_optional(&self.pool)
         .await?;
         let (goal, own, cwd) = goal.ok_or_else(|| {
@@ -1846,7 +1859,7 @@ impl HandleCall<goal::MoveWork> for GoalsServer {
 
 impl HandleCall<goal::Cover> for GoalsServer {
     async fn handle_call(&mut self, m: goal::Cover, _: &Ctx<Self>) -> Reply<Self, goal::Cover> {
-        Reply::now(self.cover(&m.session, &m.issues).await)
+        Reply::now(self.cover(&m.session, &m.goal, &m.issues).await)
     }
 }
 
@@ -1910,7 +1923,8 @@ pub enum Info {
     /// A goal's start off the loop is over: its work session, to link (`Err`: the start stopped).
     WorkStarted {
         goal: String,
-        started: Result<Result<String, AppError>, String>,
+        /// Its work session; `None` when its repository session sets it up.
+        started: Result<Result<Option<String>, AppError>, String>,
     },
     /// A group's start off the loop is over: what it made, to record (`Err`: the start stopped).
     GroupStarted {
@@ -2451,7 +2465,8 @@ impl GoalsServer {
         row.map_or(Ok(None), |(k, m)| named(&k, m))
     }
 
-    /// The first goal a repository runs outside its queue: any goal in setup, or ready with a group started and not
+    /// The first goal a repository runs outside its queue: any goal its work session sets up (one its repository session
+    /// sets up runs nothing), or ready with a group started and not
     /// [`FINISHED`] for the queue, its id and title. An approved goal with no group started runs nothing yet, queued or
     /// not. A running queued item is `runs_item`'s. A goal in [`Self::waiting_goals`] holds nothing: the queue moves
     /// past it and it goes on when answered.
@@ -2461,7 +2476,7 @@ impl GoalsServer {
         waiting: &HashSet<String>,
     ) -> Result<Option<(String, String)>, sqlx::Error> {
         let sql = format!(
-            "SELECT g.id, g.title FROM goals g WHERE g.cwd = ?1 AND (g.progress = ?3 OR (g.progress = ?4 AND EXISTS \
+            "SELECT g.id, g.title FROM goals g WHERE g.cwd = ?1 AND ((g.progress = ?3 AND g.setup_by = ?5) OR (g.progress = ?4 AND EXISTS \
                (SELECT 1 FROM goal_groups x WHERE x.goal_id = g.id AND x.state != 'not_started'))) AND NOT {FINISHED} \
              AND NOT EXISTS (SELECT 1 FROM work_queue x WHERE x.goal_id = g.id AND x.state = ?2) \
              AND NOT EXISTS (SELECT 1 FROM work_queue x WHERE x.issue_id = g.issue_id AND x.state = ?2) \
@@ -2473,6 +2488,7 @@ impl GoalsServer {
             .bind(Stage::Queued.as_str())
             .bind(Progress::Setup.as_str())
             .bind(Progress::Ready.as_str())
+            .bind(SetupBy::WorkSession.as_str())
             .fetch_all(&self.pool)
             .await?;
         Ok(rows.into_iter().find(|(id, _)| !waiting.contains(id)))

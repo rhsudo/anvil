@@ -1,5 +1,5 @@
 use super::*;
-use anvil_core::local::goal::Prs;
+use anvil_core::local::goal::{Prs, SetupBy};
 
 pub struct GoalSvc {
     pub goals: crate::local::goals::Goals,
@@ -28,7 +28,7 @@ impl GoalService for GoalSvc {
         let r = request.to_owned_message();
         let (goal, session_id) = self
             .goals
-            .start_setup(&r.issue_id, &r.kind, &r.model)
+            .start_setup(&r.issue_id, &r.kind, &r.model, SetupBy::WorkSession)
             .await
             .map_err(app_error)?;
         Response::ok(StartSetupResponse {

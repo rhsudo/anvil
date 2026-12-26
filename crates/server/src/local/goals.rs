@@ -36,12 +36,12 @@ use crate::otp::{
 };
 use crate::proto::anvil::v1::{
     Decision, GetGoalResponse, GetIssueResponse, GetLaneGoalResponse, Goal, GoalCorrection,
-    GoalDeviation, GoalGroup, GoalHistoryLine, GoalPrs, GoalStage, GoalStep, LaneIssueMark,
-    Proposal, StepRun,
+    GoalDeviation, GoalGroup, GoalHistoryLine, GoalPrs, GoalSetupBy, GoalStage, GoalStep,
+    LaneIssueMark, Proposal, StepRun,
 };
 use crate::review::queue::Clock;
 use crate::{casts, requests};
-use anvil_core::local::goal::{LaneMark, Owner, Progress, Prs};
+use anvil_core::local::goal::{LaneMark, Owner, Progress, Prs, SetupBy};
 use anvil_core::local::issue::{State as IssueState, Type as IssueType};
 use anvil_core::local::plan::{self, Departure, Plan};
 use anvil_core::local::terminal::{Kind, TypeOutcome, uuid_v4};
@@ -780,9 +780,15 @@ impl Goals {
     }
 
     /// Records the issues the goal `session` drives covers besides its own: they close with it on merge.
-    pub async fn cover(&self, session: &str, issues: Vec<String>) -> Result<usize, AppError> {
+    pub async fn cover(
+        &self,
+        session: &str,
+        goal: &str,
+        issues: Vec<String>,
+    ) -> Result<usize, AppError> {
         let msg = goal::Cover {
             session: session.to_owned(),
+            goal: goal.to_owned(),
             issues,
         };
         self.server.send(msg).await.map_err(down)?
@@ -837,18 +843,21 @@ impl Goals {
         self.board.put(proposal).await
     }
 
-    /// Set up goal on a saved issue: a setup session with the issue as its prompt.
+    /// Set up goal on a saved issue: a setup session with the issue as its prompt, or, set up by a repository session,
+    /// the goal and its worktree with no session (its id is empty).
     pub async fn start_setup(
         &self,
         issue_id: &str,
         kind: &str,
         model: &str,
+        setup_by: SetupBy,
     ) -> Result<(Goal, String), AppError> {
         self.server
             .send(goal::StartSetup {
                 issue_id: issue_id.to_owned(),
                 kind: kind.to_owned(),
                 model: model.to_owned(),
+                setup_by,
             })
             .await
             .map_err(down)?
@@ -912,14 +921,17 @@ impl Goals {
     }
 
     /// `propose_interview`: records the questions; [`Goals::put`] waits for the reader.
+    /// `goal`: the one a repository session sets up; empty from a work session, which has its own.
     pub async fn propose_interview(
         &self,
         session: &str,
+        goal: &str,
         questions: &Value,
     ) -> Result<Proposal, AppError> {
         self.server
             .send(goal::ProposeInterview {
                 session: session.to_owned(),
+                goal: goal.to_owned(),
                 questions: questions.clone(),
             })
             .await
@@ -927,10 +939,16 @@ impl Goals {
     }
 
     /// `propose_facts`: records the facts; [`Goals::put`] waits for the reader.
-    pub async fn propose_facts(&self, session: &str, facts: &Value) -> Result<Proposal, AppError> {
+    pub async fn propose_facts(
+        &self,
+        session: &str,
+        goal: &str,
+        facts: &Value,
+    ) -> Result<Proposal, AppError> {
         self.server
             .send(goal::ProposeFacts {
                 session: session.to_owned(),
+                goal: goal.to_owned(),
                 facts: facts.clone(),
             })
             .await
@@ -978,6 +996,7 @@ impl Goals {
     pub async fn propose_plan(
         &self,
         session: &str,
+        goal: &str,
         markdown: &str,
         resolutions: Vec<Resolution>,
         call: std::sync::Weak<()>,
@@ -985,6 +1004,7 @@ impl Goals {
         self.server
             .send(goal::ProposePlan {
                 session: session.to_owned(),
+                goal: goal.to_owned(),
                 markdown: markdown.to_owned(),
                 resolutions,
                 call,
@@ -994,10 +1014,11 @@ impl Goals {
     }
 
     /// Whether the council of the goal `session` sets up is still to report.
-    pub async fn council_reads(&self, session: &str) -> Result<bool, AppError> {
+    pub async fn council_reads(&self, session: &str, goal: &str) -> Result<bool, AppError> {
         self.server
             .send(goal::CouncilReads {
                 session: session.to_owned(),
+                goal: goal.to_owned(),
             })
             .await
             .map_err(down)?
@@ -1989,6 +2010,7 @@ pub mod goal {
         pub kind: String,
         /// The agent's model (Settings › Agents); empty for the CLI's default.
         pub model: String,
+        pub setup_by: SetupBy,
     }
     pub struct StartLaneSetup {
         pub lane: i64,
@@ -2004,14 +2026,17 @@ pub mod goal {
     }
     pub struct ProposeInterview {
         pub session: String,
+        pub goal: String,
         pub questions: Value,
     }
     pub struct ProposeFacts {
         pub session: String,
+        pub goal: String,
         pub facts: Value,
     }
     pub struct ProposePlan {
         pub session: String,
+        pub goal: String,
         pub markdown: String,
         /// The answers to the plan council's challenges.
         pub resolutions: Vec<Resolution>,
@@ -2217,6 +2242,7 @@ pub mod goal {
     /// Whether the plan council of the goal `session` sets up is still to report (`false` with no council).
     pub struct CouncilReads {
         pub session: String,
+        pub goal: String,
     }
     /// A council session's `record_council`: what is wrong with the plan, once.
     pub struct RecordCouncil {
@@ -2356,6 +2382,7 @@ pub mod goal {
     }
     pub struct Cover {
         pub session: String,
+        pub goal: String,
         pub issues: Vec<String>,
     }
 
@@ -2636,7 +2663,10 @@ impl HandleCall<goal::StartSetup> for GoalsServer {
         m: goal::StartSetup,
         me: &Ctx<Self>,
     ) -> Reply<Self, goal::StartSetup> {
-        started_work(self.start_setup(&m.issue_id, &m.kind, &m.model, me).await)
+        started_work(
+            self.start_setup(&m.issue_id, &m.kind, &m.model, m.setup_by, me)
+                .await,
+        )
     }
 }
 
@@ -2666,7 +2696,9 @@ impl HandleCall<goal::ProposeInterview> for GoalsServer {
         m: goal::ProposeInterview,
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::ProposeInterview> {
-        let proposed = self.propose_interview(&m.session, &m.questions).await;
+        let proposed = self
+            .propose_interview(&m.session, &m.goal, &m.questions)
+            .await;
         if proposed.is_ok() {
             self.nudges.remove(&m.session);
         }
@@ -2680,7 +2712,7 @@ impl HandleCall<goal::ProposeFacts> for GoalsServer {
         m: goal::ProposeFacts,
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::ProposeFacts> {
-        let proposed = self.propose_facts(&m.session, &m.facts).await;
+        let proposed = self.propose_facts(&m.session, &m.goal, &m.facts).await;
         if proposed.is_ok() {
             self.nudges.remove(&m.session);
         }
@@ -2719,7 +2751,7 @@ impl HandleCall<goal::ProposePlan> for GoalsServer {
     ) -> Reply<Self, goal::ProposePlan> {
         self.plan_calls.insert(m.session.clone(), m.call);
         let proposed = self
-            .propose_plan(&m.session, &m.markdown, &m.resolutions)
+            .propose_plan(&m.session, &m.goal, &m.markdown, &m.resolutions)
             .await;
         if proposed.is_ok() {
             self.nudges.remove(&m.session);
@@ -2833,7 +2865,11 @@ impl HandleCall<goal::CloseSetup> for GoalsServer {
         m: goal::CloseSetup,
         me: &Ctx<Self>,
     ) -> Reply<Self, goal::CloseSetup> {
-        match self.close_setup(&m.session).await {
+        let closed = async {
+            let goal = self.setup_goal(&m.session, "").await?;
+            self.close_setup(&goal).await
+        };
+        match closed.await {
             Ok(goal) => self.opens_pr(goal, me).await,
             Err(e) => Reply::now(Err(e)),
         }
@@ -3019,6 +3055,7 @@ struct Row {
     model: String,
     progress: String,
     prs: Prs,
+    setup_by: SetupBy,
     ended_reason: String,
     created_ms: i64,
     updated_ms: i64,
@@ -3043,6 +3080,9 @@ impl sqlx::FromRow<'_, sqlx::sqlite::SqliteRow> for Row {
             progress: r.try_get("progress")?,
             prs: Prs::parse(r.try_get("prs")?)
                 .ok_or_else(|| sqlx::Error::Decode("a goal's prs is not a known choice".into()))?,
+            setup_by: SetupBy::parse(r.try_get("setup_by")?).ok_or_else(|| {
+                sqlx::Error::Decode("a goal's setup_by is not a known one".into())
+            })?,
             ended_reason: r.try_get("ended_reason")?,
             created_ms: r.try_get("created_ms")?,
             updated_ms: r.try_get("updated_ms")?,
@@ -3075,7 +3115,7 @@ pub(super) fn step_run(command: &str, passed: bool, output: &str) -> Option<Step
     })
 }
 
-const COLUMNS: &str = "id, issue_id, lane_id, continues_id, session_id, slug, title, cwd, kind, model, progress, prs, \
+const COLUMNS: &str = "id, issue_id, lane_id, continues_id, session_id, slug, title, cwd, kind, model, progress, prs, setup_by, \
                        ended_reason, created_ms, updated_ms";
 
 /// A goal's row by id, read through the pool (used off the actor loop too).
@@ -3122,6 +3162,11 @@ async fn goal_of_row(pool: &SqlitePool, r: Row) -> Result<Goal, AppError> {
         prs: match r.prs {
             Prs::PerGroup => GoalPrs::GOAL_PRS_PER_GROUP,
             Prs::WholeGoal => GoalPrs::GOAL_PRS_WHOLE_GOAL,
+        }
+        .into(),
+        setup_by: match r.setup_by {
+            SetupBy::WorkSession => GoalSetupBy::GOAL_SETUP_BY_WORK_SESSION,
+            SetupBy::Repository => GoalSetupBy::GOAL_SETUP_BY_REPOSITORY,
         }
         .into(),
         ended_reason: r.ended_reason,
@@ -3190,11 +3235,12 @@ impl GoalsServer {
     /// (`work_started` records it and answers whoever waits). An open issue moves to in progress with it. A start that
     /// fails leaves the goal `setup_failed` (kept, never deleted, and out of every list and check), its worktree gone
     /// and the issue as it was.
-    /// `new.slug` is the name to make a free slug from; `new.progress` is `Setup`.
+    /// `new.slug` is the name to make a free slug from; `new.progress` is `Setup`. No `prompt`: no work session starts,
+    /// a repository session sets the goal up.
     async fn create(
         &mut self,
         new: NewGoal<'_>,
-        prompt: String,
+        prompt: Option<String>,
         me: &Ctx<Self>,
     ) -> Result<Goal, AppError> {
         let (cwd, kind, model) = (new.cwd, new.kind, new.model);
@@ -3266,7 +3312,7 @@ impl GoalsServer {
     pub(super) async fn work_started(
         &mut self,
         goal: &str,
-        started: Result<Result<String, AppError>, String>,
+        started: Result<Result<Option<String>, AppError>, String>,
     ) {
         self.busy.remove(goal);
         let made = match self.starts.remove(goal) {
@@ -3285,7 +3331,11 @@ impl GoalsServer {
         let recorded = match started {
             Err(e) => Err(AppError::Precondition(format!("The start stopped: {e}"))),
             Ok(Err(e)) => Err(e),
-            Ok(Ok(session)) => match self.link_session(goal, &session).await {
+            Ok(Ok(None)) => self
+                .set_up_by_repository(goal)
+                .await
+                .map(|()| String::new()),
+            Ok(Ok(Some(session))) => match self.link_session(goal, &session).await {
                 Ok(()) => Ok(session),
                 Err(e) => {
                     if let Err(u) = self.terminals.end(&session, "cancelled").await {
@@ -3325,12 +3375,14 @@ impl GoalsServer {
     }
 
     /// Goals a restart caught while they started (in setup with no work session linked): failed, and their worktrees
-    /// gone, so their issues can be set up again.
+    /// gone, so their issues can be set up again. One its repository session sets up has none, and stays: it is marked
+    /// so only once its worktree is there.
     async fn fail_unstarted(&self) {
         let stuck: Result<Vec<String>, sqlx::Error> = sqlx::query_scalar(
-            "SELECT id FROM goals WHERE progress = ? AND COALESCE(session_id, '') = ''",
+            "SELECT id FROM goals WHERE progress = ? AND COALESCE(session_id, '') = '' AND setup_by = ?",
         )
         .bind(Progress::Setup.as_str())
+        .bind(SetupBy::WorkSession.as_str())
         .fetch_all(self.pool())
         .await;
         let stuck = match stuck {
@@ -3416,6 +3468,7 @@ impl GoalsServer {
         issue_id: &str,
         kind: &str,
         model: &str,
+        setup_by: SetupBy,
         me: &Ctx<Self>,
     ) -> Result<Goal, AppError> {
         let got = self.startable(issue_id).await?;
@@ -3455,7 +3508,12 @@ impl GoalsServer {
             model,
             progress: Progress::Setup,
         };
-        self.create(new, prompt, me).await
+        self.create(
+            new,
+            (setup_by == SetupBy::WorkSession).then_some(prompt),
+            me,
+        )
+        .await
     }
 
     /// Set up goal on a lane: a setup session whose prompt is the lane's name, goal statement and issues in the lane's
@@ -3532,7 +3590,7 @@ impl GoalsServer {
             model,
             progress: Progress::Setup,
         };
-        self.create(new, prompt, me).await
+        self.create(new, Some(prompt), me).await
     }
 
     /// A plan's `Issues:` lines against the goal's owner: for a lane's goal, each group's issues by id, once each, none
@@ -3766,13 +3824,62 @@ impl GoalsServer {
         Ok(id)
     }
 
-    /// The goal a running setup session sets up.
-    async fn setup_goal(&self, session: &str) -> Result<String, AppError> {
-        sqlx::query_scalar("SELECT id FROM goals WHERE session_id = ? AND progress = 'setup'")
-            .bind(session)
-            .fetch_optional(self.pool())
-            .await?
-            .ok_or_else(|| AppError::Precondition("This session sets up no goal.".into()))
+    /// The goal `session` sets up: a work session's own, or the one a repository session names (`named`), which that
+    /// repository's sessions set up and no work session does.
+    pub(super) async fn setup_goal(&self, session: &str, named: &str) -> Result<String, AppError> {
+        let refuse = |why: String| Err(AppError::Precondition(why));
+        let own: Option<String> =
+            sqlx::query_scalar("SELECT id FROM goals WHERE session_id = ? AND progress = 'setup'")
+                .bind(session)
+                .fetch_optional(self.pool())
+                .await?;
+        if let Some(own) = own {
+            if named.is_empty() || named == own {
+                return Ok(own);
+            }
+            return refuse("A work session proposes only for its own goal.".into());
+        }
+        let Some((_, repo)) = self.terminals.purpose_session(session, Purpose::Repo).await else {
+            return refuse("This session sets up no goal.".into());
+        };
+        if named.is_empty() {
+            return refuse("Name the goal this repository session sets up, in `goal`.".into());
+        }
+        let row = self.row(named).await?;
+        if crate::local::main_checkout(&row.cwd).await.ok().as_deref() != Some(repo.as_str()) {
+            return refuse(format!(
+                "That belongs to {}, not to this session's repository {repo}.",
+                row.cwd
+            ));
+        }
+        match (Progress::parse(&row.progress), row.setup_by) {
+            (Some(Progress::Setup), SetupBy::Repository) => Ok(row.id),
+            (Some(Progress::Setup), SetupBy::WorkSession) => refuse(format!(
+                "Goal {} is set up by its own work session.",
+                row.slug
+            )),
+            (progress, _) => refuse(format!(
+                "Goal {} is no longer in setup ({}).",
+                row.slug,
+                progress.map_or(row.progress.as_str(), |p| p.words())
+            )),
+        }
+    }
+
+    /// One card per goal: refused while another session's proposal for `goal` waits for the reader.
+    fn one_card(&self, session: &str, goal: &str) -> Result<(), AppError> {
+        let list = self.board.watch();
+        let waits = list
+            .borrow()
+            .proposals
+            .iter()
+            .any(|p| p.goal_id == goal && p.session_id != session);
+        if waits {
+            return Err(AppError::Precondition(
+                "Another session's proposal for this goal waits for the reader already.".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// A setup session owes its next proposal while it sets up a goal and nothing waits on the reader, from its first
@@ -4193,9 +4300,11 @@ impl GoalsServer {
     async fn propose_interview(
         &self,
         session: &str,
+        named: &str,
         questions: &Value,
     ) -> Result<Proposal, AppError> {
-        let goal = self.setup_goal(session).await?;
+        let goal = self.setup_goal(session, named).await?;
+        self.one_card(session, &goal)?;
         let list = questions
             .as_array()
             .filter(|q| !q.is_empty())
@@ -4284,8 +4393,14 @@ impl GoalsServer {
     }
 
     /// `propose_facts`: `[{id, text, automated}]`. A goal that continues another shows that one's facts beside them.
-    async fn propose_facts(&self, session: &str, facts: &Value) -> Result<Proposal, AppError> {
-        let goal = self.setup_goal(session).await?;
+    async fn propose_facts(
+        &self,
+        session: &str,
+        named: &str,
+        facts: &Value,
+    ) -> Result<Proposal, AppError> {
+        let goal = self.setup_goal(session, named).await?;
+        self.one_card(session, &goal)?;
         let list = facts.as_array().filter(|f| !f.is_empty()).ok_or_else(|| {
             AppError::Invalid("Send at least one fact: [{id, text, automated, test}].".into())
         })?;
@@ -4354,10 +4469,12 @@ impl GoalsServer {
     async fn propose_plan(
         &self,
         session: &str,
+        named: &str,
         markdown: &str,
         resolutions: &[Resolution],
     ) -> Result<Option<Proposal>, AppError> {
-        let goal = self.setup_goal(session).await?;
+        let goal = self.setup_goal(session, named).await?;
+        self.one_card(session, &goal)?;
         let facts = self.accepted_facts(&goal).await?;
         if facts.is_empty() {
             return Err(AppError::Invalid(
@@ -4520,9 +4637,10 @@ impl GoalsServer {
         // approved, with no Close. Its work session stays: it builds the groups once each one's plan is approved.
         if ProposalKind::of(&p) == Some(ProposalKind::Plan)
             && w.starts_with("approved")
-            && let Some((Purpose::Work, _)) = self.terminals.purpose_state(session).await?
+            && let Some((Purpose::Work | Purpose::Repo, _)) =
+                self.terminals.purpose_state(session).await?
         {
-            return self.close_setup(session).await.map(Some);
+            return self.close_setup(&p.goal_id).await.map(Some);
         }
         Ok(None)
     }
@@ -4630,8 +4748,8 @@ impl GoalsServer {
     /// Close on a setup session: the approved plan's groups and steps are stored and the goal is ready.
     /// The approved plan's groups and steps stored, the goal ready: its id, for its PR to open (`opens_pr`).
     /// The choice made with the approval is read from its record, whichever call closes; none keeps the goal's own.
-    async fn close_setup(&self, session: &str) -> Result<String, AppError> {
-        let goal = self.setup_goal(session).await?;
+    async fn close_setup(&self, goal: &str) -> Result<String, AppError> {
+        let goal = goal.to_owned();
         let approved = self.latest(&goal, "plan").await?.filter(|(_, j)| {
             matches!(
                 j["decision"].as_str(),
@@ -5053,7 +5171,7 @@ impl GoalsServer {
             model,
             progress: Progress::Setup,
         };
-        self.create(new, prompt, me).await
+        self.create(new, Some(prompt), me).await
     }
 
     /// The reader's correction, kept as a correction issue of the goal (goals/workflow-in-app): the plan's text is
@@ -5567,7 +5685,8 @@ fn carry_tests(result: &mut Value, proposal: &Value) {
     }
 }
 
-pub fn reply(kind: ProposalKind, answer: &Answer) -> String {
+/// `by`: whose proposal it answers, a repository session building nothing.
+pub fn reply(kind: ProposalKind, answer: &Answer, by: SetupBy) -> String {
     let Answer::Decided {
         decision,
         feedback,
@@ -5632,6 +5751,16 @@ pub fn reply(kind: ProposalKind, answer: &Answer) -> String {
              feedback."
                 .into(),
         ),
+        (ProposalKind::Plan, Decision::DECISION_APPROVE | Decision::DECISION_APPROVE_WITH_FEEDBACK)
+            if by == SetupBy::Repository =>
+        {
+            with_feedback(
+                "approved: the goal is ready, and nothing has started. The reader starts or queues it; its work \
+                 session then builds it from the issue, the answers, the facts and this plan, with any feedback. Do \
+                 not propose again: this session builds nothing."
+                    .into(),
+            )
+        }
         (ProposalKind::Plan, Decision::DECISION_APPROVE) => {
             "approved: the reader approved the plan, and the goal is ready. Wait here: when group 1 starts, Anvil \
              types it into this session; you plan it, propose its plan (propose_steps), then build it."
@@ -5798,6 +5927,51 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(from, r#"{"progress":"setup_cancelled"}"#);
+    }
+
+    /// A goal its repository session sets up has no work session, and a restart leaves it in setup. One cut off before
+    /// its worktree was there isn't marked so yet: it fails, whoever was to set it up, and its issue is free again.
+    #[tokio::test]
+    async fn a_restart_keeps_a_session_free_setup() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::open_db(&dir.path().join("anvil.db")).await.unwrap();
+        for id in ["kept", "cut"] {
+            sqlx::query(
+                "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, state, created_ms, updated_ms) \
+                 VALUES (?, '/w', 'n', 'claude', 'T', 'B', 'saved', 'in_progress', 0, 0)",
+            )
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO goals (id, issue_id, session_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
+                 VALUES (?1, ?1, '', ?1, 'T', '/w', 'claude', 'setup', 0, 0)",
+            )
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let server = server(&pool).await;
+        server.set_up_by_repository("kept").await.unwrap();
+        server.fail_unstarted().await;
+        let kept = goal_by_id(&pool, "kept").await.unwrap();
+        assert_eq!(kept.progress, "setup");
+        let recorded: String = sqlx::query_scalar(
+            "SELECT to_json FROM events WHERE subject_id = 'kept' AND action = 'setup_by'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(recorded, r#"{"setup_by":"repository"}"#);
+        let cut = goal_by_id(&pool, "cut").await.unwrap();
+        assert_eq!(cut.progress, "setup_failed");
+        let ended = server.set_up_by_repository("cut").await;
+        assert!(
+            matches!(&ended, Err(AppError::Precondition(m)) if m.contains("ended while it started")),
+            "{ended:?}"
+        );
     }
 
     /// An ended goal takes no new work, and an end waits out a start, verify or close (they have no Stop): what began

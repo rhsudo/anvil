@@ -3,6 +3,7 @@
 //! and `anvil hook stop` (`relay`). Each connection opens with one line, a `Hello` naming its kind, its terminal
 //! session and that session's own MCP token (`cli_dirs`); both reach the CLI through the session's environment.
 
+use anvil_core::local::goal::SetupBy;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -490,15 +491,11 @@ fn tools_for(purpose: crate::local::terminals::Purpose) -> Vec<Tool> {
             tools.extend(ledger_tools());
             return tools;
         }
-        // A goal's setup and its groups run in its own work session: a repository session starts them, and only names
-        // what a goal covers.
+        // A goal's groups run in its own work session: a repository session starts them, and sets up the goals it
+        // created to set up itself, naming each.
         Purpose::Repo => {
             tools.extend(repo_tools());
-            tools.extend(
-                setup_tools()
-                    .into_iter()
-                    .filter(|t| t.name == "goal_covers"),
-            );
+            tools.extend(setup_tools().into_iter().map(naming_its_goal));
         }
         Purpose::Issue | Purpose::Work => {
             tools.push(propose_issue());
@@ -514,6 +511,20 @@ fn tools_for(purpose: crate::local::terminals::Purpose) -> Vec<Tool> {
     }
     tools.extend(ledger_tools());
     tools
+}
+
+/// A setup tool as a repository session sees it: it has no goal of its own, so it names one.
+fn naming_its_goal(mut t: Tool) -> Tool {
+    let schema = std::sync::Arc::make_mut(&mut t.input_schema);
+    schema["properties"]["goal"] = json!({
+        "type": "string",
+        "description": "The goal's id: one in setup that goal_create made with `set_up_here`."
+    });
+    schema["required"]
+        .as_array_mut()
+        .expect("each setup tool requires something")
+        .push(json!("goal"));
+    t
 }
 
 /// The names of the tools a repository session sees: what its commands may name.
@@ -637,10 +648,15 @@ fn repo_tools() -> Vec<Tool> {
             "goal_create",
             "Create a goal from a saved issue of this repository, never a bug (it runs as a one-shot). Anvil makes \
              the goal's worktree and starts its own work session there, which sets it up; the reader answers its \
-             interview and decides its facts and plan on the goal page. This session sets nothing up: the reply names the work session.",
+             interview and decides its facts and plan on the goal page. With `set_up_here` no work session starts: this \
+             session sets the goal up with propose_interview, propose_facts and propose_plan, and the goal's work \
+             session starts with its first group.",
             json!({
                 "type": "object",
-                "properties": { "issue": { "type": "string", "description": ID_DOC } },
+                "properties": {
+                    "issue": { "type": "string", "description": ID_DOC },
+                    "set_up_here": { "type": "boolean", "description": "This session sets the goal up: when the reader settled its design in this conversation." }
+                },
                 "required": ["issue"]
             }),
         ),
@@ -1584,6 +1600,7 @@ impl Mcp {
         call: &std::sync::Arc<()>,
     ) -> Result<Option<crate::proto::anvil::v1::Proposal>, AppError> {
         let md = args["markdown"].as_str().unwrap_or_default();
+        let named = args["goal"].as_str().unwrap_or_default().trim();
         let resolutions: Vec<crate::local::goals::Resolution> = match &args["resolutions"] {
             serde_json::Value::Null => vec![],
             given => serde_json::from_value(given.clone()).map_err(|e| {
@@ -1595,6 +1612,7 @@ impl Mcp {
         loop {
             let proposed = self.goals.propose_plan(
                 session,
+                named,
                 md,
                 resolutions.clone(),
                 std::sync::Arc::downgrade(call),
@@ -1602,7 +1620,7 @@ impl Mcp {
             if let Some(proposal) = proposed.await? {
                 return Ok(Some(proposal));
             }
-            while self.goals.council_reads(session).await? {
+            while self.goals.council_reads(session, named).await? {
                 tokio::select! {
                     () = context.ct.cancelled() => return Ok(None),
                     () = tokio::time::sleep(Duration::from_millis(500)) => {}
@@ -1645,9 +1663,10 @@ impl Mcp {
         let (purposes, sessions): (&[Purpose], &str) = match kind {
             ProposalKind::Draft => (&[Purpose::Work], "goal work"),
             ProposalKind::Verify => (&[Purpose::Work], "goal work"),
-            ProposalKind::Interview | ProposalKind::Facts | ProposalKind::Plan => {
-                (&[Purpose::Work], "goal work")
-            }
+            ProposalKind::Interview | ProposalKind::Facts | ProposalKind::Plan => (
+                &[Purpose::Work, Purpose::Repo],
+                "goal work session or repository",
+            ),
             ProposalKind::Issue => {
                 return Err(McpError::invalid_params(
                     format!("No tool named {name}"),
@@ -1662,15 +1681,25 @@ impl Mcp {
             ));
         }
         let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
+        let named = args["goal"].as_str().unwrap_or_default().trim();
+        let by = if self.is_one_of(&session, &[Purpose::Repo]).await {
+            SetupBy::Repository
+        } else {
+            SetupBy::WorkSession
+        };
         // Dropped with this call, however it ends: the goals actor sees by it whether propose_plan is still open.
         let call = std::sync::Arc::new(());
         let proposed = match kind {
             ProposalKind::Interview => {
                 self.goals
-                    .propose_interview(&session, &args["questions"])
+                    .propose_interview(&session, named, &args["questions"])
                     .await
             }
-            ProposalKind::Facts => self.goals.propose_facts(&session, &args["facts"]).await,
+            ProposalKind::Facts => {
+                self.goals
+                    .propose_facts(&session, named, &args["facts"])
+                    .await
+            }
             ProposalKind::Draft => {
                 let md = args["markdown"].as_str().unwrap_or_default();
                 match self.goals.propose_draft(&session, md).await {
@@ -1690,7 +1719,9 @@ impl Mcp {
             ProposalKind::Plan => {
                 match self.councilled_plan(&session, &args, &context, &call).await {
                     Ok(Some(p)) => Ok(p),
-                    Ok(None) => return text(crate::local::goals::reply(kind, &Answer::Cancelled)),
+                    Ok(None) => {
+                        return text(crate::local::goals::reply(kind, &Answer::Cancelled, by));
+                    }
                     Err(e) => Err(e),
                 }
             }
@@ -1713,7 +1744,7 @@ impl Mcp {
             }
             Err(e) => return Err(McpError::internal_error(format!("{e:?}"), None)),
         };
-        text(crate::local::goals::reply(kind, &answer))
+        text(crate::local::goals::reply(kind, &answer, by))
     }
 }
 
@@ -1810,7 +1841,30 @@ impl Mcp {
         }
         match name {
             "goal_create" => {
-                let (goal, work) = self.goals.start_setup(&issue, kind.as_str(), "").await?;
+                let by = if args["set_up_here"].as_bool().unwrap_or_default() {
+                    SetupBy::Repository
+                } else {
+                    SetupBy::WorkSession
+                };
+                let (goal, work) = self
+                    .goals
+                    .start_setup(&issue, kind.as_str(), "", by)
+                    .await?;
+                if by == SetupBy::Repository {
+                    return Ok(format!(
+                        "created goal {} ({}). This session sets it up, and no work session runs: read sections 2 to 4 \
+                         of {} (the interview, the facts and the plan's template), then call propose_interview (only \
+                         for questions this conversation left open), propose_facts and propose_plan with `goal`. Only \
+                         the reader's answer on each card decides it. Never drop something the reader asked for: say \
+                         what it costs, and let them decide.",
+                        goal.slug,
+                        goal.id,
+                        self.terminals
+                            .cli()
+                            .skill_file(kind, "goal-setup")
+                            .display()
+                    ));
+                }
                 Ok(format!(
                     "created goal {} ({}). Its work session ({work}) sets it up in the goal's own worktree: the reader \
                      answers its interview and decides its facts and plan there, on the goal page. This session \
@@ -3099,6 +3153,11 @@ fn goal_status(
     let waits = match (waiting.first(), g.progress.as_str(), thread) {
         (Some(kind), _, _) => format!("the reader's decision on the {kind}"),
         (None, _, Some(t)) => format!("an answer in inbox thread {} \"{}\"", t.id, t.subject),
+        (None, "setup", None)
+            if g.setup_by == crate::proto::anvil::v1::GoalSetupBy::GOAL_SETUP_BY_REPOSITORY =>
+        {
+            "the repository session, which sets it up".into()
+        }
         (None, "setup", None) => "its setup session".into(),
         (None, "done", None) => "nothing: done".into(),
         (None, "ended", None) => format!("nothing: ended ({})", g.ended_reason),
@@ -3706,7 +3765,14 @@ impl Mcp {
         for n in named {
             ids.push(self.resolve_issue(n).await?);
         }
-        let recorded = self.goals.cover(session, ids).await?;
+        let recorded = self
+            .goals
+            .cover(
+                session,
+                args["goal"].as_str().unwrap_or_default().trim(),
+                ids,
+            )
+            .await?;
         Ok(format!(
             "recorded {recorded} more: they close with the goal's own issue when its pull request merges."
         ))

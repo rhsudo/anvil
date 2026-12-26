@@ -258,7 +258,7 @@ async fn the_interview_needs_recommendations_and_reasons_past_three() {
     let _ = asked.await;
 }
 
-async fn goal_progress(a: &Anvil, id: &str) -> String {
+pub(crate) async fn goal_progress(a: &Anvil, id: &str) -> String {
     get_goal(a, id).await["goal"]["progress"]
         .as_str()
         .unwrap()
@@ -13769,4 +13769,357 @@ async fn merge_main_leaves_a_conflict_for_the_session_to_resolve() {
         let r = merge().await;
         assert!(r.contains("up to date"), "{r}");
     }
+}
+
+/// A tool call from `session`, answered at once: one that waits for the reader instead fails here.
+async fn at_once(a: &Anvil, session: &str, name: &str, args: Value) -> String {
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        mcp(&a.socket(), &a.token(), session, name, args),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("{name} waits instead of answering"))
+}
+
+/// A goal the repository session sets up itself (ANVIL-451), with no work session: the goal, the repository session
+/// and the issue.
+pub(crate) async fn session_free(a: &Anvil) -> (String, String, String) {
+    let issue = issue(a, true).await;
+    let repo = start_repo(a, "claude", a.work.path()).await;
+    let args = json!({ "issue": issue, "set_up_here": true });
+    let goal = created(&at_once(a, &repo, "goal_create", args).await);
+    let got = get_goal(a, &goal).await;
+    assert_eq!(
+        got["goal"]["sessionId"].as_str().unwrap_or_default(),
+        "",
+        "no work session: {got}"
+    );
+    assert_eq!(got["goal"]["setupBy"], "GOAL_SETUP_BY_REPOSITORY", "{got}");
+    (goal, repo, issue)
+}
+
+/// The facts and `plan` proposed for `goal` from `repo` and approved: the plan's answer.
+async fn through_plan_from(a: &Anvil, repo: &str, goal: &str, plan: &str) -> String {
+    let f = a.tool(
+        repo,
+        "propose_facts",
+        json!({ "goal": goal, "facts": facts() }),
+    );
+    waiting(a, repo, "facts").await;
+    decide(a, repo, "DECISION_APPROVE", "", accepted()).await;
+    let got = f.await.unwrap();
+    assert!(
+        got.starts_with("accepted") && got.contains("a progress bar"),
+        "the edit returns to the proposer: {got}"
+    );
+    let p = a.tool(
+        repo,
+        "propose_plan",
+        json!({ "goal": goal, "markdown": plan }),
+    );
+    waiting(a, repo, "plan").await;
+    decide(a, repo, "DECISION_APPROVE", "", Value::Null).await;
+    p.await.unwrap()
+}
+
+/// How many work sessions ever started.
+async fn work_sessions(a: &Anvil) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM terminals WHERE purpose = 'work'")
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap()
+}
+
+/// ANVIL-451: the repository session creates a goal with no work session, goes straight to the facts, and each card's
+/// answer returns to it. The approved plan makes the goal ready and starts nothing.
+#[tokio::test]
+async fn a_session_free_setup_is_decided_from_the_repository_session() {
+    let a = setup().await;
+    repository(&a);
+    let (goal, repo, _) = session_free(&a).await;
+    let q = a.tool(
+        &repo,
+        "propose_interview",
+        json!({ "goal": goal, "questions": [{ "id": "q1", "prompt": "Which tab?",
+                "options": [{ "id": "c", "label": "Changes" }], "recommended": ["c"] }] }),
+    );
+    let card = waiting(&a, &repo, "interview").await;
+    assert_eq!(card["goalId"], goal.as_str(), "{card}");
+    let status = at_once(&a, &repo, "goal_status", json!({ "goal": goal })).await;
+    assert!(
+        status.contains("the reader's decision on the interview"),
+        "{status}"
+    );
+    decide(
+        &a,
+        &repo,
+        "DECISION_APPROVE",
+        "",
+        json!({ "answers": [{ "questionId": "q1", "prompt": "Which tab?", "answer": "Changes" }] }),
+    )
+    .await;
+    let answers = q.await.unwrap();
+    assert!(answers.starts_with("answered"), "{answers}");
+    let status = at_once(&a, &repo, "goal_status", json!({ "goal": goal })).await;
+    assert!(
+        status.contains("waits on: the repository session"),
+        "{status}"
+    );
+
+    let approved = through_plan_from(&a, &repo, &goal, GROUPS).await;
+    assert!(
+        approved.starts_with("approved") && !approved.contains("Wait here"),
+        "it builds nothing: {approved}"
+    );
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(got["goal"]["progress"], "ready", "{got}");
+    assert_eq!(got["goal"]["state"], "not_started", "{got}");
+    assert_eq!(got["goal"]["startsSession"], true, "{got}");
+    assert_eq!(work_sessions(&a).await, 0, "nothing started");
+    // Each proposal names its session, in the record and in the goal's events.
+    for s in got["stages"].as_array().unwrap() {
+        if matches!(s["stage"].as_str(), Some("interview" | "facts" | "plan")) {
+            let j: Value = serde_json::from_str(s["json"].as_str().unwrap()).unwrap();
+            assert_eq!(j["session"], repo.as_str(), "{s}");
+        }
+    }
+    let by: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT actor_ref FROM events WHERE subject = 'goal' AND subject_id = ? AND action = 'proposed'",
+    )
+    .bind(&goal)
+    .fetch_all(&a.pool().await)
+    .await
+    .unwrap();
+    assert!(by == [repo.as_str()], "{by:?}");
+}
+
+/// ANVIL-451: only a repository session of the goal's own repository proposes for it, only while it is in setup, and
+/// only for a goal with no work session. A dropped call made again finds its card, and one card waits per goal.
+#[tokio::test]
+async fn a_session_free_setup_takes_proposals_only_from_its_repository() {
+    let a = setup().await;
+    repository(&a);
+    let (goal, repo, _) = session_free(&a).await;
+    let propose = |goal: &str| json!({ "goal": goal, "facts": facts() });
+
+    let unnamed = at_once(&a, &repo, "propose_facts", json!({ "facts": facts() })).await;
+    assert!(unnamed.contains("`goal`"), "{unnamed}");
+    let other = a.dir.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    git(&other, &["init", "-q", "-b", "main"]);
+    let elsewhere = start_repo(&a, "claude", &other).await;
+    let r = at_once(&a, &elsewhere, "propose_facts", propose(&goal)).await;
+    assert!(r.contains("not to this session's repository"), "{r}");
+    let second = issue(&a, true).await;
+    let (own, work) = start_setup(&a, &second).await;
+    let r = at_once(&a, &repo, "propose_facts", propose(&own)).await;
+    assert!(r.contains("its own work session"), "{r}");
+    // A work session proposes for its own goal, whatever goal it names.
+    let r = at_once(&a, &work, "propose_facts", propose(&goal)).await;
+    assert!(r.contains("only for its own goal"), "{r}");
+    let r = at_once(
+        &a,
+        &repo,
+        "goal_covers",
+        json!({ "goal": own, "issues": [second] }),
+    )
+    .await;
+    assert!(r.contains("its own work session"), "{r}");
+
+    // The call drops (the session restarts): made again, it is the same card.
+    let lost = a.tool(&repo, "propose_facts", propose(&goal));
+    let first = waiting(&a, &repo, "facts").await;
+    // Another session of the repository can't put a second card up beside it.
+    let pi = start_repo(&a, "pi", a.work.path()).await;
+    let r = at_once(&a, &pi, "propose_facts", propose(&goal)).await;
+    assert!(r.contains("waits for the reader already"), "{r}");
+    lost.abort();
+    proposals_until(&a.base, <[Value]>::is_empty).await;
+    let again = a.tool(&repo, "propose_facts", propose(&goal));
+    assert_eq!(waiting(&a, &repo, "facts").await["n"], first["n"]);
+    decide(&a, &repo, "DECISION_APPROVE", "", accepted()).await;
+    assert!(again.await.unwrap().starts_with("accepted"));
+
+    let plan = json!({ "goal": goal, "markdown": GROUPS });
+    let p = a.tool(&repo, "propose_plan", plan);
+    waiting(&a, &repo, "plan").await;
+    decide(&a, &repo, "DECISION_APPROVE", "", Value::Null).await;
+    let approved = p.await.unwrap();
+    assert!(approved.starts_with("approved"), "{approved}");
+    let r = at_once(&a, &repo, "propose_facts", propose(&goal)).await;
+    assert!(r.contains("no longer in setup"), "{r}");
+}
+
+/// ANVIL-451: the plan council reads the plan in the goal's worktree, and its challenges are the repository session's
+/// answer.
+#[tokio::test]
+async fn a_session_free_setup_returns_the_councils_challenges() {
+    let a = setup().await;
+    repository(&a);
+    a.council_reply(r#"["Group 1 has no test."]"#);
+    let (goal, repo, _) = session_free(&a).await;
+    let f = a.tool(
+        &repo,
+        "propose_facts",
+        json!({ "goal": goal, "facts": facts() }),
+    );
+    waiting(&a, &repo, "facts").await;
+    decide(&a, &repo, "DECISION_APPROVE", "", accepted()).await;
+    f.await.unwrap();
+    let r = at_once(
+        &a,
+        &repo,
+        "propose_plan",
+        json!({ "goal": goal, "markdown": GROUPS }),
+    )
+    .await;
+    assert!(
+        r.starts_with("challenged") && r.contains("- 1: Group 1 has no test."),
+        "{r}"
+    );
+    assert_eq!(
+        council(&a).await["cwd"],
+        worktree(&a, &goal, 1).to_str().unwrap()
+    );
+    let _open = a.tool(
+        &repo,
+        "propose_plan",
+        json!({ "goal": goal, "markdown": GROUPS, "resolutions": [{ "id": "1", "resolution": "It has one." }] }),
+    );
+    assert_eq!(
+        card(&a, &repo).await["challenges"][0]["resolution"],
+        "It has one."
+    );
+}
+
+/// ANVIL-451: ending a goal its repository session sets up withdraws its card, removes its worktree and leaves the
+/// repository session running; a card of another goal stays.
+#[tokio::test]
+async fn a_session_free_setup_ends_with_its_card_and_worktree() {
+    let a = setup().await;
+    repository(&a);
+    let (goal, repo, _) = session_free(&a).await;
+    let second = issue(&a, true).await;
+    let other = created(
+        &at_once(
+            &a,
+            &repo,
+            "goal_create",
+            json!({ "issue": second, "set_up_here": true }),
+        )
+        .await,
+    );
+    let wt = worktree(&a, &goal, 1);
+    assert!(wt.is_dir(), "no worktree at {}", wt.display());
+    let open = a.tool(
+        &repo,
+        "propose_facts",
+        json!({ "goal": goal, "facts": facts() }),
+    );
+    waiting(&a, &repo, "facts").await;
+    a.ok(
+        "GoalService/EndGoal",
+        json!({ "id": other, "reason": "Not now." }),
+    )
+    .await;
+    waiting(&a, &repo, "facts").await;
+    a.ok(
+        "GoalService/EndGoal",
+        json!({ "id": goal, "reason": "Not now." }),
+    )
+    .await;
+    assert!(open.await.unwrap().starts_with("cancelled"));
+    proposals_until(&a.base, <[Value]>::is_empty).await;
+    gone(&wt).await;
+    assert_eq!(goal_progress(&a, &goal).await, "ended");
+    let s = session_until(&a.base, &repo, |_| true).await;
+    assert_eq!(s["state"], "running", "{s}");
+}
+
+/// ANVIL-451: group 1's start makes the goal's one work session, whose brief has the issue with its comments, the
+/// answers, the facts and the plan; it goes on to the next group.
+#[tokio::test]
+async fn a_session_free_setup_starts_one_work_session_with_the_whole_record() {
+    let a = setup().await;
+    repository(&a);
+    let (goal, repo, issue) = session_free(&a).await;
+    a.ok(
+        "IssueService/AddIssueComment",
+        json!({ "id": issue, "body": "Decided: every review." }),
+    )
+    .await;
+    let q = a.tool(
+        &repo,
+        "propose_interview",
+        json!({ "goal": goal, "questions": [{ "id": "q1", "prompt": "Which tab?",
+                "options": [{ "id": "c", "label": "Changes" }], "recommended": ["c"] }] }),
+    );
+    waiting(&a, &repo, "interview").await;
+    decide(
+        &a,
+        &repo,
+        "DECISION_APPROVE",
+        "",
+        json!({ "answers": [{ "questionId": "q1", "prompt": "Which tab?", "answer": "Only Changes" }] }),
+    )
+    .await;
+    q.await.unwrap();
+    through_plan_from(&a, &repo, &goal, GROUPS).await;
+
+    let work = start_group_planning(&a, &goal, 1).await;
+    assert_ne!(work, repo);
+    assert_eq!(work_sessions(&a).await, 1);
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(got["goal"]["sessionId"], work.as_str(), "{got}");
+    let wt = worktree(&a, &goal, 1);
+    let dir = wt.join(format!(
+        ".anvil-goals/{}",
+        got["goal"]["slug"].as_str().unwrap()
+    ));
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    let brief = read("brief.md");
+    for text in [
+        "Reviews are slow.",
+        "Decided: every review.",
+        "The Changes tab scrolls smoothly.",
+        "Write a.txt",
+        "interview.md",
+        "facts.md",
+        "plan.md",
+    ] {
+        assert!(brief.contains(text), "no {text:?}: {brief}");
+    }
+    assert!(read("interview.md").contains("Only Changes"));
+    assert!(read("plan.md").contains("# Plan: two files"));
+
+    // The next group goes on in it.
+    assert_eq!(approve_planned(&a, &goal, 1).await, work);
+    group_one_done(&a, &goal, &work, "a\n").await;
+    let r = finish(&a, &work, "").await;
+    assert!(r.contains("Group 2 has started in this session"), "{r}");
+    assert_eq!(work_sessions(&a).await, 1);
+    assert!(read("brief.md").contains("Decided: every review."));
+}
+
+/// ANVIL-451: with no session before group 1, the prepare script runs once, at that start, and a failure is in the
+/// brief.
+#[tokio::test]
+async fn a_session_free_setup_prepares_its_worktree_at_group_one() {
+    let a = setup().await;
+    repository(&a);
+    prepare_script(&a, &format!("{PREPARED}echo npm ci failed here\nexit 1\n"));
+    let (goal, repo, _) = session_free(&a).await;
+    let wt = worktree(&a, &goal, 1);
+    let runs = || std::fs::read_to_string(wt.join(".scratch/prepared")).unwrap_or_default();
+    through_plan_from(&a, &repo, &goal, GROUPS).await;
+    assert_eq!(runs(), "", "nothing builds before group 1");
+    let work = start_group_planning(&a, &goal, 1).await;
+    assert_eq!(runs(), "prepared\n");
+    assert_eq!(prepare_span(&a, &goal, &work).await["outcome"], "failed");
+    let slug = get_goal(&a, &goal).await["goal"]["slug"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let brief = std::fs::read_to_string(wt.join(format!(".anvil-goals/{slug}/brief.md"))).unwrap();
+    assert!(brief.contains("npm ci failed here"), "{brief}");
 }

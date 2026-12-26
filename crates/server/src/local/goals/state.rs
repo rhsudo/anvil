@@ -49,7 +49,18 @@ impl GoalsServer {
             if let Err(e) = end_live_work_session(&self.terminals, session, state).await {
                 eprintln!("anvil: ending goal {goal}'s work session failed: {e:?}");
             }
-            self.board.withdraw(session).await;
+        }
+        // By goal, not by its session: a repository session proposes for the goals it sets up, one card at a time.
+        let list = self.board.watch();
+        let proposers: Vec<String> = list
+            .borrow()
+            .proposals
+            .iter()
+            .filter(|p| p.goal_id == goal)
+            .map(|p| p.session_id.clone())
+            .collect();
+        for proposer in proposers {
+            self.board.withdraw(&proposer).await;
         }
         if done {
             return Ok(());
@@ -1043,6 +1054,32 @@ impl GoalsServer {
             .await?;
         }
         Ok(id)
+    }
+
+    /// The goal's worktree is there and no session was started: its repository session sets it up from now on. Only a
+    /// goal still in setup.
+    pub(super) async fn set_up_by_repository(&self, id: &str) -> Result<(), AppError> {
+        let mut tx = crate::begin(self.pool()).await?;
+        let marked = sqlx::query("UPDATE goals SET setup_by = ? WHERE id = ? AND progress = ?")
+            .bind(SetupBy::Repository.as_str())
+            .bind(id)
+            .bind(Progress::Setup.as_str())
+            .execute(&mut *tx)
+            .await?;
+        if marked.rows_affected() == 0 {
+            return Err(AppError::Precondition(
+                "The goal ended while it started.".into(),
+            ));
+        }
+        let change = Change {
+            subject: Subject::Goal,
+            id,
+            action: "setup_by",
+            from: json!({ "setup_by": SetupBy::WorkSession.as_str() }),
+            to: json!({ "setup_by": SetupBy::Repository.as_str() }),
+        };
+        ledger::record(&mut tx, &Actor::Reader, change).await?;
+        self.ledger.commit(tx).await
     }
 
     pub(super) async fn link_session(&self, id: &str, session: &str) -> Result<(), AppError> {

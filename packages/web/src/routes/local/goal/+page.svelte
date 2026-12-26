@@ -9,12 +9,14 @@
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import { localPr, prHref, prLabel } from '#lib/prLinks.ts';
-	import { kindLabel, openSession, reviewWaitsFor, sessions, showInDock } from '#lib/terminals.svelte.ts';
+	import { kindLabel, openSession, reviewWaitsFor, sessionName, sessions, showInDock } from '#lib/terminals.svelte.ts';
+	import { proposals } from '#lib/issues.svelte.ts';
 	import { inboxList } from '#lib/inbox.svelte.ts';
 	import { ConnectError } from '@connectrpc/connect';
 	import { fences } from '#lib/diagrams/fences.ts';
 	import { goal, issue, work } from '#lib/api.ts';
 	import GroupSteps from '#lib/GroupSteps.svelte';
+	import SessionPanels from '#lib/SessionPanels.svelte';
 	import PiModel from '#lib/PiModel.svelte';
 	import Stats from '#lib/Stats.svelte';
 	import { GOAL_TONES, goalWords } from '#lib/board.ts';
@@ -27,7 +29,7 @@
 	import Editor from '#lib/Editor.svelte';
 	import { assistant, mode } from '#lib/mode.svelte.ts';
 	import { Mode } from '../../../client/anvil/v1/settings_pb.ts';
-	import { GoalPrs, type GetGoalResponse, type GoalGroupCounts } from '../../../client/anvil/v1/goal_pb.ts';
+	import { GoalPrs, GoalSetupBy, type GetGoalResponse, type GoalGroupCounts } from '../../../client/anvil/v1/goal_pb.ts';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
 	let got = $state<GetGoalResponse>();
@@ -159,6 +161,9 @@
 	const asked = $derived(got?.waitsOnThread ? inboxList.threads.find((t) => t.id === got?.waitsOnThread) : undefined);
 
 	const g = $derived(got?.goal);
+	/** Set up by the repository session: no work session has a card beside it, so the waiting one is decided here. */
+	const byRepository = $derived(g?.progress === 'setup' && g.setupBy === GoalSetupBy.REPOSITORY);
+	const card = $derived(byRepository ? proposals.list.find((p) => p.goalId === id) : undefined);
 	// The goal's issue's Anvil key, read once per issue (not on each poll): a key, once set, never changes.
 	let issueKey = $state('');
 	const issueId = $derived(g?.issueId ?? '');
@@ -195,6 +200,11 @@
 		return () => clearInterval(timer);
 	});
 	const goalLink = (other: string) => `${resolve('/local/goal')}?id=${encodeURIComponent(other)}`;
+	/** The session that proposed a version, while Anvil still lists it. */
+	const proposedBy = (json: string) => {
+		const { session } = JSON.parse(json || '{}') as { session?: string };
+		return sessions.list.find((x) => x.id === session);
+	};
 	function decision(stage: string, json: string) {
 		const j = JSON.parse(json || '{}') as { decision?: string; group?: number; passed?: string };
 		if (stage === 'review') return `group ${j.group}`;
@@ -288,7 +298,7 @@
 						<h1 class="m-0 text-[24px] font-semibold leading-tight tracking-[-.01em]">{g.title}</h1>
 						<!-- The one thing to do next, when there is one: what is happening on the left, its one action on the right
 						     (a split button: Claude Code, pi in its menu); narrow, the action goes under the words, whole. -->
-						{#if asked || (g.sessionId && g.progress === 'setup') || got.waitingPrs.length || ready || next || g.endedReason || g.progress === 'ended' || g.progress === 'done'}
+						{#if asked || (g.sessionId && g.progress === 'setup') || byRepository || got.waitingPrs.length || ready || next || g.endedReason || g.progress === 'ended' || g.progress === 'done'}
 							<div class="flex flex-col divide-y divide-border rounded-lg border border-border bg-card px-4">
 								{#if asked}
 									<div class={nextRow}><div class={nextWords}><span class="text-[12px] text-muted-foreground">Waits on</span><a data-testid="goal-waits-on" class="text-[15px] {toneText('warn')} hover:underline" href="{resolve('/inbox')}?thread={encodeURIComponent(asked.id)}">{asked.subject}</a></div></div>
@@ -300,6 +310,12 @@
 											{#if g.stallSinceMs}<p class="m-0 text-[13px]" data-testid="goal-stall" role="status">{stallLabel(false, g.stallSinceMs)}</p>{/if}
 										</div>
 										<button type="button" class={btn('primary')} onclick={() => openSession(g.sessionId)}>Open the setup session</button>
+									</div>
+								{/if}
+								{#if byRepository}
+									<div class={nextRow} data-testid="goal-set-up-here">
+										<div class={nextWords}><span class="text-[12px] text-muted-foreground">Setting up in the repository session</span><span class="text-[15px]">{card ? `Waiting on you: the ${card.kind}, below.` : 'Nothing waits for you.'}</span></div>
+										{#if card}<button type="button" class={btn()} onclick={() => openSession(card.sessionId)}>Open the repository session</button>{/if}
 									</div>
 								{/if}
 								{#if got.waitingPrs.length}
@@ -343,6 +359,7 @@
 								{/if}
 							</div>
 						{/if}
+						{#if card}<div class="flex h-[75vh] flex-col" data-testid="goal-card"><SessionPanels id={card.sessionId} fill /></div>{/if}
 					</div>
 				</div>
 
@@ -394,7 +411,7 @@
 							</div>
 						</PanelSection>
 					{/if}
-					{#if g.progress === 'ready' || g.progress === 'setup_cancelled'}
+					{#if g.progress === 'ready' || g.progress === 'setup_cancelled' || byRepository}
 						<div class="flex flex-col gap-2">
 							<button type="button" class="{btn('ghost')} self-start" aria-pressed={ending} onclick={() => ((ending = !ending), (reason = ''))}>End goal here…</button>
 							{#if ending}
@@ -609,10 +626,12 @@
 										</section>
 									{:else if shownStage}
 										{@const s = shownStage}
+										{@const by = proposedBy(s.json)}
 										<div class="flex flex-col gap-3" data-testid="stage">
 											<div class="flex flex-wrap items-center gap-2">
 												<span class="text-[14px] font-medium">{KINDS[s.stage] ?? s.stage}</span>
 												<span class={tag}>{decision(s.stage, s.json)}</span>
+												{#if by}<span class={caption} data-testid="stage-by">by <button type="button" class="underline" onclick={() => openSession(by.id)}>{sessionName(by)}</button></span>{/if}
 												<span class="flex-1"></span>
 												{#if versions.length > 1}
 													<!-- The other versions: plan 1 (denied) before plan 2, a checkpoint per group. -->

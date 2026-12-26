@@ -53,6 +53,15 @@ enum GoalPrs {
   GOAL_PRS_WHOLE_GOAL = 2;
 }
 
+// Who sets a goal up.
+enum GoalSetupBy {
+  GOAL_SETUP_BY_UNSPECIFIED = 0;
+  // Its own work session.
+  GOAL_SETUP_BY_WORK_SESSION = 1;
+  // A session of its repository: it has no work session until a group starts.
+  GOAL_SETUP_BY_REPOSITORY = 2;
+}
+
 message Goal {
   string id = 1;
   string issue_id = 2;
@@ -60,7 +69,7 @@ message Goal {
   // The goal this one continues, and the one that continues it; empty when none.
   string continues_id = 4;
   string continued_by_id = 5;
-  // The setup session.
+  // Its work session; empty until a group starts when its repository session sets it up (setup_by).
   string session_id = 6;
   string slug = 7;
   string title = 8;
@@ -89,6 +98,7 @@ message Goal {
   string state = 20;
   // Chosen with the plan's approval; the whole goal's for a goal of one group.
   GoalPrs prs = 21;
+  GoalSetupBy setup_by = 22;
 }
 
 message GoalStage {

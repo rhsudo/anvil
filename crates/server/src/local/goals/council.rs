@@ -391,7 +391,7 @@ impl HandleCall<goal::CouncilReads> for GoalsServer {
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::CouncilReads> {
         let reads = async {
-            let goal = self.setup_goal(&m.session).await?;
+            let goal = self.setup_goal(&m.session, &m.goal).await?;
             match self.council(&goal).await? {
                 Some(council) => self.council_reads(&council).await,
                 None => Ok(false),

@@ -4253,3 +4253,17 @@ async fn a_goal_outside_the_queue_goes_on_while_it_is_stopped() {
     assert!(r.contains("Group 2 has started"), "{r}");
     assert_eq!(group_runs(&a, &goal, 2).await, work);
 }
+
+/// ANVIL-451: a goal its repository session sets up runs nothing, so the queue starts its next item beside it. One set
+/// up by its own work session still holds it.
+#[tokio::test]
+async fn the_queue_runs_past_a_session_free_setup() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    contact_with(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    let (goal, ..) = crate::goals::session_free(&a).await;
+    let bug = issue_of(&a, "bug").await;
+    queue(&a, &bug).await;
+    item_until(&a, &bug, |i| i.0 == "running").await;
+    assert_eq!(crate::goals::goal_progress(&a, &goal).await, "setup");
+}

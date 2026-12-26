@@ -494,6 +494,8 @@ struct StartJob {
     tell: bool,
     /// The goal's worktree, branch and open PR from an earlier group: every group of a goal works in them.
     shared: Option<Shared>,
+    /// Its repository session set the goal up: no session has worked in its worktree yet, nor was it prepared.
+    unprepared: bool,
     forges: Handle<Forges>,
     /// What a new branch starts with: the issue's keys (`mirror::branch_prefix`).
     prefix: String,
@@ -724,7 +726,8 @@ pub(super) struct WorkJob {
     pub(super) kind: Kind,
     pub(super) command: String,
     pub(super) model: String,
-    pub(super) prompt: String,
+    /// The work session's first message; `None`: no session starts, the goal's repository session sets it up.
+    pub(super) prompt: Option<String>,
     pub(super) data: PathBuf,
     /// Who drives the work session (`GoalsServer::driver_for`).
     pub(super) driver: Driver,
@@ -733,21 +736,25 @@ pub(super) struct WorkJob {
 impl WorkJob {
     /// The goal's worktree on its new branch from the default branch (fetched), and its work session in it: the
     /// session's id. The worktree is prepared before the session, which can write there, exists ([`prepare`]). A
-    /// session that can't start takes the worktree and branch with it, so the issue can be set up again.
+    /// session that can't start takes the worktree and branch with it, so the issue can be set up again. With no session
+    /// to start, group 1's start prepares the worktree.
     pub(super) async fn run(
-        mut self,
+        self,
         pool: SqlitePool,
         forges: Handle<Forges>,
         terminals: Terminals,
-    ) -> Result<String, AppError> {
+    ) -> Result<Option<String>, AppError> {
         let start = start_branch(&pool, &forges, &self.goal, &self.cwd).await?;
         add_worktree(&self.cwd, &self.path, &self.branch, &start.commit).await?;
-        self.prompt += &prepare(&pool, &self.goal, 1, &self.path).await;
+        let Some(mut prompt) = self.prompt else {
+            return Ok(None);
+        };
+        prompt += &prepare(&pool, &self.goal, 1, &self.path).await;
         let started = terminals
             .start_session(StartSession {
                 kind: self.kind.as_str().to_owned(),
                 cwd: self.path.to_string_lossy().into_owned(),
-                prompt: self.prompt,
+                prompt,
                 command: self.command,
                 model: self.model,
                 size: (0, 0),
@@ -758,7 +765,7 @@ impl WorkJob {
             })
             .await;
         match started {
-            Ok(s) => Ok(s.id),
+            Ok(s) => Ok(Some(s.id)),
             Err(e) => {
                 remove_setup_worktree(self.goal, self.cwd, self.path, self.data).await;
                 Err(e)
@@ -925,8 +932,9 @@ impl StartJob {
             None if reused => git_text(&path_s, &["rev-parse", "--abbrev-ref", "HEAD"]).await?,
             None => named,
         };
-        // Its files are the default branch's alone: no session has written there, nor any commit it is cut from.
-        let untouched = shared.is_none() && !reused && self.base.is_none();
+        // Its files are the default branch's alone: no session has written there (the plan council only reads), nor any
+        // commit it is cut from.
+        let untouched = shared.is_none() && (!reused || self.unprepared) && self.base.is_none();
         // The group's base, and what a new worktree is cut from.
         let (base, from) = match (&shared, self.base.clone()) {
             (Some(_), below) if self.own => {
@@ -1116,9 +1124,36 @@ impl StartJob {
 /// The worktree folder holding each goal's brief and setup stages, excluded from Git by Anvil itself.
 pub(crate) const BRIEFS: &str = ".anvil-goals";
 
-/// `brief.md`: what the group session reads first (grill decision 8). `comments`: a one-shot's issue's
-/// (`issues::comments`), "" for none.
-fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64, comments: &str) -> String {
+/// The brief's part for a goal its repository session set up: its issue's text, and the files beside the brief that
+/// hold what the reader decided.
+fn setup_record(body: &str, got: &GetGoalResponse) -> String {
+    let decided: String = [
+        ("interview", "the questions and the reader's answers"),
+        ("facts", "the facts, with the reader's feedback"),
+        ("plan", "the approved plan, with the reader's feedback"),
+    ]
+    .iter()
+    .filter(|(stage, _)| got.stages.iter().any(|s| s.stage == *stage))
+    .map(|(stage, what)| format!("- `{stage}.md`: {what}\n"))
+    .collect();
+    format!(
+        "\n## The issue\n\n{}\n\n## What the reader decided\n\nThe reader set this goal up with the repository \
+         session, before this session existed. Read what they settled, in the files beside this one, and build from it \
+         without reopening it:\n\n{decided}",
+        body.trim()
+    )
+}
+
+/// `brief.md`: what the group session reads first (grill decision 8). `record` ([`setup_record`]) and `comments` (the
+/// issue's, `issues::comments`) are for a goal whose work session didn't set it up; "" for none.
+fn brief(
+    got: &GetGoalResponse,
+    plan: &Plan,
+    facts: &[Value],
+    n: i64,
+    record: &str,
+    comments: &str,
+) -> String {
     let goal = got.goal.as_option().cloned().unwrap_or_default();
     let mine = plan.groups.iter().find(|g| i64::from(g.n) == n);
     let title = mine.map(|g| g.title.as_str()).unwrap_or_default();
@@ -1128,6 +1163,7 @@ fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64, comments: 
          next group in this session and worktree, or this pull request's final gate first.\n",
         goal.slug, goal.title
     );
+    out += record;
     if let Some(g) = mine {
         if !g.summary.trim().is_empty() {
             out += &format!("\n## This group\n\n{}\n", g.summary.trim());
@@ -1853,13 +1889,18 @@ impl GoalsServer {
             .and_then(|(_, j)| serde_json::from_value(j).ok())
             .unwrap_or_default();
         let facts = self.accepted_facts(&m.goal_id).await?;
-        // A one-shot has no setup session to read its issue's comments, so its brief has them, as they are now.
-        let comments = if self.was_one_shot(&m.goal_id).await? {
-            crate::local::issues::comments(&self.issues.get(&goal.issue_id).await?.events)
-        } else {
-            String::new()
-        };
-        let brief = brief(&got, &plan, &facts, m.n, &comments);
+        // The work session of a one-shot, or of a goal its repository session set up, never read the issue: its brief
+        // has the comments, as they are now, and for the second its text and where the setup's record is.
+        let by_repository = goal.setup_by == GoalSetupBy::GOAL_SETUP_BY_REPOSITORY;
+        let (mut record, mut comments) = (String::new(), String::new());
+        if by_repository || self.was_one_shot(&m.goal_id).await? {
+            let issue = self.issues.get(&goal.issue_id).await?;
+            comments = crate::local::issues::comments(&issue.events);
+            if by_repository {
+                record = setup_record(&issue.issue.body, &got);
+            }
+        }
+        let brief = brief(&got, &plan, &facts, m.n, &record, &comments);
         let mut stages: Vec<(String, String)> = vec![];
         for s in &got.stages {
             match stages.iter_mut().find(|(name, _)| *name == s.stage) {
@@ -1907,6 +1948,7 @@ impl GoalsServer {
             work_as: self.driver_for(&m.goal_id).await?,
             tell: false,
             shared,
+            unprepared: by_repository && goal.session_id.is_empty(),
             forges: self.forges.clone(),
         })
     }

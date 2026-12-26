@@ -1137,3 +1137,80 @@ test('a repository session\'s PR updates (history typed into it) can be turned o
 		await setCommands(page, '');
 	}
 });
+
+// ANVIL-451: a goal the repository session sets up. No work session starts; its card is decided on the goal page or
+// beside the terminal, and End goal takes a second one away with its card.
+test('the repository session sets a goal up', async ({ page }) => {
+	test.setTimeout(150_000);
+	await setCommands(page, fake);
+	const dir = repo(GROUPS);
+	const json = async (method: string, data: object) => {
+		const r = await api(page, method, data);
+		expect(r.ok(), `${method}: ${await r.text()}`).toBe(true);
+		return r.json();
+	};
+	const id = (await json('TerminalService/StartTerminal', { kind: 'claude', cwd: dir, purpose: 'repo' })).session.id as string;
+	const terminal = `/local/terminal?id=${encodeURIComponent(id)}`;
+	const FACTS = [1, 2].map((n) => ({ id: `${n}`, text: `Fact ${n} holds.`, automated: false, test: 'checked by hand' }));
+	const newGoal = async (title: string) => {
+		const { issue } = await json('IssueService/CreateIssue', { cwd: dir, title, body: 'It is missing.', type: 'work' });
+		await say(page, `tool goal_create ${JSON.stringify({ issue: issue.id, set_up_here: true })}`);
+		const listed = async () => ((await json('GoalService/ListGoals', {})).goals ?? []).find((x: { issueId: string }) => x.issueId === issue.id);
+		await expect.poll(async () => (await listed())?.setupBy).toBe('GOAL_SETUP_BY_REPOSITORY');
+		return (await listed()).id as string;
+	};
+	const goalNow = async (goal: string) => (await json('GoalService/GetGoal', { id: goal })).goal;
+	const here = page.getByTestId('goal-set-up-here');
+	// The console, when it is open, shows the same card beside its terminal.
+	const card = page.getByTestId('goal-card');
+	const facts = card.getByRole('region', { name: 'Facts' });
+	try {
+		await page.goto(terminal);
+		await expect(screen(page)).toContainText('ready');
+		const goal = await newGoal('One file is missing');
+		await say(page, `tool propose_facts ${JSON.stringify({ goal, facts: FACTS })}`);
+		const beside = page.getByRole('region', { name: 'Facts' });
+		await expect(beside.getByTestId('fact')).toHaveCount(2);
+
+		// On the goal page: who sets it up, and the card itself, decided there.
+		await page.goto(`/local/goal?id=${goal}`);
+		await expect(here).toContainText('Waiting on you: the facts, below.');
+		await expect(card.getByText('Proposed by')).toContainText('Repository:');
+		await expect(page.getByRole('button', { name: 'Open the setup session' })).toHaveCount(0);
+		await facts.getByRole('button', { name: 'Accept all' }).click();
+		await facts.getByRole('button', { name: 'Accept facts' }).click();
+		await expect(facts).toHaveCount(0);
+		await expect(here).toContainText('Nothing waits for you.');
+		await page.getByRole('tab', { name: /^Decisions/ }).click();
+		await expect(page.getByTestId('stage-by')).toContainText('Repository:');
+
+		// Beside the terminal: the answer came back to it, and the plan is decided there.
+		await page.goto(terminal);
+		await expect(screen(page)).toContainText('answer: accepted');
+		await say(page, `tool propose_plan ${JSON.stringify({ goal, markdown: GROUPS })}`);
+		const plan = page.getByRole('region', { name: 'Proposed plan' });
+		await plan.getByRole('button', { name: 'Approve', exact: true }).click();
+		await expect(screen(page)).toContainText('nothing has started');
+		const ready = await goalNow(goal);
+		expect(ready.progress).toBe('ready');
+		expect(ready.sessionId ?? '').toBe('');
+
+		// A second goal ends from its page, and its card goes with it.
+		const second = await newGoal('Another file is missing');
+		await say(page, `tool propose_facts ${JSON.stringify({ goal: second, facts: FACTS })}`);
+		await expect(beside).toBeVisible();
+		await page.goto(`/local/goal?id=${second}`);
+		await expect(facts).toBeVisible();
+		await page.getByRole('button', { name: 'End goal here…' }).click();
+		await typeIn(page, page, 'Why it ends here', 'Not needed.');
+		await page.getByRole('button', { name: 'End goal here', exact: true }).click();
+		await expect(page.getByTestId('goal-state')).toHaveText('ended');
+		await expect(page.getByRole('region', { name: 'Facts' })).toHaveCount(0);
+		expect((await goalNow(goal)).progress).toBe('ready');
+	} finally {
+		await api(page, 'TerminalService/CancelSession', { id });
+		await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+		await setCommands(page, '');
+	}
+});

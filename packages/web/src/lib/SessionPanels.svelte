@@ -19,7 +19,7 @@
 	import { assistant } from './mode.svelte.ts';
 	import { stallLabel } from './stall.ts';
 	import { finishingText } from '#lib/finishing.ts';
-	import { reviewWaitsFor } from './terminals.svelte.ts';
+	import { openSession, reviewWaitsFor, sessionName, sessions } from './terminals.svelte.ts';
 	import type { Issue } from '../client/anvil/v1/issue_pb.ts';
 	import type { TerminalSession } from '../client/anvil/v1/terminal_pb.ts';
 
@@ -36,6 +36,7 @@
 	} = $props();
 
 	const proposal = $derived(proposals.list.find((p) => p.sessionId === id));
+	const proposer = $derived(proposal?.goalId ? sessions.list.find((x) => x.id === proposal.sessionId) : undefined);
 	const live = $derived(!!s && isLive(s));
 	const steps = $derived(s?.purpose === 'work' && !!s.steps.length);
 	const stalled = $derived(!!s?.stallSinceMs);
@@ -136,6 +137,9 @@
 		{/if}
 		{#if s?.stallSinceMs}
 			<p class="m-0 {below ? 'px-1 pb-2' : 'p-2'} text-[length:var(--type-control)] text-[var(--ds-warning)]" data-testid="session-stall" role="status">{stallLabel(s.purpose === 'review', s.stallSinceMs)}</p>
+		{/if}
+		{#if proposer}
+			<p class="m-0 pb-1 text-[length:var(--type-caption)] text-muted-foreground">Proposed by <button type="button" class="underline" onclick={() => openSession(proposer.id)}>{sessionName(proposer)}</button></p>
 		{/if}
 		{#if proposal}
 			<aside class="min-h-0">

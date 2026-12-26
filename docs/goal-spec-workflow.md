@@ -41,6 +41,8 @@ only:
 | **Plan council**, one per goal | the goal's first `propose_plan` that Anvil accepts, before the reader sees the plan | until `record_council`; the reader can stop it, and it ends when its model stays silent through two retries, or at the review time limit | read-only, on the review-session setting's CLI and model; none of the planner's context |
 | Goal verify and final review | the work session's `final_gate` | runs with a report, not sessions | none needed |
 
+A goal its repository session sets up has no work session until group 1 starts (Setup from the repository session, below).
+
 A 2-group goal opens 4 terminals: 1 work session, the plan council and 2 group reviews. A one-shot starts its work
 session at the group plan: there is no setup, and no council.
 
@@ -109,6 +111,19 @@ stateDiagram-v2
    Anvil makes the goal's worktree and branch when the goal starts, and the work session runs there from setup on,
    committing nothing until its first group. When the goal plan is approved, the session stays and waits for group
    1's plan, and Anvil opens the PR as `WIP:` with the goal plan as its description.
+
+   **Setup from the repository session.** When the reader settled the design in the repository session's conversation,
+   that session can set the goal up itself (`goal_create` with `set_up_here`), and no work session runs:
+   - Anvil makes the worktree and branch, and starts nothing in them.
+   - The repository session proposes the interview (only for questions left open), the facts and the plan, naming the
+     goal on each call. The reader decides each card, on the goal page or beside the terminal, and the answer returns to
+     the session that proposed. Nothing said in the conversation decides one. The plan council runs as always.
+   - Any repository session of the goal's repository may carry the setup on; one card waits per goal.
+   - The approved plan makes the goal ready and starts nothing. The reader starts or queues it.
+   - Its one work session starts with group 1. The brief of each group has the issue and its comments, and names the
+     files with the reader's answers, the accepted facts and the approved plan. The prepare script runs at that start.
+   - While it is in setup it doesn't hold the repository's queue: nothing of its own runs.
+   - A proposal never drops something the reader asked for: a cost or a difficulty is explained, and the reader decides.
 
    Anvil runs the repository's `scripts/prepare-worktree.sh` on the Mac, outside any sandbox, once: in a worktree it has
    just cut from the default branch, before any session starts there. It never runs it at a later group's start, nor in
