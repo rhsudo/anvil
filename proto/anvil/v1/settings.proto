@@ -16,6 +16,36 @@ service SettingsService {
   // What switching to a mode would pause (running Claude Code and pi sessions) and stop (running and waiting model
   // calls), for the switch's confirmation.
   rpc PreviewMode(PreviewModeRequest) returns (PreviewModeResponse);
+  // Switches one feature flag on or off, for the whole of Anvil. Unspecified is refused.
+  rpc SetFlag(SetFlagRequest) returns (SetFlagResponse);
+}
+
+// Anvil's feature flags (docs/adding-a-group.md): which code is wired in. The server's `Flag` matches it.
+enum Flag {
+  FLAG_UNSPECIFIED = 0;
+  FLAG_GITHUB = 1;
+}
+
+// One flag, as Settings › Features shows it.
+message FlagState {
+  Flag flag = 1;
+  string id = 2;
+  // What it switches, in one line.
+  string about = 3;
+  bool default_on = 4;
+  bool on = 5;
+  // The reader has switched it; otherwise it is at its default.
+  bool switched = 6;
+}
+
+message SetFlagRequest {
+  Flag flag = 1;
+  bool on = 2;
+}
+
+message SetFlagResponse {
+  // Every flag, after the switch.
+  repeated FlagState flags = 1;
 }
 
 message PreviewModeRequest {

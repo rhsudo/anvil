@@ -50,15 +50,12 @@ test('Settings opens on the optional adapters', async ({ page }) => {
 	await expect(forgejo).toContainText('Not set up');
 	await expect(forgejo.getByRole('link', { name: 'Set up' })).toHaveAttribute('href', /\?section=forgejo$/);
 
-	const github = page.getByTestId('adapter-github');
-	await expect(github).toContainText('Not available yet');
-	await expect(github.getByRole('link')).toHaveCount(0);
-	await expect(github.getByRole('button')).toHaveCount(0);
-
 	// The fake pi's models.json lists models.
 	const models = page.getByTestId('adapter-models');
 	await expect(models).toContainText(/\d+ models?/);
 	await expect(models.getByRole('link', { name: 'Set up' })).toHaveAttribute('href', /\?section=ai$/);
+	// Behind its feature flag, off by default (flags.spec.ts).
+	await expect(page.getByTestId('adapter-github')).toHaveCount(0);
 
 	await page.getByRole('link', { name: 'Forgejo', exact: true }).click();
 	await expect(page.getByLabel('Forgejo base URL')).toBeVisible();

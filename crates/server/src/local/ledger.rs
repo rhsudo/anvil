@@ -48,6 +48,8 @@ pub enum Subject {
     Milestone,
     /// A project, by its id: made, a repository linked or unlinked.
     Project,
+    /// A feature flag, by its id: switched by the reader.
+    Flag,
 }
 
 impl Subject {
@@ -61,6 +63,7 @@ impl Subject {
             Subject::Lane => "lane",
             Subject::Milestone => "milestone",
             Subject::Project => "project",
+            Subject::Flag => "flag",
         }
     }
 }

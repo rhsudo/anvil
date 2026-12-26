@@ -4,12 +4,13 @@
 	import type { Project } from '../client/anvil/v1/issue_pb.ts';
 	import type { LocalRepo } from '../client/anvil/v1/local_pb.ts';
 	import { ai, loadAi } from '#lib/ai.svelte.ts';
+	import { applyFlags, flagOn, flags } from '#lib/flags.svelte.ts';
 	import { nextScale, savedScale, setScale } from '#lib/appScale.ts';
 	import { server, watchHealth } from '#lib/health.svelte.ts';
 	import { inTauri } from '#lib/ipc.ts';
 	import { ConnectError } from '@connectrpc/connect';
 	import type { AuthStatus } from '../client/anvil/v1/auth_pb.ts';
-	import { AgentKind, type CodeIntelligence, type Settings, type WatchSessionToolsResponse } from '../client/anvil/v1/settings_pb.ts';
+	import { AgentKind, Flag, type CodeIntelligence, type FlagState, type Settings, type WatchSessionToolsResponse } from '../client/anvil/v1/settings_pb.ts';
 	import { btn, CheckboxField, IconButton, navItem, SelectField, SettingsForm, TextArea, TextField, Toolbar, toolbarSub } from '@anvil/design-system';
 	import { page } from '$app/state';
 	import { beforeNavigate } from '$app/navigation';
@@ -174,6 +175,21 @@
 		}
 	}
 
+	// Settings › Features: saved as you switch. A switch shows what was asked until the server answers, then its word.
+	let flagAsked = $state<Record<string, boolean>>({});
+	let flagMessage = $state('');
+	async function switchFlag(f: FlagState, on: boolean) {
+		flagAsked[f.id] = on;
+		flagMessage = '';
+		try {
+			applyFlags((await settings.setFlag({ flag: f.flag, on })).flags);
+		} catch (e) {
+			flagMessage = `Not saved: ${ConnectError.from(e).rawMessage}`;
+		} finally {
+			delete flagAsked[f.id];
+		}
+	}
+
 	const allSections: SettingsSection[] = [
 		{ title: 'Adapters', description: 'Each adds a service to Anvil. Anvil works with none of them: issues, Local PRs, checks, goals and the editor live on this machine.' },
 		{ title: 'Appearance', description: 'Saved as you change it, on this Mac.' },
@@ -202,6 +218,7 @@
 				"What Anvil installs for its New issue, goal setup and group sessions, into its own Claude Code and pi directories (never yours): i-have-adhd, always on, and ponytail, ultra, in both; pi-subagents in pi. Missing ones are installed when Anvil starts; updates run only when you ask."
 		},
 		{ title: 'Code intelligence', description: 'Saved as you switch.' },
+		{ title: 'Features', description: 'Parts of Anvil you can switch on or off, some of them unfinished. Saved as you switch, for every repository.' },
 		{ title: 'Diagnostics' }
 	];
 
@@ -253,7 +270,9 @@
 	// Settings › Adapters: each service, what it adds and its state; the section slug sets it up (none: not available).
 	const adapters = $derived([
 		{ id: 'forgejo', name: 'Forgejo', adds: 'Remote pull requests, their reviews and CI from a Forgejo server.', state: authStatus?.hasToken ? authLine : 'Not set up', section: 'forgejo' },
-		{ id: 'github', name: 'GitHub', adds: 'Pull requests on GitHub, with several accounts signed in at once.', state: 'Not available yet', section: '' },
+		...(flagOn(Flag.GITHUB)
+			? [{ id: 'github', name: 'GitHub', adds: 'Pull requests on GitHub, with several accounts signed in at once.', state: 'Not available yet', section: '' }]
+			: []),
 		// Quiet mode: no Models adapter (its settings are kept).
 		...(assistant()
 			? [
@@ -785,6 +804,18 @@
 					</div>
 				</div>
 				{#if codeMessage}<p role="alert" class="m-0 pb-3.5 font-sans text-[12px] text-[var(--ds-danger)]">{codeMessage}</p>{/if}
+			{:else if section.title === 'Features'}
+				{#each flags.list as f (f.id)}
+					<CheckboxField
+						layout="row"
+						label={f.id}
+						help="{f.about} Default: {f.defaultOn ? 'on' : 'off'}.{f.switched ? '' : ' Not changed.'}"
+						checked={flagAsked[f.id] ?? f.on}
+						disabled={f.id in flagAsked}
+						onchange={(on: boolean) => switchFlag(f, on)}
+					/>
+				{/each}
+				{#if flagMessage}<p role="alert" class="m-0 py-3.5 font-sans text-[12px] text-[var(--ds-danger)]">{flagMessage}</p>{/if}
 			{:else}
 				<dl class="m-0 grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 py-3.5 font-mono text-[12px] text-muted-foreground">
 					<dt>Service</dt>

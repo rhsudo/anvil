@@ -12,7 +12,9 @@ use anvil_core::host_access::{HostFailure, access_message};
 use anvil_core::local::terminal::Kind;
 use anvil_core::queue::pr_inactivity;
 
+use crate::flags::{Flag, Flags};
 use crate::forge::Secret;
+use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
 use crate::otp::{Ctx, Flow, GenServer, Handle, HandleCall, HandleCast, INFINITY, Reply};
 use crate::proto::anvil::v1::{
     Agent, AgentKind, Agents, Ai, AuthStatus, CodeIntelligence, JobLogs, ModelCalls, PairSettings,
@@ -36,6 +38,7 @@ const TERMINALS: &str = "terminals";
 const AGENTS: &str = "agents";
 const CONTACT: &str = "contact";
 const MODE: &str = "mode";
+const FLAGS: &str = "flags";
 const PAIR: &str = "pair";
 /// Where the Forgejo token was kept until it moved to its own file (`StateFile`).
 const OLD_TOKEN: &str = "forgejo_token";
@@ -112,6 +115,14 @@ pub(crate) async fn mode(pool: &SqlitePool) -> Result<Mode, sqlx::Error> {
         .unwrap_or_default())
 }
 
+/// The reader's flag switches, as stored.
+pub(crate) async fn flags(pool: &SqlitePool) -> Result<Flags, sqlx::Error> {
+    Ok(get(pool, FLAGS)
+        .await?
+        .map(|s| Flags::parse(&s))
+        .unwrap_or_default())
+}
+
 /// Why an actor refused a request. Controllers map each kind to a ConnectRPC code.
 #[derive(Debug)]
 pub enum AppError {
@@ -135,14 +146,18 @@ pub(crate) async fn get(pool: &SqlitePool, key: &str) -> Result<Option<String>, 
         .await
 }
 
-pub(crate) async fn put(pool: &SqlitePool, key: &str, value: &str) -> Result<(), sqlx::Error> {
+pub(crate) async fn put(
+    db: impl sqlx::SqliteExecutor<'_>,
+    key: &str,
+    value: &str,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO settings (key, value) VALUES (?, ?) \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     )
     .bind(key)
     .bind(value)
-    .execute(pool)
+    .execute(db)
     .await
     .map(drop)
 }
@@ -154,10 +169,16 @@ pub struct SettingsActor {
     token: StateFile,
     /// The mode's pushed copy, for the agent and the terminals; only `SetMode` sends on it, after the row is written.
     mode: tokio::sync::watch::Sender<Mode>,
+    /// The flags' pushed copy; only `SetFlag` sends on it, after the switch and its ledger entry are committed.
+    flags: tokio::sync::watch::Sender<Flags>,
+    ledger: Ledger,
 }
 
 /// The new mode: the settings after it, and the mode before.
 pub struct SetMode(pub Mode);
+
+/// Switches a feature flag. Answers with every flag after it.
+pub struct SetFlag(pub Flag, pub bool);
 
 pub struct GetSettings;
 
@@ -191,18 +212,24 @@ pub mod settings {
         DropToken => Result<(), AppError>;
         UpdateSettings => Result<Settings, AppError>;
         SetMode => Result<(Settings, Mode), AppError>;
+        SetFlag => Result<Flags, AppError>;
         GetContact => Result<Option<Contact>, sqlx::Error>;
     });
     casts!(SettingsActor, Cast {});
 }
 
 impl GenServer for SettingsActor {
-    type Args = (SqlitePool, tokio::sync::watch::Sender<Mode>);
+    type Args = (
+        SqlitePool,
+        tokio::sync::watch::Sender<Mode>,
+        tokio::sync::watch::Sender<Flags>,
+        Ledger,
+    );
     type Call = settings::Call;
     type Cast = settings::Cast;
     type Info = ();
 
-    async fn init((pool, mode): Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
+    async fn init((pool, mode, flags, ledger): Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
         let token = StateFile::open(pool.connect_options().get_filename())
             .map_err(|e| format!("the sign-in file beside the database: {e}"))?;
         move_token(&pool, &token)
@@ -214,7 +241,13 @@ impl GenServer for SettingsActor {
                 "anvil: wiping old sign-ins from the database failed, next start retries: {e}"
             );
         }
-        Ok(Self { pool, token, mode })
+        Ok(Self {
+            pool,
+            token,
+            mode,
+            flags,
+            ledger,
+        })
     }
 }
 
@@ -257,6 +290,41 @@ impl HandleCall<SetMode> for SettingsActor {
             put(&self.pool, MODE, to.as_str()).await?;
             let before = self.mode.send_replace(to);
             Ok((load(&self.pool).await?, before))
+        };
+        Reply::now(set.await)
+    }
+}
+
+impl HandleCall<SetFlag> for SettingsActor {
+    async fn handle_call(
+        &mut self,
+        SetFlag(flag, on): SetFlag,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, SetFlag> {
+        let set = async {
+            let before = self.flags.borrow().clone();
+            if before.switched(flag) == Some(on) {
+                return Ok(before);
+            }
+            let after = before.clone().with(flag, on);
+            let name = |f: &Flags| match f.switched(flag) {
+                None => "default",
+                Some(true) => "on",
+                Some(false) => "off",
+            };
+            let mut tx = crate::begin(&self.pool).await?;
+            put(&mut *tx, FLAGS, &after.stored()).await?;
+            let change = Change {
+                subject: Subject::Flag,
+                id: flag.as_str(),
+                action: "switched",
+                from: name(&before).into(),
+                to: name(&after).into(),
+            };
+            ledger::record(&mut tx, &Actor::Reader, change).await?;
+            self.ledger.commit(tx).await?;
+            self.flags.send_replace(after.clone());
+            Ok(after)
         };
         Reply::now(set.await)
     }

@@ -4,6 +4,7 @@ import { resolve } from '$app/paths';
 import { terminal } from './api.ts';
 import type { TerminalSession } from '../client/anvil/v1/terminal_pb.ts';
 import type { GoalStart } from '../client/anvil/v1/work_pb.ts';
+import { applyFlags } from './flags.svelte.ts';
 import { proposals } from './issues.svelte.ts';
 import { inboxList } from './inbox.svelte.ts';
 import { applyMode, pairAvailable } from './mode.svelte.ts';
@@ -35,6 +36,7 @@ export async function watchTerminals(signal: AbortSignal) {
 				inboxList.steps = r.inbox?.steps ?? [];
 				inboxList.ci = r.inbox?.ci ?? [];
 				applyMode(r.mode);
+				applyFlags(r.flags);
 			}
 		} catch {
 			if (signal.aborted) return;

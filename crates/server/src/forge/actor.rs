@@ -157,6 +157,8 @@ mod tests {
                     (
                         pool.clone(),
                         tokio::sync::watch::channel(crate::actors::Mode::Assistant).0,
+                        tokio::sync::watch::channel(crate::flags::Flags::default()).0,
+                        crate::local::ledger::Ledger::default(),
                     ),
                 ),
                 ChildSpec::worker(

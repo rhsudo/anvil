@@ -126,6 +126,8 @@ message WatchTerminalsResponse {
   Mode mode = 5;
   // The goals with a group that can start now (the same as WatchWorkResponse.starts), carried here for the same reason.
   repeated GoalStart starts = 6;
+  // Every feature flag, carried here so every window follows a switch live.
+  repeated FlagState flags = 7;
 }
 
 message StartTerminalRequest {

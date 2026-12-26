@@ -137,6 +137,29 @@ impl SettingsService for SettingsSvc {
         })
     }
 
+    async fn set_flag(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SetFlagRequest>,
+    ) -> ServiceResult<SetFlagResponse> {
+        let r = request.to_owned_message();
+        let flag = r
+            .flag
+            .as_known()
+            .and_then(crate::flags::Flag::from_wire)
+            .ok_or_else(|| app_error(AppError::Invalid("Anvil has no such flag.".into())))?;
+        let flags = self
+            .actor
+            .send(crate::actors::SetFlag(flag, r.on))
+            .await
+            .map_err(unavailable)?
+            .map_err(app_error)?;
+        Response::ok(SetFlagResponse {
+            flags: flags.wire(),
+            ..Default::default()
+        })
+    }
+
     async fn preview_mode(
         &self,
         _: RequestContext,

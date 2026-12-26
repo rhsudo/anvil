@@ -88,3 +88,21 @@ void test('every page that offers pi offers its model', () => {
 	assert.ok(starts.length >= 8, `the scan sees every start: ${starts.length}`);
 	assert.deepEqual(starts.filter((s) => !/\bmodel\b/.test(s.call)), []);
 });
+
+/**
+ * Where the UI may read a feature flag: the store, and each doorway (a page, a menu entry, a panel) that checks one. Add
+ * a file here only for a doorway, never for logic behind it (docs/adding-a-group.md, Feature flags).
+ */
+const FLAG_DOORWAYS = [
+	'lib/flags.svelte.ts',
+	// Settings › Features switches them; Settings › Adapters shows GitHub.
+	'routes/+page.svelte'
+];
+
+void test('feature flags are read only at doorways', () => {
+	const reads = /\bflagOn\b|\bFlag\.[A-Z]|\bflags\.list\b|import[^;]*\bFlag\b[^;]*settings_pb/;
+	for (const text of ['flagOn(x)', 'if (Flag.GITHUB)', 'flags.list.length', "import { Flag as F } from '../client/anvil/v1/settings_pb.ts';"]) assert.match(text, reads);
+	for (const text of ['applyFlags(r.flags);', "import { Mode } from '../client/anvil/v1/settings_pb.ts';"]) assert.doesNotMatch(text, reads);
+	const found = sources.filter((s) => reads.test(s.text)).map((s) => s.path.split('\\').join('/'));
+	assert.deepEqual(found.sort(), FLAG_DOORWAYS);
+});

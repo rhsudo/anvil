@@ -292,3 +292,89 @@ Every job of the workflow needs the `if`. Without these lines CI runs on each gr
    (d2 wasm and mermaid load lazily; mermaid `strict` plus DOMPurify). The diagram mounts inside the `<pre>`, so it stays
    within `{@html}`'s nodes. A picture plays in a sandboxed iframe (`packages/web/src/lib/illustration/document.ts`); model SVG
    never enters the page. UI unit tests: `npm run test` (`node --test`, `src/**/*.test.ts`).
+
+## 6. Feature flags
+
+A flag says **which code is wired in**. It lets half-built work merge without changing what Anvil does: the code is always
+compiled in, and the reader switches it in Settings › Features while Anvil runs. Flags are for Anvil's own code; a
+repository Anvil works on brings its own.
+
+| | Answers | Example |
+|---|---|---|
+| Flag | Is this code wired in? | GitHub, while it is being built |
+| Setting | How does a wired-in feature behave? | The review time limit |
+| Policy | Who may do what, and what is required? | "The point of contact may merge PRs" |
+
+**When a group needs one:** it merges before its feature is finished, and a reader could reach the unfinished part.
+**When it doesn't:** a small finished change, a fix, or code nothing calls yet. Don't add a flag to those.
+
+### Off means unreachable
+
+A flag is read at a **doorway**, once, and never in the logic behind it:
+
+| Doorway | Off |
+|---|---|
+| A page, a menu entry, a panel on a shared page | Not shown |
+| A server call | Refused (`AppError::Precondition`) |
+| An agent tool (`local/mcp.rs`) | Left out of `list_tools`, and refused by `call` |
+| A background job | The round does nothing |
+
+Two tests fail when a flag is read anywhere else: `flags_are_read_only_at_doorways`
+(`crates/server/tests/server/flags.rs`, the `DOORWAYS` list) and "feature flags are read only at doorways"
+(`packages/web/src/lib/source-guards.test.ts`, `FLAG_DOORWAYS`). Add a file to a list only when it is a doorway. They read
+source text, so they can't tell a good check from a bad one inside a listed file: a review does.
+
+**Replacing a behaviour** is not an `if` in each place it differs. Put the old and the new behind one trait (or one
+component), and pick one at the doorway; the code after it calls what it was handed.
+
+### Adding one: `github`
+
+1. **Proto** (`proto/anvil/v1/settings.proto`): a value in `Flag`, `FLAG_GITHUB = 1;`, then `npm run gen` (section 1).
+2. **Rust** (`crates/server/src/flags.rs`): a variant, `Flag::Github`, in `Flag::ALL`, with its id (`github`), its one
+   line for the reader, its default and its wire value. A flag that hides unfinished work is off by default. The compiler
+   names every `match` to fill in. Settings › Features then lists it: no UI change.
+3. **UI doorway**: `flagOn` (`packages/web/src/lib/flags.svelte.ts`), once, where the feature shows. Settings › Adapters
+   (`packages/web/src/routes/+page.svelte`):
+
+   ```ts
+   ...(flagOn(Flag.GITHUB) ? [{ id: 'github', name: 'GitHub', … }] : []),
+   ```
+
+4. **Server doorway**: `github` has none yet. The first feature with one gives its service or server a clone of
+   `Actors.flags` (a `watch::Receiver<Flags>`, as `TerminalSvc` has) and reads it once, at the start:
+
+   ```rust
+   let flags = self.flags.borrow().clone(); // the snapshot: pass it along, never read again further in
+   if !flags.on(crate::flags::Flag::Github) { // in rpc/, plain `Flag` is the wire enum
+       return Err(app_error(AppError::Precondition("GitHub is switched off in Settings › Features.".into())));
+   }
+   ```
+
+5. **Tests**: the feature with its flag on, and its doorway closed with it off. `e2e/flags.spec.ts` switches `github` both ways.
+   `github_is_the_only_flag_and_is_off_by_default` lists every flag: add yours.
+
+**Migrations** run whether a flag is on or off, so each must be safe with the code on both sides of it.
+
+### A switch flipped while Anvil runs
+
+1. Pages and menus change at once in every window: the flags come on the terminals stream, as the mode does.
+2. A call or a run already underway finishes with the snapshot it started with.
+3. An agent session gets its new tool list when it next starts. A tool whose flag is now off is refused at once, even in a
+   running session: `call` takes its own snapshot.
+4. A background job takes a new snapshot at the start of each round.
+5. Data stays. Off hides what a feature saved; on shows it again.
+
+Only 1 and the snapshot itself have tests so far. The first flag on a server call, a tool or a job tests its own rule.
+
+### Removing one
+
+When the feature is finished (or dropped), its flag goes in one change with the code that lost:
+
+1. In the proto, delete the value and reserve it: `reserved 1; reserved "FLAG_GITHUB";`. Then `npm run gen`.
+2. In `flags.rs`, delete the variant. The build now stops at each place that still names it, `Flag::Github` in Rust and
+   `Flag.GITHUB` in `npm run check`.
+3. At each stop, keep the winning side and delete the check and the losing code. Take the file off its guard's list when it
+   reads no other flag.
+
+The reader's stored switch needs no migration: an id Anvil doesn't know is ignored, and gone at the next switch. Its ledger
+entries stay.

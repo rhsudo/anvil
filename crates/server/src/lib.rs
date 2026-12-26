@@ -3,6 +3,7 @@
 
 pub mod actors;
 pub mod ai;
+pub mod flags;
 pub mod forge;
 pub mod forgejo;
 pub mod ipc;
@@ -95,6 +96,8 @@ pub struct Actors {
     /// The supervision tree (`otp`); kept here so it runs as long as Anvil does.
     pub root: Arc<Root>,
     pub settings: Handle<SettingsActor>,
+    /// The feature flags, pushed by the settings actor. Clone the value once per request, run or round: a snapshot.
+    pub flags: tokio::sync::watch::Receiver<flags::Flags>,
     /// Resolves a repository to its forges.
     pub forges: Handle<forge::Forges>,
     pub auth: Handle<AuthActor>,
@@ -205,6 +208,8 @@ pub async fn start_actors_with_search(
     // The mode as stored, before any server starts: the supervisor's first tick already sees Quiet mode.
     let mode = actors::mode(&pool).await.map_err(|e| format!("{e:?}"))?;
     let (mode_tx, mode_rx) = tokio::sync::watch::channel(mode);
+    let flags = actors::flags(&pool).await.map_err(|e| format!("{e:?}"))?;
+    let (flags_tx, flags_rx) = tokio::sync::watch::channel(flags);
     // rest_for_one, in dependency order: everything after the bus publishes on it, and the PR server asks the queue.
     let terminals = local::terminals::Terminals::new(pool.clone())?
         .with_mode(mode_rx.clone())
@@ -256,7 +261,11 @@ pub async fn start_actors_with_search(
         ROOT_FLAGS,
         vec![
             ChildSpec::worker("event_bus", &bus, tick_every),
-            ChildSpec::worker("settings", &settings, (pool.clone(), mode_tx)),
+            ChildSpec::worker(
+                "settings",
+                &settings,
+                (pool.clone(), mode_tx, flags_tx, ledger.clone()),
+            ),
             // Local PRs start later: the forges hold their handle, made above.
             ChildSpec::worker(
                 "forges",
@@ -375,6 +384,7 @@ pub async fn start_actors_with_search(
         pool: pool.clone(),
         root: Arc::new(root),
         settings,
+        flags: flags_rx,
         forges,
         goals,
         local_prs,
@@ -482,6 +492,7 @@ pub fn app(actors: &Actors) -> Router {
         issues: actors.issues.clone(),
         goals: actors.goals.clone(),
         inbox: actors.inbox.clone(),
+        flags: actors.flags.clone(),
         pool: actors.pool.clone(),
     })
     .register(connect);

@@ -115,7 +115,7 @@ The repo is on Forgejo (`origin` = `git.example.com/rh/anvil`). You may commit, 
 |---|---|
 | `packages/design-system/README.md` | adding or changing a design-system component, or the storybook |
 | `docs/goal-spec-workflow.md` | anything in the goal flow: setup, groups, review, the final gate, the work queue. It is the source of truth: a change to the flow changes it in the same PR |
-| `docs/adding-a-group.md` | adding a feature: the proto → actor → service → UI wiring, mocks, tests |
+| `docs/adding-a-group.md` | adding a feature: the proto → actor → service → UI wiring, mocks, tests, feature flags |
 | `docs/decisions.md` | changing a library or a design choice recorded there |
 | `docs/continuous-integration.md` | CI, its cache, or the perf spec |
 | `docs/parity.md` | touching a screen or test ported from the donor: what was kept, changed or dropped |

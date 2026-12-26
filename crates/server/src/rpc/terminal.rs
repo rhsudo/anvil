@@ -7,6 +7,7 @@ pub struct TerminalSvc {
     pub issues: crate::local::issues::Issues,
     pub goals: crate::local::goals::Goals,
     pub inbox: crate::local::inbox::Inbox,
+    pub flags: tokio::sync::watch::Receiver<crate::flags::Flags>,
     pub pool: sqlx::SqlitePool,
 }
 
@@ -53,17 +54,19 @@ impl TerminalService for TerminalSvc {
             self.inbox.watch(),
             self.terminals.mode(),
             self.goals.watch_work(),
+            self.flags.clone(),
             None::<Vec<GoalStart>>,
         );
         let lists = futures::stream::unfold(
             state,
-            |(mut rx, mut px, mut ix, mut mx, mut wx, sent)| async move {
+            |(mut rx, mut px, mut ix, mut mx, mut wx, mut fx, sent)| async move {
                 if let Some(sent) = sent {
                     tokio::select! {
                         r = rx.changed() => r.ok()?,
                         r = px.changed() => r.ok()?,
                         r = ix.changed() => r.ok()?,
                         r = mx.changed() => r.ok()?,
+                        r = fx.changed() => r.ok()?,
                         // The queue's list is sent again at every pass (every 2 s): only other starts are news here.
                         r = async { wx.wait_for(|w| w.starts != sent).await.map(|_| ()) } => r.ok()?,
                     }
@@ -72,9 +75,10 @@ impl TerminalService for TerminalSvc {
                 r.proposals = px.borrow_and_update().proposals.clone();
                 r.inbox = Some(ix.borrow_and_update().clone()).into();
                 r.mode = mx.borrow_and_update().wire().into();
+                r.flags = fx.borrow_and_update().wire();
                 r.starts = wx.borrow_and_update().starts.clone();
                 let sent = Some(r.starts.clone());
-                Some((Ok(r), (rx, px, ix, mx, wx, sent)))
+                Some((Ok(r), (rx, px, ix, mx, wx, fx, sent)))
             },
         );
         Response::stream_ok(lists)

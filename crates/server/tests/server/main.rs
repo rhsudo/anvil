@@ -18,6 +18,7 @@ mod ci;
 mod code_search;
 mod comments;
 mod commits;
+mod flags;
 mod goals;
 mod guide;
 mod illustration_check;
