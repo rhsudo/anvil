@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds Code-OSS's server (reh) at the version pinned in packages/workbench/server.json, uploads it to Forgejo's
-# generic packages and prints its sha256 for server.json. Run on the Mac once per version bump (docs/decisions.md,
+# generic packages and prints its sha256 for server.json. Run on the Mac once per version or revision (docs/decisions.md,
 # Workbench server): `just workbench-server-build darwin-arm64`, then `linux-arm64` (in Docker).
 # Needs FORGEJO_TOKEN (packages: write). About 40–60 minutes per platform.
 set -euo pipefail
@@ -10,11 +10,14 @@ pin="${PIN:-$root/packages/workbench/server.json}"
 version="$(jq -r .vscode.version "$pin")"
 commit="$(jq -r .vscode.commit "$pin")"
 package="$(jq -r .package "$pin")"
+# The same VS Code built again gets its own name: caches and the package keep the old file under the old one.
+build="$version-$(jq -r .revision "$pin")"
 cache="${ANVIL_BUILD_CACHE:-$HOME/.cache/anvil}"
-out="$cache/vscode-reh-$platform-$version.tar.gz"
+out="$cache/vscode-reh-$platform-$build.tar.gz"
 mkdir -p "$cache"
 
 if [ "${INSIDE_BUILD:-}" != 1 ]; then
+  : "${FORGEJO_TOKEN:?FORGEJO_TOKEN with packages: write}"
   case "$platform" in
     linux-*)
       # A named volume for the checkout: a bind mount from macOS makes npm ci crawl. Bookworm, as CI's container, so the
@@ -29,9 +32,9 @@ if [ "${INSIDE_BUILD:-}" != 1 ]; then
     *) echo "unknown platform $platform" >&2; exit 1 ;;
   esac
   sum="$(shasum -a 256 "$out" | cut -d' ' -f1)"
-  curl -sSf -X PUT -H "Authorization: token ${FORGEJO_TOKEN:?FORGEJO_TOKEN with packages: write}" \
-    --upload-file "$out" "$package/$version/vscode-reh-$platform.tar.gz"
-  echo "uploaded $package/$version/vscode-reh-$platform.tar.gz"
+  curl -sSf -X PUT -H "Authorization: token $FORGEJO_TOKEN" \
+    --upload-file "$out" "$package/$build/vscode-reh-$platform.tar.gz"
+  echo "uploaded $package/$build/vscode-reh-$platform.tar.gz"
   echo "\"$platform\": \"$sum\""
   exit 0
 fi
@@ -65,10 +68,14 @@ for ext in copilot mermaid-markdown-features microsoft-authentication php-langua
   jake tunnel-forwarding; do
   rm -rf "$reh/extensions/$ext"
 done
+# Their packages too: GitHub's terms forbid shipping copilot-api with an app (docs/decisions.md, Workbench server).
+rm -rf "$reh/node_modules/@vscode/copilot-api" "$reh/node_modules/@github/copilot"*
+left="$(find "$reh" -path '*/@vscode/copilot-api' -prune -print -o -path '*/@github/copilot*' -prune -print)"
+[ -z "$left" ] || { printf 'Copilot packages are still in the server:\n%s\n' "$left" >&2; exit 1; }
 # Extensions come from Open VSX (Code-OSS ships no gallery).
 jq '.extensionsGallery = {serviceUrl: "https://open-vsx.org/vscode/gallery", itemUrl: "https://open-vsx.org/vscode/item", resourceUrlTemplate: "https://open-vsx.org/vscode/unpkg/{publisher}/{name}/{version}/{path}"}' \
   "$reh/product.json" >"$reh/product.json.new" && mv "$reh/product.json.new" "$reh/product.json"
-tar czf "${OUT:-$cache}/vscode-reh-$platform-$version.tar.gz" -C "$(dirname "$reh")" "vscode-reh-$platform"
+tar czf "${OUT:-$cache}/vscode-reh-$platform-$build.tar.gz" -C "$(dirname "$reh")" "vscode-reh-$platform"
 # The source (about 7 GB with its node_modules) and the unpacked server are needed only for this build: the tarball
 # is all that's kept. The next version bump clones again.
 cd /

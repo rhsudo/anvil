@@ -112,7 +112,8 @@ case "$git_dir/" in "$root"/*) ;; *) vols+=("$git_dir:$git_dir:ro") ;; esac
 # The workbench server is a Forgejo package that needs a token: seed the cache volume from the Mac's pinned tarball
 # instead, through stdin (no host path mounted, no token passed), once its copy matches the pinned checksum.
 version="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$tmp/server.json" | head -1)"
-reh="vscode-reh-linux-arm64-$version.tar.gz"
+revision="$(sed -n 's/.*"revision": *\([0-9]*\).*/\1/p' "$tmp/server.json" | head -1)"
+reh="vscode-reh-linux-arm64-$version-$revision.tar.gz"
 cache="${ANVIL_BUILD_CACHE:-$HOME/.cache/anvil}"
 if [ "$(uname -m)" = arm64 ] && [ -f "$cache/$reh" ] &&
   ! docker run --rm -v anvil-ci-build-cache:/c "$image" test -f "/c/$reh"; then

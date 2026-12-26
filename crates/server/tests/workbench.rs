@@ -78,6 +78,22 @@ fn the_server_is_found_beside_the_running_program() {
     );
 }
 
+/// The app ships this server whole, and the licence of `@vscode/copilot-api` forbids that (docs/decisions.md, Workbench
+/// server).
+#[test]
+fn the_server_carries_no_copilot_packages() {
+    // Anywhere in it: a package can sit in another's own node_modules.
+    let out = Command::new("find")
+        .arg(server())
+        .args(["-path", "*/@vscode/copilot-api", "-prune", "-print", "-o"])
+        .args(["-path", "*/@github/copilot*", "-prune", "-print"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "no server in target/: {out:?}");
+    let found = String::from_utf8_lossy(&out.stdout);
+    assert!(found.is_empty(), "Copilot packages:\n{found}");
+}
+
 #[tokio::test]
 async fn server_listens_on_a_private_socket() {
     let _one = ONE_AT_A_TIME.lock().await;

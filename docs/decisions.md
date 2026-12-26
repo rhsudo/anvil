@@ -569,18 +569,18 @@ Extensions, files, search, git and the terminal run in a sidecar: VS Code's remo
 workspace is `vscode-remote`.
 
 - **The pair.** `monaco-vscode-api` 40.1.0 is built from VS Code 1.145.2 (commit `c4453f8e`), and the server is pinned at that same commit: the server refuses a client from another commit. Both pins live in the repo:
-  - `packages/workbench/server.json` holds the version, commit and sha256 per platform.
+  - `packages/workbench/server.json` holds the version, commit, the build's revision and sha256 per platform.
   - `packages/workbench/package.json` holds the `monaco-vscode-api` version.
   - `scripts/fetch-workbench-server.sh --check-pair` checks the pair against the release's own `config.vscode`.
   - The fetch also checks the commit in the unpacked `product.json`.
 - **Built from source, not VSCodium's.** No VSCodium reh newer than 1.121.0 shares a VS Code version with a
   `monaco-vscode-api` release, and the latest rust-analyzer on Open VSX needs VS Code ^1.144. Chase's fetch used
   Microsoft's own server, which is not open source. So `just workbench-server-build <platform>` builds Code - OSS's
-  reh from Microsoft's source on the reader's Mac, once per version bump and never in CI:
+  reh from Microsoft's source on the reader's Mac, once per version or revision and never in CI:
   1. It skips Copilot's packaging step.
-  2. It drops the built-ins Chase drops (Copilot, Microsoft sign-in and others).
+  2. It drops the built-ins Chase drops (Copilot, Microsoft sign-in and others), and Copilot's packages.
   3. It points the gallery at Open VSX.
-  4. It uploads the tarball as a Forgejo generic package (`rh/vscode-reh/<version>/vscode-reh-<platform>.tar.gz`).
+  4. It uploads the tarball as a Forgejo generic package (`rh/vscode-reh/<version>-<revision>/vscode-reh-<platform>.tar.gz`).
   5. It prints the sha256 for `server.json`.
 
   Platforms: `darwin-arm64` (the Mac) and `linux-arm64`, which is built in Docker and matches the CI runner. The
@@ -595,13 +595,24 @@ workspace is `vscode-remote`.
   fails rather than shipping. At run time `default_server()` looks beside the running program (`Resources/` in the
   app, `target/` for a cargo build) or at `ANVIL_WORKBENCH_SERVER`. Never at the checkout: group 1 baked
   `CARGO_MANIFEST_DIR` in as a shortcut and the built app worked only next to its source; CI now fails on that.
+- **No Copilot packages** (2026-12-26). GitHub's terms for `@vscode/copilot-api` forbid shipping it combined with
+  another application, and Anvil doesn't want its Copilot service. The build removes it and `@github/copilot*` from the
+  server's `node_modules`, and fails if any is left anywhere in the server, so none is uploaded. The fetch removes
+  nothing: it would hide a bad build. Revision 1.145.2-2 is the first without them. Only VS Code's agent host imports
+  them, so it can't start: VS Code's own chat may ask for it, Anvil doesn't.
+  `the_server_carries_no_copilot_packages` (crates/server/tests/workbench.rs) checks the whole fetched server.
+- **The build's revision** (2026-12-26). `revision` in `server.json` tells two builds of one VS Code version apart: it is
+  in the tarball's name in the cache and in its upload path, so a new build never takes the old one's place and another
+  branch keeps fetching the one it pins. An unpacked server is current only when it came from the pinned tarball:
+  the fetch keeps that tarball's sha256 in `target/workbench-server-sha256`, outside the folder the app bundles.
 - **No redistribution.** The tarball lives only in the owner's Forgejo package and inside the app; it is never
   published on its own. A fork builds and hosts its own: set `package` in `server.json` to the fork's Forgejo generic
   package, run `just workbench-server-build <platform>` (it uploads there and prints the sha256), paste the sums into
   `server.json`, and give its CI a token to read the package.
 - **To bump:**
   1. Pick a `monaco-vscode-api` release.
-  2. Set its `config.vscode` version and commit in `server.json`.
+  2. Set its `config.vscode` version and commit in `server.json`, and `revision` back to 1. To build the same version
+     again (the build script changed what goes in), change only `revision`: raise it by 1, never reuse one.
   3. Run the build for each platform, paste the sums, and run the fetch.
 - **A private socket, no port.** `crates/server/src/workbench.rs` starts the server once, on first use:
   - It listens on `workbench.sock` beside `anvil.sock`, mode 0600 (`--socket-path`), never a TCP port.

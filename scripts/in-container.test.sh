@@ -139,13 +139,13 @@ rm "$stub/noimage"
 fixture
 mkdir "$stub/cache"
 touch "$stub/unseeded"
-tarball="$stub/cache/vscode-reh-linux-arm64-1.0.0.tar.gz"
+tarball="$stub/cache/vscode-reh-linux-arm64-1.0.0-2.tar.gz"
 echo workbench >"$stub/good"
 echo "PRIVATE, not the pinned tarball" >"$stub/other"
-pin() { printf '{\n  "version": "1.0.0",\n  "linux-arm64": "%s"\n}\n' "$(shasum -a 256 <"$1" | cut -d' ' -f1)" >"$wt/packages/workbench/server.json"; }
+pin() { printf '{\n  "version": "1.0.0",\n  "revision": 2,\n  "linux-arm64": "%s"\n}\n' "$(shasum -a 256 <"$1" | cut -d' ' -f1)" >"$wt/packages/workbench/server.json"; }
 pin "$stub/private"
 ln -s "$stub/private" "$tarball"
-refused "the tarball, a link whose target has the pinned checksum" "1.0.0.tar.gz: it is a link"
+refused "the tarball, a link whose target has the pinned checksum" "1.0.0-2.tar.gz: it is a link"
 rm "$tarball"
 pin "$stub/good"
 cp "$stub/other" "$tarball"

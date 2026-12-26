@@ -54,7 +54,7 @@ gen:
     cd packages/web && npm run gen
 
 # Build the workbench's server (Code - OSS reh) for a platform, upload it to Forgejo and print its sha256 for
-# packages/workbench/server.json. Once per version bump, on the Mac (docs/decisions.md, Workbench server).
+# packages/workbench/server.json. Once per version or revision, on the Mac (docs/decisions.md, Workbench server).
 workbench-server-build platform="darwin-arm64":
     scripts/build-workbench-server.sh {{platform}}
 
