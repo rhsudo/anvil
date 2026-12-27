@@ -11,6 +11,9 @@ cd "$(dirname "$0")/.."
 # The runner shares 16 GB with Forgejo: linking the server's test binaries all at once ran it out (the linker killed by
 # SIGKILL, PR #105, 2026-12-08). Four at a time; a reader's own setting wins.
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
+# Most of the server's tests wait on processes and timers, not on the processor: 16 at once take under 5 min where 8 take
+# 8 (8 cores, 16 GB). At 32 a few fail now and then under the load (ANVIL-441).
+export RUST_TEST_THREADS="${RUST_TEST_THREADS:-16}"
 buf=packages/web/node_modules/.bin/buf
 
 # The root's too: the kit's pi extension tests (run by the UI's) resolve sandbox-runtime from it.
