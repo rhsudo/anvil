@@ -109,26 +109,28 @@ const NOT_COMPILED: &str = "could not compile";
 /// A fact's test: its file and its name.
 pub type Test<'a> = (&'a str, &'a str);
 
+fn is_rust(file: &str) -> bool {
+    std::path::Path::new(file)
+        .extension()
+        .is_none_or(|e| e == "rs")
+}
+
+/// The commands a verify joins.
+fn parts(command: &str) -> impl Iterator<Item = &str> {
+    command.split("&&").flat_map(|p| p.split([';', '|', '\n']))
+}
+
 /// The part of `command` whose cargo run holds the test: a verify may join commands (`cargo test a && grep -q b c`),
 /// and another part's flags or output say nothing about this test. None for another runner's test, by its file.
 fn cargo_part<'a>(command: &'a str, (file, name): Test) -> Option<&'a str> {
-    let rust = |f: &str| {
-        std::path::Path::new(f)
-            .extension()
-            .is_none_or(|e| e == "rs")
-    };
-    if !rust(file) {
+    if !is_rust(file) {
         return None;
     }
-    let parts = || {
-        command
-            .split("&&")
-            .flat_map(|p| p.split([';', '|', '\n']))
-            .filter(|p| p.contains(CARGO))
-    };
+    let parts = || parts(command).filter(|p| p.contains(CARGO));
     parts()
         .filter(|p| holds(p, name))
         .last()
+        .or_else(|| parts().filter(|p| cargo_runs_file(p, file)).last())
         .or_else(|| parts().last())
 }
 
@@ -149,13 +151,95 @@ fn holds(text: &str, name: &str) -> bool {
         })
 }
 
-/// The command that runs the test called `name`: the latest of the approved `verifies` (in plan order) that names it.
-pub fn command_for<'a>(name: &str, verifies: &'a [String]) -> Option<&'a str> {
-    verifies
-        .iter()
-        .rev()
-        .map(String::as_str)
-        .find(|v| holds(v, name))
+/// The command that runs `test`: the latest of the approved `verifies` (in plan order) that names it, else the latest
+/// that names its module or file.
+pub fn command_for<'a>(test: Test, verifies: &'a [String]) -> Option<&'a str> {
+    let (file, name) = test;
+    let latest =
+        |runs: &dyn Fn(&str) -> bool| verifies.iter().rev().map(String::as_str).find(|&v| runs(v));
+    latest(&|v| holds(v, name)).or_else(|| {
+        latest(&|v| {
+            parts(v).any(|p| {
+                if is_rust(file) {
+                    cargo_runs_file(p, file)
+                } else {
+                    runner_runs_file(p, file)
+                }
+            })
+        })
+    })
+}
+
+/// Whether `part` is a cargo run of all the tests in `file`: its filter is the file's module, or `--test` names the
+/// file and nothing filters it.
+fn cargo_runs_file(part: &str, file: &str) -> bool {
+    let Some((_, args)) = part.split_once(CARGO) else {
+        return false;
+    };
+    let (mut target, mut filters) = (None, vec![]);
+    let mut words = args.split_whitespace().map(unquoted);
+    while let Some(w) = words.next() {
+        match w {
+            "--test" => target = words.next(),
+            "-p" | "--package" | "-F" | "--features" | "--bin" | "--example" | "--bench"
+            | "--skip" => {
+                words.next();
+            }
+            _ if w.starts_with('-') || w.contains('>') => {}
+            _ => filters.push(w.trim_end_matches("::")),
+        }
+    }
+    let path = file.strip_suffix(".rs").unwrap_or(file);
+    let path = path
+        .strip_suffix("/mod")
+        .or_else(|| path.strip_suffix("/main"))
+        .unwrap_or(path);
+    let module = path.rsplit('/').next().unwrap_or(path);
+    // The integration test cargo builds the file into: `tests/<target>.rs` or `tests/<target>/…`.
+    let built = path
+        .strip_prefix("tests/")
+        .or_else(|| {
+            let (root, rest) = path.split_once("/tests/")?;
+            (!root.split('/').any(|f| f == "src")).then_some(rest)
+        })
+        .and_then(|rest| rest.split('/').next());
+    if built == Some(module) {
+        // Its tests have no module before their names, so only the target can name them.
+        return target == built && filters.is_empty();
+    }
+    let names = |f: &str| f.rsplit("::").next() == Some(module);
+    (target.is_none() || target == built)
+        && filters
+            .iter()
+            .any(|f| names(f) || f.strip_suffix("::tests").is_some_and(names))
+}
+
+/// Whether `part` is another runner's run of all of `file`: it names the file, with no line and no filter by title.
+fn runner_runs_file(part: &str, file: &str) -> bool {
+    let is_file = |w: &str| {
+        let w = w.trim_start_matches("./");
+        w.contains('.')
+            && file
+                .strip_suffix(w)
+                .is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
+    };
+    let filters = |w: &str| {
+        let flag = w.split('=').next().unwrap_or(w);
+        matches!(flag, "-g" | "-t")
+            || flag.starts_with("--grep")
+            || matches!(flag, "--testNamePattern" | "--test-name-pattern")
+    };
+    let words: Vec<&str> = part.split_whitespace().map(unquoted).collect();
+    // A shell's own `test -f <file>` or a grep in the file runs nothing.
+    let runner = words
+        .first()
+        .is_some_and(|w| !matches!(*w, "test" | "grep" | "rg" | "!"))
+        && words.iter().any(|w| !is_file(w) && w.contains("test"));
+    runner && words.iter().any(|w| is_file(w)) && !words.iter().any(|w| filters(w))
+}
+
+fn unquoted(word: &str) -> &str {
+    word.trim_matches(['"', '\''])
 }
 
 /// Whether `path`, a test's path as libtest prints it (`module::name`), is the test called `name`.
@@ -177,13 +261,14 @@ fn result(output: &str, name: &str, result: &str) -> bool {
     })
 }
 
-/// Whether a run that passed really ran the test: a filter that matches nothing passes too. Only cargo's output is
-/// read; `cargo test -q` names no passing test, so there one passing test is enough.
+/// Whether a run that passed really ran the test: a filter that matches nothing passes too. `cargo test -q <name>`
+/// names no passing test, so there one passing test is enough, and another runner's output is read only when the command
+/// doesn't name the test: a module or file passes without it.
 fn ran(command: &str, test: Test, output: &str) -> bool {
     let Some(part) = cargo_part(command, test) else {
-        return true;
+        return holds(command, test.1) || output.lines().any(|l| passed(l, test.1));
     };
-    let quiet = part.split_whitespace().any(|w| w == "-q" || w == "--quiet");
+    let quiet = holds(part, test.1) && part.split_whitespace().any(|w| w == "-q" || w == "--quiet");
     result(output, test.1, "ok")
         || quiet
             && output.lines().any(|l| {
@@ -204,6 +289,32 @@ fn failed(cargo: bool, name: &str, output: &str) -> bool {
             });
     }
     output.lines().any(|l| holds(l, name) && marked_failed(l))
+}
+
+/// Whether another runner's `line` says the test called `name` passed: a mark, then its title whole, with at most a
+/// duration or a retry after it (`  ✓  1 a.spec.ts:2:1 › it adds (1ms)`, `ok 1 - it adds`).
+fn passed(line: &str, name: &str) -> bool {
+    if !line.contains(['✓', '✔']) && !holds(line, "ok") || holds(line, "not ok") {
+        return false;
+    }
+    let mut line = line.trim_end();
+    loop {
+        if let Some(before) = line.strip_suffix(name) {
+            return before.trim_end().ends_with(['›', '>', '✓', '✔', '-']);
+        }
+        let cut = if line.ends_with(')') {
+            line.rfind(" (")
+        } else {
+            line.rfind(' ').filter(|at| {
+                let time = &line[at + 1..];
+                time.starts_with(|c: char| c.is_ascii_digit()) && time.ends_with(['s', 'm'])
+            })
+        };
+        let Some(at) = cut else {
+            return false;
+        };
+        line = line[..at].trim_end();
+    }
 }
 
 /// A failing test's line in the runners' lists: Playwright's and Vitest's marks, TAP's, or a numbered failure
@@ -278,17 +389,147 @@ mod tests {
         ]
         .map(str::to_owned);
         assert_eq!(
-            command_for("adds", &verifies),
+            command_for(ADDS, &verifies),
             Some("cargo test --test all -- adds other")
         );
         // A longer name isn't this one, nor this one a longer's.
-        assert_eq!(command_for("adds", &verifies[1..2]), None);
-        assert_eq!(command_for("adds_up", &verifies[..1]), None);
+        assert_eq!(command_for(ADDS, &verifies[1..2]), None);
+        assert_eq!(command_for(("tests/a.rs", "adds_up"), &verifies[..1]), None);
         assert_eq!(
-            command_for("it adds", &verifies),
+            command_for(IT_ADDS, &verifies),
             Some("npx playwright test -g \"it adds\"")
         );
-        assert_eq!(command_for("gone", &verifies), None);
+        assert_eq!(command_for(("tests/a.rs", "gone"), &verifies), None);
+    }
+
+    #[test]
+    fn a_verify_that_names_the_module_or_file_runs_the_test() {
+        let picks = |file: &str, verify: &str| {
+            command_for((file, "it adds"), &[verify.to_owned()]) == Some(verify)
+        };
+        let flags = "crates/server/tests/server/flags.rs";
+        for (file, verify) in [
+            (flags, "cargo test -p anvil-server --test server -- flags::"),
+            (flags, "cargo test -p anvil-server flags 2>&1"),
+            (
+                "crates/core/src/local/proof.rs",
+                "cargo test --lib local::proof::tests::",
+            ),
+            (
+                "crates/core/src/local/mod.rs",
+                "cargo test -p anvil-core local::",
+            ),
+            (
+                "crates/core/tests/plan.rs",
+                "cargo test -p anvil-core --test plan",
+            ),
+            (
+                "tests/server/main.rs",
+                "cargo test --test server -- --nocapture",
+            ),
+            ("e2e/flags.spec.ts", "npx playwright test e2e/flags.spec.ts"),
+            (
+                "packages/web/src/a.test.ts",
+                "cd packages/web && node --test 'src/a.test.ts'",
+            ),
+        ] {
+            assert!(picks(file, verify), "{file}: {verify}");
+        }
+        for (file, verify) in [
+            (
+                flags,
+                "cargo test -p anvil-server --test server -- flags::other",
+            ),
+            (
+                flags,
+                "cargo test -p anvil-server --test server -- --skip flags::",
+            ),
+            (flags, "cargo test -p flags"),
+            (flags, "cargo test --test flags"),
+            ("crates/core/tests/plan.rs", "cargo test --test plan other"),
+            (
+                "crates/core/tests/plan.rs",
+                "cargo test --test server plan::",
+            ),
+            (
+                "e2e/flags.spec.ts",
+                "npx playwright test e2e/flags.spec.ts:12",
+            ),
+            (
+                "e2e/flags.spec.ts",
+                "npx playwright test e2e/flags.spec.ts -g \"other\"",
+            ),
+            (
+                "e2e/flags.spec.ts",
+                "npx playwright test e2e/new-flags.spec.ts",
+            ),
+            ("e2e/flags.spec.ts", "test -f e2e/flags.spec.ts"),
+            ("e2e/flags.spec.ts", "grep -q test e2e/flags.spec.ts"),
+        ] {
+            assert!(!picks(file, verify), "{file}: {verify}");
+        }
+        // One that names the test wins over a later one that names its file.
+        let verifies = ["cargo test adds", "cargo test --test a"].map(str::to_owned);
+        assert_eq!(command_for(ADDS, &verifies), Some("cargo test adds"));
+        assert_eq!(
+            command_for(ADDS, &verifies[1..]),
+            Some("cargo test --test a")
+        );
+    }
+
+    #[test]
+    fn a_module_or_file_run_proves_only_a_test_it_shows_passing() {
+        // Another test's pass isn't this one's, and -q doesn't say whose it was.
+        let quiet = "cargo test -q --test a";
+        let dots = "running 1 test\n.\ntest result: ok. 1 passed; 0 failed";
+        assert_eq!(AtHead::of(quiet, ADDS, true, dots), AtHead::NotRun);
+        // Ignored, or not there at all.
+        let whole = "cargo test --test a";
+        for line in ["test adds ... ignored", "test other ... ok"] {
+            let output = format!("{line}\ntest result: ok. 1 passed; 0 failed; 1 ignored");
+            assert_eq!(AtHead::of(whole, ADDS, true, &output), AtHead::NotRun);
+            assert_eq!(AtBase::of(whole, ADDS, true, &output), AtBase::NotProven);
+        }
+        // The part that runs the module is read, not the last one.
+        let two = "cargo test --test a && cargo test -q other";
+        assert_eq!(AtHead::of(two, ADDS, true, dots), AtHead::NotRun);
+        let run = "npx playwright test e2e/a.spec.ts";
+        for line in [
+            "[run/1]   |   ✓  1 e2e/a.spec.ts:2:1 › it adds (1ms)",
+            "  ✓  1 e2e/a.spec.ts:2:1 › sums › it adds (retry #1) (1.2s)",
+            "✔ it adds (0.5ms)",
+            " ✓ src/a.test.ts > it adds 3ms",
+            "ok 1 - it adds",
+        ] {
+            assert_eq!(
+                AtHead::of(run, IT_ADDS, true, line),
+                AtHead::Passed,
+                "{line}"
+            );
+            assert_eq!(
+                AtBase::of(run, IT_ADDS, true, line),
+                AtBase::Passes,
+                "{line}"
+            );
+        }
+        for line in [
+            "··\n  2 passed (1s)",
+            "  -  1 e2e/a.spec.ts:2:1 › it adds",
+            "ok 1 - it adds # SKIP",
+            "  ✓  1 e2e/a.spec.ts:2:1 › it adds more (1ms)",
+            "  ✓  1 e2e/a.spec.ts:2:1 › when full it adds (1ms)",
+        ] {
+            assert_eq!(
+                AtHead::of(run, IT_ADDS, true, line),
+                AtHead::NotRun,
+                "{line}"
+            );
+            assert_eq!(
+                AtBase::of(run, IT_ADDS, true, line),
+                AtBase::NotProven,
+                "{line}"
+            );
+        }
     }
 
     #[test]
@@ -310,8 +551,9 @@ mod tests {
         assert_eq!(AtHead::of(quiet, ADDS, true, dots), AtHead::Passed);
         assert_eq!(AtHead::of(quiet, ADDS, true, none), AtHead::NotRun);
         assert_eq!(AtHead::of(RUN, ADDS, true, dots), AtHead::NotRun);
-        // Another runner's output isn't read.
-        assert_eq!(AtHead::of("npm test", IT_ADDS, true, ""), AtHead::Passed);
+        // Another runner's output isn't read when the command names the test.
+        let named = "npx playwright test -g \"it adds\"";
+        assert_eq!(AtHead::of(named, IT_ADDS, true, ""), AtHead::Passed);
     }
 
     #[test]

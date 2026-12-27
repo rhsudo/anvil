@@ -1239,7 +1239,8 @@ async fn the_verify_runs_each_facts_test_against_the_base() {
         run("new", "value_is_two") + " && grep -q twice src/lib.rs",
         run("both", "value_is_positive"),
         run("missing", "twice_is_four"),
-        run("alone", "b_is_absent"),
+        // Names the test's file, not the test.
+        run("alone", ""),
     );
     let goal = ready_with(
         &a,

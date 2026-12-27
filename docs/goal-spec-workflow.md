@@ -342,8 +342,9 @@ flowchart TD
   - *completeness:* every step and approval condition done, every accepted fact assigned to a group;
   - *correctness, checked by code:* every fact's named test exists and passes at the final head, so a later group
     can't break an earlier group's fact unseen; and it fails without the goal's change (Anvil runs the final test
-    files against the goal's base code). A test that passes either way proves nothing and is a finding. "Checked by
-    hand" facts are judged by the final review;
+    files against the goal's base code). A test that passes either way proves nothing and is a finding. The command is
+    the latest step verify that names the test, else the latest that names its module or file, which counts only when
+    its output shows the test passing. "Checked by hand" facts are judged by the final review;
   - *coherence:* the plan's decisions followed, every departure recorded.
 - **Final review:** the built-in AI review of the whole goal's diff, in the AI review panel, with the goal plan, every
   deviation and the verify's results passed in (its checkout has no `.anvil-goals/`). A PR of one group skips it: its

@@ -146,7 +146,7 @@ impl Proof {
                 format!("no approved step's verify runs its test (`{test}`)")
             }
             AtHead::NotRun => format!(
-                "its command passed without running its test (`{test}`): `{}`",
+                "its command passed without showing that its test ran (`{test}`): `{}`",
                 self.command.as_deref().unwrap_or_default()
             ),
             // An earlier one's was answered at its own gate.
@@ -914,7 +914,7 @@ async fn goal_verify(goals: &Goals, session: &str, job: &mut Job) -> Result<(), 
         let Some((file, name)) = proof::named(&f.test) else {
             continue;
         };
-        f.command = proof::command_for(name, &job.verifies).map(str::to_owned);
+        f.command = proof::command_for((file, name), &job.verifies).map(str::to_owned);
         let Some(command) = &f.command else {
             f.at_head = Some(AtHead::NotRun);
             continue;

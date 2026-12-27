@@ -15,6 +15,8 @@ export default defineConfig({
 	// Each spec file starts its own server and database (e2e/anvil.ts), built once here.
 	globalSetup: './e2e/build.ts',
 	workers: 1,
+	// Names each test that passed, in CI too (its default prints dots): the final gate reads them (proof.rs, `passed`).
+	reporter: 'list',
 	// The perf spec runs only on request (ANVIL_PERF=1): it takes minutes and CI timing is noise. docs/continuous-integration.md, Performance.
 	// e2e/isolation holds probes that fail on purpose: only scripts/e2e-isolation.test.sh runs them (ANVIL_E2E_PROBE=1).
 	testIgnore: [
