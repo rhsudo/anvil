@@ -4,7 +4,7 @@
 	// projection: the caller owns the rows and sorting.
 	import { emptyBox, emptyText, emptyTitle, focusRing, groupRow, sortBtn, starBtn, toneText } from '../classes.ts';
 	import Badge from './Badge.svelte';
-	import { prKey } from '../pr.ts';
+	import { briefingText, prKey } from '../pr.ts';
 	import type { PullRequestData, QueueGroup, Tone } from '../types.ts';
 	import type { Snippet } from 'svelte';
 
@@ -66,16 +66,6 @@
 		const c = row.checks;
 		if (!c || !c.total) return 'muted';
 		return c.failed ? 'danger' : c.running ? 'warn' : 'ok';
-	}
-
-	function briefingText(row: Row): string {
-		const b = row.briefing;
-		if (!b) return 'No briefing';
-		if (b.status === 'generating') return 'Briefing…';
-		if (b.status === 'queued') return 'Waiting to be briefed';
-		if (b.status === 'failed') return 'Briefing failed';
-		if (b.summary) return (b.stale ? '⟳ ' : '') + b.summary;
-		return 'No briefing';
 	}
 </script>
 

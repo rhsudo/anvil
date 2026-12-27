@@ -1,7 +1,7 @@
 // The queue as the server last sent it, plus the optimistic actions still in flight. One Watch stream per page.
 import { queue } from './api.ts';
 import { startOptimistic, type Expectation, type Pending } from './optimistic.ts';
-import type { QueueRow, QueueSnapshot } from '../client/anvil/v1/queue_pb.ts';
+import type { PullRequest, QueueRow, QueueSnapshot } from '../client/anvil/v1/queue_pb.ts';
 
 export const store = $state({
 	snapshot: undefined as QueueSnapshot | undefined,
@@ -36,6 +36,12 @@ export function act(expect: Expectation, call: () => Promise<unknown>) {
 	);
 	store.pending = [...store.pending, p];
 }
+
+/** The snooze choices for one PR: "Until checks finish" is for the reader's own. */
+export const snoozePresets = async (m: PullRequest, login: string) => (await queue.snoozePresets({ own: m.author.toLowerCase() === login.toLowerCase() })).presets;
+
+/** Snoozes a PR until a time (epoch ms, 0 for none) or an event. */
+export const snooze = (url: string, until: bigint, on: string[]) => act({ url, field: 'snoozed', value: true }, () => queue.snooze({ urls: [url], until, on }));
 
 function expected(url: string, field: Expectation['field']): boolean | undefined {
 	const p = store.pending.findLast((x) => x.expect.url === url && x.expect.field === field && x.state !== 'failed');

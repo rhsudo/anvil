@@ -1,6 +1,5 @@
 <script lang="ts">
-	import { queue } from '#lib/api.ts';
-	import { act } from '#lib/queue.svelte.ts';
+	import { snooze as snoozePr, snoozePresets } from '#lib/queue.svelte.ts';
 	import type { PullRequest, SnoozePreset } from '../client/anvil/v1/queue_pb.ts';
 	import { btn, input } from '@anvil/design-system';
 
@@ -47,13 +46,12 @@
 
 	async function loadPresets() {
 		if (presets.length) return;
-		const own = m.author.toLowerCase() === login.toLowerCase();
-		presets = (await queue.snoozePresets({ own })).presets;
+		presets = await snoozePresets(m, login);
 	}
 
 	function snooze(until: bigint, on: string[]) {
 		if (menu) menu.open = false;
-		act({ url: m.url, field: 'snoozed', value: true }, () => queue.snooze({ urls: [m.url], until, on }));
+		snoozePr(m.url, until, on);
 	}
 
 	function snoozeCustom(event: SubmitEvent) {

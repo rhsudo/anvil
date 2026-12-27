@@ -17,7 +17,7 @@
 		toneText
 	} from '../classes.ts';
 	import Badge from './Badge.svelte';
-	import { prKey } from '../pr.ts';
+	import { briefingText, prKey } from '../pr.ts';
 	import type { PullRequestData, QueueColumn, QueueGroup, Tone } from '../types.ts';
 	import type { Snippet } from 'svelte';
 
@@ -82,16 +82,6 @@
 		const c = row.checks;
 		if (!c || !c.total) return 'no checks';
 		return `${c.passed}/${c.total}${c.running ? ' ···' : ''}`;
-	}
-
-	function briefingText(row: Row): string {
-		const b = row.briefing;
-		if (!b) return 'No briefing';
-		if (b.status === 'generating') return 'Briefing…';
-		if (b.status === 'queued') return 'Waiting to be briefed';
-		if (b.status === 'failed') return 'Briefing failed';
-		if (b.summary) return (b.stale ? '⟳ ' : '') + b.summary;
-		return 'No briefing';
 	}
 </script>
 

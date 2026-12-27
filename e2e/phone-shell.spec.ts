@@ -319,7 +319,7 @@ test('a page without a phone layout says so and opens its desktop version; VS Co
 	await expect(open).toBeVisible();
 
 	// No tab, and nothing under More, leads to a broken page.
-	for (const url of ['/goals', '/work', '/queue', '/overview', '/local', '/', `/local/review?path=${encodeURIComponent(dir)}`, '/pr/team/phone/1']) {
+	for (const url of ['/goals', '/work', '/overview', '/local', '/', `/local/review?path=${encodeURIComponent(dir)}`, '/pr/team/phone/1']) {
 		await page.goto(url);
 		await expect(open, url).toBeVisible();
 	}
@@ -550,6 +550,7 @@ test("the phone's pages load no VS Code, editor or terminal code", async ({ page
 		[`/inbox?thread=${threadId}`]: page.getByRole('textbox', { name: 'Write a reply' }),
 		[inbox(planner)]: page.getByTestId('proposal-body').getByRole('group', { name: 'Diagram' }),
 		'/new-issue': page.getByRole('textbox', { name: 'The problem' }),
+		'/queue': page.getByTestId('review-list'),
 		'/sessions': page.getByRole('main').getByRole('link').first(),
 		'/more': page.getByText('Connected')
 	};
