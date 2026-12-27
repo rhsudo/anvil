@@ -108,10 +108,11 @@
 	}
 	const levelOptions = (levels: string[], empty = 'Lowest') => [{ value: '', label: empty }, ...levels.map((l) => ({ value: l, label: l }))];
 
-	// The session tools' states, live while this page is open (the stream is opened here only).
+	// The session tools' states, live while their section shows: each open stream holds one of the browser's six connections.
 	let tools = $state<WatchSessionToolsResponse>();
 	let toolsError = $state('');
 	$effect(() => {
+		if (current.title !== 'Session tools') return;
 		const stop = new AbortController();
 		void (async () => {
 			while (!stop.signal.aborted) {
@@ -338,8 +339,9 @@
 		if (await authCall(() => auth.setToken({ token }))) token = '';
 	}
 
-	// The tick: the event stream, open only while this page is.
-	onMount(() => {
+	// The tick: the event stream, open only while Diagnostics shows.
+	$effect(() => {
+		if (current.title !== 'Diagnostics') return;
 		const abort = new AbortController();
 		void watchHealth(abort.signal);
 		return () => abort.abort();

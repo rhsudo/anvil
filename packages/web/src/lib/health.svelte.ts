@@ -1,4 +1,4 @@
-// The server's health: the failed banner (every page) polls Check; the home page's tick reads the Watch stream.
+// The server's health: the failed banner (every page) polls Check; the tick in Settings › Diagnostics reads the Watch stream.
 import { health } from './api.ts';
 import { type Health, onHealthCheck, onHealthEvent, onHealthMissed } from './health.ts';
 

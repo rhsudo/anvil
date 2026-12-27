@@ -21,8 +21,8 @@ test('page talks to the service: unary call, event stream, saved setting', async
 });
 
 // A browser allows six connections per host and each open stream holds one, so the app-wide failed banner polls Check
-// instead of holding the health stream; only the home page's tick reads it (Guide and review together choked the UI).
-test('the failed banner polls Check, and only the home page holds the health stream', async ({ page }) => {
+// instead of holding the health stream; only the tick in Settings › Diagnostics reads it (Guide and review together choked the UI).
+test('the failed banner polls Check, and only Settings › Diagnostics holds the health stream', async ({ page }) => {
 	let watches = 0;
 	page.on('request', (r) => {
 		if (r.url().includes('HealthService/Watch')) watches++;
@@ -32,7 +32,7 @@ test('the failed banner polls Check, and only the home page holds the health str
 	);
 	await page.goto('/queue');
 	await expect(page.getByTestId('server-failed')).toContainText('reached max restart intensity');
-	// Longer than a poll: still no stream away from the home page.
+	// Longer than a poll: still no stream away from Diagnostics.
 	await page.waitForTimeout(6000);
 	expect(watches).toBe(0);
 

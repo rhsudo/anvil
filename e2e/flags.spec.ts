@@ -51,18 +51,28 @@ test('Settings › Features switches a flag and keeps it', async ({ page }) => {
 	await expect(section(page)).not.toContainText('Not changed.');
 });
 
-test('The github flag shows the GitHub adapter', async ({ page, browser, baseURL }) => {
-	// A second window, open on the adapters all along: it follows each switch without a reload. In a context of its own:
-	// Settings holds four streams, and two pages of one context share the browser's six connections.
-	const window = await browser.newContext({ baseURL });
-	const other = await window.newPage();
-	await other.goto('/');
-	await expect(other.getByTestId('adapter-forgejo')).toBeVisible();
+/** Shows the two sections with a stream of their own, each live, then leaves them: a stream left open would hold a connection. */
+async function visitStreams(page: Page) {
+	await page.goto('/?section=diagnostics');
+	await expect(page.getByTestId('tick')).not.toHaveText('0');
+	await page.getByRole('link', { name: 'Session tools', exact: true }).click();
+	await expect(page.getByRole('button', { name: 'Install missing' })).toBeEnabled();
+	await page.getByRole('link', { name: 'Adapters', exact: true }).click();
+	await expect(page.getByTestId('adapter-forgejo')).toBeVisible();
+}
+
+test('The github flag shows the GitHub adapter', async ({ page, context }) => {
+	// A second tab, open on the adapters all along: it follows each switch without a reload. In the same browser context,
+	// so both share the browser's six connections.
+	const other = await context.newPage();
+	await visitStreams(other);
 	const row = other.getByTestId('adapter-github');
 
-	const github = await features(page);
+	await visitStreams(page);
+	await page.getByRole('link', { name: 'Features', exact: true }).click();
+	const github = page.getByRole('switch', { name: 'github', exact: true });
 	await expect(github).not.toBeChecked();
-	// The flags have come to the other window too: its Features section lists them.
+	// The flags have come to the other tab too: its Features section lists them.
 	await other.getByRole('link', { name: 'Features', exact: true }).click();
 	await expect(other.getByRole('switch', { name: 'github', exact: true })).toBeVisible();
 	await other.getByRole('link', { name: 'Adapters', exact: true }).click();
@@ -76,5 +86,5 @@ test('The github flag shows the GitHub adapter', async ({ page, browser, baseURL
 
 	await github.click();
 	await expect(row).toHaveCount(0);
-	await window.close();
+	await other.close();
 });

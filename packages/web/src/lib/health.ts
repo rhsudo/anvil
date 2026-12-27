@@ -26,7 +26,7 @@ export function onHealthCheck(state: Health, check: { failed: string }) {
 	state.missed = 0;
 }
 
-/** A stream event moves the home page's tick. The banner's `failed` is Check's alone: two writers could disagree. */
+/** A stream event moves the tick in Settings › Diagnostics. The banner's `failed` is Check's alone: two writers could disagree. */
 export function onHealthEvent(state: Health, event: { tick: bigint; failed: string }) {
 	state.streamError = '';
 	if (!event.failed) state.tick = Number(event.tick);
