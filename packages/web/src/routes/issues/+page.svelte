@@ -27,13 +27,13 @@
 	import { Banner, EmptyState, Icon, Menu, PRTabs, ProgressBar, SearchField, SegmentedControl, Toolbar, btn, input, paneTitle, pill, textarea, toneText, type Tone } from '@anvil/design-system';
 	import { issue as issues, work } from '#lib/api.ts';
 	import { agentLabel } from '#lib/agents.ts';
-	import { proposals } from '#lib/issues.svelte.ts';
 	import { WorkState, type Orchestration, type WorkItem, type WorkRepository } from '../../client/anvil/v1/work_pb.ts';
 	import { NO_MILESTONE, dueDate, laneLine, laneOrder, matches, overdue, priorityRank, readyGroup, type Lane, type ReadyGroup } from '#lib/board.ts';
-	import { board, boardCards, cardHref, loadBoard, type Card as BoardCard } from '#lib/boardCards.svelte.ts';
+	import { board, boardCards, cardHref, followBoard, loadBoard, type Card as BoardCard } from '#lib/boardCards.svelte.ts';
 	import { folderName, kindLabel } from '#lib/terminals.svelte.ts';
 	import { compact, short } from '#lib/duration.ts';
-	import { localPr, prHref } from '#lib/prLinks.ts';
+	import { prParams } from '#lib/links.ts';
+	import { goalPrHref, localPr, prHref, prLabel } from '#lib/prLinks.ts';
 	import { assistant } from '#lib/mode.svelte.ts';
 	import type { Lane as RepoLane } from '../../client/anvil/v1/issue_pb.ts';
 
@@ -323,14 +323,7 @@
 		)
 	);
 	// The board is read once; what moves an issue between the tab's groups reads it again.
-	const moves = $derived(queues && [...[...queueItems].map(([id, q]) => `${id} ${q.item.state}`), ...proposals.list.map((p) => `${p.goalId} ${p.kind}`)].join('\n'));
-	let movesRead: string | undefined;
-	$effect(() => {
-		if (moves === undefined || moves === movesRead) return;
-		const first = movesRead === undefined;
-		movesRead = moves;
-		if (!first) void loadBoard();
-	});
+	followBoard(() => queues && [...queueItems].map(([id, q]) => `${id} ${q.item.state}`).join('\n'));
 	const READY: { id: ReadyGroup; title: string; none: string }[] = [
 		{ id: 'queue', title: 'Ready to queue', none: 'Nothing waits for you to queue it.' },
 		{ id: 'goal', title: 'Needs a goal first', none: 'Nothing waits for a goal.' },
@@ -347,7 +340,8 @@
 			.sort((a, b) =>
 				group === 'queued'
 					? (a.issue?.cwd ?? '').localeCompare(b.issue?.cwd ?? '') || placeOf(a) - placeOf(b)
-					: Number(!!b.needs) - Number(!!a.needs) || priorityRank(a.priority) - priorityRank(b.priority) || b.updated - a.updated
+					: // Each one to queue is the reader's turn: there, priority alone orders them.
+						(group === 'goal' && Number(!!b.needs) - Number(!!a.needs)) || priorityRank(a.priority) - priorityRank(b.priority) || b.updated - a.updated
 			);
 	const inTab = (t: (typeof TABS)[number], repo?: string, initiative?: string) =>
 		t.lanes.flatMap((l) => inLane(l, repo, initiative)).filter((c) => fits(t, c));
@@ -365,6 +359,8 @@
 	let limits = $state<Record<string, number>>({});
 	const limitOf = (key: string) => (query.trim() ? Infinity : (limits[key] ?? FIRST));
 	const noun = $derived(byMilestone ? 'Milestone' : 'Lane');
+	const phasePr = (url: string) =>
+		goalPrHref(url, (repo, n) => resolve('/pr/[owner]/[repo]/[index]', prParams(repo, n)), resolve('/local/pr'));
 	const href = (c: Card) => cardHref({ goal: resolve('/local/goal'), issue: resolve('/local/issue') }, c);
 
 </script>
@@ -394,9 +390,14 @@
 	<!-- Quiet mode: no goal group's PR, and no agent's ask (kept, and back in Assistant mode). -->
 	{#each assistant() ? c.groups.filter((g) => g.prUrl && g.state !== 'done') : [] as g (g.n)}
 		<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- Forgejo's page, outside Anvil -->
-		{#if localPr(g.prUrl)}<a class="truncate text-[12px] text-muted-foreground underline" href={prHref(g.prUrl, resolve('/local/pr'))}>PR · group {g.n}: {g.title}</a>{:else}<a class="truncate text-[12px] text-muted-foreground underline" href={g.prUrl} target="_blank" rel="noreferrer">PR · group {g.n}: {g.title}</a>{/if}
+		{#if localPr(g.prUrl)}<a class="truncate text-[12px] text-muted-foreground underline" href={prHref(g.prUrl, resolve('/local/pr'))}>{prLabel(g.prUrl)} · group {g.n}: {g.title}</a>{:else}<a class="truncate text-[12px] text-muted-foreground underline" href={g.prUrl} target="_blank" rel="noreferrer">{prLabel(g.prUrl)} · group {g.n}: {g.title}</a>{/if}
 	{/each}
-	{#if c.needs && assistant()}<p class="m-0 text-[12px] text-primary">{c.needs}</p>{/if}
+	{#if c.phase}
+		<p class="m-0 text-[12px] {c.needs ? 'text-primary' : 'text-muted-foreground'}" data-testid="card-phase">
+			<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- phasePr resolves the route -->
+			{#if c.phase.prUrl}<a class="underline" href={phasePr(c.phase.prUrl)}>{c.phase.line}</a>{:else}{c.phase.line}{/if}
+		</p>
+	{/if}
 	{#if c.issue?.forgejoUrl}
 		<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- Forgejo's page, outside Anvil -->
 		<a class="text-[12px] text-muted-foreground underline" href={c.issue.forgejoUrl} target="_blank" rel="noreferrer">On Forgejo ↗</a>

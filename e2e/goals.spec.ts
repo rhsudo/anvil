@@ -370,7 +370,8 @@ test('Talk it through on each setup card', async ({ page }) => {
 		// The goal says so, wherever its state shows.
 		await page.getByRole('link', { name: 'Open the goal' }).click();
 		await expect(page.getByTestId('goal-state')).toHaveText('talking it through');
-		await expect(page.getByText('You are talking it through in its terminal')).toBeVisible();
+		// The row and the next step, in the same words.
+		await expect(page.getByText('Your turn: talk it through with the session.')).toHaveCount(2);
 		await page.goto(session);
 
 		// The facts: the next card ends the talk; its comment and note go along.
@@ -682,7 +683,7 @@ test('the goal page shows the final gate', async ({ page }) => {
 		await expect(status).toContainText("final_gate: running each fact's test");
 		await expect(status.getByRole('button', { name: 'Stop' })).toBeVisible();
 		await expect(status).toHaveCount(0, { timeout: 30_000 });
-		await expect(page.getByTestId('goal-ready')).toContainText('goes through the final gate next');
+		await expect(page.getByTestId('goal-ready')).toContainText('The session is running the final checks.');
 		// Built, it says what it waits for, here and in the Goals list: never "ready".
 		await expect(page.getByTestId('goal-state')).toHaveText('final checks');
 		const url = page.url();
@@ -703,7 +704,7 @@ test('the goal page shows the final gate', async ({ page }) => {
 		await say(page, 'gate');
 		await expect(screen(page)).toContainText('answer: passed');
 		await page.getByRole('link', { name: 'Open the goal' }).click();
-		await expect(page.getByTestId('goal-ready')).toContainText('passed the final gate; its description comes next');
+		await expect(page.getByTestId('goal-ready')).toContainText('The session is running the final checks.');
 		await page.getByRole('tab', { name: /^Decisions/ }).click();
 		await page.getByRole('button', { name: 'Final gate 1', exact: true }).click();
 		await expect(stage).toContainText('Fact 1: Intended, a stand-in test.');
@@ -1078,7 +1079,7 @@ test('with origin on Forgejo, one PR and one session run both groups, each with 
 		// closed group on it has nothing to click.
 		await (await pickGroup(page, 1)).getByRole('button', { name: 'Group done' }).click();
 		await expect((await pickGroup(page, 1))).toContainText('done');
-		await expect(page.getByTestId('goal-ready')).toContainText('All groups complete: PR #1 goes through the final gate next');
+		await expect(page.getByTestId('goal-ready')).toContainText('PR #1 · The session is running the final checks.');
 		await expect(page.getByTestId('goal-ready').getByRole('link', { name: 'PR #1' })).toHaveAttribute('href', `${forge}/rh/anvil/pulls/1`);
 		await expect((await pickGroup(page, 0))).not.toContainText('The next group starts');
 		await expect((await pickGroup(page, 0)).getByRole('button', { name: 'Group done' })).toHaveCount(0);
@@ -1320,25 +1321,25 @@ test('the repository session sets a goal up', async ({ page }) => {
 
 		// On the goal page: who sets it up, and the card itself, decided there.
 		await page.goto(`/local/goal?id=${goal}`);
-		await expect(here).toContainText('Waiting on you: the facts, below.');
+		await expect(here).toContainText('Your turn: accept the facts.');
 		await expect(card.getByText('Proposed by')).toContainText('Repository:');
 		await expect(page.getByRole('button', { name: 'Open the setup session' })).toHaveCount(0);
 		// Talked through: the page names the repository session as the place, and the same facts come back after it.
 		await facts.getByRole('button', { name: 'Talk it through' }).click();
 		await expect(facts).toHaveCount(0);
 		await expect(page.getByTestId('goal-state')).toHaveText('talking it through');
-		await expect(here).toContainText('You are talking it through in the repository session');
+		await expect(here).toContainText('Your turn: talk it through with the session.');
 		await expect(here.getByRole('button', { name: 'Open the repository session' })).toBeVisible();
 		await page.goto(terminal);
 		await expect(screen(page)).toContainText('answer: talk:');
 		await say(page, `tool propose_facts ${JSON.stringify({ goal, facts: FACTS })}`);
 		await expect(beside.getByTestId('fact')).toHaveCount(2);
 		await page.goto(`/local/goal?id=${goal}`);
-		await expect(here).toContainText('Waiting on you: the facts, below.');
+		await expect(here).toContainText('Your turn: accept the facts.');
 		await facts.getByRole('button', { name: 'Accept all' }).click();
 		await facts.getByRole('button', { name: 'Accept facts' }).click();
 		await expect(facts).toHaveCount(0);
-		await expect(here).toContainText('Nothing waits for you.');
+		await expect(here).toContainText('The session is writing the plan. Nothing for you to do yet.');
 		await page.getByRole('tab', { name: /^Decisions/ }).click();
 		await expect(page.getByTestId('stage-by')).toContainText('Repository:');
 

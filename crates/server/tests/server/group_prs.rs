@@ -1396,7 +1396,7 @@ async fn the_goal_names_the_prs_that_wait_for_the_reader() {
     assert_eq!(got["waitingPrs"], json!([one, two]));
     let said = status().await;
     assert!(said.contains(&format!("{one}, {two}")), "{said}");
-    assert!(said.contains("waits on: group 3's session"), "{said}");
+    assert!(said.contains("group 3 of 3."), "{said}");
     assert_eq!(asked(1).await, [false]);
     assert_eq!(asked(2).await, [] as [bool; 0]);
 
@@ -1843,6 +1843,13 @@ async fn the_queue_moves_past_a_closed_one() {
     assert!(r.contains("was closed without a merge"), "{r}");
     let said = crate::work_queue::status_of(&a, a.work.path(), "RUNNING").await["text"].to_string();
     assert!(said.contains("waits on you: #1, closed"), "{said}");
+    // Its page says so too, and leads to the pull request.
+    let got = get_goal(&a, &goal).await;
+    let build = got["goal"]["phases"].as_array().unwrap().iter();
+    let build = build.clone().find(|p| p["name"] == "Build").unwrap();
+    let line = "Your turn: look at #1, closed without a merge.";
+    assert_eq!(build["line"], line, "{build}");
+    assert_eq!(build["prUrl"], pr_url(&got, 1), "{build}");
 }
 
 /// A goal of two groups on a small crate, each fact proven by its group's own test: its id and work session, group 1 built

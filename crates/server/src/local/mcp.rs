@@ -1262,8 +1262,8 @@ fn ledger_tools() -> Vec<Tool> {
         ),
         tool(
             "goal_status",
-            "A goal's status: its progress and issue; each group's state, session, branch, PR and steps; and what it \
-             waits on (the reader's decision on a proposal, a step, a group to start or close, a PR to merge). Name \
+            "A goal's status: its progress and issue; each group's state, session, branch, PR, steps and next step; and its \
+             phase, as its page tells the reader (whose turn it is, a PR to merge). Name \
              `goal` or `issue`; neither lists the goals that are neither done nor ended. Read-only.",
             json!({
                 "type": "object",
@@ -2831,10 +2831,8 @@ impl Mcp {
                     });
                 };
                 let got = self.goals.checked(&id).await?;
-                let inbox = self.inbox.watch().borrow().clone();
-                let thread = waiting_thread(&got, &inbox.threads);
                 let keys = self.issues.keys().await?;
-                let mut out = goal_status(&got, &self.goals.waiting(&id), thread, &keys);
+                let mut out = goal_status(&got, &keys);
                 if let Some(what) = self.terminals.goal_waits_for(&id) {
                     out += &format!("Waiting: {what}\n");
                 }
@@ -3044,42 +3042,10 @@ fn goal_line(g: &crate::proto::anvil::v1::Goal) -> String {
     format!("goal {} ({}): {state}: {}\n", g.id, g.slug, g.title)
 }
 
-/// A goal for the agent: its line and issue, a line per group, then the one thing it waits on.
-/// The inbox thread a goal waits on: one waiting for an answer whose last session message is one of the goal's
-/// sessions' (setup or a group), and that is still open for the goal: a choice question unanswered,
-/// a message held, or nobody else (the reader, another session) has written since the goal's first message in it.
-/// An agent's thank-you after the answer doesn't hold the goal.
-pub(crate) fn waiting_thread<'a>(
-    got: &crate::proto::anvil::v1::GetGoalResponse,
-    threads: &'a [crate::proto::anvil::v1::InboxThread],
-) -> Option<&'a crate::proto::anvil::v1::InboxThread> {
-    let g = got.goal.as_option()?;
-    let ours = |id: &str| {
-        !id.is_empty() && (g.session_id == id || got.groups.iter().any(|x| x.session_id == id))
-    };
-    threads.iter().find(|t| {
-        let ms = &t.messages;
-        let open = ms
-            .iter()
-            .any(|m| m.held || m.questions.iter().any(|q| q.answer.is_empty()));
-        let answered = ms
-            .iter()
-            .skip_while(|m| !ours(&m.session_id))
-            .any(|m| !ours(&m.session_id));
-        t.waiting
-            && (open || !answered)
-            && ms
-                .iter()
-                .rev()
-                .find(|m| !m.session_id.is_empty())
-                .is_some_and(|m| ours(&m.session_id))
-    })
-}
-
+/// A goal for the agent: its line and issue, a line per group with what it does next, then its phase in the goal page's
+/// own words.
 fn goal_status(
     got: &crate::proto::anvil::v1::GetGoalResponse,
-    waiting: &[String],
-    thread: Option<&crate::proto::anvil::v1::InboxThread>,
     keys: &HashMap<String, String>,
 ) -> String {
     let Some(g) = got.goal.as_option() else {
@@ -3089,13 +3055,6 @@ fn goal_status(
     if !g.issue_id.is_empty() {
         out += &format!("issue {}: {}\n", keyed(&g.issue_id, keys), g.issue_title);
     }
-    let mut next = None;
-    let gate = crate::local::goals::gate_passed(got);
-    // The goal's PR waits on the reader once no group is left to run.
-    let left = got
-        .groups
-        .iter()
-        .any(|g| matches!(g.state.as_str(), "not_started" | "running"));
     for gr in &got.groups {
         out += &format!("group {} \"{}\": {}", gr.n, gr.title, gr.state);
         for (label, v) in [
@@ -3107,53 +3066,33 @@ fn goal_status(
                 out += &format!("; {label} {v}");
             }
         }
-        let open = gr.steps.iter().find(|s| s.done_ms == 0);
         if !gr.steps.is_empty() {
             let done = gr.steps.iter().filter(|s| s.done_ms > 0).count();
             out += &format!("; steps {done}/{} done", gr.steps.len());
         }
-        out.push('\n');
-        next = next.or(match (gr.state.as_str(), open) {
-            ("not_started", _) => Some(format!("group {} to start", gr.n)),
-            ("running", _) if gr.steps.is_empty() => {
-                Some(format!("group {}'s session: its plan", gr.n))
-            }
-            ("running", Some(s)) => Some(format!(
-                "group {}'s session: step {} {}",
-                gr.n, s.id, s.text
-            )),
-            // Every step done but finish_group still running: it waits on that, not on the reader.
-            ("running", None) if !gr.finishing.is_empty() => Some(format!(
-                "group {}'s finish_group: {}",
-                gr.n,
+        let open = gr.steps.iter().find(|s| s.done_ms == 0);
+        out += &match (gr.state.as_str(), open) {
+            ("running", _) if gr.steps.is_empty() => "; next: its plan".into(),
+            ("running", Some(s)) => format!("; next: step {} {}", s.id, s.text),
+            ("running", None) if !gr.finishing.is_empty() => format!(
+                "; finish_group: {}",
                 match gr.finishing.as_str() {
                     "touched" => "running the tests its commits touch",
                     "review" => "the AI review (the touched tests are done)",
                     "tests" => "running tests in the container",
                     other => other,
                 }
-            )),
-            ("running", None) => Some(format!("the reader to close group {}", gr.n)),
-            // Closed without a PR (no commits, or not on Forgejo): only the reader's Group done ends it.
-            // Closed without an open PR (no commits, not on Forgejo, or its PR closed unmerged): only the reader's
-            // Group done ends it.
-            ("closed", _) if gr.pr_closed => Some(format!(
-                "the reader: {} was closed without a merge. Nothing above it merges and no group starts until it is \
-                 reopened (or its Group done)",
-                gr.pr_url
-            )),
-            ("closed", _) if !gr.pr_open => {
-                Some(format!("the reader's Group done for group {}", gr.n))
+            ),
+            ("running", None) => "; next: finish_group".into(),
+            ("closed", _) if gr.pr_closed => {
+                "; its PR was closed without a merge: nothing above it merges and no \
+                 group starts until it is reopened (or its Group done)"
+                    .into()
             }
-            ("closed", _) if !left && !gate => {
-                Some("the work session's final gate (final_gate)".into())
-            }
-            ("closed", _) if !left => Some(format!(
-                "the reader's approval and merge of the goal's PR: {}",
-                gr.pr_url
-            )),
-            _ => None,
-        });
+            ("closed", _) if !gr.pr_open => "; no open PR: the reader's Group done ends it".into(),
+            _ => String::new(),
+        };
+        out.push('\n');
     }
     for gr in got.groups.iter().filter(|g| !g.look.is_empty()) {
         out += &format!(
@@ -3183,28 +3122,46 @@ fn goal_status(
             );
         }
     }
-    let waits = match (waiting.first(), g.progress.as_str(), thread) {
-        (Some(kind), _, _) => format!("the reader's decision on the {kind}"),
-        (None, _, Some(t)) => format!("an answer in inbox thread {} \"{}\"", t.id, t.subject),
-        (None, "setup", None) if g.state == GoalState::Talking.as_str() => format!(
-            "the reader, talking it through with {}",
-            if g.setup_by == crate::proto::anvil::v1::GoalSetupBy::GOAL_SETUP_BY_REPOSITORY {
-                "the repository session"
-            } else {
-                "its setup session"
+    if GoalState::parse(&g.state) == Some(GoalState::FinalChecks) {
+        let tool = match crate::local::goals::gate_passed(got) {
+            true => "write_pr_description",
+            false => "final_gate",
+        };
+        out += &format!("next: {tool}, in the work session\n");
+    }
+    out + &phase_lines(&g.phases)
+}
+
+/// Where the goal is, and any other phase that waits on the reader, as its page says it. "Your turn" there is the
+/// reader's, never the agent's that reads this.
+fn phase_lines(phases: &[crate::proto::anvil::v1::GoalPhase]) -> String {
+    use crate::proto::anvil::v1::GoalPhaseState as State;
+    let lines: String = phases
+        .iter()
+        .filter_map(|p| {
+            let who = match p.state.as_known().unwrap_or_default() {
+                State::GOAL_PHASE_STATE_YOUR_TURN => "waits on the reader",
+                State::GOAL_PHASE_STATE_CURRENT if p.current => "not the reader's turn",
+                State::GOAL_PHASE_STATE_STOPPED if p.current => "stopped",
+                _ => return None,
+            };
+            let mut line = format!(
+                "phase {} ({who}). The goal's page tells the reader: \"{}\"",
+                p.name, p.line
+            );
+            for (label, v) in [("PR", &p.pr_url), ("inbox thread", &p.thread_id)] {
+                if !v.is_empty() {
+                    line += &format!("; {label} {v}");
+                }
             }
-        ),
-        (None, "setup", None)
-            if g.setup_by == crate::proto::anvil::v1::GoalSetupBy::GOAL_SETUP_BY_REPOSITORY =>
-        {
-            "the repository session, which sets it up".into()
-        }
-        (None, "setup", None) => "its setup session".into(),
-        (None, "done", None) => "nothing: done".into(),
-        (None, "ended", None) => format!("nothing: ended ({})", g.ended_reason),
-        (None, _, None) => next.unwrap_or_else(|| "nothing".into()),
-    };
-    out + &format!("waits on: {waits}\n")
+            Some(line + "\n")
+        })
+        .collect();
+    if lines.is_empty() {
+        "phase Done\n".into()
+    } else {
+        lines
+    }
 }
 
 /// The `work_queue` tool's answer: each repository's queue state, then its items in order (running first), each with
@@ -3908,9 +3865,9 @@ mod goal_status_tests {
     #[test]
     fn tool_output_key_in_goal_status() {
         let keys = [("i1".to_owned(), "ANVI-7".to_owned())].into();
-        let out = goal_status(&goal(vec![]), &[], None, &keys);
+        let out = goal_status(&goal(vec![]), &keys);
         assert!(out.contains("issue ANVI-7 (i1): Issue\n"), "{out}");
-        let out = goal_status(&goal(vec![]), &[], None, &Default::default());
+        let out = goal_status(&goal(vec![]), &Default::default());
         assert!(
             out.contains("issue i1: Issue\n"),
             "keyless as before: {out}"
@@ -3918,7 +3875,7 @@ mod goal_status_tests {
     }
 
     #[test]
-    fn each_group_shows_its_state_and_the_goal_what_it_waits_on() {
+    fn goal_status_shows_each_groups_state_and_what_it_does_next() {
         let closed = GoalGroup {
             n: 1,
             title: "One".into(),
@@ -3938,9 +3895,7 @@ mod goal_status_tests {
             ..Default::default()
         };
         let out = goal_status(
-            &goal(vec![closed.clone(), running]),
-            &[],
-            None,
+            &goal(vec![closed.clone(), running.clone()]),
             &Default::default(),
         );
         assert!(
@@ -3952,181 +3907,107 @@ mod goal_status_tests {
             "{out}"
         );
         assert!(
-            out.contains("group 2 \"Two\": running; session t2; branch s-2; steps 1/2 done\n"),
-            "{out}"
-        );
-        // The goal's PR waits on the reader only once no group is left to run: the running group decides.
-        assert!(
-            out.ends_with("waits on: group 2's session: step 2.2 do 2.2\n"),
+            out.contains(
+                "group 2 \"Two\": running; session t2; branch s-2; steps 1/2 done; next: step 2.2 do 2.2\n"
+            ),
             "{out}"
         );
 
-        let done = GoalGroup {
-            state: "done".into(),
-            ..closed
-        };
+        let line = |g: GoalGroup| goal_status(&goal(vec![g]), &Default::default());
         let all_done = GoalGroup {
-            n: 2,
-            state: "running".into(),
             steps: vec![step("2.1", true)],
-            ..Default::default()
+            ..running.clone()
         };
-        let out = goal_status(
-            &goal(vec![done.clone(), all_done]),
-            &[],
-            None,
-            &Default::default(),
-        );
-        assert!(
-            out.ends_with("waits on: the reader to close group 2\n"),
-            "{out}"
-        );
-        // Still in finish_group: it waits on the review, not on the reader.
+        assert!(line(all_done.clone()).contains("; next: finish_group\n"));
         let finishing = GoalGroup {
-            n: 2,
-            state: "running".into(),
-            steps: vec![step("2.1", true)],
             finishing: "review".into(),
-            ..Default::default()
+            ..all_done
         };
-        let out = goal_status(
-            &goal(vec![done.clone(), finishing]),
-            &[],
-            None,
-            &Default::default(),
-        );
         assert!(
-            out.ends_with(
-                "waits on: group 2's finish_group: the AI review (the touched tests are done)\n"
-            ),
+            line(finishing)
+                .contains("; finish_group: the AI review (the touched tests are done)\n")
+        );
+        let unplanned = GoalGroup {
+            steps: vec![],
+            ..running
+        };
+        assert!(line(unplanned).contains("; next: its plan\n"));
+        // Its PR closed unmerged: the link stays, but nothing will merge it.
+        let no_pr = GoalGroup {
+            pr_open: false,
+            ..closed.clone()
+        };
+        assert!(line(no_pr).contains("the reader's Group done ends it\n"));
+
+        // The final checks: which tool the session owes.
+        let mut got = goal(vec![closed]);
+        got.goal.as_option_mut().unwrap().state = anvil_core::local::goal::GoalState::FinalChecks
+            .as_str()
+            .into();
+        let out = goal_status(&got, &Default::default());
+        assert!(
+            out.contains("\nnext: final_gate, in the work session\n"),
             "{out}"
         );
-        let open = GoalGroup {
-            n: 2,
-            state: "running".into(),
-            steps: vec![step("2.2", false)],
-            ..Default::default()
-        };
-        let out = goal_status(
-            &goal(vec![done.clone(), open]),
-            &[],
-            None,
-            &Default::default(),
-        );
-        assert!(
-            out.ends_with("waits on: group 2's session: step 2.2 do 2.2\n"),
-            "{out}"
-        );
-        let on_pr = GoalGroup {
-            state: "closed".into(),
-            ..done.clone()
-        };
-        let out = goal_status(&goal(vec![on_pr.clone()]), &[], None, &Default::default());
-        assert!(
-            out.ends_with("waits on: the work session's final gate (final_gate)\n"),
-            "{out}"
-        );
-        let mut passed = goal(vec![on_pr.clone()]);
-        passed.stages.push(crate::proto::anvil::v1::GoalStage {
+        got.stages.push(crate::proto::anvil::v1::GoalStage {
             stage: "final".into(),
-            json: r#"{"passed":"abc"}"#.into(),
+            json: r#"{"group":1,"passed":"abc"}"#.into(),
             ..Default::default()
         });
-        let out = goal_status(&passed, &[], None, &Default::default());
+        let out = goal_status(&got, &Default::default());
+        assert!(
+            out.contains("\nnext: write_pr_description, in the work session\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn goal_status_names_the_reader_beside_the_pages_words() {
+        use crate::proto::anvil::v1::{GoalPhase, GoalPhaseState as State};
+        let phase = |name: &str, state: State, current, line: &str| GoalPhase {
+            name: name.into(),
+            state: state.into(),
+            current,
+            line: line.into(),
+            ..Default::default()
+        };
+        let status = |phases: Vec<GoalPhase>| {
+            let mut got = goal(vec![]);
+            got.goal.as_option_mut().unwrap().phases = phases;
+            goal_status(&got, &Default::default())
+        };
+        let mut merge = phase(
+            "Merge",
+            State::GOAL_PHASE_STATE_YOUR_TURN,
+            false,
+            "Your turn: merge #9",
+        );
+        merge.pr_url = "https://f/pulls/9".into();
+        let out = status(vec![
+            phase("Plan", State::GOAL_PHASE_STATE_DONE, false, "2 groups"),
+            phase(
+                "Build",
+                State::GOAL_PHASE_STATE_CURRENT,
+                true,
+                "Building group 2 of 2.",
+            ),
+            merge,
+        ]);
         assert!(
             out.ends_with(
-                "waits on: the reader's approval and merge of the goal's PR: https://f/pulls/9\n"
+                "phase Build (not the reader's turn). The goal's page tells the reader: \"Building group 2 of 2.\"\n\
+                 phase Merge (waits on the reader). The goal's page tells the reader: \"Your turn: merge #9\"; \
+                 PR https://f/pulls/9\n"
             ),
             "{out}"
         );
-        let no_pr = GoalGroup {
-            pr_url: String::new(),
-            pr_open: false,
-            ..on_pr.clone()
-        };
-        let out = goal_status(&goal(vec![no_pr]), &[], None, &Default::default());
-        assert!(
-            out.ends_with("waits on: the reader's Group done for group 1\n"),
-            "{out}"
+        let done = phase(
+            "Done",
+            State::GOAL_PHASE_STATE_DONE,
+            false,
+            "Every group is in",
         );
-        // Its PR closed unmerged: the link stays, but nothing will merge it.
-        let pr_closed = GoalGroup {
-            pr_open: false,
-            ..on_pr
-        };
-        let out = goal_status(&goal(vec![pr_closed]), &[], None, &Default::default());
-        assert!(
-            out.ends_with("waits on: the reader's Group done for group 1\n"),
-            "{out}"
-        );
-        // A proposal waiting for the reader comes first.
-        let out = goal_status(
-            &goal(vec![done.clone()]),
-            &["draft".into()],
-            None,
-            &Default::default(),
-        );
-        assert!(
-            out.ends_with("waits on: the reader's decision on the draft\n"),
-            "{out}"
-        );
-        // Then a waiting inbox thread a session of the goal wrote last in; another session's thread isn't its.
-        use crate::proto::anvil::v1::{InboxMessage, InboxThread};
-        let asked = goal(vec![GoalGroup {
-            session_id: "s1".into(),
-            ..done
-        }]);
-        let thread = |session: &str| InboxThread {
-            id: "t1".into(),
-            subject: "Which port?".into(),
-            waiting: true,
-            messages: vec![InboxMessage {
-                session_id: session.into(),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let threads = [thread("other"), thread("s1")];
-        let t = super::waiting_thread(&asked, &threads);
-        assert_eq!(t.map(|t| &t.messages[0].session_id), Some(&"s1".to_owned()));
-        let out = goal_status(&asked, &[], t, &Default::default());
-        assert!(
-            out.ends_with("waits on: an answer in inbox thread t1 \"Which port?\"\n"),
-            "{out}"
-        );
-        assert!(super::waiting_thread(&asked, &threads[..1]).is_none());
-        // Once someone else answered, the goal session's thank-you doesn't hold the goal.
-        let msg = |session: &str| InboxMessage {
-            session_id: session.into(),
-            ..Default::default()
-        };
-        let talk = |ms: Vec<InboxMessage>| InboxThread {
-            id: "t2".into(),
-            waiting: true,
-            messages: ms,
-            ..Default::default()
-        };
-        for answerer in ["", "poc"] {
-            let thanked = [talk(vec![msg("s1"), msg(answerer), msg("s1")])];
-            assert!(
-                super::waiting_thread(&asked, &thanked).is_none(),
-                "{answerer:?}"
-            );
-        }
-        // An unanswered choice question still holds it, answered or not.
-        use crate::proto::anvil::v1::InboxQuestion;
-        let mut ask = msg("s1");
-        ask.questions = vec![InboxQuestion {
-            id: "q".into(),
-            ..Default::default()
-        }];
-        let open = [talk(vec![msg("s1"), msg(""), ask])];
-        assert!(super::waiting_thread(&asked, &open).is_some());
-        // So does a held message.
-        let mut held = msg("s1");
-        held.held = true;
-        let open = [talk(vec![msg("s1"), msg(""), held])];
-        assert!(super::waiting_thread(&asked, &open).is_some());
+        assert!(status(vec![done]).ends_with("phase Done\n"));
     }
 }
 

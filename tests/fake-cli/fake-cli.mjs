@@ -131,7 +131,8 @@ if (brief.startsWith('Use the reviewer skill') && !silentReview && !heldReview) 
 		.map((l) => ({ id: l.slice(2, l.indexOf(': ')), verdict: 'APPROVE', evidence: 'Its test.' }));
 	void call('record_review', { output, facts }).then((a) => process.stdout.write(`review: ${a.replaceAll('\n', '\r\n')}\r\n`));
 }
-if (brief.startsWith('Use the council skill')) {
+// A plan's `COUNCIL WAITS` line: it reads until the test types its record_council.
+if (brief.startsWith('Use the council skill') && !/^COUNCIL WAITS$/m.test(brief)) {
 	const challenges = [...brief.matchAll(/^CHALLENGE: (.+)$/gm)].map((m) => m[1]);
 	void call('record_council', { challenges }).then((a) => process.stdout.write(`council: ${a.replaceAll('\n', '\r\n')}\r\n`));
 }

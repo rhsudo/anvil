@@ -12,7 +12,7 @@
 	import { ConnectError } from '@connectrpc/connect';
 	import { Icon, Menu, OverviewLanes, PaneTitle, SelectField, Toolbar, Banner, type LaneData } from '@anvil/design-system';
 	import { local, queue } from '#lib/api.ts';
-	import { board, boardCards, cardHref, loadBoard } from '#lib/boardCards.svelte.ts';
+	import { board, boardCards, cardHref, followBoard, loadBoard } from '#lib/boardCards.svelte.ts';
 	import { proposals } from '#lib/issues.svelte.ts';
 	import { folderName, sessionName, sessionPlace, sessions, showInDock } from '#lib/terminals.svelte.ts';
 	import { starred } from '#lib/starred.svelte.ts';
@@ -63,6 +63,7 @@
 		void loadForgejo();
 		local.getLocal({}).then((r) => (repos = r.repos), () => {});
 	});
+	followBoard();
 	const cards = $derived(boardCards());
 	// Quiet mode: no goal's or agent's ask, and no Claude Code or pi session (kept, and back in Assistant mode).
 	const needs = $derived(assistant() ? cards.filter((c) => c.needs && inRepo(filter, c.repo)) : []);
@@ -225,7 +226,7 @@
 				{/each}
 				{#each needs as c (c.key)}
 					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- cardLink() resolves the route; only the query differs -->
-					<li><a class={item} href={cardLink(c)}><span class="min-w-0 flex-1 truncate">{c.title}</span><span class="flex-none text-primary">{c.needs.replace('Waiting on you: ', '')}</span></a></li>
+					<li><a class={item} href={cardLink(c)}><span class="min-w-0 flex-1 truncate">{c.title}</span><span class="max-w-[60%] flex-none truncate text-primary" title={c.needs}>{c.needs}</span></a></li>
 				{:else}
 					{#if !issueProposals.length}<li class="px-3 py-2 font-sans text-[12px] text-muted-foreground">{board.loaded ? 'Nothing waits on you.' : 'Loading…'}</li>{/if}
 				{/each}

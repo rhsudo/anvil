@@ -65,6 +65,13 @@ impl Council {
         })
     }
 
+    /// Its challenges, and how many have no resolution; `None` until it reports.
+    pub(super) fn counts(&self) -> Option<(usize, usize)> {
+        let all = self.challenges.as_ref()?;
+        let open = all.iter().filter(|c| c.resolution.is_empty()).count();
+        Some((all.len(), open))
+    }
+
     /// Takes the work session's `answers`; refused, naming each, while a challenge has none.
     fn resolve(&mut self, answers: &[Resolution]) -> Result<(), AppError> {
         let challenges = self.challenges.as_deref_mut().unwrap_or_default();

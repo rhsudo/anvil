@@ -216,6 +216,19 @@ stored `progress` stays "ready" from the plan's approval to the merge; the state
 With one PR per group, earlier PRs wait for their merge while a later group is built. The state is still "building"; the
 goal page and `goal_status` name those PRs, oldest first.
 
+Finer than the state are the goal's **phases**: Interview · Facts · Plan · Council · Your approval · Build · Checks ·
+Merge · Done, a card each across the top of the goal page (a one-shot has only the last four). One rule decides them
+(`crates/core/src/local/phase.rs`), and the goal page, the board's card and `goal_status` show its words:
+
+- **The current card** says what happens and whose turn it is: "The council is reading the plan. Nothing for you to do
+  yet.", "Building group 3 of 11.". Only a line that starts "Your turn:" waits on the reader; it leads to what they
+  decide, and only it is marked on the board and listed under the Overview's Needs you.
+- **A finished card** says how it ended ("31 facts accepted", "4 challenges, all answered"), one to come what starts it.
+- **The plan goes back** to Plan on the council's challenges and on the reader's denial. The council keeps what it said.
+- **A stopped phase says so:** a paused or ended session, a paused council, one that never reported.
+- **A PR is named and linked:** "Waiting on CI: #298", then "Passed: your point of contact merges #298" or "Your turn:
+  merge #298". With one PR per group, Checks or Merge can be lit beside Build.
+
 ### Reviews and councils take turns
 
 - **The limit:** group reviews and plan councils on one CLI and model take turns, over every repository: as many run at

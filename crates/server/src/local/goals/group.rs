@@ -79,12 +79,12 @@ pub(super) fn locked(
                  description. If that session ended, Resume brings it back."
             );
         }
-        Some(Held::Look(pr)) => {
+        Some(Held::Look { pr, .. }) => {
             return format!(
                 "Starts once the goal's session has looked at {pr}, which needs it. If it ended, Resume brings it back."
             );
         }
-        Some(Held::Closed(pr)) => {
+        Some(Held::Closed { pr, .. }) => {
             return format!(
                 "{pr} was closed without a merge: the goal goes on once it is reopened, or after its Group done."
             );
@@ -3141,7 +3141,7 @@ pub(super) async fn ready_to_merge(
         .as_deref()
         .is_some_and(|u| crate::forge::local::parse_pr_url(u).is_some());
     // The contact's merge gate on a forge needs a passed CI run (`merge::check`): with none, the reader merges.
-    let asks = !(contact_merges && (local || ci == CiEnd::Passed));
+    let asks = anvil_core::local::phase::reader_merges(contact_merges, local, ci == CiEnd::Passed);
     let number = url.as_deref().and_then(|u| u.rsplit(['#', '/']).next());
     let settles = match number.and_then(|n| n.parse().ok()) {
         Some(number) => Settles::Merge(goal.to_owned(), number),

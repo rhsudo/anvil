@@ -39,6 +39,7 @@ mod otp;
 mod overview;
 mod pair;
 mod pair_mode;
+mod phases;
 mod pr;
 mod pr_actions;
 mod queue;

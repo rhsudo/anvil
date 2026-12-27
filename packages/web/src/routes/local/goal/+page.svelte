@@ -20,8 +20,10 @@
 	import Challenges from '#lib/Challenges.svelte';
 	import GroupSteps from '#lib/GroupSteps.svelte';
 	import SessionPanels from '#lib/SessionPanels.svelte';
+	import PhaseRow from '#lib/PhaseRow.svelte';
 	import PiModel from '#lib/PiModel.svelte';
 	import Stats from '#lib/Stats.svelte';
+	import { goalPhase } from '#lib/goalPhase.ts';
 	import { GOAL_TONES, goalWords } from '#lib/board.ts';
 	import { PRS } from '#lib/goalPrs.ts';
 	import { STAGE_TONES, STAGE_WORDS } from '#lib/goalStages.ts';
@@ -117,17 +119,6 @@
 			...(c.important || c.nit || c.preExisting ? [`${c.important} important · ${c.nit} nit · ${c.preExisting} pre-existing`] : [])
 		];
 	}
-	/** The last pull request's final gate as last kept (crates/server/src/local/goals/gate.rs), once its first call found
-	 * something or passed. One kept without its `group` is the goal's only one. */
-	type Gate = { group?: number; passed?: string; described?: string };
-	const lastClosed = $derived(got?.groups.findLast((x) => x.state === 'closed')?.n);
-	const gate = $derived(
-		(got?.stages ?? [])
-			.filter((s) => s.stage === 'final')
-			.map((s) => JSON.parse(s.json || '{}') as Gate)
-			.findLast((j) => (j.group ?? lastClosed) === lastClosed) ?? {}
-	);
-
 	/** Why the last read failed, until one answers; `error` is an action's. */
 	let unread = $state('');
 	/** The goal whose merge check runs; '' when none does. */
@@ -179,7 +170,7 @@
 	});
 	// Read again when the inbox changes too: the thread the goal waits on is the server's (waitsOnThread).
 	$effect(() => {
-		if (id && inboxList.threads) void read();
+		if (id && inboxList.threads && !document.hidden) void read();
 	});
 	// A group waiting on its PR: ask its forge again every minute until it merges.
 	const waiting = $derived(got?.groups.some((x) => x.state === 'closed' && x.prUrl) ?? false);
@@ -193,12 +184,12 @@
 	const merged = $derived((got?.groups ?? []).filter((x) => x.state === 'done' && x.doneBy === 'merge'));
 	const openPrs = $derived([...new Set((got?.groups ?? []).filter((x) => x.prOpen && x.prUrl && x.state !== 'done').map((x) => x.prUrl))]);
 
-	const working = $derived(got?.groups.some((x) => x.state === 'running') ?? false);
-
 	// The inbox thread the goal waits on: the server's rule, the one goal_status uses.
 	const asked = $derived(got?.waitsOnThread ? inboxList.threads.find((t) => t.id === got?.waitsOnThread) : undefined);
 
 	const g = $derived(got?.goal);
+	/** What the goal waits for, in the server's words: the next-step card says nothing of its own about it. */
+	const says = $derived(goalPhase(g?.phases ?? [])?.line ?? '');
 	/** Set up by the repository session: no work session has a card beside it, so the waiting one is decided here. */
 	const byRepository = $derived(g?.progress === 'setup' && g.setupBy === GoalSetupBy.REPOSITORY);
 	const card = $derived(byRepository ? proposals.list.find((p) => p.goalId === id) : undefined);
@@ -229,13 +220,20 @@
 			? got.groups.findLast((x) => x.state === 'closed' && x.prOpen)
 			: undefined,
 	);
-	// A group running, or the final gate after the last one: read again every 5 s, so a step's verify (Checking…), what
-	// the gate runs and their results show as they happen.
-	const moving = $derived(working || (got?.groups.some((x) => x.finishing) ?? false) || (!!ready && !gate.described));
+	// Until the goal is over: read again every 5 s, so its phase, a step's verify (Checking…), what the gate runs and their
+	// results show as they happen. Not while the page is hidden; shown again, it reads at once.
+	const moving = $derived(g?.progress === 'setup' || g?.progress === 'ready');
 	$effect(() => {
 		if (!moving) return;
-		const timer = setInterval(() => void read(), 5_000);
-		return () => clearInterval(timer);
+		const tick = () => {
+			if (!document.hidden) void read();
+		};
+		const timer = setInterval(tick, 5_000);
+		document.addEventListener('visibilitychange', tick);
+		return () => {
+			clearInterval(timer);
+			document.removeEventListener('visibilitychange', tick);
+		};
 	});
 	const goalLink = (other: string) => `${resolve('/local/goal')}?id=${encodeURIComponent(other)}`;
 	/** The session that proposed a version, while Anvil still lists it. */
@@ -355,6 +353,7 @@
 				<div class="min-w-0 px-6 pt-8 pb-9 @3xl:col-start-1 @3xl:row-start-1 @3xl:px-10">
 					<div class="mx-auto flex max-w-[1200px] flex-col gap-5">
 						<h1 class="m-0 text-[24px] font-semibold leading-tight tracking-[-.01em]">{g.title}</h1>
+						{#if g.phases.length}<PhaseRow phases={g.phases} />{/if}
 						<!-- The one thing to do next, when there is one: what is happening on the left, its one action on the right
 						     (a split button: Claude Code, pi in its menu); narrow, the action goes under the words, whole. -->
 						{#if asked || (g.sessionId && g.progress === 'setup') || byRepository || got.waitingPrs.length || ready || next || g.endedReason || g.progress === 'ended' || g.progress === 'done'}
@@ -365,7 +364,7 @@
 								{#if g.sessionId && g.progress === 'setup'}
 									<div class={nextRow}>
 										<div class={nextWords}>
-											<span class="text-[12px] text-muted-foreground">Setting up</span><span class="text-[15px]">{g.state === 'talking_it_through' ? 'You are talking it through in its terminal: it proposes again once you say to go on.' : 'Its interview, facts and plan.'}</span>
+											<span class="text-[12px] text-muted-foreground">Setting up</span><span class="text-[15px]">{says}</span>
 											{#if g.stallSinceMs}<p class="m-0 text-[13px]" data-testid="goal-stall" role="status">{stallLabel(false, g.stallSinceMs)}</p>{/if}
 										</div>
 										<button type="button" class={btn('primary')} onclick={() => openSession(g.sessionId)}>Open the setup session</button>
@@ -373,7 +372,7 @@
 								{/if}
 								{#if byRepository}
 									<div class={nextRow} data-testid="goal-set-up-here">
-										<div class={nextWords}><span class="text-[12px] text-muted-foreground">Setting up in the repository session</span><span class="text-[15px]">{card ? `Waiting on you: the ${card.kind}, below.` : g.state === 'talking_it_through' ? 'You are talking it through in the repository session: it proposes again once you say to go on.' : 'Nothing waits for you.'}</span></div>
+										<div class={nextWords}><span class="text-[12px] text-muted-foreground">Setting up in the repository session</span><span class="text-[15px]">{says}</span></div>
 										{#if card || talksWith}<button type="button" class={btn()} onclick={() => openSession(card?.sessionId ?? talksWith!.id)}>Open the repository session</button>{/if}
 									</div>
 								{/if}
@@ -387,9 +386,9 @@
 								{/if}
 								{#if ready}
 									<div class={nextRow}>
-										<div class={nextWords}><span class="text-[12px] text-muted-foreground">{gate.described ? 'Ready for review' : 'Final gate'}</span>
+										<div class={nextWords}><span class="text-[12px] text-muted-foreground">All groups complete</span>
 											<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the goal's PR on Forgejo -->
-											<p class="m-0 text-[15px]" data-testid="goal-ready">All groups complete: {#if localPr(ready.prUrl)}<a class="text-[var(--ds-brand)] underline" href={prHref(ready.prUrl, resolve('/local/pr'))}>Local PR {prLabel(ready.prUrl)}</a>{:else}<a class="text-[var(--ds-brand)] underline" href={ready.prUrl} target="_blank" rel="noreferrer">PR {prLabel(ready.prUrl)}</a>{/if}{gate.described ? ' is ready for your review.' : gate.passed ? " passed the final gate; its description comes next." : ' goes through the final gate next, in the goal\'s session.'}</p>
+											<p class="m-0 text-[15px]" data-testid="goal-ready">{#if localPr(ready.prUrl)}<a class="text-[var(--ds-brand)] underline" href={prHref(ready.prUrl, resolve('/local/pr'))}>Local PR {prLabel(ready.prUrl)}</a>{:else}<a class="text-[var(--ds-brand)] underline" href={ready.prUrl} target="_blank" rel="noreferrer">PR {prLabel(ready.prUrl)}</a>{/if} · {says}</p>
 											{#if g.stallSinceMs}<p class="m-0 text-[13px]" data-testid="goal-stall" role="status">{stallLabel(false, g.stallSinceMs)}</p>{/if}
 										</div>
 									</div>

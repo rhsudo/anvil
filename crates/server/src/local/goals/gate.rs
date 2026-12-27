@@ -450,9 +450,9 @@ pub(super) enum Held {
     /// This closed group's PR has its final gate or its description to come.
     Gate(i64),
     /// The session has to look at this PR first.
-    Look(String),
+    Look { pr: String, url: String },
     /// This PR was closed without a merge.
-    Closed(String),
+    Closed { pr: String, url: String },
 }
 
 pub(super) async fn holds(pool: &SqlitePool, goal: &str) -> Result<Option<Held>, AppError> {
@@ -582,12 +582,7 @@ pub(super) async fn state_of(
         return Ok(GoalState::Building);
     }
     // Read by field, not as a `Gate`: one goal's gate stored wrongly must not fail every goal's list.
-    let last: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(MAX(CASE WHEN state = 'closed' THEN n END), MAX(n)) FROM goal_groups WHERE goal_id = ?",
-    )
-    .bind(goal)
-    .fetch_one(pool)
-    .await?;
+    let last = last_group(pool, goal).await?;
     let gate = kept_for(pool, goal, last).await?.unwrap_or_default();
     if !gate["passed"].is_string() {
         return Ok(GoalState::FinalChecks);
@@ -603,8 +598,27 @@ pub(super) async fn state_of(
     })
 }
 
+/// The group whose gate stands for a goal with every group in: its last closed one.
+async fn last_group(pool: &SqlitePool, goal: &str) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT COALESCE(MAX(CASE WHEN state = 'closed' THEN n END), MAX(n)) FROM goal_groups WHERE goal_id = ?",
+    )
+    .bind(goal)
+    .fetch_one(pool)
+    .await
+}
+
+/// The url of the pull request a goal with every group in waits on, if it has one.
+pub(super) async fn last_pr(pool: &SqlitePool, goal: &str) -> Result<Option<String>, AppError> {
+    pr_of(pool, goal, last_group(pool, goal).await?).await
+}
+
 /// The url of the PR that group `n` ends, from its latest group that has one.
-async fn pr_of(pool: &SqlitePool, goal: &str, n: i64) -> Result<Option<String>, AppError> {
+pub(super) async fn pr_of(
+    pool: &SqlitePool,
+    goal: &str,
+    n: i64,
+) -> Result<Option<String>, AppError> {
     Ok(sqlx::query_scalar(
         "SELECT pr_url FROM goal_groups WHERE goal_id = ? AND n BETWEEN ? AND ? AND pr_number IS NOT NULL \
          AND pr_url != '' AND (n = ? OR ends_pr = 0) ORDER BY n DESC LIMIT 1",

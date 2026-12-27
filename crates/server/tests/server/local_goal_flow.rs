@@ -1684,7 +1684,7 @@ async fn the_final_gate_runs_once_after_the_last_group() {
     assert!(owed.contains("final_gate"), "{owed}");
     let status = || call_tool(&a, &session, "goal_status", json!({ "goal": goal }));
     let s = status().await;
-    assert!(s.contains("the work session's final gate"), "{s}");
+    assert!(s.contains("next: final_gate, in the work session"), "{s}");
 
     // The first call: everything found comes back together, and nothing goes on without verdicts.
     let gate = || call_tool(&a, &session, "final_gate", json!({}));

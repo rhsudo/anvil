@@ -6,6 +6,7 @@ mod council;
 pub mod dashboard;
 mod gate;
 mod group;
+mod phases;
 mod review;
 mod state;
 mod timings;
@@ -1479,17 +1480,6 @@ impl Goals {
             asked,
         };
         self.server.send(msg).await.map_err(down)?
-    }
-
-    /// The kinds of the goal's proposals waiting for the reader (interview, plan, draft…).
-    pub fn waiting(&self, id: &str) -> Vec<String> {
-        let board = self.board.watch();
-        let got = board.borrow();
-        got.proposals
-            .iter()
-            .filter(|p| p.goal_id == id)
-            .map(|p| p.kind.clone())
-            .collect()
     }
 
     /// Every goal, newest first.
@@ -5262,8 +5252,19 @@ impl GoalsServer {
         .await?;
         let mut out = vec![];
         let now = crate::local::spans::now_ms();
+        let whose = self.whose_turns().await?;
         for r in rows {
             let mut goal = self.goal_of(r).await?;
+            if matches!(
+                Progress::parse(&goal.progress),
+                Some(Progress::Setup | Progress::Ready)
+            ) {
+                // One goal stored wrongly must not fail every goal's list.
+                match self.phases(&goal, &whose).await {
+                    Ok(phases) => goal.phases = phases,
+                    Err(e) => eprintln!("anvil: goal {}'s phases can't be read: {e:?}", goal.id),
+                }
+            }
             let stats =
                 crate::local::spans::goal_stats(self.pool(), &goal.id, goal.created_ms, now)
                     .await?;
@@ -5277,6 +5278,9 @@ impl GoalsServer {
     async fn get(&self, id: &str) -> Result<GetGoalResponse, AppError> {
         let mut goal = self.goal(id).await?;
         goal.starts_session = self.live_work_session(id).await?.is_none();
+        let whose = self.whose_turns().await?;
+        goal.phases = self.phases(&goal, &whose).await?;
+        let waits_on_thread = self.asked_in(&goal, &whose).await?.map(|t| t.id);
         // The single stall state lives on each terminal session; this actor asks its handle's snapshot (never the
         // terminals table) and pairs a group's active review session with its stall.
         let blocks = self.terminals.watch().borrow().clone();
@@ -5543,6 +5547,7 @@ impl GoalsServer {
             deviations,
             history,
             waiting_prs: group::stack::waiting(self.pool(), id).await?,
+            waits_on_thread: waits_on_thread.unwrap_or_default(),
             covers: sqlx::query_as::<_, (String, String, Option<String>)>(
                 "SELECT i.id, i.title, i.state FROM goal_covers c JOIN issues i ON i.id = c.issue_id \
                  WHERE c.goal_id = ? ORDER BY i.title",

@@ -832,11 +832,15 @@ pub(in crate::local::goals) async fn stops(
     use super::super::gate::Held;
     let all = branches(pool, goal).await?;
     let open = || all.iter().filter(|b| b.stands == Stands::Waiting);
-    let closed = open().find(|b| b.closed).map(|b| Held::Closed(b.name()));
+    let closed = open().find(|b| b.closed).map(|b| Held::Closed {
+        pr: b.name(),
+        url: b.url.clone(),
+    });
     Ok(closed.or_else(|| {
-        open()
-            .find(|b| b.owes().is_some())
-            .map(|b| Held::Look(b.name()))
+        open().find(|b| b.owes().is_some()).map(|b| Held::Look {
+            pr: b.name(),
+            url: b.url.clone(),
+        })
     }))
 }
 

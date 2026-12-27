@@ -5446,8 +5446,10 @@ async fn goal_status_shows_a_one_shot_goal_its_group_and_what_it_waits_on() {
         )),
         "{by_goal}"
     );
+    assert!(by_goal.contains("; next: its plan\n"), "{by_goal}");
     assert!(
-        by_goal.ends_with("waits on: group 1's session: its plan\n"),
+        by_goal.contains("phase Build (not the reader's turn)")
+            && by_goal.ends_with("\"Planning group 1 of 1.\"\n"),
         "{by_goal}"
     );
     assert_eq!(tool(json!({ "issue": issue })).await, by_goal);
@@ -5474,7 +5476,8 @@ async fn goal_status_shows_a_one_shot_goal_its_group_and_what_it_waits_on() {
     waiting(&a, &session, "draft").await;
     let now = tool(json!({ "goal": goal })).await;
     assert!(
-        now.ends_with("waits on: the reader's decision on the draft\n"),
+        now.contains("phase Build (waits on the reader)")
+            && now.ends_with("\"Your turn: decide group 1's plan.\"\n"),
         "{now}"
     );
     decide(&a, &session, "DECISION_APPROVE", "", Value::Null).await;
@@ -5493,7 +5496,8 @@ async fn goal_status_shows_a_one_shot_goal_its_group_and_what_it_waits_on() {
     .await;
     assert!(after.contains("steps 0/1 done"), "{after}");
     assert!(
-        after.ends_with("waits on: group 1's session: step 1.1 Write a.txt\n"),
+        after.contains("; next: step 1.1 Write a.txt\n")
+            && after.ends_with("\"Building group 1 of 1.\"\n"),
         "{after}"
     );
 }
@@ -7253,7 +7257,9 @@ async fn a_work_session_lives_until_its_issue_closes() {
 
 /// A goal at its final gate, passed at a commit with a CI workflow, on the Forgejo mock: the mock, the worktree and
 /// the work session.
-async fn gated_with_a_workflow(a: &Anvil) -> (support::Shared, std::path::PathBuf, String) {
+pub(crate) async fn gated_with_a_workflow(
+    a: &Anvil,
+) -> (support::Shared, std::path::PathBuf, String) {
     let (_, shared, wt, session) = last_close_on_forgejo(a).await;
     std::fs::create_dir_all(wt.join(".forgejo/workflows")).unwrap();
     std::fs::write(wt.join(".forgejo/workflows/ci.yml"), "on: pull_request\n").unwrap();
@@ -7265,7 +7271,7 @@ async fn gated_with_a_workflow(a: &Anvil) -> (support::Shared, std::path::PathBu
 }
 
 /// PR #1 at the worktree's head, out of WIP, with one run there whose job is `status`; no run for "".
-fn ci_at(shared: &support::Shared, sha: &str, status: &str) {
+pub(crate) fn ci_at(shared: &support::Shared, sha: &str, status: &str) {
     let mut f = shared.lock().unwrap();
     let pr = f.prs.iter_mut().find(|p| p["number"] == 1).unwrap();
     pr["head"]["sha"] = json!(sha);
@@ -8705,7 +8711,7 @@ async fn the_last_group_keeps_wip_and_tells_the_reader_the_pr_is_ready() {
         }
     };
     assert!(
-        status(&a).await.contains("waits on: group 2's session"),
+        status(&a).await.contains("group 2 of 2."),
         "an earlier group's close leaves the PR WIP"
     );
 
@@ -8761,7 +8767,8 @@ async fn the_last_group_keeps_wip_and_tells_the_reader_the_pr_is_ready() {
     );
     let s = status(&a).await;
     assert!(
-        s.ends_with("waits on: the reader's approval and merge of the goal's PR: http://forge.test/rh/anvil/pulls/1\n"),
+        s.contains("phase Merge (waits on the reader)")
+            && s.ends_with("\"Your turn: merge #1\"; PR http://forge.test/rh/anvil/pulls/1\n"),
         "{s}"
     );
 }
@@ -9662,6 +9669,23 @@ async fn the_goal_page_waits_on_a_thread_only_until_someone_answers() {
     .await;
     let thread = inbox["threads"][0]["id"].as_str().unwrap().to_owned();
     let waits = |g: &Value| g["waitsOnThread"].as_str().unwrap_or_default().to_owned();
+    assert_eq!(waits(&get_goal(&a, &goal).await), thread);
+    // While the point of contact answers everything, it isn't the reader's: the row and the tag both leave it out.
+    let contact = async |decides: bool| {
+        a.ok(
+            "SettingsService/UpdateSettings",
+            json!({ "settings": { "agents": { "contact": "AGENT_KIND_CLAUDE", "contactDecides": decides } } }),
+        )
+        .await;
+    };
+    contact(true).await;
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(waits(&got), "");
+    assert!(
+        !got["goal"]["phases"].to_string().contains("Which rule?"),
+        "{got}"
+    );
+    contact(false).await;
     assert_eq!(waits(&get_goal(&a, &goal).await), thread);
 
     a.ok(
@@ -14178,7 +14202,7 @@ async fn a_session_free_setup_is_decided_from_the_repository_session() {
     assert_eq!(card["goalId"], goal.as_str(), "{card}");
     let status = at_once(&a, &repo, "goal_status", json!({ "goal": goal })).await;
     assert!(
-        status.contains("the reader's decision on the interview"),
+        status.contains("phase Interview (waits on the reader)"),
         "{status}"
     );
     decide(
@@ -14193,7 +14217,7 @@ async fn a_session_free_setup_is_decided_from_the_repository_session() {
     assert!(answers.starts_with("answered"), "{answers}");
     let status = at_once(&a, &repo, "goal_status", json!({ "goal": goal })).await;
     assert!(
-        status.contains("waits on: the repository session"),
+        status.contains("\"The session is writing the facts. Nothing for you to do yet.\""),
         "{status}"
     );
 
@@ -14253,7 +14277,8 @@ async fn a_session_free_setup_is_talked_through_in_the_repository_session() {
     assert_eq!(state().await, "talking_it_through");
     let s = status().await;
     assert!(
-        s.contains("waits on: the reader, talking it through with the repository session"),
+        s.contains("phase Facts (waits on the reader)")
+            && s.contains("\"Your turn: talk it through with the session.\""),
         "{s}"
     );
 

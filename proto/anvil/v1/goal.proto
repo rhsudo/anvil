@@ -103,6 +103,50 @@ message Goal {
   // Chosen with the plan's approval; the whole goal's for a goal of one group.
   GoalPrs prs = 21;
   GoalSetupBy setup_by = 22;
+  // Where it is and whose turn it is, left to right (anvil_core::local::phase): the goal page's row, the board's card
+  // and goal_status all show these. Set by GetGoal, and by ListGoals for a goal being set up or worked on.
+  repeated GoalPhase phases = 23;
+}
+
+enum GoalPhaseKind {
+  GOAL_PHASE_KIND_UNSPECIFIED = 0;
+  GOAL_PHASE_KIND_INTERVIEW = 1;
+  GOAL_PHASE_KIND_FACTS = 2;
+  GOAL_PHASE_KIND_PLAN = 3;
+  GOAL_PHASE_KIND_COUNCIL = 4;
+  // The reader's, on the plan.
+  GOAL_PHASE_KIND_APPROVAL = 5;
+  GOAL_PHASE_KIND_BUILD = 6;
+  GOAL_PHASE_KIND_CHECKS = 7;
+  GOAL_PHASE_KIND_MERGE = 8;
+  GOAL_PHASE_KIND_DONE = 9;
+}
+
+enum GoalPhaseState {
+  GOAL_PHASE_STATE_UNSPECIFIED = 0;
+  GOAL_PHASE_STATE_DONE = 1;
+  // An agent, CI or the queue works on it: nothing for the reader to do.
+  GOAL_PHASE_STATE_CURRENT = 2;
+  GOAL_PHASE_STATE_YOUR_TURN = 3;
+  // It stopped, or ended without what it was for.
+  GOAL_PHASE_STATE_STOPPED = 4;
+  GOAL_PHASE_STATE_TO_COME = 5;
+}
+
+message GoalPhase {
+  GoalPhaseKind kind = 1;
+  GoalPhaseState state = 2;
+  // "Your approval"
+  string name = 3;
+  // What happens, whose turn it is, how it ended or what starts it, in one line.
+  string line = 4;
+  // Where the goal is: one phase at most. With one pull request per group, a merge can wait beside the build.
+  bool current = 5;
+  // Where it leads, at most one of the two: a session, or an inbox thread.
+  string session_id = 6;
+  string thread_id = 7;
+  // The pull request its line names.
+  string pr_url = 8;
 }
 
 message GoalStage {

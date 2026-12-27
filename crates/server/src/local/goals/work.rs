@@ -664,8 +664,8 @@ impl GoalsServer {
                 .standing()
                 .await?
                 .into_iter()
-                .filter(|(g, _)| *g == goal)
-                .map(|(_, why)| why)
+                .filter(|(g, ..)| *g == goal)
+                .map(|(_, why, _)| why)
                 .collect();
             let contact = contact && stands.is_empty();
             what.extend(stands);
@@ -1178,6 +1178,24 @@ impl GoalsServer {
         })
     }
 
+    /// The repositories with Orchestrate on.
+    pub(super) async fn orchestrated(&self) -> Result<Vec<String>, sqlx::Error> {
+        sqlx::query_scalar("SELECT cwd FROM orchestration")
+            .fetch_all(&self.pool)
+            .await
+    }
+
+    /// The issues and lanes the queue still has to finish.
+    pub(super) async fn queued_owners(
+        &self,
+    ) -> Result<HashSet<(Option<String>, Option<i64>)>, sqlx::Error> {
+        let rows = sqlx::query_as("SELECT issue_id, lane_id FROM work_queue WHERE state != ?")
+            .bind(Stage::Done.as_str())
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().collect())
+    }
+
     /// The queued items whose PR is the point of contact's to merge, as (issue, goal): "merges PRs" and Orchestrate are
     /// on, its session runs, the reader didn't mark the item, and a closed group's PR isn't merged yet. The one rule for
     /// waking the contact and for whether "Ready to merge" asks the reader.
@@ -1198,9 +1216,7 @@ impl GoalsServer {
         )
         .fetch_all(&self.pool)
         .await?;
-        let on: Vec<String> = sqlx::query_scalar("SELECT cwd FROM orchestration")
-            .fetch_all(&self.pool)
-            .await?;
+        let on = self.orchestrated().await?;
         Ok(rows
             .into_iter()
             .filter(|(_, _, cwd)| {
@@ -2531,22 +2547,22 @@ impl GoalsServer {
             .await?;
             set.extend(asked);
         }
-        set.extend(self.standing().await?.into_iter().map(|(goal, _)| goal));
+        set.extend(self.standing().await?.into_iter().map(|(goal, ..)| goal));
         Ok(set)
     }
 
-    /// The goals with one PR per group that go on only once the reader acts, and on what: a pull request closed without a
-    /// merge, or a work session that ended before what its next group waits for.
-    async fn standing(&self) -> Result<Vec<(String, String)>, AppError> {
-        let closed: Vec<(String, i64)> = sqlx::query_as(
-            "SELECT DISTINCT gg.goal_id, gg.pr_number FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
+    /// The goals with one PR per group that go on only once the reader acts, on what, and its url when it is a pull
+    /// request: one closed without a merge, or a work session that ended before what its next group waits for.
+    pub(super) async fn standing(&self) -> Result<Vec<(String, String, Option<String>)>, AppError> {
+        let closed: Vec<(String, i64, Option<String>)> = sqlx::query_as(
+            "SELECT DISTINCT gg.goal_id, gg.pr_number, gg.pr_url FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
              WHERE gg.pr_closed AND gg.state = 'closed' AND gg.pr_number IS NOT NULL AND g.progress = 'ready'",
         )
         .fetch_all(&self.pool)
         .await?;
-        let mut stand: Vec<(String, String)> = closed
+        let mut stand: Vec<(String, String, Option<String>)> = closed
             .into_iter()
-            .map(|(goal, pr)| (goal, format!("#{pr}, closed without a merge")))
+            .map(|(goal, pr, url)| (goal, format!("#{pr}, closed without a merge"), url))
             .collect();
         let between: Vec<(String, String)> = sqlx::query_as(
             "SELECT g.id, COALESCE(g.session_id, '') FROM goals g WHERE g.progress = 'ready' AND EXISTS \
@@ -2559,8 +2575,8 @@ impl GoalsServer {
             use super::gate::Held;
             let before = match super::gate::holds(&self.pool, &goal).await? {
                 Some(Held::Gate(n)) => format!("group {n}'s final gate"),
-                Some(Held::Look(pr)) => format!("it looked at {pr}"),
-                Some(Held::Closed(_)) | None => continue,
+                Some(Held::Look { pr, .. }) => format!("it looked at {pr}"),
+                Some(Held::Closed { .. }) | None => continue,
             };
             // One left crashing isn't started again either.
             let state = self.terminals.purpose_session_state(&session).await?;
@@ -2571,7 +2587,7 @@ impl GoalsServer {
             }
             let why =
                 format!("its work session, which ended before {before} (Resume brings it back)");
-            stand.push((goal, why));
+            stand.push((goal, why, None));
         }
         Ok(stand)
     }

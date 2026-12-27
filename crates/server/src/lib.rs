@@ -514,7 +514,6 @@ fn api(actors: &Actors) -> connectrpc::Router {
     .register(connect);
     let connect = Arc::new(rpc::GoalSvc {
         goals: actors.goals.clone(),
-        inbox: actors.inbox.clone(),
         notify: actors.notify.clone(),
         terminals: actors.terminals.clone(),
     })

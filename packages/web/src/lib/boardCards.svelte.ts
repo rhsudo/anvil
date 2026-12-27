@@ -4,9 +4,11 @@ import { assistant } from './mode.svelte.ts';
 import { ConnectError } from '@connectrpc/connect';
 import { goal as goals, issue as issues } from './api.ts';
 import { NO_LANE, NO_MILESTONE, goalOf, laneOf, type Lane } from './board.ts';
+import { inboxList } from './inbox.svelte.ts';
+import { goalPhase } from './goalPhase.ts';
 import { proposals } from './issues.svelte.ts';
 import { sessions } from './terminals.svelte.ts';
-import type { Goal, GoalGroup } from '../client/anvil/v1/goal_pb.ts';
+import { GoalPhaseState, type Goal, type GoalGroup } from '../client/anvil/v1/goal_pb.ts';
 import type { Issue, Lane as RepoLane, Milestone } from '../client/anvil/v1/issue_pb.ts';
 
 type Board = {
@@ -51,6 +53,28 @@ export async function loadBoard() {
 	}
 }
 
+/** Reads the board again when something that moves a goal's phase does (a proposal, a session, an inbox thread), or what
+ * `more` says changes. Called once, as the page is made; `more` is undefined until it is first read. */
+export function followBoard(more: () => string | undefined = () => '') {
+	const moves = $derived.by(() => {
+		const own = more();
+		if (own === undefined) return undefined;
+		return [
+			own,
+			...proposals.list.map((p) => `${p.goalId} ${p.kind}`),
+			...sessions.list.filter((s) => s.purpose).map((s) => `${s.id} ${s.running}`),
+			...inboxList.threads.map((t) => `${t.id} ${t.waiting}`)
+		].join('\n');
+	});
+	let read: string | undefined;
+	$effect(() => {
+		if (moves === undefined || moves === read) return;
+		const first = read === undefined;
+		read = moves;
+		if (!first) void loadBoard();
+	});
+}
+
 const running = (id: string) => !!id && sessions.list.some((s) => s.id === id && s.running);
 
 /** One card per issue (a correction counts on its goal's card instead); a goal whose issue isn't listed still gets one. */
@@ -62,8 +86,8 @@ export function boardCards() {
 	const cards = all.map(({ issue, goal }) => {
 		const gs = (goal && board.groups[goal.id]) ?? [];
 		const lane: Lane = laneOf(issue ?? { id: goal?.issueId ?? '', type: '', state: '' }, goal, gs);
-		const proposal = goal && proposals.list.find((p) => p.goalId === goal.id);
-		const needs = proposal ? `Waiting on you: the ${proposal.kind}` : lane === 'review' ? 'A pull request is ready for you' : '';
+		// The goal page's words (the server's). Agents' work, so only in Assistant mode.
+		const phase = goalPhase(assistant() ? (goal?.phases ?? []) : []);
 		return {
 			key: issue?.id ?? goal?.id ?? '',
 			repo: issue?.cwd ?? goal?.cwd ?? '',
@@ -76,7 +100,9 @@ export function boardCards() {
 			goal,
 			groups: gs,
 			lane,
-			needs,
+			phase,
+			/** What waits on the reader, in the phase's words; '' when nothing does. */
+			needs: phase?.state === GoalPhaseState.YOUR_TURN ? phase.line : '',
 			updated: Math.max(Number(issue?.updatedMs ?? 0), Number(goal?.updatedMs ?? 0)),
 			live: running(goal?.sessionId ?? '') || gs.some((g) => running(g.sessionId)),
 			corrections: goal ? corrections.filter((c) => c.goalId === goal.id).length : 0
