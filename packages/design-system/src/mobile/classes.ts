@@ -92,7 +92,7 @@ export const composerInput = 'h-11 min-h-11 max-h-[140px] min-w-0 flex-1 resize-
 export const composerSend = `grid size-11 flex-none place-items-center rounded-[var(--ds-phone-radius-lg)] bg-primary text-primary-foreground disabled:pointer-events-none disabled:opacity-45 ${tap}`;
 
 /* The bottom sheet: its panel, and what a native <dialog> needs to be one */
-export const sheet = 'max-h-[86%] flex-col rounded-t-[var(--ds-phone-radius-sheet)] border-t border-border bg-popover font-sans text-[15px] leading-[1.5] text-foreground transition-[translate,opacity] duration-[var(--ds-motion-slow)] ease-[var(--ds-ease)] starting:translate-y-[40%] starting:opacity-20';
+export const sheet = 'max-h-[86%] flex-col pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] rounded-t-[var(--ds-phone-radius-sheet)] border-t border-border bg-popover font-sans text-[15px] leading-[1.5] text-foreground transition-[translate,opacity] duration-[var(--ds-motion-slow)] ease-[var(--ds-ease)] starting:translate-y-[40%] starting:opacity-20';
 export const sheetDialog = 'mt-auto w-full max-w-none overflow-hidden backdrop:bg-black/67 open:flex';
 export const sheetHead = 'flex flex-none items-center gap-2 pb-1 pl-4 pr-1.5 pt-2';
 export const sheetTitle = 'min-w-0 flex-1 text-[17px] font-[650] leading-[1.3]';

@@ -50,13 +50,13 @@
 		<div class="px-4 py-3">
 			<p class={quiet}>Tap any part to comment on it.</p>
 			<h2 class="mt-2 text-[19px] leading-[1.3] font-[650]" data-testid="proposal-title">{proposal.title}</h2>
-			<!-- A finger on a diagram still scrolls the page; a tap opens it at full size. -->
+			<!-- A finger on a diagram still scrolls the page; a tap opens it at full size. Its buttons are the desktop's, made as big as the phone's. -->
 			<div
 				bind:this={body}
 				{@attach fences}
 				onclick={tapped}
 				role="presentation"
-				class="anvil-markdown mt-3 [&_[data-mode=preview]_[role=group]]:touch-auto! [&_table]:block [&_table]:overflow-x-auto"
+				class="anvil-markdown mt-3 [&_button]:min-h-11 [&_button]:min-w-11 [&_summary]:leading-[44px] [&_[data-mode=preview]_[role=group]]:touch-auto! [&_table]:block [&_table]:overflow-x-auto"
 				data-testid="proposal-body"
 			>
 				<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->

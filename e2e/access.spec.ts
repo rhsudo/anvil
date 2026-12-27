@@ -161,6 +161,8 @@ test('the name shows on the password page and in the app', async ({ page, browse
 	await field.press('Enter');
 	await expect(page.getByTestId('anvil-name')).toHaveText(name);
 	await expect(page).toHaveTitle(`Settings · ${name} · Anvil`);
+	// On an iPhone's home screen too.
+	await expect(page.locator('meta[name="apple-mobile-web-app-title"]')).toHaveAttribute('content', name);
 	const tabs = page.getByRole('tablist', { name: 'Open tabs' });
 	for (const [path, title] of [['/goals', 'Goals'], ['/inbox', 'Inbox'], ['/work', 'Work queue'], ['/queue', 'Pull requests'], ['/issues', 'Issues'], ['/overview', 'Overview'], ['/local', 'Local']]) {
 		await page.goto(path);

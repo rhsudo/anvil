@@ -26,3 +26,48 @@ export async function onComputer<T>(page: Page, what: () => Promise<T>): Promise
 		await page.setViewportSize(phone);
 	}
 }
+
+/** A small phone, a large one, and one on its side. */
+const SIZES = [{ width: 375, height: 667 }, { width: 430, height: 932 }, { width: 844, height: 390 }];
+
+/**
+ * What breaks the phone's size rules on the page as it shows now, at each size: something tapped under 44 px (a link
+ * inside a text may be), a page wider than the screen, or a field whose text is under 16 px, which an iPhone zooms in on.
+ */
+export async function fits(page: Page, screen: string) {
+	const before = page.viewportSize()!;
+	for (const size of SIZES) {
+		await page.setViewportSize(size);
+		// Sheets slide in and the layout settles before it is measured.
+		await page.waitForTimeout(350);
+		const { broken, tapped } = await page.evaluate(() => {
+			const dialogs = [...document.querySelectorAll('dialog[open]')];
+			const scope = dialogs.at(-1) ?? document.body;
+			const shown = [...scope.querySelectorAll<HTMLElement>('*')].filter((e) => e.checkVisibility({ visibilityProperty: true, opacityProperty: true }));
+			const name = (e: Element) => `${e.tagName.toLowerCase()} "${(e.getAttribute('aria-label') ?? e.textContent ?? '').trim().slice(0, 40)}"`;
+			const broken: string[] = [];
+			const targets = shown.filter((e) => e.matches('a[href], button, input, select, textarea, summary, [role=button], [role=switch], [role=checkbox], [role=radio]') && !e.matches('[type=checkbox]:disabled'));
+			for (const e of targets) {
+				const text = e.matches('a') && e.closest('p, li, td');
+				if (text && getComputedStyle(e).display === 'inline' && text.textContent!.trim() !== e.textContent!.trim()) continue;
+				// A control in its label is tapped anywhere on it.
+				const { width, height } = (e.closest('label') ?? e).getBoundingClientRect();
+				if (width < 43.9 || height < 43.9) broken.push(`${name(e)} is ${Math.round(width)} by ${Math.round(height)}`);
+			}
+			for (const e of targets.filter((t) => t.matches('input:not([type=checkbox], [type=radio]), select, textarea'))) {
+				const px = parseFloat(getComputedStyle(e).fontSize);
+				if (px < 16) broken.push(`${name(e)} has ${px}px text`);
+			}
+			// The page, and what scrolls it: a table, a diagram or a bar of chips may scroll by itself.
+			if (document.documentElement.scrollWidth > innerWidth) broken.push(`the page is ${document.documentElement.scrollWidth} wide`);
+			for (const e of shown) {
+				if (e.clientHeight < 150 || e.scrollWidth <= e.clientWidth + 1 || e.closest('pre, table, [data-diagram]')) continue;
+				if (/auto|scroll/.test(getComputedStyle(e).overflowX)) broken.push(`${name(e)} scrolls sideways: ${e.scrollWidth} in ${e.clientWidth}`);
+			}
+			return { broken, tapped: targets.length };
+		});
+		expect.soft(broken, `${screen} at ${size.width} by ${size.height}`).toEqual([]);
+		expect(tapped, `${screen} has something to tap`).toBeGreaterThan(0);
+	}
+	await page.setViewportSize(before);
+}

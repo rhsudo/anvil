@@ -569,7 +569,11 @@ fn routes(actors: &Actors) -> Vec<(&'static str, MethodRouter)> {
     let sessions = actors.terminals.clone();
     let workbench = actors.workbench.clone();
     let resources = actors.workbench.clone();
-    let (access, signing_in) = (actors.access.clone(), actors.access.clone());
+    let (access, signing_in, named) = (
+        actors.access.clone(),
+        actors.access.clone(),
+        actors.access.clone(),
+    );
     vec![
         ("/api/health", get(|| async { "ok" })),
         (
@@ -588,6 +592,10 @@ fn routes(actors: &Actors) -> Vec<(&'static str, MethodRouter)> {
         (
             access::http::WORKBENCH,
             get(move |uri: Uri| access::http::workbench_page(access.clone(), uri)),
+        ),
+        (
+            access::http::MANIFEST,
+            get(move || access::http::manifest(named.clone())),
         ),
         (
             "/workbench/resource",

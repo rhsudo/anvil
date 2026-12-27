@@ -4,7 +4,7 @@
 -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { Icon, PhoneCard, PhoneComposer, PhoneRow, PhoneSelect, PhoneTextField, phone, type IconName } from '@anvil/design-system';
+	import { Icon, PhoneCard, PhoneComposer, PhoneRow, PhoneSelect, PhoneSheet, PhoneTextField, phone, type IconName } from '@anvil/design-system';
 	import { clock, short } from '#lib/duration.ts';
 	import { assistant } from '#lib/mode.svelte.ts';
 	import PhoneProposal from '#lib/proposals/PhoneProposal.svelte';
@@ -16,6 +16,9 @@
 	let { inbox }: { inbox: Inbox } = $props();
 
 	const { thread, step, ci, proposalSession } = $derived(inbox);
+
+	/** What + offers is open. */
+	let adding = $state(false);
 
 	/** What a card that waits is, and what its button says. */
 	const CARD: Record<InboxRow['kind'], { icon: IconName; act: string }> = {
@@ -79,8 +82,12 @@
 {#if inbox.kind === 'nothing'}
 	<Title page="Inbox" />
 	<TopBar>
-		<a class={phone.iconBtn} href="{resolve('/inbox')}?new" aria-label="New message"><Icon name="plus" size={22} /></a>
+		<button type="button" class={phone.iconBtn} aria-label="New" aria-haspopup="dialog" onclick={() => (adding = true)}><Icon name="plus" size={22} /></button>
 	</TopBar>
+	<PhoneSheet title="New" flush bind:open={adding}>
+		<PhoneRow one title="New issue" icon="target" href={resolve('/new-issue')} />
+		<PhoneRow one title="New message" icon="chat" href="{resolve('/inbox')}?new" onclick={() => (adding = false)} />
+	</PhoneSheet>
 	<div class="h-full overflow-y-auto">
 		{@render failed()}
 		{#if inbox.repos.length > 1}<PhoneSelect label="Repository" bind:value={inbox.repoFilter} options={inbox.repoOptions} />{/if}

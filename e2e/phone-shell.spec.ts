@@ -1,13 +1,15 @@
 // The phone's frame, in WebKit, the engine an iPhone uses: its tabs and Back, the AI that runs, and the pages it can't
 // draw yet.
-import { devices, type Page } from '@playwright/test';
+import { devices, type Locator, type Page } from '@playwright/test';
+import { writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, test } from './anvil.ts';
 import { editorText, typeIn } from './editor.ts';
-import { api, fake, repo, setCommands } from './goal.ts';
+import { api, fake, PLAN, repo, say, screen, setCommands } from './goal.ts';
+import { agents, fits, onComputer, start } from './phone.ts';
 
 test.use({ ...devices['iPhone 15'] });
 
@@ -126,7 +128,8 @@ test("five tabs, the inbox's live count, and Back", async ({ page, browser, base
 	const asks = await session('needs-an-answer');
 	const shell = await session('', 'shell');
 	const thread = async (subject: string) => ((await (await api(page, 'InboxService/StartThread', { repo: dir, subject, body: 'Which one?', tags: [] })).json()) as { threadId: string }).threadId;
-	asksReader(await thread('A question'));
+	const question = await thread('A question');
+	asksReader(question);
 	await expect(tab(page, 'Inbox')).toHaveText('Inbox');
 	// Any write publishes the inbox again.
 	await thread('Another');
@@ -188,6 +191,8 @@ test("five tabs, the inbox's live count, and Back", async ({ page, browser, base
 	await tab(page, 'Work').click();
 	await expect(sections.getByRole('link')).toHaveText(['Issues', 'Queue']);
 	expect((await api(page, 'SettingsService/SetMode', { mode: 'MODE_ASSISTANT' })).ok()).toBe(true);
+	// The later tests count what waits too.
+	expect((await api(page, 'InboxService/CloseThread', { threadId: question })).ok()).toBe(true);
 	await api(page, 'TerminalService/StopAllTerminals', {});
 });
 
@@ -405,5 +410,214 @@ test("the window's size picks the layout, and a change keeps the page and the ty
 		await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Sessions' })).toHaveCount(desktop(size) ? 0 : 1);
 		await expect(page).toHaveURL('/sessions');
 	}
+	await api(page, 'LocalService/RemoveRepo', { path: dir });
+});
+
+const inbox = (session: string) => `/inbox?proposal=${encodeURIComponent(session)}`;
+
+/** Types `line` to the session on a computer; its proposal then waits. */
+const propose = (page: Page, session: string, line: string) =>
+	onComputer(page, async () => {
+		await page.goto(`/local/terminal?id=${encodeURIComponent(session)}`);
+		await expect(screen(page)).toHaveText(/\S/);
+		await say(page, line);
+		await expect(screen(page)).toContainText('proposed, waiting');
+	});
+
+/** A goal in setup in `dir`; its session. */
+async function setUp(page: Page, dir: string, title: string) {
+	const { issue } = await ok(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title, body: 'x' });
+	return (await ok(page, 'GoalService/StartSetup', { issueId: issue.id, kind: 'claude' })).sessionId as string;
+}
+
+/** A plan with a diagram, a table and a link, proposed by a goal's session whose facts are accepted here. */
+async function plan(page: Page, dir: string) {
+	const session = await setUp(page, dir, 'Faster reviews');
+	await propose(page, session, 'facts');
+	await page.goto(inbox(session));
+	await page.getByRole('button', { name: 'Accept all', exact: true }).tap();
+	await fits(page, 'facts');
+	await page.getByRole('button', { name: 'Change fact 2', exact: true }).tap();
+	await fits(page, 'changing a fact');
+	await page.getByRole('dialog', { name: 'Fact 2' }).getByRole('button', { name: 'Close' }).tap();
+	await page.getByRole('button', { name: 'Accept facts', exact: true }).tap();
+	await expect(page.getByTestId('proposal-decided')).toBeVisible();
+	const rich = 'See the [diff](https://example.test/diff) as it is.\n\n| Size | A long heading | Another long heading | And one more |\n| --- | --- | --- | --- |\n| Big | Slow | Slow | Slow |\n\n```mermaid\ngraph LR\n  a --> b\n```\n';
+	writeFileSync(join(dir, 'rich.md'), PLAN.replace('Virtualise the diff.\n', rich));
+	await propose(page, session, `plan ${join(dir, 'rich.md')}`);
+	return session;
+}
+
+test("targets are 44 px, nothing scrolls sideways and fields don't zoom, at three phone sizes", async ({ page }) => {
+	test.setTimeout(300_000);
+	const dir = repo();
+	await ok(page, 'LocalService/AddRepo', { path: dir });
+	await agents(page);
+	const button = (name: string | RegExp) => page.getByRole('button', { name, exact: true });
+
+	const planner = await plan(page, dir);
+	await page.goto(inbox(planner));
+	const diagram = page.getByTestId('proposal-body').getByRole('group', { name: 'Diagram' });
+	await expect(diagram).toBeVisible();
+	await fits(page, 'a plan');
+	await diagram.tap();
+	await expect(page.getByRole('dialog', { name: 'Diagram' })).toBeVisible();
+	await fits(page, 'a diagram');
+	await page.getByRole('dialog', { name: 'Diagram' }).getByRole('button', { name: 'Close' }).tap();
+	await page.getByTestId('proposal-title').scrollIntoViewIfNeeded();
+	await page.getByTestId('proposal-body').getByText('Render only the visible rows').first().tap();
+	const comment = page.getByRole('dialog', { name: 'Comment on this part' });
+	await comment.getByLabel('Comment').fill('Which ones?');
+	await fits(page, 'a comment');
+	await comment.getByRole('button', { name: 'Save comment' }).tap();
+	await button('Approve').tap();
+	await expect(page.getByRole('dialog', { name: 'Approve with 1 comment?' })).toBeVisible();
+	await fits(page, 'approving with comments');
+
+	const asker = await setUp(page, dir, 'Sort the notes');
+	await propose(page, asker, 'interview');
+	await page.goto(inbox(asker));
+	await expect(page.getByText('Question 1 of 4')).toBeVisible();
+	await fits(page, 'a question');
+	await button('All answers').tap();
+	await fits(page, 'the answers');
+
+	const writer = await start(page, dir, { purpose: 'issue', issueType: 'work', prompt: 'an-issue' });
+	await propose(page, writer, 'propose Print the notes');
+	await page.goto(inbox(writer));
+	await button('Approve').tap();
+	await expect(page.getByRole('region', { name: 'Approved issue' })).toBeVisible();
+	await fits(page, 'an approved issue');
+
+	// A session that can be tagged, and one more repository for the Inbox's filter.
+	const agent = await start(page, dir, { purpose: 'repo' });
+	const other = repo();
+	await ok(page, 'LocalService/AddRepo', { path: other });
+	const { threadId } = await ok(page, 'InboxService/StartThread', { repo: dir, subject: `A subject ${'as long as they get '.repeat(6)}`, body: `A path/${'without-a-break'.repeat(12)}`, tags: [agent] });
+
+	const pages: Record<string, () => Promise<unknown>> = {
+		'/inbox': () => expect(page.getByRole('link', { name: /^Read it: Plan/ })).toBeVisible(),
+		[`/inbox?thread=${threadId}`]: () => expect(page.getByRole('group', { name: 'Tag sessions' })).toBeVisible(),
+		'/inbox?new': () => expect(page.getByLabel('Subject')).toBeVisible(),
+		'/new-issue': () => expect(page.getByLabel('Agent', { exact: true })).toBeVisible(),
+		'/issues': () => expect(page.getByTestId('no-phone-layout')).toBeVisible(),
+		'/sessions': () => expect(page.getByRole('main').getByRole('link').first()).toBeVisible(),
+		'/more': () => expect(page.getByText('Connected')).toBeVisible()
+	};
+	for (const [url, ready] of Object.entries(pages)) {
+		await page.goto(url);
+		await ready();
+		await fits(page, url);
+	}
+
+	// The sheets that open from a page.
+	await button(/Assistant mode/).tap();
+	await fits(page, 'the modes');
+	await page.getByRole('dialog', { name: 'Mode' }).getByRole('button', { name: /^Quiet/ }).tap();
+	await expect(page.getByRole('dialog', { name: 'Go quiet?' })).toBeVisible();
+	await fits(page, 'going quiet');
+	await page.goto('/inbox');
+	await button('New').tap();
+	await fits(page, "the +'s menu");
+	await page.goto('/inbox');
+	await button(/AI running$/).tap();
+	await fits(page, 'AI running');
+
+	for (const id of [planner, asker, writer, agent]) await ok(page, 'TerminalService/CancelSession', { id });
+	for (const path of [dir, other]) await api(page, 'LocalService/RemoveRepo', { path });
+});
+
+test("the phone's pages load no VS Code, editor or terminal code", async ({ page }) => {
+	test.setTimeout(150_000);
+	const dir = repo();
+	await ok(page, 'LocalService/AddRepo', { path: dir });
+	await agents(page);
+	const planner = await plan(page, dir);
+	const { threadId } = await ok(page, 'InboxService/StartThread', { repo: dir, subject: 'Where the notes go', body: 'Hi', tags: [] });
+
+	// Words only that code has: the terminal's, Monaco's, and VS Code's workbench.
+	const words = ['xterm-helper-textarea', 'monaco-editor', 'monaco-workbench'];
+	const heavy: string[] = [];
+	let scripts = 0;
+	page.on('response', async (r) => {
+		if (!/\.js(\?|$)/.test(r.url())) return;
+		scripts++;
+		const code = await r.text().catch(() => '');
+		for (const word of words) if (code.includes(word)) heavy.push(word);
+	});
+	const shows: Record<string, Locator> = {
+		'/inbox': page.getByRole('link', { name: /^Read it: Plan/ }),
+		[`/inbox?thread=${threadId}`]: page.getByRole('textbox', { name: 'Write a reply' }),
+		[inbox(planner)]: page.getByTestId('proposal-body').getByRole('group', { name: 'Diagram' }),
+		'/new-issue': page.getByRole('textbox', { name: 'The problem' }),
+		'/sessions': page.getByRole('main').getByRole('link').first(),
+		'/more': page.getByText('Connected')
+	};
+	for (const [url, content] of Object.entries(shows)) {
+		await page.goto(url);
+		await expect(content).toBeVisible();
+		// What a page loads once it shows, too.
+		await page.waitForTimeout(1000);
+	}
+	expect(scripts).toBeGreaterThan(0);
+	expect(heavy).toEqual([]);
+
+	// The same words are found when that code does come: the editor and the console, on a computer.
+	await onComputer(page, async () => {
+		await page.goto('/new-issue');
+		await expect(page.getByTestId('editor').first()).toBeVisible();
+		await expect.poll(() => new Set(heavy)).toEqual(new Set(words));
+	});
+	await ok(page, 'TerminalService/CancelSession', { id: planner });
+	await api(page, 'LocalService/RemoveRepo', { path: dir });
+});
+
+test('Quiet and Pair modes hide what the desktop hides', async ({ page }) => {
+	test.setTimeout(150_000);
+	const dir = repo();
+	await ok(page, 'LocalService/AddRepo', { path: dir });
+	await agents(page);
+	const writer = await start(page, dir, { purpose: 'issue', issueType: 'work', prompt: 'an-issue' });
+	await propose(page, writer, 'propose Sort the notes');
+	const shell = await start(page, dir, { kind: 'shell' });
+	await ok(page, 'InboxService/StartThread', { repo: dir, subject: 'Which notes stay in every mode', body: 'Hi', tags: [] });
+
+	// What each page shows of the agents in Assistant mode, and that the page itself is there in every mode.
+	const main = page.getByRole('main');
+	const session = (id: string) => main.locator(`a[href$="?id=${encodeURIComponent(id)}"]`);
+	const button = (name: string | RegExp) => page.getByRole('button', { name, exact: true });
+	const agentsOwn: Record<string, { there: Locator; ai: Locator[] }> = {
+		'/inbox': { there: page.getByRole('link', { name: /Which notes stay in every mode/ }), ai: [page.getByRole('link', { name: /^Read it/ }), tab(page, 'Inbox').getByText(/waiting/), button(/AI running$/)] },
+		[inbox(writer)]: { there: title(page), ai: [button('Approve'), button(/AI running$/)] },
+		'/new-issue': { there: button('Save as written'), ai: [button('Write it up'), page.getByLabel('Agent', { exact: true }), page.getByText(/An agent/), button(/AI running$/)] },
+		'/issues': { there: page.getByRole('navigation', { name: 'Sections' }), ai: [page.getByRole('link', { name: 'Goals' }), button(/AI running$/)] },
+		'/sessions': { there: session(shell), ai: [session(writer), button(/AI running$/)] }
+	};
+	for (const [mode, shown] of [['MODE_ASSISTANT', true], ['MODE_PAIR', false], ['MODE_QUIET', false]] as const) {
+		await ok(page, 'SettingsService/SetMode', { mode });
+		for (const [url, { there, ai }] of Object.entries(agentsOwn)) {
+			await page.goto(url);
+			await expect(there, `${url} in ${mode}`).toBeVisible();
+			// As long as what is hidden takes to come.
+			if (!shown) await page.waitForTimeout(700);
+			for (const what of ai) {
+				if (shown) await expect(what.first(), `${what} on ${url} in ${mode}`).toBeVisible();
+				else await expect(what, `${what} on ${url} in ${mode}`).toHaveCount(0);
+			}
+		}
+	}
+	// The + works without the agents: an issue is saved as written.
+	await page.goto('/inbox');
+	await button('New').tap();
+	await page.getByRole('link', { name: 'New issue' }).tap();
+	// The words first: the Inbox has a Repository of its own, which a pick before the page opens would set.
+	await page.getByRole('textbox', { name: 'The problem' }).fill('Print the notes');
+	await page.getByLabel('Repository', { exact: true }).selectOption({ label: basename(dir) });
+	await button('Save as written').tap();
+	await expect(page.getByRole('status')).toContainText('Saved: Print the notes');
+
+	await ok(page, 'SettingsService/SetMode', { mode: 'MODE_ASSISTANT' });
+	await ok(page, 'TerminalService/CancelSession', { id: writer });
+	await api(page, 'TerminalService/StopAllTerminals', {});
 	await api(page, 'LocalService/RemoveRepo', { path: dir });
 });

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import type { RouteId } from '$app/types';
+import { phonePage } from './shell/pages.ts';
 
 const root = join(import.meta.dirname, '..');
 const sources = (readdirSync(root, { recursive: true }) as string[])
@@ -36,7 +38,9 @@ void test('every non-Pair AI surface reads the mode store, so Pair and Quiet mod
 		'routes/sessions/+page.svelte',
 		'lib/NewTerminal.svelte',
 		'lib/TerminalDock.svelte',
-		'lib/NewIssue.svelte',
+		'lib/new-issue/state.svelte.ts',
+		'lib/new-issue/Desktop.svelte',
+		'lib/new-issue/Phone.svelte',
 		'routes/goals/+page.svelte',
 		'routes/local/goal/+page.svelte',
 		'routes/local/issue/+page.svelte',
@@ -81,13 +85,17 @@ void test('PairPane is a Pair surface: it reads pairAvailable, never assistant',
 });
 
 void test('every page that offers pi offers its model', () => {
-	const svelte = sources.map((s) => ({ ...s, path: s.path.split('\\').join('/') })).filter((s) => s.path.endsWith('.svelte'));
+	const all = sources.map((s) => ({ ...s, path: s.path.split('\\').join('/') }));
+	const svelte = all.filter((s) => s.path.endsWith('.svelte'));
 	// Settings lists agents, each with its own model field: it starts nothing.
 	const offers = svelte.filter((s) => /'pi'/.test(s.text) && s.path !== 'routes/+page.svelte');
 	assert.ok(offers.some((s) => s.path === 'lib/NewTerminal.svelte'), 'the scan sees the pi choice');
 	assert.deepEqual(offers.filter((s) => !/<PiModel\b/.test(s.text)).map((s) => s.path), []);
+	// The phone's list of agents is made beside the call that starts one.
+	const lists = all.filter((s) => s.path.endsWith('.svelte.ts') && /'pi'/.test(s.text) && /\.startTerminal\(/.test(s.text));
+	assert.deepEqual(lists.map((s) => [s.path, /\bpiModels\(/.test(s.text)]), [['lib/new-issue/state.svelte.ts', true]]);
 	// The picker's value is sent: every call that starts a session names its model.
-	const starts = svelte.flatMap((s) =>
+	const starts = all.flatMap((s) =>
 		[...s.text.matchAll(/\.(?:startTerminal|startSetup|startLaneSetup|oneShot|continueGoal|startGroup)\(\{[^}]*\}/g)].map((m) => ({ path: s.path, call: m[0] }))
 	);
 	assert.ok(starts.length >= 8, `the scan sees every start: ${starts.length}`);
@@ -110,4 +118,52 @@ void test('feature flags are read only at doorways', () => {
 	for (const text of ['applyFlags(r.flags);', "import { Mode } from '../client/anvil/v1/settings_pb.ts';"]) assert.doesNotMatch(text, reads);
 	const found = sources.filter((s) => reads.test(s.text)).map((s) => s.path.split('\\').join('/'));
 	assert.deepEqual(found.sort(), FLAG_DOORWAYS);
+});
+
+void test('Anvil is an app on an iPhone\'s home screen: its icon is inside each page, and the content reaches the notch and the home bar', () => {
+	const icon = readFileSync(join(root, 'lib/assets/home-icon.png')).toString('base64');
+	const app = readFileSync(join(root, 'app.html'), 'utf8');
+	const password = readFileSync(join(root, '../../../crates/server/src/access/password.html'), 'utf8').replace('{{icon}}', icon);
+	for (const page of [app, password]) {
+		assert.match(page, /<meta name="viewport" content="[^"]*\bviewport-fit=cover"/);
+		assert.match(page, /<meta name="apple-mobile-web-app-capable" content="yes"/);
+		assert.match(page, /<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/);
+		assert.ok(page.includes(`<link rel="apple-touch-icon" href="data:image/png;base64,${icon}"`), 'the icon needs no request, which would need a sign-in');
+	}
+	// Without its cookie the manifest is refused; the password page has none to ask with.
+	assert.match(app, /<link rel="manifest" href="\/manifest\.webmanifest" crossorigin="use-credentials"/);
+	assert.doesNotMatch(password, /rel="manifest"/);
+	for (const side of ['top', 'right', 'bottom', 'left']) {
+		assert.ok(password.includes(`env(safe-area-inset-${side})`), side);
+		assert.ok(readFileSync(join(root, 'routes/+layout.svelte'), 'utf8').includes(`env(safe-area-inset-${side})`), side);
+	}
+});
+
+/** What a layout may not import: the server's calls, and the machines that make them. */
+const CALLS = /from '(?:[^']*\/(?:api|optimistic|machine)\.ts|@connectrpc\/[^']*|xstate)'|\bfetch\(/;
+
+void test('a layout file holds no behaviour: it never calls the server', () => {
+	for (const text of ["import { inbox } from '#lib/api.ts';", "import { startRequest } from '../optimistic.ts';", "import { createActor } from 'xstate';", "await fetch('/api')"]) assert.match(text, CALLS);
+	for (const text of ["import type { Inbox } from './state.svelte.ts';", "import type { Proposal } from '../../client/anvil/v1/issue_pb.ts';"]) assert.doesNotMatch(text, CALLS);
+	const layouts = sources.filter((s) => /(^|[\\/])(Desktop|Phone)\w*\.svelte$/.test(s.path));
+	for (const kind of ['Desktop', 'Phone']) assert.ok(layouts.filter((s) => s.path.endsWith(`${kind}.svelte`)).length >= 2, `the scan sees the ${kind} layouts`);
+	assert.deepEqual(layouts.filter((s) => CALLS.test(s.text)).map((s) => s.path), [], "a call belongs in the page's state.svelte.ts, which both layouts use");
+});
+
+void test('every page has a phone layout or is listed as waiting for one', () => {
+	const pages = sources.map((s) => ({ ...s, path: s.path.split('\\').join('/') })).filter((s) => /^routes\/(.*\/)?\+page\.svelte$/.test(s.path));
+	assert.ok(pages.length >= 19, `the scan sees the pages: ${pages.length}`);
+	const wrong = pages.flatMap(({ path, text }) => {
+		const route = `/${path.slice('routes/'.length, -'+page.svelte'.length).replace(/\/$/, '')}`;
+		// Undefined for a page nobody listed, whatever its type says.
+		const layout = (phonePage(route as RouteId, new URLSearchParams()) as { layout: string } | undefined)?.layout;
+		// Two layouts, picked by the window's size; or one page of the phone's own controls, shown at any size.
+		const both = /\/Phone\.svelte'/.test(text) && /\/Desktop\.svelte'/.test(text) && /\{#if phoneWindow\(\)\}<Phone\b/.test(text);
+		const drawn = both || /import \{[^}]*\bPhone\w+[^}]*\} from '@anvil\/design-system'/.test(text);
+		if (!layout) return [`${route} is not in lib/shell/pages.ts`];
+		if (layout === 'ready') return drawn ? [] : [`${route} says it is ready, and draws no phone layout`];
+		if (layout === 'never') return /\bOpenOnComputer\b/.test(text) ? [] : [`${route} doesn't say that it needs a computer`];
+		return drawn ? [`${route} has a phone layout: take it off the waiting list (${layout})`] : [];
+	});
+	assert.deepEqual(wrong, [], 'docs/adding-a-group.md, "Both layouts"');
 });

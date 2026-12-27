@@ -5,7 +5,7 @@ import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, test } from './anvil.ts';
 import { api, buildApprovedPlan, PLAN, repo, say, screen, setUpGoal, startGoal } from './goal.ts';
-import { agents, back, ok, onComputer, start, title } from './phone.ts';
+import { agents, back, fits, ok, onComputer, start, title } from './phone.ts';
 
 test.use({ ...devices['iPhone 15'] });
 
@@ -134,7 +134,8 @@ test('a thread is read, answered, replied to with a tag, released, closed and re
 
 	// A new message: Send waits for its repository.
 	await page.goto('/inbox');
-	await page.getByRole('link', { name: 'New message' }).click();
+	await page.getByRole('button', { name: 'New', exact: true }).tap();
+	await page.getByRole('link', { name: 'New message' }).tap();
 	await expect(title(page)).toHaveText('New message');
 	await page.getByLabel('Subject').fill('Flaky spec');
 	await page.getByRole('textbox', { name: 'Write a message' }).fill(`Look at **this**.\n\n${'A long line of the log.\n\n'.repeat(40)}`);
@@ -234,10 +235,21 @@ test('a step is ticked with its note, and red CI is read and rerun', async ({ pa
 	});
 	await page.goto('/inbox');
 	const waiting = list(page, 'Waiting for you');
-	await waiting.getByRole('link', { name: /^Check it: Check step 1\.1/ }).click();
+	// Quiet and Pair modes hide it, and its place in the tab's count, as on the desktop.
+	const check = waiting.getByRole('link', { name: /^Check it: Check step 1\.1/ });
+	await expect(check).toBeVisible();
+	for (const mode of ['MODE_PAIR', 'MODE_QUIET']) {
+		await ok(page, 'SettingsService/SetMode', { mode });
+		await expect(waiting).toContainText('Nothing needs you.');
+		await expect(check).toHaveCount(0);
+		await expect(tabs(page).getByText(/waiting/)).toHaveCount(0);
+	}
+	await ok(page, 'SettingsService/SetMode', { mode: 'MODE_ASSISTANT' });
+	await check.click();
 	await expect(title(page)).toHaveText('Check step 1.1');
 	await expect(page.locator('header')).toContainText('group 1');
 	await expect(page.getByTestId('step-ask').locator('strong')).toHaveText('a.txt');
+	await fits(page, 'a step');
 	// The note stays with its step.
 	const note = page.getByLabel('What you checked');
 	await note.fill('It reads well');
@@ -273,6 +285,7 @@ test('a step is ticked with its note, and red CI is read and rerun', async ({ pa
 
 	await red(true, [flake]);
 	await expect(failures).toHaveCount(1);
+	await fits(page, 'red CI');
 	let asked = {};
 	await page.route('**/anvil.v1.InboxService/RerunCi', (route) => {
 		asked = route.request().postDataJSON() as object;
@@ -284,4 +297,33 @@ test('a step is ticked with its note, and red CI is read and rerun', async ({ pa
 
 	for (const id of sessions) await ok(page, 'TerminalService/CancelSession', { id });
 	await api(page, 'LocalService/RemoveRepo', { path: dir });
+});
+
+test("+ offers New issue and New message, and Work's + goes straight to New issue", async ({ page }) => {
+	const add = page.getByRole('button', { name: 'New', exact: true });
+	const menu = page.getByRole('dialog', { name: 'New', exact: true });
+	await page.goto('/inbox');
+	await add.tap();
+	await expect(menu.getByRole('link')).toHaveText(['New issue', 'New message']);
+	await menu.getByRole('link', { name: 'New message' }).tap();
+	await expect(title(page)).toHaveText('New message');
+
+	// Back on the list, the menu is closed.
+	await back(page).tap();
+	await expect(add).toBeVisible();
+	await expect(menu).toBeHidden();
+	await add.tap();
+	await menu.getByRole('link', { name: 'New issue' }).tap();
+	await expect(page).toHaveURL('/new-issue');
+	await expect(title(page)).toHaveText('New issue');
+	await back(page).tap();
+	await expect(page).toHaveURL('/inbox');
+
+	for (const section of ['/issues', '/goals', '/work']) {
+		await page.goto(section);
+		await page.locator('header').getByRole('link', { name: 'New issue' }).tap();
+		await expect(page).toHaveURL('/new-issue');
+		await back(page).tap();
+		await expect(page).toHaveURL(section);
+	}
 });

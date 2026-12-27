@@ -95,7 +95,13 @@ Anvil is for one person, on that person's machine. It listens on this machine on
 No test or agent uses the real Tailscale or a real phone, so these are for you to check:
 
 1. In Settings › Browser access, set Tailscale up.
-2. Sign in on the iPhone, in Safari and from the home-screen icon.
+2. On the iPhone, about 5 minutes:
+   1. Sign in in Safari. Then Share › Add to Home Screen: it shows Anvil's icon (an anvil, orange on dark) and this Anvil's name. A letter or a picture of the page instead means that the iPhone doesn't take an icon from inside the page: a file of its own would have to be served without a sign-in, which is yours to decide.
+   2. Open it from the home screen and sign in there: the home-screen app has a sign-in of its own. No browser bars show.
+   3. Nothing sits under the notch or the home bar: not the title, the tabs, nor a page's last button.
+   4. Open a thread in the Inbox and type a reply: the message box stays above the keyboard.
+   5. Turn the phone on its side: the page is still clear of the notch, and what you typed is still there.
+   6. Approve something: a proposal in the Inbox.
 3. From a second computer, open VS Code and a Markdown preview.
 4. In the desktop app, check that VS Code still opens.
 5. Close the app's window, then open it from the Dock and from the menu bar icon.

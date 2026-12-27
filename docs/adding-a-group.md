@@ -235,6 +235,8 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
 - **Prove a negative**: wait as long as the thing would take, then look (`waitForTimeout` before `toHaveCount(0)`), and
   check the test fails with the guard removed. A route that never matches, or an element that is never on the page,
   passes silently.
+- **At phone size**: a page or a feature has a test there too (section 5, "Both layouts"): `Phone.svelte` is a layout of its
+  own, which the desktop's specs never draw.
 - **Perf**: `e2e/perf.spec.ts`, on request only; see `docs/continuous-integration.md`, Performance.
 
 ### CI in another repository Anvil works on
@@ -293,6 +295,36 @@ Every job of the workflow needs the `if`. Without these lines CI runs on each gr
    (d2 wasm and mermaid load lazily; mermaid `strict` plus DOMPurify). The diagram mounts inside the `<pre>`, so it stays
    within `{@html}`'s nodes. A picture plays in a sandboxed iframe (`packages/web/src/lib/illustration/document.ts`); model SVG
    never enters the page. UI unit tests: `npm run test` (`node --test`, `src/**/*.test.ts`).
+
+### Both layouts
+
+A page or a feature ships with its desktop and its phone layout **in the same pull request**, and with a Playwright test
+at phone size. A window under 640 px wide or 480 px high gets the phone's (`packages/web/src/lib/phone.ts`). The Inbox is
+the example, `packages/web/src/lib/inbox/`:
+
+| File | Holds |
+|---|---|
+| `state.svelte.ts` | All behaviour, once: a class with what shows, what is typed, and every call to the server |
+| `machine.ts` | What the reader does in steps, as an XState machine, tested without a browser |
+| `Desktop.svelte`, `Phone.svelte` | The two layouts: they draw the class they are given and call its methods, nothing else |
+| `packages/web/src/routes/inbox/+page.svelte` | Makes the class, then `{#if phoneWindow()}<Phone … />{:else}<Desktop … />{/if}` |
+
+- **To split a page:** move its script into `state.svelte.ts` and its markup into `Desktop.svelte`, with its desktop specs
+  unedited and passing. Then draw `Phone.svelte`. The class is made in the page, so a resize keeps what was typed; keep it
+  over a sign-in that ends with `keepTyped` / `takeTyped` (`packages/web/src/lib/signIn.ts`).
+- **The phone's controls** are the design system's mobile domain (`packages/design-system/README.md`): `PhoneRow`,
+  `PhoneSheet`, `PhoneSelect` and the class strings under `phone.`. A phone page puts its buttons in the top bar with
+  `TopBar.svelte`. It loads no Monaco, terminal or VS Code: a text is a `PhoneTextField`.
+- **The list of pages** is `packages/web/src/lib/shell/pages.ts`: each has its tab, its name and its `layout`: `ready`, or
+  the issue that will draw it. A page with an issue there says that it has no phone layout yet, and offers its desktop
+  version. **To take a page off the list**, draw its `Phone.svelte` and set its `layout` to `ready`. A new page goes on
+  the list only when its phone layout has an issue of its own.
+- **Its test** uses `test.use({ ...devices['iPhone 15'] })` and `.tap()`, as `e2e/phone-inbox.spec.ts` does, and calls
+  `fits(page, '…')` (`e2e/phone.ts`) on each screen: at three sizes, everything tapped is at least 44 px, nothing scrolls
+  sideways and a field's text is at least 16 px.
+
+Two checks in `packages/web/src/lib/source-guards.test.ts` fail otherwise: a file named `Desktop….svelte` or
+`Phone….svelte` that calls the server, and a page with neither a phone layout nor a place on the list.
 
 ## 6. Feature flags
 

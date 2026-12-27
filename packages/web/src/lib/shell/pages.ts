@@ -32,6 +32,7 @@ const PAGES: Record<RouteId, PhonePage> = {
 	'/issues': { tab: 'work', name: 'Work', root: true, layout: 'ANVIL-445' },
 	'/goals': { tab: 'work', name: 'Work', root: true, layout: 'ANVIL-445' },
 	'/work': { tab: 'work', name: 'Work', root: true, layout: 'ANVIL-445' },
+	'/new-issue': { tab: 'work', name: 'New issue', layout: 'ready' },
 	'/lane': { tab: 'work', name: 'Lane', layout: 'ANVIL-445' },
 	'/local/issue': { tab: 'work', name: 'Issue', layout: 'ANVIL-445' },
 	'/local/goal': { tab: 'work', name: 'Goal', layout: 'ANVIL-445' },

@@ -43,6 +43,7 @@ const NAMES: Record<string, string> = {
 	'/overview': 'Overview',
 	'/queue': 'Pull requests',
 	'/issues': 'Issues',
+	'/new-issue': 'New issue',
 	'/goals': 'Goals',
 	'/work': 'Work queue',
 	'/lanes': 'Initiatives',

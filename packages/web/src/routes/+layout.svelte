@@ -457,12 +457,15 @@
 
 <svelte:head>
 	<link rel="icon" href={favicon} />
+	<!-- The name under the icon on an iPhone's home screen; the other tags for it are in app.html, built before the name is known. -->
+	{#if browserAccess.now}<meta name="apple-mobile-web-app-title" content={browserAccess.now.name} />{/if}
 </svelte:head>
 
 {#if bare}
 	{@render children()}
 {:else}
-	<div class="relative h-dvh" style={phone ? aboveKeyboard() : undefined}>
+	<!-- Clear of a phone's notch, on either side when it is turned. The phone's own bars leave room above and below themselves. -->
+	<div class="relative h-dvh pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] {phone ? '' : 'pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]'}" style={phone ? aboveKeyboard() : undefined}>
 		<AppShell bars={!phone}>
 			{#snippet corner()}
 				<!-- In the app the traffic lights sit first in the corner (main.rs places them at x 14). The bar stays as it is

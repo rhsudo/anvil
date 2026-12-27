@@ -7,6 +7,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Form};
+use base64::Engine as _;
 use futures::StreamExt;
 use url::form_urlencoded;
 
@@ -19,6 +20,7 @@ use crate::otp::Handle;
 /// Where the password page sends the password.
 pub const SIGN_IN: &str = "/sign-in";
 pub const WORKBENCH: &str = "/workbench";
+pub const MANIFEST: &str = "/manifest.webmanifest";
 /// On every refusal of `check`'s own, so Anvil's page knows to go to `SIGN_IN`: a forge's 401 comes through without it.
 pub(super) const SIGN_IN_FIRST: &str = "x-anvil-sign-in";
 
@@ -199,6 +201,49 @@ pub async fn while_signed_in(
     }
 }
 
+/// This Anvil's name; one that can't be asked for is still this machine's.
+async fn name(access: &Handle<Access>) -> String {
+    match access.send(GetStatus).await {
+        Ok(s) => s.name,
+        Err(e) => {
+            eprintln!("anvil: its name: {e}");
+            "This machine".to_owned()
+        }
+    }
+}
+
+/// The icon on a phone's home screen, as text: it goes inside a page or the manifest, since the phone may ask for a
+/// file without the sign-in's cookie, and nothing but the password page is served without one.
+fn icon() -> String {
+    base64::engine::general_purpose::STANDARD.encode(include_bytes!(
+        "../../../../packages/web/src/lib/assets/home-icon.png"
+    ))
+}
+
+/// `GET /manifest.webmanifest`: Anvil as an app on a home screen.
+pub async fn manifest(access: Handle<Access>) -> Response {
+    let name = name(&access).await;
+    let manifest = serde_json::json!({
+        "name": format!("{name} · Anvil"),
+        "short_name": name,
+        "id": "/",
+        "start_url": "/inbox",
+        "scope": "/",
+        "display": "standalone",
+        "background_color": "#171a20",
+        "theme_color": "#171a20",
+        "icons": [{ "src": format!("data:image/png;base64,{}", icon()), "sizes": "180x180", "type": "image/png" }],
+    });
+    (
+        [
+            (header::CONTENT_TYPE, "application/manifest+json"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        manifest.to_string(),
+    )
+        .into_response()
+}
+
 /// The one page a browser that isn't signed in gets. `to` is where it goes once it is.
 async fn password_page(
     access: &Handle<Access>,
@@ -206,15 +251,10 @@ async fn password_page(
     to: &str,
     refused: Option<&Refused>,
 ) -> Response {
-    let name = match access.send(GetStatus).await {
-        Ok(s) => s.name,
-        Err(e) => {
-            eprintln!("anvil: naming the password page: {e}");
-            "This machine".to_owned()
-        }
-    };
+    let name = name(access).await;
     let to: String = form_urlencoded::byte_serialize(to.as_bytes()).collect();
     let page = include_str!("password.html")
+        .replace("{{icon}}", &icon())
         .replace("{{to}}", &to)
         .replace(
             "{{refused}}",
@@ -241,7 +281,7 @@ fn html(status: StatusCode, page: String) -> Response {
             (header::CACHE_CONTROL, "no-store"),
             (
                 header::CONTENT_SECURITY_POLICY,
-                "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+                "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
             ),
         ],
         page,

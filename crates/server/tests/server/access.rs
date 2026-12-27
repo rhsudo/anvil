@@ -444,6 +444,7 @@ async fn every_route_and_call_refuses_a_browser_that_is_not_signed_in() {
         "/terminal/{id}",
         "/workbench/socket",
         "/workbench/resource",
+        "/manifest.webmanifest",
     ] {
         assert!(paths.iter().any(|p| p == known), "{known} in {paths:?}");
     }
@@ -1270,6 +1271,52 @@ async fn the_password_page_has_a_name_when_the_access_server_is_gone() {
         page.contains("<title>This machine · Anvil</title>"),
         "{page}"
     );
+}
+
+/// What a phone's home screen shows: only the password page comes without a sign-in, with the icon inside it.
+#[tokio::test]
+async fn the_home_screen_app_is_named_after_this_anvil_and_needs_a_sign_in() {
+    let s = on().await;
+    let name = r#"Studio "2" <b> \ }"#;
+    s.access.send(SetName(name.into())).await.unwrap().unwrap();
+    let get = |path: &str| http().get(format!("{}{path}", s.base));
+
+    let refused = get("/manifest.webmanifest").send().await.unwrap();
+    assert_eq!(refused.status(), 401);
+    assert_eq!(refused.text().await.unwrap(), "Sign in to Anvil first");
+
+    let page = get("/inbox")
+        .header(ACCEPT, "text/html")
+        .send()
+        .await
+        .unwrap();
+    let policy = page.headers()["content-security-policy"].to_str().unwrap();
+    assert!(policy.contains("img-src data:;"), "{policy}");
+    let page = page.text().await.unwrap();
+    assert!(
+        page.contains(r#"<link rel="apple-touch-icon" href="data:image/png;base64,iVBOR"#),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"content="Studio &quot;2&quot; &lt;b&gt; \ }""#),
+        "{page}"
+    );
+
+    let manifest = get("/manifest.webmanifest")
+        .header(COOKIE, s.browser().await)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        manifest.headers()[CONTENT_TYPE],
+        "application/manifest+json"
+    );
+    let manifest: Value = serde_json::from_str(&manifest.text().await.unwrap()).unwrap();
+    assert_eq!(manifest["short_name"], name);
+    assert_eq!(manifest["name"], format!("{name} · Anvil"));
+    assert_eq!(manifest["display"], "standalone");
+    let icon = manifest["icons"][0]["src"].as_str().unwrap();
+    assert!(icon.starts_with("data:image/png;base64,iVBOR"), "{icon}");
 }
 
 const NAME: &str = "studio.tail1234.ts.net";

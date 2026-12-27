@@ -6,8 +6,9 @@
 -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import { EmptyState, PhoneSections, PhoneTabBar, PhoneTopBar, phone } from '@anvil/design-system';
+	import { EmptyState, Icon, PhoneSections, PhoneTabBar, PhoneTopBar, phone } from '@anvil/design-system';
 	import { assistant } from '#lib/mode.svelte.ts';
 	import { tabs as openTabs } from '#lib/tabs.svelte.ts';
 	import Title from '#lib/Title.svelte';
@@ -47,7 +48,8 @@
 	]);
 </script>
 
-<div class="min-h-0 min-w-0 {on ? 'flex flex-col' : 'grid grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]'}">
+<!-- A page's own foot leaves room for the home bar, and so do the tabs: a page with neither gets it here. -->
+<div class="min-h-0 min-w-0 {on ? `flex flex-col ${!root && (note || desktop) ? 'pb-[env(safe-area-inset-bottom)]' : ''}` : 'grid grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]'}">
 	{#if on}
 		<PhoneTopBar
 			title={here.root ? here.name : pageTitle.now || here.name}
@@ -60,7 +62,7 @@
 				opened = '';
 			}}
 		>
-			{#snippet actions()}<RunningAi />{@render topBar.now.actions?.()}{/snippet}
+			{#snippet actions()}<RunningAi />{@render topBar.now.actions?.()}{#if root && here.tab === 'work'}<a class={phone.iconBtn} href={resolve('/new-issue')} aria-label="New issue"><Icon name="plus" size={22} /></a>{/if}{/snippet}
 		</PhoneTopBar>
 		{#if root && here.tab === 'work'}<PhoneSections {sections} current={page.route.id ?? ''} />{/if}
 	{/if}
