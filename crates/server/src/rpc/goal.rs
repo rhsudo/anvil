@@ -118,6 +118,18 @@ impl GoalService for GoalSvc {
         Response::ok(got)
     }
 
+    async fn check_goal_merges(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, CheckGoalMergesRequest>,
+    ) -> ServiceResult<CheckGoalMergesResponse> {
+        self.goals
+            .check_merges(&request.to_owned_message().id)
+            .await
+            .map_err(app_error)?;
+        Response::ok(CheckGoalMergesResponse::default())
+    }
+
     async fn end_goal(
         &self,
         _: RequestContext,

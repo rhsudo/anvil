@@ -764,13 +764,26 @@ impl GoalsServer {
         .execute(&mut *tx)
         .await?;
         let changed = done.rows_affected() > 0;
+        // Carried by an End goal while this read was under way: it merged all the same. The end's cleanup has its worktree.
+        let carried = !changed
+            && sqlx::query(
+                "UPDATE goal_groups SET state = 'done', done_by = 'merge' WHERE goal_id = ? AND n = ? \
+                 AND state = 'carried' AND pr_number = ?",
+            )
+            .bind(goal)
+            .bind(n)
+            .bind(number)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+                > 0;
         let mut ended = None;
-        if changed {
+        if changed || carried {
             let change = group_change(
                 goal,
                 n,
                 "group",
-                json!({ "state": "closed" }),
+                json!({ "state": if carried { "carried" } else { "closed" } }),
                 json!({ "state": "done", "by": "merge", "pr": number }),
             );
             ledger::record(&mut tx, by, change).await?;

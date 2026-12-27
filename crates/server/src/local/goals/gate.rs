@@ -668,7 +668,7 @@ pub async fn final_gate(
             session: session_of(),
         };
         match goals.server.send(owed).await.map_err(down)?? {
-            Some(goal) => drop(goals.get(&goal).await?),
+            Some(goal) => goals.check_merges(&goal).await?,
             None => break,
         }
     }
@@ -699,7 +699,7 @@ pub async fn final_gate(
             .map_err(down)??
     {
         // Carries what the look changed up into the branches above.
-        goals.get(&job.goal).await?;
+        goals.check_merges(&job.goal).await?;
     }
     Ok((text, over.then_some((job.goal, job.n))))
 }
@@ -1586,12 +1586,11 @@ impl GoalsServer {
     }
 
     /// write_pr_description: the PR's title, out of `WIP:`, and its body in one edit, once per commit the gate passed
-    /// at. After the first, the reader hears that it is ready to merge: now when the commit has no CI workflow, else once
-    /// its CI ends (`ci_ended`).
-    async fn write_description(
-        &self,
+    /// at. The checks and the edit to make, which runs off the loop (`described` records it); the goal is busy meanwhile.
+    async fn begin_description(
+        &mut self,
         m: goal::WriteDescription,
-    ) -> Result<(String, i64), AppError> {
+    ) -> Result<Description, AppError> {
         let refuse = |why: &str| Err(AppError::Precondition(why.into()));
         let Some(r) = self.at_gate(&m.session).await? else {
             return refuse(
@@ -1600,7 +1599,7 @@ impl GoalsServer {
         };
         let head = git_text(&r.worktree, &["rev-parse", "HEAD"]).await?;
         let gate = self.gate(&r.goal, r.n).await?;
-        let Some(mut gate) = gate.filter(|g| g.passed.as_ref() == Some(&head)) else {
+        let Some(gate) = gate.filter(|g| g.passed.as_ref() == Some(&head)) else {
             return refuse("The final gate hasn't passed at this commit: call final_gate first.");
         };
         if gate.described.as_ref() == Some(&head) {
@@ -1634,29 +1633,58 @@ impl GoalsServer {
             title: Some(m.title.trim().to_owned()),
             ..Default::default()
         };
-        forge_for(&self.forges, &home)
-            .await?
-            .write(&home, number, crate::forge::PrWrite::Edit(edit))
-            .await
-            .map_err(|e| {
-                AppError::Precondition(format!("The forge refused the PR's description: {e}"))
+        if !self.busy.insert(r.goal.clone()) {
+            return refuse(
+                "This goal is busy (its branches are being brought up to date, say): try again in a moment.",
+            );
+        }
+        Ok(Description {
+            home,
+            number,
+            edit,
+            url,
+            head,
+            session: m.session,
+            r,
+        })
+    }
+
+    /// The description is on its PR, or was refused: recorded, and the session answered. After the first, the reader hears
+    /// that the PR is ready to merge: now when the commit has no CI workflow, else once its CI ends (`ci_ended`).
+    pub(super) async fn described(
+        &mut self,
+        goal: &str,
+        wrote: Result<Result<bool, AppError>, String>,
+    ) {
+        self.busy.remove(goal);
+        let Some(d) = self.describes.remove(goal) else {
+            eprintln!("anvil: goal {goal}'s description came back with nobody waiting for it");
+            return;
+        };
+        let recorded = async {
+            let has_ci = wrote.map_err(|e| {
+                AppError::Precondition(format!("Writing the PR's description stopped: {e}"))
+            })??;
+            // Read again: its CI may have ended meanwhile.
+            let mut gate = self.gate(goal, d.n).await?.ok_or_else(|| {
+                AppError::Precondition("The final gate is gone: call final_gate again.".into())
             })?;
-        let first = gate.described.is_none();
-        let has_ci = crate::local::checks::workflows_at(&r.worktree, &head)
-            .await
-            .is_some();
-        let stacked = self.stacked_on(&url).await?.is_some();
-        if !has_ci {
-            gate.ci_at = Some(head.clone());
-        }
-        gate.described = Some(head);
-        gate.awaits_ci |= first && (has_ci || stacked);
-        self.keep_gate(&r.goal, &gate, "pr_described", &Actor::Session(m.session))
-            .await?;
-        if first && !has_ci && !stacked {
-            self.tell_ready(&r.goal, &gate, CiEnd::NoneRan).await?;
-        }
-        Ok((r.goal, r.n))
+            let first = gate.described.is_none();
+            let stacked = self.stacked_on(&d.url).await?.is_some();
+            if !has_ci {
+                gate.ci_at = Some(d.head.clone());
+            }
+            gate.described = Some(d.head.clone());
+            gate.awaits_ci |= first && (has_ci || stacked);
+            let by = Actor::Session(d.session.clone());
+            self.keep_gate(goal, &gate, "pr_described", &by).await?;
+            if first && !has_ci && !stacked {
+                self.tell_ready(goal, &gate, CiEnd::NoneRan).await?;
+            }
+            Ok((goal.to_owned(), d.n))
+        };
+        let recorded = recorded.await;
+        d.to.reply(recorded);
     }
 
     /// The gate of the PR that group `n` ends, as last kept.
@@ -1886,9 +1914,83 @@ impl HandleCall<goal::WriteDescription> for GoalsServer {
     async fn handle_call(
         &mut self,
         m: goal::WriteDescription,
-        _: &Ctx<Self>,
+        me: &Ctx<Self>,
     ) -> Reply<Self, goal::WriteDescription> {
-        Reply::now(self.write_description(m).await)
+        let d = match self.begin_description(m).await {
+            Ok(d) => d,
+            Err(e) => return Reply::now(Err(e)),
+        };
+        let goal = d.r.goal.clone();
+        let (n, url, head, session) = (d.r.n, d.url.clone(), d.head.clone(), d.session.clone());
+        let task = tokio::spawn(d.write(self.forges.clone()));
+        let waited = goal.clone();
+        me.monitor(task, move |got| work::Info::Described {
+            goal: waited,
+            wrote: got.map_err(|e| e.to_string()),
+        });
+        Reply::hold(move |s: &mut GoalsServer, to| {
+            let waits = Describing {
+                to,
+                n,
+                url,
+                head,
+                session,
+            };
+            s.describes.insert(goal, waits);
+        })
+    }
+}
+
+/// A description to put on its PR (`home`#`number`), checked in the loop.
+struct Description {
+    home: String,
+    number: u64,
+    edit: crate::forge::PrEdit,
+    url: String,
+    /// The commit it describes.
+    head: String,
+    session: String,
+    r: Running,
+}
+
+impl Description {
+    /// The edit, off the loop: the forge may take its time. Whether the commit has a CI workflow.
+    async fn write(self, forges: Handle<Forges>) -> Result<bool, AppError> {
+        forge_for(&forges, &self.home)
+            .await?
+            .write(
+                &self.home,
+                self.number,
+                crate::forge::PrWrite::Edit(self.edit),
+            )
+            .await
+            .map_err(|e| {
+                AppError::Precondition(format!("The forge refused the PR's description: {e}"))
+            })?;
+        let ci = crate::local::checks::workflows_at(&self.r.worktree, &self.head).await;
+        Ok(ci.is_some())
+    }
+}
+
+/// Who waits for a write_pr_description whose edit runs off the loop, and what it describes.
+pub(super) struct Describing {
+    to: ReplyTo<Result<(String, i64), AppError>>,
+    n: i64,
+    url: String,
+    head: String,
+    session: String,
+}
+
+#[cfg(test)]
+impl Describing {
+    pub(super) fn waiting(to: ReplyTo<Result<(String, i64), AppError>>) -> Self {
+        Self {
+            to,
+            n: 1,
+            url: String::new(),
+            head: String::new(),
+            session: String::new(),
+        }
     }
 }
 

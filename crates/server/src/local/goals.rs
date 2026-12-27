@@ -465,6 +465,8 @@ pub struct GoalsServer {
     stuck: HashMap<String, String>,
     /// Goals whose group_adopt reads its PR off the loop, and who waits for it (one at a time).
     adopts: HashMap<String, group::Adopting>,
+    /// Goals whose write_pr_description edits its PR off the loop, and who waits for it (`busy` refuses a second).
+    describes: HashMap<String, gate::Describing>,
     /// Sessions whose `continue` retry task is running off the loop, so a stall tick doesn't start another.
     continuing: HashSet<String>,
 }
@@ -1091,11 +1093,6 @@ impl Goals {
         reason: &str,
         session: Option<&str>,
     ) -> Result<Goal, AppError> {
-        // A group merged since the page last looked is done, not carried (its subtask moves to Done, not Canceled).
-        let check = goal::CheckMerged { id: id.to_owned() };
-        if let Err(e) = self.server.send(check).await.map_err(down)? {
-            eprintln!("anvil: checking goal {id}'s PRs failed: {e:?}");
-        }
         self.server
             .send(goal::End {
                 id: id.to_owned(),
@@ -1500,17 +1497,29 @@ impl Goals {
         self.server.send(goal::List).await.map_err(down)?
     }
 
-    /// The goal, its stages, groups, corrections, links and export. A closed group whose PR merged is done first.
+    /// The goal, its stages, groups, corrections, links and export, as Anvil has it: no forge is asked, so a page never
+    /// waits for one (`check_merges` runs beside it).
     pub async fn get(&self, id: &str) -> Result<GetGoalResponse, AppError> {
-        let check = goal::CheckMerged { id: id.to_owned() };
-        // Forgejo unreachable leaves the groups as they are: the page still shows.
-        if let Err(e) = self.server.send(check).await.map_err(down)? {
-            eprintln!("anvil: checking goal {id}'s PRs failed: {e:?}");
-        }
         self.server
             .send(goal::Get { id: id.to_owned() })
             .await
             .map_err(down)?
+    }
+
+    /// Reads the goal's waiting PRs on their forges: a closed group whose PR merged is done. Answers once that is over.
+    /// A forge that can't be reached leaves the groups as they are.
+    pub async fn check_merges(&self, id: &str) -> Result<(), AppError> {
+        let check = goal::CheckMerged { id: id.to_owned() };
+        if let Err(e) = self.server.send(check).await.map_err(down)? {
+            eprintln!("anvil: checking goal {id}'s PRs failed: {e:?}");
+        }
+        Ok(())
+    }
+
+    /// The goal once its merges are checked, for who acts on the answer: it waits for the forge.
+    pub async fn checked(&self, id: &str) -> Result<GetGoalResponse, AppError> {
+        self.check_merges(id).await?;
+        self.get(id).await
     }
 }
 
@@ -2537,6 +2546,7 @@ impl GenServer for GoalsServer {
             merges: HashMap::new(),
             stuck: HashMap::new(),
             adopts: HashMap::new(),
+            describes: HashMap::new(),
             continuing: HashSet::new(),
             reported: HashMap::new(),
         };
@@ -2642,6 +2652,7 @@ impl GenServer for GoalsServer {
             } => self.worktrees_removed(&goal, removed, unread, me).await,
             work::Info::PrOpened { goal, opened } => self.pr_opened(&goal, opened).await,
             work::Info::Adopted { goal, read } => self.adopted(&goal, read).await,
+            work::Info::Described { goal, wrote } => self.described(&goal, wrote).await,
         }
         self.run_queue(me).await;
         Flow::Continue
@@ -2989,6 +3000,15 @@ impl HandleCall<goal::End> for GoalsServer {
             Ok(read) => read,
             Err(e) => return Reply::now(Err(e)),
         };
+        // A group merged since the last look is done, not carried: read beside the end, which waits for no forge.
+        if !self.merges.contains_key(&m.id)
+            && let Err(e) = self.check_merges(&m.id, me).await
+        {
+            eprintln!(
+                "anvil: checking goal {}'s PRs at its end failed: {e:?}",
+                m.id
+            );
+        }
         let to = GoalEnd::Ended {
             reason: m.reason,
             carry: true,
@@ -5950,9 +5970,28 @@ mod tests {
             merges: HashMap::new(),
             stuck: HashMap::new(),
             adopts: HashMap::new(),
+            describes: HashMap::new(),
             continuing: HashSet::new(),
             reported: HashMap::new(),
         }
+    }
+
+    /// The task that writes a description panicked: its goal takes work again, and the session hears why.
+    #[tokio::test]
+    async fn a_description_whose_task_panicked_frees_its_goal() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::open_db(&dir.path().join("anvil.db")).await.unwrap();
+        let mut server = server(&pool).await;
+        let (to, answer) = crate::otp::ReplyTo::channel();
+        server.busy.insert("g".into());
+        let waiting = gate::Describing::waiting(to);
+        server.describes.insert("g".into(), waiting);
+        server
+            .described("g", Err("a bug in the write".into()))
+            .await;
+        assert!(server.busy.is_empty() && server.describes.is_empty());
+        let why = format!("{:?}", answer.await.unwrap().unwrap_err());
+        assert!(why.contains("a bug in the write"), "{why}");
     }
 
     /// A rename the goals server never heard of (Anvil stopped before it could follow) reaches the goal as the server

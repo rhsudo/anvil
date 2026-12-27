@@ -5212,6 +5212,132 @@ async fn one_shot_pr_opens_at_start_and_stays_wip_after_close() {
     assert!(report_written(&shared).is_empty());
 }
 
+/// Runs `call` against a forge 8 s late: it must answer without it.
+async fn without_forge<T>(what: &str, call: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(2), call)
+        .await
+        .unwrap_or_else(|_| panic!("{what} waited for the forge"))
+}
+
+/// A goal's page shows what Anvil has while its forge takes 8 s to answer, and so does another goal's; the merge shows
+/// once the check beside them ends.
+#[tokio::test]
+async fn a_goals_page_opens_while_its_forge_is_late() {
+    let a = setup().await;
+    let (goal, _, _, shared) = one_shot_closed_on_forgejo(&a).await;
+    let other = issue(&a, true).await;
+    let (other, _) = start_setup(&a, &other).await;
+    {
+        let mut f = shared.lock().unwrap();
+        f.prs[0]["merged"] = json!(true);
+        f.slow_pull_ms = 8_000;
+    }
+    let page = async |id: &str| a.ok("GoalService/GetGoal", json!({ "id": id })).await;
+    let check = a.ok("GoalService/CheckGoalMerges", json!({ "id": goal }));
+    let pages = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let got = without_forge("the goal's page", page(&goal)).await;
+        assert_eq!(group(&got, 1)["state"], "closed", "{got}");
+        let got = without_forge("another goal's page", page(&other)).await;
+        assert_eq!(got["goal"]["progress"], "setup", "{got}");
+    };
+    tokio::join!(check, pages);
+    let got = without_forge("the page after the check", page(&goal)).await;
+    assert_eq!(got["goal"]["progress"], "done", "{got}");
+}
+
+/// Accept on a correction, and the page's read after it, answer while the forge takes 8 s.
+#[tokio::test]
+async fn accepting_a_correction_waits_for_no_forge() {
+    let a = setup().await;
+    let (goal, _, _, shared) = one_shot_closed_on_forgejo(&a).await;
+    a.ok(
+        "GoalService/AddCorrection",
+        json!({ "id": goal, "text": "The new wording", "replaces": "The old wording" }),
+    )
+    .await;
+    shared.lock().unwrap().slow_pull_ms = 8_000;
+    let page = || a.ok("GoalService/GetGoal", json!({ "id": goal }));
+    let got = without_forge("the page", page()).await;
+    let accept = json!({ "goalId": goal, "issueId": got["corrections"][0]["issueId"] });
+    let check = a.ok("GoalService/CheckGoalMerges", json!({ "id": goal }));
+    let accepted = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        without_forge("Accept", a.ok("GoalService/AcceptCorrection", accept)).await;
+        let got = without_forge("the read after Accept", page()).await;
+        assert_eq!(got["corrections"][0]["accepted"], true, "{got}");
+    };
+    tokio::join!(check, accepted);
+}
+
+/// End goal answers while the forge takes 8 s; a group that had merged unseen is done, not carried, once it is read.
+#[tokio::test]
+async fn ending_a_goal_waits_for_no_forge() {
+    let a = setup().await;
+    let (goal, _, _, shared) = one_shot_closed_on_forgejo(&a).await;
+    {
+        let mut f = shared.lock().unwrap();
+        f.prs[0]["merged"] = json!(true);
+        f.slow_pull_ms = 8_000;
+    }
+    let end = json!({ "id": goal, "reason": "not needed" });
+    let ended = without_forge("End goal", a.ok("GoalService/EndGoal", end)).await;
+    assert_eq!(ended["goal"]["progress"], "ended", "{ended}");
+    let page = a.ok("GoalService/GetGoal", json!({ "id": goal }));
+    let got = without_forge("the ended goal's page", page).await;
+    assert_eq!(group(&got, 1)["state"], "carried", "{got}");
+    // Joins the check the end started.
+    let got = get_goal(&a, &goal).await;
+    let one = group(&got, 1);
+    assert_eq!(
+        (one["state"].as_str(), one["doneBy"].as_str()),
+        (Some("done"), Some("merge")),
+        "{got}"
+    );
+    assert_eq!(got["goal"]["progress"], "ended", "it stays ended: {got}");
+}
+
+/// While write_pr_description's edit waits 8 s on the forge, the goal's page and another goal's still open.
+#[tokio::test]
+async fn a_description_on_a_late_forge_holds_up_no_other_goal() {
+    let a = setup().await;
+    let (goal, shared, _, session) = last_close_on_forgejo(&a).await;
+    pass_gate(&a, &session).await;
+    let other = issue(&a, true).await;
+    let (other, _) = start_setup(&a, &other).await;
+    shared.lock().unwrap().slow_write_ms = 8_000;
+    let writing = write_description(&a, &session);
+    let pages = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        for id in [&other, &goal] {
+            let page = a.ok("GoalService/GetGoal", json!({ "id": id }));
+            without_forge("a goal's page", page).await;
+        }
+        assert!(
+            pr_edits(&shared).iter().all(|e| e["title"] != TITLE),
+            "the edit was over before the pages were read"
+        );
+    };
+    tokio::join!(writing, pages);
+    assert!(pr_edits(&shared).iter().any(|e| e["title"] == TITLE));
+}
+
+/// A description the forge refuses: the session hears why, and the goal isn't left busy, so the next one is written.
+#[tokio::test]
+async fn a_refused_description_leaves_its_goal_free() {
+    let a = setup().await;
+    let (_, shared, _, session) = last_close_on_forgejo(&a).await;
+    pass_gate(&a, &session).await;
+    let edit = "PATCH /api/v1/repos/rh/anvil/pulls/1".to_owned();
+    let refusal = (422, "no".into());
+    shared.lock().unwrap().refuse.insert(edit.clone(), refusal);
+    let args = json!({ "title": TITLE, "body": "Reviews are faster." });
+    let r = mcp_call(&a, &session, "write_pr_description", args).await;
+    assert!(r.contains("The forge refused the PR's description"), "{r}");
+    shared.lock().unwrap().refuse.remove(&edit);
+    write_description(&a, &session).await;
+}
+
 #[tokio::test]
 async fn one_shot_merged_pr_closes_the_issue_and_finishes_the_goal() {
     let a = setup().await;
@@ -11887,7 +12013,7 @@ async fn a_closed_issue_waits_for_a_verify_under_way_before_ending_its_goal() {
     let check = {
         let (base, goal) = (a.base.clone(), goal.clone());
         tokio::spawn(async move {
-            support::call(&base, "GoalService/GetGoal", json!({ "id": goal })).await
+            support::call(&base, "GoalService/CheckGoalMerges", json!({ "id": goal })).await
         })
     };
     tokio::time::sleep(Duration::from_millis(200)).await;

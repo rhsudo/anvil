@@ -4603,7 +4603,7 @@ impl HandleCall<goal::CheckMerged> for GoalsServer {
                 Err(e) => return Reply::now(Err(e)),
             }
         }
-        // The page shows the groups as they are: a PR it couldn't read is checked on the next GetGoal.
+        // The page shows the groups as they are: a PR it couldn't read is read at the next check.
         Reply::hold(move |s: &mut GoalsServer, to| {
             s.merges.entry(m.id).or_default().waiting.push(to);
         })

@@ -13,6 +13,9 @@ const LONG = `feature/${'a-very-long-branch-name-segment-'.repeat(8)}end`;
 
 let forgejo: Server;
 let base = '';
+/** What Forgejo's answers for a pull request wait for, and whether it then refuses. */
+let late: Promise<void> | undefined;
+let broken = false;
 
 const states: Record<number, { state: string; merged?: boolean; draft?: boolean }> = {
 	1: { state: 'open' },
@@ -64,7 +67,7 @@ const diff = [
 ].join('\n');
 
 test.beforeAll(async () => {
-	forgejo = createServer((req, res) => {
+	forgejo = createServer(async (req, res) => {
 		const path = req.url?.split('?')[0] ?? '';
 		const json = (body: unknown, count?: number) => {
 			res.setHeader('content-type', 'application/json');
@@ -77,8 +80,18 @@ test.beforeAll(async () => {
 		}
 		if (path === '/api/v1/version') return json({ version: '15.0.11' });
 		if (path === '/api/v1/user') return json({ login: 'me' });
-		if (path === '/api/v1/repos/issues/search') return json([], 0);
+		if (path === '/api/v1/repos/issues/search') {
+			const hits = req.url?.includes('review_requested=true') ? [{ number: 1, updated_at: pr(1).updated_at, repository: { full_name: 'team/page' } }] : [];
+			return json(hits, hits.length);
+		}
 		const one = /^\/api\/v1\/repos\/team\/page\/pulls\/(\d+)(\.diff)?$/.exec(path);
+		if (one) {
+			await late;
+			if (broken) {
+				res.statusCode = 500;
+				return json({ message: 'the database is locked' });
+			}
+		}
 		if (one && states[Number(one[1])]) return one[2] ? res.end(diff) : json(pr(Number(one[1])));
 		if (path === '/api/v1/repos/team/page')
 			return json({ full_name: 'team/page', default_branch: 'main', permissions: { push: true }, allow_merge_commits: true, default_merge_style: 'merge' });
@@ -141,6 +154,56 @@ test('the header and tab bar hold still across tabs, and a long branch name neve
 		await page.setViewportSize({ width, height: 800 });
 		await expect.poll(sideways, { message: `at ${width}px` }).toBeLessThanOrEqual(0);
 	}
+});
+
+// ANVIL-457: never a bare "Loading…" while Forgejo is slow.
+test('a pull request on a late Forgejo says so and can be retried', async ({ page }) => {
+	await signIn(page);
+	await page.goto('/queue');
+	await expect(page.getByText('State 1').first()).toBeVisible();
+	const title = page.getByRole('heading', { level: 1, name: 'State 1' });
+	const waiting = page.getByText('Waiting for Forgejo to answer…');
+	const retry = page.getByRole('button', { name: 'Retry', exact: true });
+	let answer = () => {};
+	late = new Promise<void>((done) => (answer = done));
+	try {
+		await page.goto('/pr/team/page/1');
+		await expect(page.getByText('Loading pull request…')).toBeVisible();
+		await expect(waiting).toBeVisible();
+		// The queue has its title already.
+		await expect(title).toBeVisible();
+		await expect(page.getByTestId('pr-state')).toHaveCount(0);
+
+		// Refused: why, and Retry again.
+		broken = true;
+		answer();
+		await expect(page.getByRole('alert')).toBeVisible();
+		await expect(title).toBeVisible();
+		broken = false;
+		await retry.click();
+		await expect(page.getByTestId('pr-state')).toHaveText('open');
+		await expect(waiting).toHaveCount(0);
+	} finally {
+		answer();
+		late = undefined;
+		broken = false;
+	}
+
+	// Retry while the first read still hangs asks again, and that answer shows.
+	let calls = 0;
+	await page.route('**/api/anvil.v1.PrService/GetPr', (route) => (++calls === 1 ? undefined : route.continue()));
+	await page.goto('/pr/team/page/2');
+	await expect(waiting).toBeVisible();
+	await retry.click();
+	await expect(page.getByTestId('pr-state')).toHaveText('draft');
+
+	// A Local PR waits for no forge, so it never names one.
+	calls = 0;
+	await page.goto('/local/pr?path=/nowhere&n=1');
+	await expect(retry).toBeVisible();
+	await expect(page.getByText('Loading pull request…')).toBeVisible();
+	await expect(waiting).toHaveCount(0);
+	await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
 
 test('a pure rename says the contents are unchanged and shows no diff', async ({ page }) => {

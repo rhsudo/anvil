@@ -2239,7 +2239,7 @@ impl Mcp {
                 "Before anything else: {look} Its answer says what comes next."
             )));
         }
-        let got = self.goals.get(goal).await?;
+        let got = self.goals.checked(goal).await?;
         let next = got
             .groups
             .iter()
@@ -2830,7 +2830,7 @@ impl Mcp {
                         lines
                     });
                 };
-                let got = self.goals.get(&id).await?;
+                let got = self.goals.checked(&id).await?;
                 let inbox = self.inbox.watch().borrow().clone();
                 let thread = waiting_thread(&got, &inbox.threads);
                 let keys = self.issues.keys().await?;
@@ -3387,7 +3387,7 @@ impl Mcp {
         let arg = |k: &str| args[k].as_str().unwrap_or_default().trim().to_owned();
         let (goal, step, command, reason) =
             (arg("goal"), arg("step"), arg("command"), arg("reason"));
-        let got = self.goals.get(&goal).await?;
+        let got = self.goals.checked(&goal).await?;
         let theirs = got
             .goal
             .as_option()

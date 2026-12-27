@@ -19,7 +19,11 @@ service GoalService {
   rpc DecideGoalProposal(DecideGoalProposalRequest) returns (DecideGoalProposalResponse);
   // Every goal, newest first.
   rpc ListGoals(ListGoalsRequest) returns (ListGoalsResponse);
+  // The goal as Anvil has it: it asks no forge.
   rpc GetGoal(GetGoalRequest) returns (GetGoalResponse);
+  // Reads the goal's waiting pull requests on their forges and applies what merged or closed. Answers once that is
+  // over, however long the forge takes: a page runs it beside GetGoal, then reads the goal again.
+  rpc CheckGoalMerges(CheckGoalMergesRequest) returns (CheckGoalMergesResponse);
   // Ends any unfinished goal: a live setup is stopped and cleaned up, running groups are cancelled, and a ready
   // goal's groups not done are carried forward.
   rpc EndGoal(EndGoalRequest) returns (EndGoalResponse);
@@ -312,6 +316,12 @@ message ListGoalsResponse {
 message GetGoalRequest {
   string id = 1;
 }
+
+message CheckGoalMergesRequest {
+  string id = 1;
+}
+
+message CheckGoalMergesResponse {}
 
 message GetGoalResponse {
   Goal goal = 1;

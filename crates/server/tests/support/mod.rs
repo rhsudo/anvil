@@ -81,6 +81,8 @@ pub struct Forge {
     pub done_anyway: std::collections::HashSet<String>,
     /// How long a PR's read (`/pulls/{n}`) takes to answer, in milliseconds (a Forgejo that hangs).
     pub slow_pull_ms: u64,
+    /// The same for a write to a PR (its edit, its merge).
+    pub slow_write_ms: u64,
 }
 
 pub type Shared = Arc<Mutex<Forge>>;
@@ -179,6 +181,8 @@ async fn write(
     let path = uri.path().to_string();
     let call = format!("{method} {path}");
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let slow = forge.lock().unwrap().slow_write_ms;
+    tokio::time::sleep(std::time::Duration::from_millis(slow)).await;
     let mut f = forge.lock().unwrap();
     f.writes.push((call.clone(), body.clone()));
     if let Some((sha, after_ms)) = f.moves_head.get(&call).cloned() {

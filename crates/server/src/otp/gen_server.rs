@@ -241,7 +241,7 @@ impl<R> Clone for ReplyTo<R> {
 }
 
 impl<R> ReplyTo<R> {
-    fn channel() -> (Self, oneshot::Receiver<R>) {
+    pub(crate) fn channel() -> (Self, oneshot::Receiver<R>) {
         let (tx, rx) = oneshot::channel();
         (Self(Arc::new(Mutex::new(Some(tx)))), rx)
     }

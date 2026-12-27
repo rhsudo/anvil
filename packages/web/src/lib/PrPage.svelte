@@ -14,9 +14,10 @@
 	import ReviewTab from '#lib/ReviewTab.svelte';
 	import { ConnectError } from '@connectrpc/connect';
 	import { pr } from '#lib/api.ts';
-	import { PRHeader, PRTabs, banner, bannerTone } from '@anvil/design-system';
+	import { PRHeader, PRTabs, banner, bannerTone, btn } from '@anvil/design-system';
 	import ChangesTab from '#lib/ChangesTab.svelte';
 	import { comments, loadThreads } from '#lib/comments.svelte.ts';
+	import { store, watchQueue } from '#lib/queue.svelte.ts';
 	import type { ReviewThread } from '../client/anvil/v1/pr_pb.ts';
 	import { resetReview, type Place, type PrRef } from '#lib/review.svelte.ts';
 	import { untrack } from 'svelte';
@@ -35,6 +36,10 @@
 	const local = $derived(!!prRef.local);
 	let detail = $state<GetPrResponse>();
 	let error = $state('');
+	/** The read has gone unanswered for 2 s: the page says what it waits for. */
+	let slow = $state(false);
+	/** Retry: counts up, and the PR loads again. */
+	let tries = $state(0);
 	/** The PR's moves are matched (`GetMoves` answered): each file asks again for its notes. */
 	let moved = $state(false);
 	/** The Commits tab's count, once it has listed them. */
@@ -46,9 +51,12 @@
 
 	$effect(() => {
 		const ref = prRef;
+		void tries;
 		let current = true;
 		detail = undefined;
 		error = '';
+		slow = false;
+		const wait = setTimeout(() => (slow = true), 2_000);
 		moved = false;
 		checksTally = '';
 		resetReview();
@@ -69,8 +77,23 @@
 		pr.getChecks({ pr: ref })
 			.then((c) => current && (checksTally = c.tally))
 			.catch(() => {});
-		return () => (current = false);
+		return () => {
+			current = false;
+			clearTimeout(wait);
+		};
 	});
+
+	// Forgejo is slow or refused: what the queue already has of the PR, from Anvil's own memory.
+	const late = $derived(!local && !detail && (slow || !!error));
+	$effect(() => {
+		if (!late) return;
+		const abort = new AbortController();
+		void watchQueue(abort.signal);
+		return () => abort.abort();
+	});
+	const queued = $derived(
+		late ? store.snapshot?.rows.find((r) => r.member?.repo === `${prRef.owner}/${prRef.repo}` && r.member.number === prRef.index)?.member : undefined
+	);
 
 	/** After an action: the PR again (state, title, update time), keeping what the page shows. */
 	function reload() {
@@ -125,12 +148,16 @@
 
 <Title page={p ? `${p.title} · #${p.number}` : 'Pull request'} />
 
-{#if error}
-	<div class="px-6 pt-4">
-		<p class="rounded-md border border-[var(--ds-danger-border)] bg-[var(--ds-danger-bg)] px-3 py-2 text-[var(--ds-danger)]" role="alert">{error}</p>
+{#if !p}
+	<div class="flex flex-col items-start gap-3 px-6 pt-4">
+		{#if queued}<h1 class="m-0 text-[20px] font-semibold">{queued.title} <span class="font-normal text-muted-foreground">#{queued.number}</span></h1>{/if}
+		{#if error}
+			<p class="self-stretch rounded-md border border-[var(--ds-danger-border)] bg-[var(--ds-danger-bg)] px-3 py-2 text-[var(--ds-danger)]" role="alert">{error}</p>
+		{:else}
+			<p class="text-muted-foreground" role="status">{late ? 'Waiting for Forgejo to answer…' : 'Loading pull request…'}</p>
+		{/if}
+		{#if error || slow}<button type="button" class={btn()} onclick={() => tries++}>Retry</button>{/if}
 	</div>
-{:else if !p}
-	<p class="px-6 pt-4 text-muted-foreground" role="status">Loading pull request…</p>
 {:else}
 	<div class="flex h-full min-h-0 flex-col">
 		<PRHeader

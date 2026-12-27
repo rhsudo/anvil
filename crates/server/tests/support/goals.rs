@@ -559,7 +559,10 @@ pub async fn ready_goal(a: &Anvil) -> (String, String) {
     (goal, issue)
 }
 
+/// The goal once its merges are checked, as its page shows it in the end.
 pub async fn get_goal(a: &Anvil, id: &str) -> Value {
+    a.ok("GoalService/CheckGoalMerges", json!({ "id": id }))
+        .await;
     a.ok("GoalService/GetGoal", json!({ "id": id })).await
 }
 

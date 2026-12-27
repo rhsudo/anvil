@@ -87,7 +87,7 @@ fn touched(location: &str, changed: &[String]) -> bool {
             .any(|c| c.contains("/src/") && stem(c) == stem(file) && krate(c) == krate(file))
 }
 
-impl NotifyServer {
+impl Pass {
     /// Records each target's finished run once: the events recorded.
     pub(super) async fn cards(&self) -> Result<usize, AppError> {
         let (targets, unread) = self.targets().await?;

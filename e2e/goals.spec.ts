@@ -565,6 +565,69 @@ test('one pull request for three or more groups warns on the plan card', async (
 });
 
 // ANVIL-430 fact 15.
+// ANVIL-457: the page shows what Anvil's database holds; the forge is asked beside it.
+test('a goal page shows and accepts a correction while its merge check hangs', async ({ page }) => {
+	test.setTimeout(120_000);
+	await withPlanCard(page, repo(planOf(2)), async (card) => {
+		await approvePlan(page, card);
+		const heading = page.getByRole('heading', { level: 1 });
+		await expect(heading).toBeVisible();
+		const id = new URL(page.url()).searchParams.get('id')!;
+		expect((await api(page, 'GoalService/AddCorrection', { id, text: 'Use a spinner.', replaces: 'Write 1' })).ok()).toBe(true);
+
+		// A forge that never answers, until `merge`.
+		let merged = false;
+		let merge = () => {};
+		const forge = new Promise<void>((done) => (merge = done));
+		await page.route('**/api/anvil.v1.GoalService/CheckGoalMerges', async (route) => {
+			await forge;
+			await route.fulfill({ json: {} });
+		});
+		await changeGoal(page, ({ groups }) => {
+			Object.assign(groups[0], merged ? { state: 'done', doneBy: 'merge' } : { state: 'closed', prUrl: 'local:/r#7', prOpen: true });
+		});
+		const checking = page.getByText('Checking its pull requests…');
+		await expect(heading).toBeVisible();
+		await expect(checking).toBeVisible();
+
+		// Until the first read answers, the page says it is loading.
+		let answer = () => {};
+		const hold = async () => {
+			const held = new Promise<void>((done) => (answer = done));
+			await page.route('**/api/anvil.v1.GoalService/GetGoal', async (route) => {
+				await held;
+				await route.fallback();
+			});
+		};
+		await hold();
+		await page.reload();
+		await expect(page.getByText('Loading goal…')).toBeVisible();
+		answer();
+		await expect(heading).toBeVisible();
+		await expect(page.getByText('Loading goal…')).toHaveCount(0);
+
+		// Accept: the goal stays on screen while it is read again, and nothing waits for the check.
+		await page.getByRole('tab', { name: /^Decisions/ }).click();
+		await page.getByRole('button', { name: 'Corrections 1', exact: true }).click();
+		await hold();
+		const accepted = page.waitForResponse('**/api/anvil.v1.GoalService/AcceptCorrection');
+		await page.getByTestId('correction').getByRole('button', { name: 'Accept' }).click();
+		expect((await accepted).ok()).toBe(true);
+		await expect(heading).toBeVisible();
+		await expect(page.getByTestId('correction')).toBeVisible();
+		answer();
+		await expect(page.getByTestId('correction')).toContainText('Accepted: review sessions check this wording.');
+		await expect(checking).toBeVisible();
+
+		// The check ends: the page reads the goal again and shows the merge.
+		merged = true;
+		merge();
+		await expect(checking).toHaveCount(0);
+		await page.getByRole('tab', { name: /^Progress/ }).click();
+		await expect(await pickGroup(page, 0)).toContainText('done');
+	});
+});
+
 test('End goal says which groups stay on main', async ({ page }) => {
 	test.setTimeout(120_000);
 	await withPlanCard(page, repo(planOf(4)), async (card) => {

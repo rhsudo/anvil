@@ -24,6 +24,7 @@ use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
 use crate::local::terminals::{Driver, Purpose, Terminals};
 use crate::otp::{
     CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, HandleCast, INFINITY, Reply,
+    ReplyTo,
 };
 use crate::proto::anvil::v1::{GetChecksResponse, WorkState};
 use crate::review::pr::{GetChecks, PrActor};
@@ -35,7 +36,7 @@ pub(crate) mod cards;
 pub(crate) const IDLE: Duration = Duration::from_secs(5);
 /// How often a queued line looks again for its session to be idle.
 pub(crate) const FLUSH_EVERY: Duration = Duration::from_secs(1);
-/// How long a hook waits for the watcher, busy with a slow Forgejo, before it goes on without the line.
+/// How long a hook waits for the watcher, busy or starting, before it goes on without the line.
 pub(crate) const PEEK: Duration = Duration::from_millis(300);
 /// How often the point of contact and the orchestrators are looked at: a waiting plan reaches them within this, not
 /// within the pull requests' minute.
@@ -125,8 +126,8 @@ impl Notify {
 
     /// What waits for `session`, for its hooks (Claude Code's PostToolUse and Stop, pi's inbox extension), so a busy
     /// session hears it at its next tool call, not when its turn ends. Only a look: it stays waiting until `given`.
-    /// Empty when nothing waits, the session may not be told, or the watcher is busy (a slow Forgejo): a hook waits
-    /// `PEEK` at most, and the line waits for the next hook or the idle flush.
+    /// Empty when nothing waits, the session may not be told, or the watcher is busy: a hook waits `PEEK` at most, and
+    /// the line waits for the next hook or the idle flush.
     pub async fn peek(&self, session: &str) -> Vec<String> {
         self.server
             .send_timeout(watch::Peek(session.to_owned()), PEEK)
@@ -174,6 +175,8 @@ pub mod watch {
 
 pub enum Info {
     Watch,
+    /// A pass over the pull requests is over (`Err`: it stopped).
+    Passed(Result<Box<Passed>, String>),
     Flush,
     /// The point of contact and the orchestrators: what waits on them.
     Contact,
@@ -203,13 +206,58 @@ pub struct NotifyServer {
     told_proposals: HashSet<String>,
     /// What each orchestrating session last saw of its repository's queue: the issues waiting (queued).
     orchestrated: HashMap<String, HashSet<String>>,
-    /// The checks this check read, by repository and PR number: the cards read no PR twice.
-    read: HashMap<(String, u64), GetChecksResponse>,
-    /// The head each PR was unmergeable at in the last check: a conflict is told at the second.
+    /// What the next pass knows from the last one: its `conflicting` and `unchecked`.
     conflicting: HashMap<String, String>,
-    /// The head each PR listed no check at in the last check: that it has no CI is told at the second.
     unchecked: HashMap<String, String>,
+    /// Who waits for the pass that runs now; `None` while none does.
+    passing: Option<Vec<Counts>>,
+    /// Who asked for a look while it ran: they get a pass of their own after it.
+    next: Vec<Counts>,
     local_prs: Handle<crate::local::prs::LocalPrs>,
+}
+
+/// Who waits for a pass, and the events it recorded.
+type Counts = ReplyTo<Result<usize, AppError>>;
+
+/// One look at every group's pull request, its merge gates and the CI cards. It waits on the forge, so it runs off the
+/// server's loop, which goes on answering hooks and typing lines; only one runs at a time.
+struct Pass {
+    pool: SqlitePool,
+    forges: Handle<Forges>,
+    ledger: Ledger,
+    pr: Handle<PrActor>,
+    terminals: Terminals,
+    goals: Goals,
+    issues: Issues,
+    inbox: Inbox,
+    local_prs: Handle<crate::local::prs::LocalPrs>,
+    /// The checks this pass read, by repository and PR number: the cards read no PR twice.
+    read: HashMap<(String, u64), GetChecksResponse>,
+    /// The head each PR was unmergeable at in the last pass: a conflict is told at the second.
+    conflicting: HashMap<String, String>,
+    /// The head each PR listed no check at in the last pass: that it has no CI is told at the second.
+    unchecked: HashMap<String, String>,
+    /// What the sessions are to be told, for the loop.
+    said: Vec<Said>,
+    /// A hand-off was stored (`notify_handoffs`).
+    stored: bool,
+}
+
+/// Lines for one session.
+struct Said {
+    session: String,
+    lines: Vec<String>,
+    /// It is told as a point of contact, whatever its toggle says.
+    contact: bool,
+}
+
+/// A pass that ended: the events it recorded, and what it leaves the loop.
+pub struct Passed {
+    recorded: Result<usize, AppError>,
+    said: Vec<Said>,
+    stored: bool,
+    conflicting: HashMap<String, String>,
+    unchecked: HashMap<String, String>,
 }
 
 impl GenServer for NotifyServer {
@@ -266,20 +314,23 @@ impl GenServer for NotifyServer {
             contacts: HashSet::new(),
             told_proposals: HashSet::new(),
             orchestrated,
-            read: HashMap::new(),
             conflicting: HashMap::new(),
             unchecked: HashMap::new(),
+            passing: None,
+            next: vec![],
         })
     }
 
     async fn handle_info(&mut self, msg: Info, me: &Ctx<Self>) -> Flow {
         match msg {
             Info::Watch => {
-                if let Err(e) = self.check(me).await {
-                    eprintln!("anvil: watching the groups' pull requests failed: {e:?}");
+                // One still under way looks at the same: the timer's next turn comes after it.
+                if self.passing.is_none() {
+                    self.pass(vec![], me);
                 }
                 me.send_after(self.every, Info::Watch);
             }
+            Info::Passed(passed) => self.passed(passed, me).await,
             Info::Flush => self.flush(me).await,
             Info::Contact => {
                 if let Err(e) = self.tell_contact(me).await {
@@ -298,7 +349,14 @@ impl GenServer for NotifyServer {
 
 impl HandleCall<watch::Check> for NotifyServer {
     async fn handle_call(&mut self, _: watch::Check, me: &Ctx<Self>) -> Reply<Self, watch::Check> {
-        Reply::now(self.check(me).await)
+        let running = self.passing.is_some();
+        if !running {
+            self.pass(vec![], me);
+        }
+        Reply::hold(move |s: &mut Self, from| match &mut s.passing {
+            Some(waiting) if !running => waiting.push(from),
+            _ => s.next.push(from),
+        })
     }
 }
 
@@ -517,154 +575,79 @@ struct Found {
 }
 
 impl NotifyServer {
-    async fn check(&mut self, me: &Ctx<Self>) -> Result<usize, AppError> {
-        let groups: Vec<Watched> = sqlx::query_as(
-            "SELECT gg.goal_id, gg.n, gg.pr_number, gg.pr_url, gg.session_id, \
-             COALESCE(g.session_id, '') AS goal_session, g.cwd FROM goal_groups gg \
-             JOIN goals g ON g.id = gg.goal_id WHERE gg.pr_number IS NOT NULL AND (gg.state = 'closed' \
-             OR gg.state = 'done' AND gg.done_by = 'merge' AND EXISTS (SELECT 1 FROM events e \
-               WHERE e.subject = 'goal' AND e.subject_id = gg.goal_id AND e.action = 'pr_event' \
-               AND json_extract(e.to_json, '$.group') = gg.n)) \
-             ORDER BY gg.goal_id, gg.n DESC",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        let (mut recorded, mut stored) = (0, false);
-        self.read.clear();
-        // Groups share their goal's PR: its comments and conflicts are the last closed group's to record.
-        let mut shared = HashSet::new();
-        let mut goals: Vec<(String, String)> = vec![];
-        for g in groups {
-            if goals.last().is_none_or(|(id, _)| *id != g.goal_id) {
-                goals.push((g.goal_id.clone(), g.goal_session.clone()));
-            }
-            let seen = self.seen(&g).await?;
-            if seen.ended {
-                continue;
-            }
-            let last = shared.insert(g.pr_url.clone());
-            let found = match self.look(&g, &seen, last).await {
-                Ok(f) => f,
-                // One unreadable PR (Forgejo down, a renamed repository) doesn't hold up the others.
-                Err(e) => {
-                    eprintln!("anvil: reading {}'s checks failed: {e:?}", g.pr_url);
-                    continue;
-                }
-            };
-            if found.is_empty() {
-                continue;
-            }
-            // A Local PR's events are Anvil's own.
-            let by = if crate::forge::local::parse_pr_url(&g.pr_url).is_some() {
-                Actor::System("anvil")
-            } else {
-                Actor::System("forgejo")
-            };
-            // Only a live work session takes its goal's changes: an ended one leaves them to the group's own session.
-            let work = self
-                .terminals
-                .purpose_session_state(&g.goal_session)
-                .await?;
-            let work = work.is_some_and(|(p, state)| p == Purpose::Work && state.live());
-            let join = |keep: fn(&Found) -> bool| -> Vec<String> {
-                found
-                    .iter()
-                    .filter(|f| keep(f))
-                    .map(|f| f.said.clone())
-                    .collect()
-            };
-            // A finished one of a stack is looked at when its session has time for it. Kept before the event is recorded:
-            // a crash in between says it twice rather than never.
-            let mut wakes = join(|f| f.wakes);
-            if work && !wakes.is_empty() {
-                let said = wakes.join("; ");
-                match self.goals.owes_look(&g.goal_id, g.pr_number, &said).await {
-                    Ok(true) => wakes.clear(),
-                    Ok(false) => {}
-                    Err(e) => {
-                        eprintln!("anvil: keeping what {} needs failed: {e:?}", g.pr_url);
+    /// Starts a pass off the loop (`Info::Passed` brings it back), for `waiting`.
+    fn pass(&mut self, waiting: Vec<Counts>, me: &Ctx<Self>) {
+        let pass = Pass {
+            pool: self.pool.clone(),
+            forges: self.forges.clone(),
+            ledger: self.ledger.clone(),
+            pr: self.pr.clone(),
+            terminals: self.terminals.clone(),
+            goals: self.goals.clone(),
+            issues: self.issues.clone(),
+            inbox: self.inbox.clone(),
+            local_prs: self.local_prs.clone(),
+            read: HashMap::new(),
+            conflicting: std::mem::take(&mut self.conflicting),
+            unchecked: std::mem::take(&mut self.unchecked),
+            said: vec![],
+            stored: false,
+        };
+        self.passing = Some(waiting);
+        me.monitor(tokio::spawn(pass.run()), |got| {
+            Info::Passed(got.map(Box::new).map_err(|e| e.to_string()))
+        });
+    }
+
+    /// A pass is over: its lines are queued for their sessions, whoever waits is answered, and the next one starts when
+    /// someone asked for it meanwhile.
+    async fn passed(&mut self, passed: Result<Box<Passed>, String>, me: &Ctx<Self>) {
+        let recorded = match passed {
+            Ok(p) => {
+                (self.conflicting, self.unchecked) = (p.conflicting, p.unchecked);
+                for Said {
+                    session,
+                    lines,
+                    contact,
+                } in p.said
+                {
+                    if contact {
+                        self.contacts.insert(session.clone());
+                    } else if !self.told(&session).await {
                         continue;
                     }
+                    self.pending.entry(session).or_default().extend(lines);
+                    me.send_after(Duration::ZERO, Info::Flush);
                 }
-            }
-            let mut tx = crate::begin(&self.pool).await?;
-            if work && found.iter().any(|f| f.wakes || f.reports) {
-                sqlx::query(
-                    "INSERT INTO notify_handoffs (session_id, repo, said, wakes) VALUES (?, ?, ?, ?)",
-                )
-                .bind(&g.goal_session)
-                .bind(&g.cwd)
-                .bind(join(|f| f.wakes || f.reports).join("; "))
-                .bind(if wakes.is_empty() { String::new() } else { line(&wakes) })
-                .execute(&mut *tx)
-                .await?;
-                stored = true;
-            }
-            for f in &found {
-                let change = Change {
-                    subject: Subject::Goal,
-                    id: &g.goal_id,
-                    action: "pr_event",
-                    from: Value::Null,
-                    to: f.to.clone(),
-                };
-                ledger::record(&mut tx, &by, change).await?;
-            }
-            self.ledger.commit(tx).await?;
-            recorded += found.len();
-            if found.iter().any(|f| f.kind == PrChange::Merged) {
-                // Marks the group done by its merge, as opening the goal page does.
-                if let Err(e) = self.goals.get(&g.goal_id).await {
-                    eprintln!("anvil: marking {}'s merged group failed: {e:?}", g.goal_id);
+                if p.stored {
+                    if let Err(e) = self.hand_over().await {
+                        eprintln!(
+                            "anvil: handing over what changed on a pull request failed: {e:?}"
+                        );
+                    }
+                    me.send_after(Duration::ZERO, Info::Flush);
                 }
+                p.recorded
             }
-            if !work
-                && let Some(session) = &g.session_id
-                && self.told(session).await
-            {
-                let q = self.pending.entry(session.clone()).or_default();
-                q.extend(found.into_iter().map(|f| f.said));
-                me.send_after(Duration::ZERO, Info::Flush);
-            }
-        }
-        for (goal, session) in goals {
-            let woken = match self.goals.next_look(&goal, true).await {
-                Ok(Some(said)) => {
-                    let said = said.replace('\n', " ");
-                    self.terminals
-                        .wake(&session, &format!("[Anvil] {said}"))
-                        .await
-                }
-                Ok(None) => Ok(()),
-                Err(e) => Err(e),
-            };
-            if let Err(e) = woken {
-                eprintln!(
-                    "anvil: having goal {goal}'s session look at a pull request failed: {e:?}"
-                );
-            }
-        }
-        if stored {
-            if let Err(e) = self.hand_over().await {
-                eprintln!("anvil: handing over what changed on a pull request failed: {e:?}");
-            }
-            me.send_after(Duration::ZERO, Info::Flush);
-        }
-        // A linked PR merged on a forge closes its issue here, without its page open.
-        if let Err(e) = self.issues.check_open_links().await {
-            eprintln!("anvil: checking the issues' linked PRs failed: {e:?}");
-        }
+            Err(e) => Err(AppError::Precondition(format!("The look stopped: {e}"))),
+        };
         if let Err(e) = self.tell_contact(me).await {
             eprintln!("anvil: telling the point of contact what waits failed: {e:?}");
         }
-        if let Err(e) = self.tell_mergeable(me).await {
-            eprintln!("anvil: telling the point of contact what it may merge failed: {e:?}");
+        if let Err(e) = &recorded {
+            eprintln!("anvil: watching the groups' pull requests failed: {e:?}");
         }
-        // Red CI as inbox cards (not counted: `recorded` is the PRs' history); a failure here leaves that history.
-        if let Err(e) = self.cards().await {
-            eprintln!("anvil: reading CI for the inbox failed: {e:?}");
+        let failed = recorded.as_ref().err().map(|e| format!("{e:?}"));
+        for from in self.passing.take().unwrap_or_default() {
+            from.reply(match &failed {
+                Some(e) => Err(AppError::Precondition(e.clone())),
+                None => Ok(recorded.as_ref().copied().unwrap_or_default()),
+            });
         }
-        Ok(recorded)
+        if !self.next.is_empty() {
+            let next = std::mem::take(&mut self.next);
+            self.pass(next, me);
+        }
     }
 
     /// The stored hand-offs (`notify_handoffs`), each given its receiver now: a session that ended is told nothing, and one
@@ -843,61 +826,6 @@ impl NotifyServer {
         }
     }
 
-    /// A queued item's PR that passes every merge gate (`merge::check`): one fixed line to the repository's point of
-    /// contact, once per head (kept in the ledger, so a restart doesn't repeat it). `merge_candidates` alone says when
-    /// the contact merges.
-    async fn tell_mergeable(&mut self, me: &Ctx<Self>) -> Result<(), AppError> {
-        for issue in self.goals.merge_candidates().await? {
-            let ready = match crate::local::merge::check(
-                &self.pool,
-                &self.forges,
-                &self.goals,
-                &self.pr,
-                &self.local_prs,
-                &issue,
-            )
-            .await
-            {
-                Ok(r) => r,
-                // A gate holds it: nothing to say yet.
-                Err(AppError::Precondition(_) | AppError::Invalid(_)) => continue,
-                Err(e) => return Err(e),
-            };
-            let (Some(contact), _) = self.terminals.contact(&ready.target.cwd).await? else {
-                continue;
-            };
-            let said: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM events WHERE subject = 'goal' AND subject_id = ? \
-                 AND action = 'merge_ready' AND json_extract(to_json, '$.head') = ?)",
-            )
-            .bind(&ready.target.goal_id)
-            .bind(&ready.head)
-            .fetch_one(&self.pool)
-            .await?;
-            if said {
-                continue;
-            }
-            let mut tx = crate::begin(&self.pool).await?;
-            let change = Change {
-                subject: Subject::Goal,
-                id: &ready.target.goal_id,
-                action: "merge_ready",
-                from: Value::Null,
-                to: json!({ "head": ready.head, "issue": issue, "pr": ready.target.number }),
-            };
-            ledger::record(&mut tx, &Actor::System("anvil"), change).await?;
-            self.ledger.commit(tx).await?;
-            self.contacts.insert(contact.clone());
-            self.pending.entry(contact).or_default().push(format!(
-                "#{} passes every merge gate at {}: merge it with merge_pr (issue {issue}) if nothing else holds it",
-                ready.target.number,
-                &ready.head[..ready.head.len().min(10)]
-            ));
-            me.send_after(Duration::ZERO, Info::Flush);
-        }
-        Ok(())
-    }
-
     /// Each orchestrating session (Orchestrate switch on), told one fixed line when its turn comes: first when the switch
     /// goes on, then whenever an issue leaves its queue. Its own queueing wakes it for nothing.
     async fn tell_orchestrators(&mut self, me: &Ctx<Self>) -> Result<(), AppError> {
@@ -1005,6 +933,286 @@ impl NotifyServer {
         on.is_some_and(|(purpose, notify)| {
             Purpose::parse(&purpose) == Some(Purpose::Repo) && notify
         }) && self.terminals.running(session).await
+    }
+
+    /// Types each waiting session's line once it is idle; a session that ended is told nothing.
+    async fn flush(&mut self, me: &Ctx<Self>) {
+        let now = now_ms();
+        // Each session's own lines, then the hand-offs it is told as a point of contact, which stay stored until typed.
+        let mut waiting: HashMap<String, (Vec<String>, Lines)> = std::mem::take(&mut self.pending)
+            .into_iter()
+            .map(|(session, said)| (session, (said, vec![])))
+            .collect();
+        // Some hand-offs still wait: the next flush tries again.
+        let mut stored = false;
+        match self.hand_over().await {
+            Ok(handed) => {
+                for (contact, lines) in handed {
+                    self.contacts.insert(contact.clone());
+                    waiting.entry(contact).or_default().1 = lines;
+                }
+            }
+            Err(e) => {
+                eprintln!("anvil: handing over what changed on a pull request failed: {e:?}");
+                stored = true;
+            }
+        }
+        let mut left = HashMap::new();
+        for (session, (said, handed)) in waiting {
+            let Some(a) = self.terminals.activity(&session).await else {
+                // Ended: the next flush finds the hand-offs another receiver.
+                stored |= !handed.is_empty();
+                continue;
+            };
+            // Turned off (or no longer a live repository session) since: told nothing. A point of contact is told what
+            // waits whatever its toggle says.
+            if !self.contacts.contains(&session) && !self.told(&session).await {
+                continue;
+            }
+            let last = a.last_output.max(a.last_input).unwrap_or_default();
+            let idle = now - last >= IDLE.as_millis() as i64;
+            let all: Vec<String> = said
+                .iter()
+                .chain(handed.iter().map(|(_, line)| line))
+                .cloned()
+                .collect();
+            let typed = match idle {
+                true => self.terminals.type_line(&session, &line(&all)).await,
+                false => TypeOutcome::Waiting,
+            };
+            match typed {
+                TypeOutcome::Typed => {
+                    let ids: Vec<i64> = handed.iter().map(|(id, _)| *id).collect();
+                    if let Err(e) = self.handed(&ids).await {
+                        eprintln!("anvil: forgetting what a session was told failed: {e:?}");
+                    }
+                }
+                TypeOutcome::Gone => stored |= !handed.is_empty(),
+                // Busy, or the reader has unsent text in the prompt: the next flush tries again.
+                TypeOutcome::Waiting => {
+                    stored |= !handed.is_empty();
+                    if !said.is_empty() {
+                        left.insert(session, said);
+                    }
+                }
+            }
+        }
+        if stored || !left.is_empty() {
+            self.pending = left;
+            me.send_after(FLUSH_EVERY, Info::Flush);
+        }
+    }
+}
+
+impl Pass {
+    async fn run(mut self) -> Passed {
+        #[cfg(test)]
+        assert!(!tests::PANICS.take(), "a bug in the look");
+        let recorded = self.check().await;
+        Passed {
+            recorded,
+            said: self.said,
+            stored: self.stored,
+            conflicting: self.conflicting,
+            unchecked: self.unchecked,
+        }
+    }
+
+    async fn check(&mut self) -> Result<usize, AppError> {
+        let groups: Vec<Watched> = sqlx::query_as(
+            "SELECT gg.goal_id, gg.n, gg.pr_number, gg.pr_url, gg.session_id, \
+             COALESCE(g.session_id, '') AS goal_session, g.cwd FROM goal_groups gg \
+             JOIN goals g ON g.id = gg.goal_id WHERE gg.pr_number IS NOT NULL AND (gg.state = 'closed' \
+             OR gg.state = 'done' AND gg.done_by = 'merge' AND EXISTS (SELECT 1 FROM events e \
+               WHERE e.subject = 'goal' AND e.subject_id = gg.goal_id AND e.action = 'pr_event' \
+               AND json_extract(e.to_json, '$.group') = gg.n)) \
+             ORDER BY gg.goal_id, gg.n DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut recorded = 0;
+        // Groups share their goal's PR: its comments and conflicts are the last closed group's to record.
+        let mut shared = HashSet::new();
+        let mut goals: Vec<(String, String)> = vec![];
+        for g in groups {
+            if goals.last().is_none_or(|(id, _)| *id != g.goal_id) {
+                goals.push((g.goal_id.clone(), g.goal_session.clone()));
+            }
+            let seen = self.seen(&g).await?;
+            if seen.ended {
+                continue;
+            }
+            let last = shared.insert(g.pr_url.clone());
+            let found = match self.look(&g, &seen, last).await {
+                Ok(f) => f,
+                // One unreadable PR (Forgejo down, a renamed repository) doesn't hold up the others.
+                Err(e) => {
+                    eprintln!("anvil: reading {}'s checks failed: {e:?}", g.pr_url);
+                    continue;
+                }
+            };
+            if found.is_empty() {
+                continue;
+            }
+            // A Local PR's events are Anvil's own.
+            let by = if crate::forge::local::parse_pr_url(&g.pr_url).is_some() {
+                Actor::System("anvil")
+            } else {
+                Actor::System("forgejo")
+            };
+            // Only a live work session takes its goal's changes: an ended one leaves them to the group's own session.
+            let work = self
+                .terminals
+                .purpose_session_state(&g.goal_session)
+                .await?;
+            let work = work.is_some_and(|(p, state)| p == Purpose::Work && state.live());
+            let join = |keep: fn(&Found) -> bool| -> Vec<String> {
+                found
+                    .iter()
+                    .filter(|f| keep(f))
+                    .map(|f| f.said.clone())
+                    .collect()
+            };
+            // A finished one of a stack is looked at when its session has time for it. Kept before the event is recorded:
+            // a crash in between says it twice rather than never.
+            let mut wakes = join(|f| f.wakes);
+            if work && !wakes.is_empty() {
+                let said = wakes.join("; ");
+                match self.goals.owes_look(&g.goal_id, g.pr_number, &said).await {
+                    Ok(true) => wakes.clear(),
+                    Ok(false) => {}
+                    Err(e) => {
+                        eprintln!("anvil: keeping what {} needs failed: {e:?}", g.pr_url);
+                        continue;
+                    }
+                }
+            }
+            let mut tx = crate::begin(&self.pool).await?;
+            if work && found.iter().any(|f| f.wakes || f.reports) {
+                sqlx::query(
+                    "INSERT INTO notify_handoffs (session_id, repo, said, wakes) VALUES (?, ?, ?, ?)",
+                )
+                .bind(&g.goal_session)
+                .bind(&g.cwd)
+                .bind(join(|f| f.wakes || f.reports).join("; "))
+                .bind(if wakes.is_empty() { String::new() } else { line(&wakes) })
+                .execute(&mut *tx)
+                .await?;
+                self.stored = true;
+            }
+            for f in &found {
+                let change = Change {
+                    subject: Subject::Goal,
+                    id: &g.goal_id,
+                    action: "pr_event",
+                    from: Value::Null,
+                    to: f.to.clone(),
+                };
+                ledger::record(&mut tx, &by, change).await?;
+            }
+            self.ledger.commit(tx).await?;
+            recorded += found.len();
+            if found.iter().any(|f| f.kind == PrChange::Merged) {
+                // Marks the group done by its merge, as opening the goal page does.
+                if let Err(e) = self.goals.checked(&g.goal_id).await {
+                    eprintln!("anvil: marking {}'s merged group failed: {e:?}", g.goal_id);
+                }
+            }
+            if !work && let Some(session) = &g.session_id {
+                self.said.push(Said {
+                    session: session.clone(),
+                    lines: found.into_iter().map(|f| f.said).collect(),
+                    contact: false,
+                });
+            }
+        }
+        for (goal, session) in goals {
+            let woken = match self.goals.next_look(&goal, true).await {
+                Ok(Some(said)) => {
+                    let said = said.replace('\n', " ");
+                    self.terminals
+                        .wake(&session, &format!("[Anvil] {said}"))
+                        .await
+                }
+                Ok(None) => Ok(()),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = woken {
+                eprintln!(
+                    "anvil: having goal {goal}'s session look at a pull request failed: {e:?}"
+                );
+            }
+        }
+        // A linked PR merged on a forge closes its issue here, without its page open.
+        if let Err(e) = self.issues.check_open_links().await {
+            eprintln!("anvil: checking the issues' linked PRs failed: {e:?}");
+        }
+        if let Err(e) = self.tell_mergeable().await {
+            eprintln!("anvil: telling the point of contact what it may merge failed: {e:?}");
+        }
+        // Red CI as inbox cards (not counted: `recorded` is the PRs' history); a failure here leaves that history.
+        if let Err(e) = self.cards().await {
+            eprintln!("anvil: reading CI for the inbox failed: {e:?}");
+        }
+        Ok(recorded)
+    }
+
+    /// A queued item's PR that passes every merge gate (`merge::check`): one fixed line to the repository's point of
+    /// contact, once per head (kept in the ledger, so a restart doesn't repeat it). `merge_candidates` alone says when
+    /// the contact merges.
+    async fn tell_mergeable(&mut self) -> Result<(), AppError> {
+        for issue in self.goals.merge_candidates().await? {
+            let ready = match crate::local::merge::check(
+                &self.pool,
+                &self.forges,
+                &self.goals,
+                &self.pr,
+                &self.local_prs,
+                &issue,
+            )
+            .await
+            {
+                Ok(r) => r,
+                // A gate holds it: nothing to say yet.
+                Err(AppError::Precondition(_) | AppError::Invalid(_)) => continue,
+                Err(e) => return Err(e),
+            };
+            let (Some(contact), _) = self.terminals.contact(&ready.target.cwd).await? else {
+                continue;
+            };
+            let said: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM events WHERE subject = 'goal' AND subject_id = ? \
+                 AND action = 'merge_ready' AND json_extract(to_json, '$.head') = ?)",
+            )
+            .bind(&ready.target.goal_id)
+            .bind(&ready.head)
+            .fetch_one(&self.pool)
+            .await?;
+            if said {
+                continue;
+            }
+            let mut tx = crate::begin(&self.pool).await?;
+            let change = Change {
+                subject: Subject::Goal,
+                id: &ready.target.goal_id,
+                action: "merge_ready",
+                from: Value::Null,
+                to: json!({ "head": ready.head, "issue": issue, "pr": ready.target.number }),
+            };
+            ledger::record(&mut tx, &Actor::System("anvil"), change).await?;
+            self.ledger.commit(tx).await?;
+            let line = format!(
+                "#{} passes every merge gate at {}: merge it with merge_pr (issue {issue}) if nothing else holds it",
+                ready.target.number,
+                &ready.head[..ready.head.len().min(10)]
+            );
+            self.said.push(Said {
+                session: contact,
+                lines: vec![line],
+                contact: true,
+            });
+        }
+        Ok(())
     }
 
     async fn seen(&self, g: &Watched) -> Result<Seen, AppError> {
@@ -1167,7 +1375,7 @@ impl NotifyServer {
         if pr.state == PrState::Closed {
             // Its forge closed it with the merged branch below, and the goal's sync opens it again; or the ones above it
             // wait for its reopening.
-            let got = self.goals.get(&g.goal_id).await?;
+            let got = self.goals.checked(&g.goal_id).await?;
             if got
                 .groups
                 .iter()
@@ -1292,72 +1500,48 @@ impl NotifyServer {
             .insert(g.pr_url.clone(), got.head_sha.clone());
         Ok((before.as_ref() == Some(&got.head_sha)).then_some(CiEnd::NoneRan))
     }
+}
 
-    /// Types each waiting session's line once it is idle; a session that ended is told nothing.
-    async fn flush(&mut self, me: &Ctx<Self>) {
-        let now = now_ms();
-        // Each session's own lines, then the hand-offs it is told as a point of contact, which stay stored until typed.
-        let mut waiting: HashMap<String, (Vec<String>, Lines)> = std::mem::take(&mut self.pending)
-            .into_iter()
-            .map(|(session, said)| (session, (said, vec![])))
-            .collect();
-        // Some hand-offs still wait: the next flush tries again.
-        let mut stored = false;
-        match self.hand_over().await {
-            Ok(handed) => {
-                for (contact, lines) in handed {
-                    self.contacts.insert(contact.clone());
-                    waiting.entry(contact).or_default().1 = lines;
-                }
-            }
-            Err(e) => {
-                eprintln!("anvil: handing over what changed on a pull request failed: {e:?}");
-                stored = true;
-            }
-        }
-        let mut left = HashMap::new();
-        for (session, (said, handed)) in waiting {
-            let Some(a) = self.terminals.activity(&session).await else {
-                // Ended: the next flush finds the hand-offs another receiver.
-                stored |= !handed.is_empty();
-                continue;
-            };
-            // Turned off (or no longer a live repository session) since: told nothing. A point of contact is told what
-            // waits whatever its toggle says.
-            if !self.contacts.contains(&session) && !self.told(&session).await {
-                continue;
-            }
-            let last = a.last_output.max(a.last_input).unwrap_or_default();
-            let idle = now - last >= IDLE.as_millis() as i64;
-            let all: Vec<String> = said
-                .iter()
-                .chain(handed.iter().map(|(_, line)| line))
-                .cloned()
-                .collect();
-            let typed = match idle {
-                true => self.terminals.type_line(&session, &line(&all)).await,
-                false => TypeOutcome::Waiting,
-            };
-            match typed {
-                TypeOutcome::Typed => {
-                    let ids: Vec<i64> = handed.iter().map(|(id, _)| *id).collect();
-                    if let Err(e) = self.handed(&ids).await {
-                        eprintln!("anvil: forgetting what a session was told failed: {e:?}");
-                    }
-                }
-                TypeOutcome::Gone => stored |= !handed.is_empty(),
-                // Busy, or the reader has unsent text in the prompt: the next flush tries again.
-                TypeOutcome::Waiting => {
-                    stored |= !handed.is_empty();
-                    if !said.is_empty() {
-                        left.insert(session, said);
-                    }
-                }
-            }
-        }
-        if stored || !left.is_empty() {
-            self.pending = left;
-            me.send_after(FLUSH_EVERY, Info::Flush);
-        }
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    thread_local! {
+        /// The next pass panics. A test's tasks all run on its own thread.
+        pub(super) static PANICS: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// A pass that panics answers who asked for it, and who asked meanwhile gets the next one.
+    #[tokio::test]
+    async fn a_pass_that_panics_answers_and_the_next_one_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::open_db(&dir.path().join("anvil.db")).await.unwrap();
+        let (notify, board) = (Notify::default(), crate::local::proposals::Board::default());
+        let hour = Duration::from_secs(3600);
+        let spec = notify.child_spec(
+            pool.clone(),
+            Ledger::default(),
+            Handle::new(),
+            Terminals::new(pool.clone()).unwrap(),
+            Goals::new(board.clone(), Ledger::default()),
+            Issues::new(board, Ledger::default()),
+            Inbox::default(),
+            hour,
+            hour,
+        );
+        let mut root = crate::otp::Root::start(crate::ROOT_FLAGS, vec![spec])
+            .await
+            .unwrap();
+        // The start's own pass is over once this one is.
+        assert_eq!(notify.check().await.unwrap(), 0);
+        PANICS.set(true);
+        let (asked, meanwhile) = tokio::join!(notify.check(), notify.check());
+        let why = format!("{:?}", asked.unwrap_err());
+        assert!(why.contains("a bug in the look"), "{why}");
+        assert_eq!(meanwhile.unwrap(), 0);
+        assert_eq!(notify.check().await.unwrap(), 0);
+        root.shutdown().await;
     }
 }

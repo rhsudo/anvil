@@ -573,7 +573,9 @@ async fn nothing_from_the_review_or_the_checks_is_typed_and_the_toggle_stops_typ
         f.prs[0]["state"] = json!("closed");
         f.prs[0]["merged"] = json!(true);
     }
-    // The goal page sees the merge first and marks the group done; the watcher still records it.
+    // The goal page's check sees the merge first and marks the group done; the watcher still records it.
+    t.a.call("GoalService/CheckGoalMerges", json!({ "id": GOAL }))
+        .await;
     assert!(!t.history().await.contains(&"#1 merged".to_owned()));
     let state: String = sqlx::query_scalar("SELECT state FROM goal_groups WHERE goal_id = ?")
         .bind(GOAL)
@@ -875,29 +877,18 @@ async fn a_hook_while_the_watcher_waits_on_forgejo_neither_stalls_nor_loses_the_
     work(&mut s).await;
     t.ci(HEAD, 7, "test", "failure", 1);
     assert_eq!(t.check().await, 1);
-    // The next look waits 8 s on Forgejo, and the watcher with it.
+    // The next look waits 8 s on Forgejo; the watcher answers meanwhile.
     t.forge.lock().unwrap().slow_pull_ms = 8_000;
     let notify = t.a.actors.notify.clone();
     let slow = tokio::spawn(async move { notify.check().await });
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let started = std::time::Instant::now();
-    assert_eq!(hook(&t, &socket, "PostToolUse").await, json!({}));
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "the tool call waited {:?} on the watcher",
-        started.elapsed()
-    );
-    // Busy all along, so the flush types nothing meanwhile.
-    while !slow.is_finished() {
-        work(&mut s).await;
-        read_for(&mut s, Duration::from_millis(500)).await;
-    }
-    t.forge.lock().unwrap().slow_pull_ms = 0;
     let out = hook(&t, &socket, "PostToolUse").await;
     assert_eq!(
         out["hookSpecificOutput"]["additionalContext"], "[Anvil] #1: CI failed (ci_status 1).",
-        "the line still waits: {out}"
+        "the hook has the line at once: {out}"
     );
+    assert!(!slow.is_finished(), "the look was over already");
+    assert_eq!(slow.await.unwrap().unwrap(), 0, "nothing new");
 }
 
 /// A tick of a session's next step is typed into it, whatever its toggle says, so a session waiting on it goes on:

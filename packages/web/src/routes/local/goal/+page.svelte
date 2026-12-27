@@ -7,6 +7,7 @@
 -->
 <script lang="ts">
 	import Title from '#lib/Title.svelte';
+	import { untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import { localPr, prHref, prLabel } from '#lib/prLinks.ts';
@@ -127,29 +128,64 @@
 			.findLast((j) => (j.group ?? lastClosed) === lastClosed) ?? {}
 	);
 
+	/** Why the last read failed, until one answers; `error` is an action's. */
+	let unread = $state('');
+	/** The goal whose merge check runs; '' when none does. */
+	let checking = $state('');
+	let asks = 0;
+	let shown = 0;
+	/** The goal as Anvil's database has it: waits for no forge. An answer for a goal the page left, or older than the one
+	 * it shows, is dropped. */
+	async function read() {
+		const at = id;
+		const n = ++asks;
+		try {
+			const r = await goal.getGoal({ id: at });
+			if (at !== id || n < shown) return;
+			shown = n;
+			got = r;
+			unread = '';
+		} catch (e) {
+			if (at === id) unread = ConnectError.from(e).rawMessage;
+		}
+	}
+	/** Asks the forge whether its pull requests merged, however long that takes, then reads the goal again. */
+	async function check() {
+		const at = id;
+		if (checking === at) return;
+		checking = at;
+		// A check that failed changed nothing; the next one asks again.
+		await goal.checkGoalMerges({ id: at }).catch(() => {});
+		if (checking === at) checking = '';
+		if (at === id) await read();
+	}
 	async function act(work: () => Promise<unknown>) {
 		busy = true;
 		error = '';
 		try {
 			await work();
-			got = await goal.getGoal({ id });
 		} catch (e) {
 			error = ConnectError.from(e).rawMessage;
-			// Refused on a page that is out of date (its session came back, say): show the goal as it is now.
-			got = await goal.getGoal({ id }).catch(() => got);
-		} finally {
-			busy = false;
 		}
+		// After a refusal too: the page may be out of date (its session came back, say).
+		await read();
+		busy = false;
 	}
+	$effect(() => {
+		if (!id) return;
+		got = undefined;
+		error = unread = '';
+		untrack(() => void check());
+	});
 	// Read again when the inbox changes too: the thread the goal waits on is the server's (waitsOnThread).
 	$effect(() => {
-		if (id && inboxList.threads) void act(async () => {});
+		if (id && inboxList.threads) void read();
 	});
-	// A group waiting on its PR: GetGoal checks Forgejo, so read again every minute until it merges.
+	// A group waiting on its PR: ask its forge again every minute until it merges.
 	const waiting = $derived(got?.groups.some((x) => x.state === 'closed' && x.prUrl) ?? false);
 	$effect(() => {
 		if (!waiting) return;
-		const timer = setInterval(() => void act(async () => {}), 60_000);
+		const timer = setInterval(() => void check(), 60_000);
 		return () => clearInterval(timer);
 	});
 
@@ -198,7 +234,7 @@
 	const moving = $derived(working || (got?.groups.some((x) => x.finishing) ?? false) || (!!ready && !gate.described));
 	$effect(() => {
 		if (!moving) return;
-		const timer = setInterval(() => void act(async () => {}), 5_000);
+		const timer = setInterval(() => void read(), 5_000);
 		return () => clearInterval(timer);
 	});
 	const goalLink = (other: string) => `${resolve('/local/goal')}?id=${encodeURIComponent(other)}`;
@@ -304,13 +340,14 @@
 		<BackLink list="/goals" />
 		{#if issueKey}<span class="text-muted-foreground" aria-hidden="true">/</span><span class="font-mono text-[13px]">{issueKey}</span>{/if}
 		<span class={toolbarSpacer}></span>
+		{#if waiting && checking === id}<span role="status" class="text-[13px] text-muted-foreground">Checking its pull requests…</span>{/if}
 		{#if g?.progress === 'ready' || g?.progress === 'done'}
 			<button type="button" class={btn('ghost')} disabled={busy} title="A New issue session; its saved issue goes next in this repository's work queue" onclick={followUp}>Follow-up</button>
 		{/if}
 		{#if got && g}<div class="-mr-1 flex"><IconButton icon="copy" label={copied ? 'Copied' : 'Copy as Markdown'} onclick={copyMarkdown} /></div>{/if}
 	</div>
 	<div class="@container min-h-0 overflow-y-auto">
-		{#if error}<p role="alert" class="px-10 pt-3 text-[var(--ds-danger)]">{error}</p>{/if}
+		{#if error || unread}<p role="alert" class="px-10 pt-3 text-[var(--ds-danger)]">{error || unread}</p>{/if}
 		{#if got && g}
 			<!-- The issue page's shape: the goal and its next step, the properties beside them, then its groups and record;
 			     narrower (a terminal docked beside the page), one column in that order. -->
@@ -708,6 +745,8 @@
 					</div>
 				</div>
 			</div>
+		{:else if id && !unread}
+			<p class="px-10 pt-4 text-muted-foreground" role="status">Loading goal…</p>
 		{/if}
 	</div>
 </div>

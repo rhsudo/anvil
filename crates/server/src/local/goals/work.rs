@@ -1977,6 +1977,11 @@ pub enum Info {
         goal: String,
         read: Result<Result<(String, i64), AppError>, String>,
     },
+    /// A write_pr_description's edit is on its PR: whether its commit has a CI workflow (`Err`: the edit stopped).
+    Described {
+        goal: String,
+        wrote: Result<Result<bool, AppError>, String>,
+    },
     /// A stalled session's retry `continue` line was typed (or the session went away while waiting for its prompt).
     Stalled {
         session: String,
