@@ -1529,7 +1529,10 @@ the app's own do.
 - *Not `referrerpolicy="no-referrer"`.* It drops a header; the host still gets the IP address and the request.
 - *What it costs.* A screenshot or badge hosted elsewhere takes a click, and so does one on the forge when its author
   pasted another address of it than the one in Settings.
-- *Not covered.* Mermaid's image shape loads a remote image as it draws (ANVIL-425).
+- *Mermaid fences load no image at all (ANVIL-425),* as D2's don't. Mermaid requests an image while it draws, so
+  `packages/web/src/lib/diagrams/mermaid.ts` refuses an image shape or an actor's icon once the fence is parsed, and
+  Mermaid's label sanitizer drops images from labels.
+- *Not covered.* CSS in a diagram can still request a `url()` (ANVIL-82).
 
 ## One PR per group is stacked, and merges while the goal is built (ANVIL-430, decided 2026-12-25)
 

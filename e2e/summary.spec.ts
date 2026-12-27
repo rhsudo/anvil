@@ -44,7 +44,18 @@ const description = [
 	'```mermaid',
 	'flowchart LR',
 	'  A -->',
-	'```'
+	'```',
+	...[
+		// Each names an image on another host: the image shape, its key escaped, an actor's icon, a label's HTML.
+		['flowchart LR', '  Shape@{ img: "https://tracker.invalid/shape.png" }'],
+		['flowchart LR', '  Escaped@{ "\\x69mg": "https://tracker.invalid/escaped.png" }'],
+		['sequenceDiagram', '  participant Ann', '  properties Ann: {"icon": "https://tracker.invalid/icon.png"}', '  Ann->>Ann: hi'],
+		[
+			'%%{init: {"dompurifyConfig": {"FORBID_TAGS": ["b"]}}}%%',
+			'flowchart LR',
+			`  Label["kept <a href='https://example.invalid/'>link</a> <img src='https://tracker.invalid/label.png'><svg><image href='https://tracker.invalid/svg.png'/><filter id='f'><feImage href='https://tracker.invalid/filter.png'/></filter><rect width='9' height='9' filter='url(#f)'/></svg><video poster='https://tracker.invalid/poster.png'></video><table background='https://tracker.invalid/table.png'><tr><td>cell</td></tr></table>"]`
+		]
+	].flatMap((fence) => ['', '```mermaid', ...fence, '```'])
 ].join('\n');
 
 const pr = () => {
@@ -194,4 +205,25 @@ test('d2 and mermaid fences in a description are drawn; a broken one shows its e
 	await expect(drawn.getByRole('button', { name: 'Reset view' })).toBeEnabled();
 	await page.keyboard.press('0');
 	await expect.poll(transform).toBe(start);
+});
+
+test('a mermaid fence never requests an image from another host', async ({ page }) => {
+	const requested: string[] = [];
+	page.on('request', (r) => {
+		if (new URL(r.url()).hostname === 'tracker.invalid') requested.push(r.url());
+	});
+	await signIn(page);
+	await page.goto('/pr/team/sum/1');
+	const fences = page.getByTestId('description').locator('[data-lang="mermaid"]');
+	await expect(fences).toHaveCount(6);
+	// Each fence ends drawn or refused. An image is requested before that: the drawing waits for it, or is in the page.
+	for (const fence of await fences.all()) await expect(fence.locator('svg, [role="alert"]').first()).toBeVisible({ timeout: 20000 });
+	// A link in a label keeps its text only, as the last pass over the SVG drops every <a>.
+	await expect(fences.nth(5).locator('foreignObject')).toContainText('kept link');
+	await expect(fences.nth(5).locator('foreignObject a')).toHaveCount(0);
+	expect(requested).toEqual([]);
+	for (const [i, source] of [[2, 'shape.png'], [3, 'escaped.png'], [4, 'icon.png']] as const) {
+		await expect(fences.nth(i).getByRole('alert')).toContainText('images are disabled');
+		await expect(fences.nth(i).locator('pre')).toContainText(source);
+	}
 });
