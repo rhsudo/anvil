@@ -50,6 +50,9 @@ service IssueService {
   rpc AddIssueComment(AddIssueCommentRequest) returns (AddIssueCommentResponse);
   // What the issue is about.
   rpc SetIssueType(SetIssueTypeRequest) returns (SetIssueTypeResponse);
+  // A saved issue's title and text. The history keeps the old and the new wording. An unfinished goal of the issue takes
+  // the new title; its branch, worktree and open pull requests keep their names.
+  rpc EditIssue(EditIssueRequest) returns (EditIssueResponse);
   // The reader's mark that an issue is ready for work: only a ready issue can be queued. Set and cleared by the
   // reader only, never an agent's (no MCP tool sets it).
   rpc SetIssueReady(SetIssueReadyRequest) returns (SetIssueReadyResponse);
@@ -203,7 +206,7 @@ message IssueEvent {
   string actor = 2;
   // The session id, or the system's name (forgejo); empty for the reader.
   string actor_ref = 3;
-  // proposed | decided | saved | filed | state | comment | type | ready | archived | conversation
+  // proposed | decided | saved | filed | state | comment | type | edited | ready | archived | conversation
   string action = 4;
   // JSON snapshots: text to read, with ids where a row stands behind them; null where there was nothing.
   string from_json = 5;
@@ -482,6 +485,18 @@ message SetIssueTypeRequest {
 }
 
 message SetIssueTypeResponse {
+  Issue issue = 1;
+}
+
+message EditIssueRequest {
+  string id = 1;
+  // Left out: unchanged. Never empty.
+  optional string title = 2;
+  // Markdown. Left out: unchanged.
+  optional string body = 3;
+}
+
+message EditIssueResponse {
   Issue issue = 1;
 }
 

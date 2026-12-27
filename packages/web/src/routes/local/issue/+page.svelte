@@ -19,6 +19,7 @@
 	import { WorkState } from '../../../client/anvil/v1/work_pb.ts';
 	import type { Goal } from '../../../client/anvil/v1/goal_pb.ts';
 	import IssueActions from '#lib/IssueActions.svelte';
+	import IssueEdit from '#lib/IssueEdit.svelte';
 	import IssueState from '#lib/IssueState.svelte';
 	import PiModel from '#lib/PiModel.svelte';
 	import Stats from '#lib/Stats.svelte';
@@ -109,6 +110,10 @@
 				return { text: TRIAGED[text(to.decision)] ?? `decided it: ${text(to.decision)}`, body: '' };
 			case 'type':
 				return { text: `type ${words(value(e.fromJson))} → ${words(value(e.toJson))}`, body: '' };
+			case 'edited': {
+				const wording = (v: Record<string, unknown>) => ['title', 'body'].filter((k) => k in v).map((k) => text(v[k]) || '(empty)').join('\n\n');
+				return { text: `changed the ${['title', 'body'].filter((k) => k in to).join(' and ').replace('body', 'text')}`, body: `Was:\n${wording(from)}\n\nNow:\n${wording(to)}` };
+			}
 			case 'saved':
 				return { text: 'saved it: open', body: '' };
 			case 'filed':
@@ -290,6 +295,8 @@
 		}
 	}
 
+	/** The issue whose title and text are being edited: another one never opens in its editor. */
+	let editing = $state('');
 	let comment = $state('');
 	/** The comment editor opens on request: it takes focus when it mounts, which would scroll the page to it. */
 	let commentOpen = $state(false);
@@ -322,6 +329,7 @@
 		state: 'target',
 		ready: 'check',
 		type: 'edit',
+		edited: 'edit',
 		saved: 'plus',
 		created: 'plus',
 		filed: 'external',
@@ -420,6 +428,7 @@
 		<span class={toolbarSpacer}></span>
 		{#if got?.issue}
 			<div class="-mr-1 flex gap-0.5">
+				{#if got.issue.state}<IconButton icon="edit" label="Edit" onclick={() => (editing = got?.issue?.id ?? '')} />{/if}
 				<IconButton icon="copy" label={copied ? 'Copied' : 'Copy as Markdown'} onclick={copyMarkdown} />
 				{#if !got.issue.archivedMs}<IconButton icon="archive" label="Archive" onclick={archive} />{/if}
 			</div>
@@ -436,19 +445,25 @@
 				<div class="min-w-0 px-6 pt-8 pb-9 @3xl:col-start-1 @3xl:row-start-1 @3xl:px-10">
 					<div class="mx-auto flex max-w-[760px] flex-col gap-9">
 						<header class="flex flex-col gap-2">
-							<h1 class="m-0 text-[24px] font-semibold leading-tight tracking-[-.01em]">{i.title}</h1>
+							{#if editing === i.id}
+								<IssueEdit issue={i} onclose={() => (editing = '')} />
+							{:else}
+								<h1 class="m-0 text-[24px] font-semibold leading-tight tracking-[-.01em]">{i.title}</h1>
+							{/if}
 							{#if i.automated}<span class="{tag} self-start" data-testid="issue-automated" title="Anvil made this issue; only you groom it for work">automated</span>{/if}
 							{#if i.ticketDecision === TicketDecision.DEFER}<span class="{tag} self-start" data-testid="issue-deferred" title="The point of contact deferred it: the queue runs past its red commit">deferred</span>{/if}
 							{#if i.archivedMs}<p class="m-0 {caption}">Archived {new Date(Number(i.archivedMs)).toLocaleString()}</p>{/if}
 						</header>
 
 						<section aria-label="Issue">
-							<Copyable text={i.body}>
-								<div {@attach fences} class="anvil-markdown text-[15px]" data-testid="issue-body">
-									<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
-									{@html got.bodyHtml}
-								</div>
-							</Copyable>
+							{#if editing !== i.id}
+								<Copyable text={i.body}>
+									<div {@attach fences} class="anvil-markdown text-[15px]" data-testid="issue-body">
+										<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
+										{@html got.bodyHtml}
+									</div>
+								</Copyable>
+							{/if}
 							{#if i.replaces}<p class="m-0 mt-3 {caption}" data-testid="issue-replaces">Was: {i.replaces}</p>{/if}
 						</section>
 					</div>

@@ -2546,6 +2546,7 @@ impl GenServer for GoalsServer {
             .await
             .map_err(|e| format!("{e:?}"))?;
         server.fail_unstarted().await;
+        server.follow_titles().await;
         server.run_queue(ctx).await;
         ctx.send_after(work::STALL_TICK, work::Info::StallTick);
         Ok(server)
@@ -2558,6 +2559,7 @@ impl GenServer for GoalsServer {
                 if let Some(rx) = rx {
                     work::watch_ledger(rx, me);
                 }
+                self.follow_titles().await;
             }
             work::Info::Proposals(rx) => {
                 if let Some(rx) = rx {
@@ -5951,6 +5953,37 @@ mod tests {
             continuing: HashSet::new(),
             reported: HashMap::new(),
         }
+    }
+
+    /// A rename the goals server never heard of (Anvil stopped before it could follow) reaches the goal as the server
+    /// starts, alone here: in the whole of Anvil another server's commit at the start may wake it too.
+    #[tokio::test]
+    async fn a_goal_takes_its_issues_new_title_at_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::open_db(&dir.path().join("anvil.db")).await.unwrap();
+        for q in [
+            "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, state, created_ms, updated_ms) \
+             VALUES ('i', '/w', 'n', 'claude', 'New', 'B', 'saved', 'in_progress', 0, 0)",
+            "INSERT INTO goals (id, issue_id, session_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
+             VALUES ('g', 'i', 's', 'old', 'Old', '/w', 'claude', 'ready', 0, 0)",
+        ] {
+            sqlx::query(q).execute(&pool).await.unwrap();
+        }
+        let board = stopped_board().await;
+        let goals = Goals::new(board.clone(), Ledger::default());
+        let spec = goals.child_spec(
+            pool.clone(),
+            Terminals::new(pool.clone()).unwrap(),
+            Issues::new(board, Ledger::default()),
+            crate::local::inbox::Inbox::default(),
+            Handle::new(),
+            Handle::new(),
+            crate::review::queue::system_clock(),
+        );
+        let _root = crate::otp::Root::start(crate::ROOT_FLAGS, vec![spec])
+            .await
+            .unwrap();
+        assert_eq!(goal_by_id(&pool, "g").await.unwrap().title, "New");
     }
 
     #[tokio::test]

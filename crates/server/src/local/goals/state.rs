@@ -1112,6 +1112,62 @@ impl GoalsServer {
         Ok(())
     }
 
+    /// Each unfinished goal takes its issue's title once the reader changed it. Its slug (branches, worktree) and open
+    /// pull requests keep their names.
+    pub(super) async fn follow_titles(&self) {
+        match self.retitle().await {
+            Ok(false) => {}
+            Ok(true) => {
+                // The session list names a session by its goal.
+                if let Err(e) = self.terminals.relist() {
+                    eprintln!("anvil: listing sessions after a goal's new title failed: {e:?}");
+                }
+            }
+            Err(e) => eprintln!("anvil: giving goals their issues' new titles failed: {e:?}"),
+        }
+    }
+
+    /// Whether any goal had a title to change. An issue proposed again (no state) counts once it is saved.
+    async fn retitle(&self) -> Result<bool, AppError> {
+        let stale: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT g.id, g.title, i.title FROM goals g JOIN issues i ON i.id = g.issue_id \
+             WHERE g.progress IN (?, ?) AND g.title != i.title AND i.state IS NOT NULL",
+        )
+        .bind(Progress::Setup.as_str())
+        .bind(Progress::Ready.as_str())
+        .fetch_all(self.pool())
+        .await?;
+        if stale.is_empty() {
+            return Ok(false);
+        }
+        let mut tx = crate::begin(self.pool()).await?;
+        for (goal, old, new) in &stale {
+            sqlx::query("UPDATE goals SET title = ?, updated_ms = ? WHERE id = ?")
+                .bind(new)
+                .bind(now_ms())
+                .bind(goal)
+                .execute(&mut *tx)
+                .await?;
+            // A one-shot's group is named by its issue too.
+            sqlx::query("UPDATE goal_groups SET title = ? WHERE goal_id = ? AND title = ?")
+                .bind(new)
+                .bind(goal)
+                .bind(old)
+                .execute(&mut *tx)
+                .await?;
+            let change = Change {
+                subject: Subject::Goal,
+                id: goal,
+                action: "retitled",
+                from: json!({ "title": old }),
+                to: json!({ "title": new }),
+            };
+            ledger::record(&mut tx, &Actor::System("anvil"), change).await?;
+        }
+        self.ledger.commit(tx).await?;
+        Ok(true)
+    }
+
     /// An approved plan's groups and their steps, and the goal ready, in the caller's transaction.
     pub(super) async fn plan_ready(
         &self,

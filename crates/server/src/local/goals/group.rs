@@ -3033,7 +3033,7 @@ async fn publish(
     let url = url.filter(|u| opened.is_some() && !u.is_empty());
     let home = match &url {
         Some(url) => match crate::local::issues::stored_pr(forges, url).await? {
-            // The goal's PR is updated, never a second one opened: its title before the push, only if it changed, so
+            // The goal's PR is updated, never a second one opened: its `WIP:` before the push, only if it is off, so
             // the PR's CI runs once, for the push. Its description stays the placeholder until write_pr_description.
             StoredPr::Found(home, number) => {
                 sync_pr(forges, &home.key(), number, pr).await?;
@@ -3743,8 +3743,9 @@ const OLD_PLACEHOLDER: &str = "Opened when the goal's first group started; its g
 /// How an older goal PR's description began: the whole goal, written by Anvil (`sync_pr` replaces it once).
 const OLD_GOAL_BODY: &str = "The goal **";
 
-/// The goal's PR brought to `pr`'s title. Its description is written only while it has none of its own (empty, an
-/// older PR's placeholder or goal body), so the description the work session writes at the end is never overwritten.
+/// The goal's open PR back to `WIP:`, with the title it has: renaming the issue, and so the goal, never renames it. Its
+/// description is written only while it has none of its own (empty, an older PR's placeholder or goal body), so the
+/// description the work session writes at the end is never overwritten.
 /// Forgejo is read first and only what differs is written.
 pub(super) async fn sync_pr(
     forges: &Handle<Forges>,
@@ -3758,8 +3759,8 @@ pub(super) async fn sync_pr(
         .await
         .map_err(|e| AppError::Precondition(format!("Forgejo could not read the PR: {e:?}")))?;
     let mut edit = crate::forge::PrEdit::default();
-    if title != pr.title {
-        edit.title = Some(pr.title.clone());
+    if !title.starts_with("WIP:") {
+        edit.title = Some(format!("WIP: {title}"));
     }
     if body != pr.body
         && (body.trim().is_empty() || body == OLD_PLACEHOLDER || body.starts_with(OLD_GOAL_BODY))

@@ -7568,7 +7568,7 @@ async fn cancel_after_a_pushed_finish_on_the_goal_branch_lets_the_restart_push()
     );
     let start = git(&wt, &["rev-parse", "HEAD"]);
     let edit = "PATCH /api/v1/repos/rh/anvil/pulls/1".to_owned();
-    // Renamed on Forgejo, so group 2's finish edits the title back before its push (an unchanged one isn't written).
+    // Renamed on Forgejo without `WIP:`, so group 2's finish puts it back before its push (one with it isn't written).
     shared.lock().unwrap().prs[0]["title"] = json!("Renamed by hand");
     let group_two = |text: &'static str, session: String| {
         let (a, wt) = (&a, wt.clone());
@@ -14313,4 +14313,86 @@ async fn a_session_free_setup_prepares_its_worktree_at_group_one() {
         .to_owned();
     let brief = std::fs::read_to_string(wt.join(format!(".anvil-goals/{slug}/brief.md"))).unwrap();
     assert!(brief.contains("npm ci failed here"), "{brief}");
+}
+
+/// The reader rewords `goal`'s issue: its new title.
+async fn rename_issue_of(a: &Anvil, goal: &str, title: &str) {
+    let issue = get_goal(a, goal).await["goal"]["issueId"].clone();
+    a.ok(
+        "IssueService/EditIssue",
+        json!({ "id": issue, "title": title }),
+    )
+    .await;
+}
+
+/// `goal` as its page reads it, once it is called `title`.
+async fn goal_titled(a: &Anvil, goal: &str, title: &str) -> Value {
+    for _ in 0..100 {
+        let got = get_goal(a, goal).await;
+        if got["goal"]["title"] == title {
+            return got;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the goal is never called {title}");
+}
+
+/// A renamed issue's unfinished goal takes the new title, with its one-shot group and its session's name, recorded once;
+/// its slug stays. A goal that ended keeps the title it had.
+#[tokio::test]
+async fn a_renamed_issue_renames_its_goal_until_it_ends() {
+    let a = setup().await;
+    repository(&a);
+    let issue = issue(&a, true).await;
+    let (goal, session) = one_shot(&a, &issue, false).await;
+    rename_issue_of(&a, &goal, "One password").await;
+    let got = goal_titled(&a, &goal, "One password").await;
+    assert_eq!(group(&got, 1)["title"], "One password", "{got}");
+    assert_eq!(got["goal"]["slug"], "speed-up-reviews", "{got}");
+    session_until(&a.base, &session, |s| s["title"] == "Work: One password").await;
+    let retitled: Vec<(String, String)> = sqlx::query_as(
+        "SELECT from_json, to_json FROM events WHERE subject = 'goal' AND subject_id = ? AND action = 'retitled'",
+    )
+    .bind(&goal)
+    .fetch_all(&a.pool().await)
+    .await
+    .unwrap();
+    let title = |t: &str| json!({ "title": t }).to_string();
+    assert_eq!(
+        retitled,
+        [(title("Speed up reviews"), title("One password"))]
+    );
+
+    a.ok(
+        "GoalService/EndGoal",
+        json!({ "id": goal, "reason": "Not now." }),
+    )
+    .await;
+    rename_issue_of(&a, &goal, "Something else").await;
+    // The rename above reached the goal within this time.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(got["goal"]["title"], "One password", "{got}");
+}
+
+/// What a goal made before its issue was renamed keeps its name: the pull request (through the next group's close,
+/// which writes to it), the branch and the worktree.
+#[tokio::test]
+async fn a_renamed_issue_leaves_the_pr_branch_and_worktree_named_as_they_were() {
+    let a = setup().await;
+    let (goal, slug, shared) = ready_groups_on_forgejo(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    rename_issue_of(&a, &goal, "One password").await;
+    goal_titled(&a, &goal, "One password").await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    finished(&a, &session).await;
+    assert_eq!(
+        shared.lock().unwrap().prs[0]["title"],
+        "WIP: Speed up reviews"
+    );
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(group(&got, 1)["branch"], format!("{slug}-1"), "{got}");
+    assert_eq!(worktree(&a, &goal, 1), wt);
+    assert!(wt.is_dir());
 }

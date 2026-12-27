@@ -555,6 +555,68 @@ test('Save as written keeps the reader’s own issue and opens it', async ({ pag
 });
 
 // The board: a search filters every card and opens what it finds; a folded initiative stays folded on the next visit.
+test("a saved issue's title and text are edited on its page, and its history keeps both wordings", async ({ page }) => {
+	const dir = repo();
+	let id = '';
+	try {
+		id = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Pair a phone', body: 'The pairing design.' })).json()).issue.id;
+		await page.goto(`/local/issue?id=${id}`);
+		const edit = page.getByRole('button', { name: 'Edit', exact: true });
+		const form = page.getByRole('form', { name: 'Edit issue' });
+		const heading = (name: string) => page.getByRole('heading', { name, exact: true });
+
+		// Cancel keeps the issue as it was, and the next edit starts from it.
+		await edit.click();
+		await form.getByLabel('Title').fill('Never saved');
+		await form.getByRole('button', { name: 'Cancel' }).click();
+		await expect(heading('Pair a phone')).toBeVisible();
+
+		await edit.click();
+		await expect(form.getByLabel('Title')).toHaveValue('Pair a phone');
+		await form.getByLabel('Title').fill('');
+		await expect(form.getByRole('button', { name: 'Save' })).toBeDisabled();
+		await form.getByLabel('Title').fill('One password');
+		await typeIn(page, form, 'Text', 'One password for every browser.');
+		// A change made elsewhere reaches the page and leaves the draft alone.
+		expect((await api(page, 'IssueService/AddIssueComment', { id, body: 'From elsewhere.' })).ok()).toBe(true);
+		const timeline = page.getByTestId('timeline-entry');
+		await expect(timeline.filter({ hasText: 'From elsewhere.' })).toBeVisible();
+		await expect(form.getByLabel('Title')).toHaveValue('One password');
+		// A refused save says why and keeps what was typed.
+		const refuse = '**/api/anvil.v1.IssueService/EditIssue';
+		await page.route(refuse, (route) => route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ code: 'failed_precondition', message: 'Not now.' }) }));
+		await form.getByRole('button', { name: 'Save' }).click();
+		await expect(form.getByRole('alert')).toHaveText('Not now.');
+		await expect(form.getByLabel('Title')).toHaveValue('One password');
+		expect(await editorText(form, 'Text')).toBe('One password for every browser.');
+		await page.unroute(refuse);
+		await form.getByRole('button', { name: 'Save' }).click();
+
+		await expect(heading('One password')).toBeVisible();
+		await expect(form).toHaveCount(0);
+		await expect(page.getByTestId('issue-body')).toHaveText('One password for every browser.');
+		const entry = timeline.filter({ hasText: 'You changed the title and text' });
+		await expect(entry).toHaveCount(1);
+		for (const wording of ['Pair a phone', 'The pairing design.', 'One password', 'One password for every browser.']) await expect(entry).toContainText(wording);
+
+		// Save sends only what the reader changed: text reworded elsewhere while the editor was open stands.
+		await edit.click();
+		await form.getByLabel('Title').fill('One password everywhere');
+		expect((await api(page, 'IssueService/EditIssue', { id, body: 'Reworded elsewhere.' })).ok()).toBe(true);
+		await expect(timeline.filter({ hasText: 'You changed the text' })).toHaveCount(1);
+		await form.getByRole('button', { name: 'Save' }).click();
+		await expect(heading('One password everywhere')).toBeVisible();
+		await expect(page.getByTestId('issue-body')).toHaveText('Reworded elsewhere.');
+		await expect(timeline.filter({ hasText: /You changed the title(?! and)/ })).toHaveCount(1);
+
+		await page.goto('/issues');
+		await expect(page.locator(`[id="${dir}"]`)).toContainText('One password');
+		await expect(page.locator(`[id="${dir}"]`)).not.toContainText('Pair a phone');
+	} finally {
+		if (id) await api(page, 'IssueService/ArchiveIssue', { id });
+	}
+});
+
 test('the Goals board searches its cards and remembers a folded initiative', async ({ page }) => {
 	const dir = repo();
 	const made: string[] = [];

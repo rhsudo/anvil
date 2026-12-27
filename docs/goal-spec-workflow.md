@@ -366,6 +366,8 @@ flowchart TD
 - **The PR opens as `WIP:` when the goal plan is approved**, with the goal plan as its description, and each group's
   close pushes to it. With one PR per group that is group 1's; each later one opens when its group starts. The reader can read and comment on each group as it lands: Anvil tells the work session of a
   comment, waking it when it is at rest, and `pr_comments` reads it.
+- **Renaming the issue renames its unfinished goal**, not what exists already: branches, worktrees and open pull requests
+  keep their names. A close puts back a missing `WIP:` and leaves the rest of the title alone.
 - **No CI runs while the title starts with `WIP:`.** `finish_group` already ran the touched tests.
 - **Removing `WIP:` starts the one CI run** (`pull_request` `edited`; checked on this Forgejo 2026-12-22:
   the `WIP:` run was skipped, and the title edit started one).

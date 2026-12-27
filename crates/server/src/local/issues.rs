@@ -272,6 +272,23 @@ impl Issues {
         self.server.send(msg).await.map_err(down)?
     }
 
+    /// Changes a saved issue's title and text, by `actor`; `None` leaves that one as it is.
+    pub async fn edit(
+        &self,
+        actor: Actor,
+        id: &str,
+        title: Option<String>,
+        body: Option<String>,
+    ) -> Result<Issue, AppError> {
+        let msg = issue::Edit {
+            actor,
+            id: id.to_owned(),
+            title,
+            body,
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
     /// `actor` decides automated ticket `id` of the repository at `cwd`: block, defer or fix. Recorded on its history.
     pub async fn triage(
         &self,
@@ -510,6 +527,12 @@ pub mod issue {
         pub body: String,
     }
     pub struct SetType(pub String, pub String);
+    pub struct Edit {
+        pub actor: Actor,
+        pub id: String,
+        pub title: Option<String>,
+        pub body: Option<String>,
+    }
     /// The point of contact's decision on an automated ticket of the repository at `cwd`.
     pub struct Triage {
         pub actor: Actor,
@@ -579,6 +602,7 @@ pub mod issue {
         SetState => Result<Issue, AppError>, timeout = INFINITY;
         Comment => Result<(), AppError>, timeout = INFINITY;
         SetType => Result<Issue, AppError>, timeout = INFINITY;
+        Edit => Result<Issue, AppError>, timeout = INFINITY;
         Triage => Result<Issue, AppError>, timeout = INFINITY;
         SetReady => Result<Issue, AppError>, timeout = INFINITY;
         Archive => Result<Issue, AppError>, timeout = INFINITY;
@@ -862,6 +886,12 @@ impl HandleCall<issue::SetType> for IssuesServer {
     ) -> Reply<Self, issue::SetType> {
         let db = self.db.clone();
         Reply::off(async move { db.set_type(&id, &to).await })
+    }
+}
+
+impl HandleCall<issue::Edit> for IssuesServer {
+    async fn handle_call(&mut self, m: issue::Edit, _: &Ctx<Self>) -> Reply<Self, issue::Edit> {
+        Reply::now(self.db.edit(&m).await)
     }
 }
 
@@ -2315,6 +2345,55 @@ impl Db {
         self.issue(id).await
     }
 
+    async fn edit(&self, m: &issue::Edit) -> Result<Issue, AppError> {
+        let mut tx = crate::begin(&self.pool).await?;
+        let found: Option<(String, String, Option<String>)> =
+            sqlx::query_as("SELECT title, body, state FROM issues WHERE id = ?")
+                .bind(&m.id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some((title, body, state)) = found else {
+            return Err(AppError::Invalid("No such issue.".into()));
+        };
+        // A proposal (no state yet) is reworded by its session.
+        if state.as_deref().and_then(State::parse).is_none() {
+            return Err(AppError::Precondition(
+                "Save the issue before editing it.".into(),
+            ));
+        }
+        let to_title = m.title.as_deref().map_or(title.as_str(), str::trim);
+        let to_body = m.body.as_deref().map_or(body.as_str(), str::trim);
+        if to_title.is_empty() {
+            return Err(AppError::Invalid("The issue needs a title.".into()));
+        }
+        let (mut from, mut to) = (json!({}), json!({}));
+        for (field, was, now) in [("title", &*title, to_title), ("body", &*body, to_body)] {
+            if was != now {
+                from[field] = json!(was);
+                to[field] = json!(now);
+            }
+        }
+        if from != json!({}) {
+            sqlx::query("UPDATE issues SET title = ?, body = ?, updated_ms = ? WHERE id = ?")
+                .bind(to_title)
+                .bind(to_body)
+                .bind(now_ms())
+                .bind(&m.id)
+                .execute(&mut *tx)
+                .await?;
+            let change = Change {
+                subject: Subject::Issue,
+                id: &m.id,
+                action: "edited",
+                from,
+                to,
+            };
+            ledger::record(&mut tx, &m.actor, change).await?;
+            self.ledger.commit(tx).await?;
+        }
+        self.issue(&m.id).await
+    }
+
     async fn triage(
         &self,
         actor: &Actor,
@@ -2468,8 +2547,13 @@ pub fn export(
     if !events.is_empty() {
         out += "\n## History\n\n";
         for e in events {
+            // The old wording is nowhere else.
+            let was = match e.action.as_str() {
+                "edited" => format!("{} → ", e.from_json),
+                _ => String::new(),
+            };
             out += &format!(
-                "- {} · {} · {}: {}\n",
+                "- {} · {} · {}: {was}{}\n",
                 iso(e.at_ms),
                 who(e),
                 e.action,

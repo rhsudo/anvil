@@ -370,6 +370,23 @@ impl IssueService for IssueSvc {
         })
     }
 
+    async fn edit_issue(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, EditIssueRequest>,
+    ) -> ServiceResult<EditIssueResponse> {
+        let r = request.to_owned_message();
+        let issue = self
+            .issues
+            .edit(Actor::Reader, &r.id, r.title, r.body)
+            .await
+            .map_err(app_error)?;
+        Response::ok(EditIssueResponse {
+            issue: Some(issue).into(),
+            ..Default::default()
+        })
+    }
+
     async fn create_issue(
         &self,
         _: RequestContext,

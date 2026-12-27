@@ -3251,3 +3251,125 @@ async fn grooming_backfill_marks_ready_issues_and_anvils_own() {
         ]
     );
 }
+
+/// The reader rewords a saved issue: its title and text change wherever the issue is read, one event keeps the old and
+/// the new wording of what changed, and the export prints both. A proposal, an empty title and an unknown issue are
+/// refused.
+#[tokio::test]
+async fn editing_a_saved_issue_keeps_both_wordings_and_shows_the_new_title() {
+    let (a, _, _) = signed_in().await;
+    let work = checkout("");
+    let (_, proposal) = approved(&a, "claude", work.path()).await;
+    let edit = |id: &str, to: Value| {
+        let mut body = json!({ "id": id });
+        body.as_object_mut()
+            .unwrap()
+            .extend(to.as_object().unwrap().clone());
+        body
+    };
+    let to = edit(&proposal, json!({ "title": "Reworded" }));
+    let why = refused(&a.base, "IssueService/EditIssue", to).await;
+    assert!(why.contains("Save the issue"), "{why}");
+
+    let r = ok(
+        &a.base,
+        "IssueService/CreateIssue",
+        json!({ "cwd": work.path(), "type": "bug", "title": "Pair a phone", "body": "The pairing design." }),
+    )
+    .await;
+    let id = r["issue"]["id"].as_str().unwrap().to_owned();
+    let lane = new_lane(&a.base, work.path(), "Alpha").await;
+    put_in(&a.base, &id, &lane).await;
+    ok(
+        &a.base,
+        "WorkService/AddWork",
+        json!({ "issueId": id, "oneShot": true }),
+    )
+    .await;
+
+    let why = refused(
+        &a.base,
+        "IssueService/EditIssue",
+        edit(&id, json!({ "title": "  " })),
+    )
+    .await;
+    assert!(why.contains("needs a title"), "{why}");
+    let why = refused(
+        &a.base,
+        "IssueService/EditIssue",
+        edit("nope", json!({ "title": "T" })),
+    )
+    .await;
+    assert!(why.contains("No such issue"), "{why}");
+
+    // Both, then the text alone, then nothing new.
+    for to in [
+        json!({ "title": " One password ", "body": "One password for every browser." }),
+        json!({ "body": "" }),
+        json!({ "title": "One password", "body": "" }),
+        json!({}),
+    ] {
+        let r = ok(&a.base, "IssueService/EditIssue", edit(&id, to)).await;
+        assert_eq!(r["issue"]["title"], "One password", "{r}");
+    }
+    let got = ok(&a.base, "IssueService/GetIssue", json!({ "id": id })).await;
+    assert_eq!(got["issue"]["title"], "One password", "{got}");
+    assert!(got["issue"]["body"].is_null(), "{got}");
+    let parsed = |v: &Value| serde_json::from_str::<Value>(v.as_str().unwrap()).unwrap();
+    let edits: Vec<&Value> = got["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["action"] == "edited")
+        .collect();
+    let kept: Vec<(Value, Value)> = edits
+        .iter()
+        .map(|e| (parsed(&e["fromJson"]), parsed(&e["toJson"])))
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            (
+                json!({ "title": "Pair a phone", "body": "The pairing design." }),
+                json!({ "title": "One password", "body": "One password for every browser." }),
+            ),
+            (
+                json!({ "body": "One password for every browser." }),
+                json!({ "body": "" }),
+            ),
+        ]
+    );
+    for e in &edits {
+        assert_eq!(e["actor"], "reader", "{e}");
+        assert!(e["atMs"].is_string(), "{e}");
+    }
+    let md = got["markdown"].as_str().unwrap();
+    assert!(md.starts_with("# One password\n"), "{md}");
+    for wording in ["Pair a phone", "The pairing design."] {
+        assert!(md.contains(wording), "{wording} in {md}");
+    }
+
+    // Every list that names it.
+    let list = ok(&a.base, "IssueService/ListIssues", json!({})).await;
+    let listed = list["issues"].as_array().unwrap();
+    assert!(
+        listed
+            .iter()
+            .any(|i| i["id"] == json!(id) && i["title"] == "One password"),
+        "{list}"
+    );
+    let page = lane_page(&a.base, &lane).await;
+    assert_eq!(page["issues"][0]["issue"]["title"], "One password");
+    let mut queue = stream(&a.base, "WorkService/WatchWork", json!({})).await;
+    let shown = async {
+        while let Some(m) = queue.recv().await {
+            if m["repositories"][0]["items"][0]["title"] == "One password" {
+                return;
+            }
+        }
+        panic!("the queue's stream ended");
+    };
+    tokio::time::timeout(Duration::from_secs(10), shown)
+        .await
+        .expect("the queue shows the new title");
+}

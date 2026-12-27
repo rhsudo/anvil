@@ -280,6 +280,10 @@ mentions it outside Anvil but a PR naming its key.
   RPC from the UI, `session` with its id for an agent's tool call, `system` with a name, `forgejo` for a merged PR),
   subject (issue | goal) and id, action, and `from`/`to` JSON snapshots readable on their own. A change whose event
   fails to write is rolled back with it. Comments are events (no editing yet).
+- **A saved issue can be reworded** (`EditIssue`, 2026-12-27): its title, its text or both, in one `edited` event with
+  the old and the new wording; `issue_history` prints both. The goals server copies the new title to the issue's
+  unfinished goal when the ledger moves; an edit never calls it, since it calls the issues server. Branches, worktrees
+  and open pull requests keep the old name.
 - **Nothing is deleted.** Cancel on a New issue session archives its unsaved issue (`archived_ms`, out of the lists);
   a goal whose setup session never starts stays as `setup_failed`, out of the lists, the live-goal check and slug
   reuse.
