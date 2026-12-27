@@ -6,7 +6,7 @@ Forgejo Actions runs `scripts/ci.sh`. The workflows in `.forgejo/workflows/` onl
 | -------------------------------------------------- | ------------------------------ | --------------------------------------- |
 | Generated TS client matches the proto, `buf lint`  | Yes                            | Yes                                     |
 | `cargo fmt`, `clippy -D warnings`, `cargo test`    | Yes                            | Yes                                     |
-| `clippy` on the Tauri app (`anvil-app`)            | No                             | Yes                                     |
+| `clippy` and tests of the Tauri app (`anvil-app`)  | No                             | Yes                                     |
 | `svelte-check`, eslint, UI build                   | Yes                            | Yes                                     |
 | `buf breaking` against the previous commit         | No                             | Yes                                     |
 | Playwright (quarantined specs skipped)             | No                             | No: every 4 hours (`browser.yml`)       |
@@ -57,7 +57,7 @@ The title is untrusted text: only the job's `if` reads it, never a step (`script
 
 ## The Tauri app
 
-`crates/desktop` (`anvil-app`) is a workspace member, but it needs WebKit's development packages to compile on Linux. Light CI leaves it out (`cargo clippy --workspace --exclude anvil-app`), so pull requests don't pay for WebKit; full CI installs `libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev` (`main.yml`) and runs `cargo clippy -p anvil-app`. A change that breaks only the app therefore passes a PR and fails on `main`; run `cargo clippy -p anvil-app --all-targets -- -D warnings` locally (macOS has WebKit) when touching it. The `.app` bundle is built locally with `just app`, never in CI.
+`crates/desktop` (`anvil-app`) is a workspace member, but it needs WebKit's development packages to compile on Linux. Light CI leaves it out (`cargo clippy --workspace --exclude anvil-app`), so pull requests don't pay for WebKit; full CI installs `libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev` (`main.yml`) and runs `cargo clippy -p anvil-app` and its tests. A change that breaks only the app therefore passes a PR and fails on `main`; run `cargo clippy -p anvil-app --all-targets -- -D warnings` locally (macOS has WebKit) when touching it. The `.app` bundle is built locally with `just app`, never in CI.
 
 ## Runner
 

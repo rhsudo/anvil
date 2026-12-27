@@ -42,14 +42,19 @@ Anvil runs in two ways, with the same Rust code behind both:
 - **API server:** one binary that serves the web UI and a ConnectRPC API, for a browser or your own client. The API is
   defined in `proto/anvil/v1`. `ANVIL_ADDR` sets the address, and `ANVIL_DB` the database file.
 
-A browser needs a password. Browser access is off until you set one and turn it on, with Anvil running:
+A browser needs a password. Browser access is off until you set one and turn it on, in the app's Settings › Browser access
+or, with Anvil running, from a terminal:
 
 ```sh
 sudo target/debug/anvil access password   # asks for a new password
 sudo target/debug/anvil access on
 ```
 
-Then open the address and sign in. The API listens on this machine only.
+Then open the address and sign in. The API listens on this machine only. To use Anvil from an iPhone or another computer,
+and for what the password does and doesn't protect, read [Browser access](docs/browser-access.md).
+
+Closing the app's window leaves Anvil running. Open it again from the Dock or the menu bar icon, which also lists your open
+terminals. Quit stops it.
 
 Run one at a time: they can't share a database.
 

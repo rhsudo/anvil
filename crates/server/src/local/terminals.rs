@@ -3103,6 +3103,17 @@ fn launch(socket: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// A session's name as the page shows it (`sessionName`, packages/web/src/lib/terminals.svelte.ts): its title, else its
+/// CLI and folder.
+pub fn session_name(s: &TerminalSession) -> String {
+    if !s.title.is_empty() {
+        return s.title.clone();
+    }
+    let cli = Kind::parse(&s.kind).map_or(s.kind.as_str(), |k| k.label());
+    let folder = s.cwd.trim_end_matches('/').rsplit('/').next();
+    format!("{cli} · {}", folder.unwrap_or(&s.cwd))
+}
+
 /// `GET /terminal/{id}`: a view of one session. Browsers apply no CORS to WebSockets, so any page could open one:
 /// the Origin must be Anvil's own, and the token (from `GetTerminalToken`, which a foreign page cannot read) arrives
 /// as the subprotocol, never in the URL.

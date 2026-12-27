@@ -18,7 +18,7 @@ use tokio::sync::watch;
 use crate::actors::AppError;
 use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
 use crate::local::notify::{FLUSH_EVERY, IDLE};
-use crate::local::terminals::{Purpose, SessionState, Terminals};
+use crate::local::terminals::{Purpose, SessionState, Terminals, session_name};
 use crate::otp::{CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, INFINITY, Reply};
 use crate::proto::anvil::v1::{
     InboxChoice, InboxCi, InboxFailure, InboxMessage, InboxQuestion, InboxStep, InboxTag,
@@ -890,23 +890,10 @@ impl InboxServer {
     fn name(&self, id: &str) -> String {
         let list = self.terminals.watch();
         let list = list.borrow();
-        let Some(s) = list.sessions.iter().find(|s| s.id == id) else {
-            return id.to_owned();
-        };
-        if !s.title.is_empty() {
-            return s.title.clone();
+        match list.sessions.iter().find(|s| s.id == id) {
+            Some(s) => session_name(s),
+            None => id.to_owned(),
         }
-        let cli = match s.kind.as_str() {
-            "claude" => "Claude Code",
-            other => other,
-        };
-        let folder = s
-            .cwd
-            .trim_end_matches('/')
-            .rsplit('/')
-            .next()
-            .unwrap_or(&s.cwd);
-        format!("{cli} · {folder}")
     }
 
     /// The tags as `(session id, name)`, each a running agent session or a work session at rest; refused, naming the first that isn't. An

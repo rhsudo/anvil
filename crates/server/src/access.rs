@@ -317,7 +317,7 @@ pub struct Access {
     /// What Anvil added to Tailscale, or is adding.
     entries: Vec<Entry>,
     setup: Setup,
-    /// Tells every `Watch` to read the status again.
+    /// Tells every `Watch` to read the status again: sent by whatever changes something `GetStatus` answers.
     changed: watch::Sender<()>,
 }
 
@@ -666,6 +666,7 @@ impl Access {
     async fn sign_everyone_out(&mut self) -> Result<(), Refused> {
         // First: a database that fails keeps nobody in.
         self.browsers.clear();
+        self.changed.send_replace(());
         sqlx::query("DELETE FROM sign_ins")
             .execute(&self.pool)
             .await?;
@@ -686,6 +687,7 @@ impl Access {
         self.browsers.clear();
         self.forget_tries();
         self.epoch += 1;
+        self.changed.send_replace(());
         Ok(())
     }
 
@@ -725,6 +727,7 @@ impl Access {
         let since = now - browser.used_at;
         let write = if since >= UNUSED_MS {
             self.browsers.remove(&hash);
+            self.changed.send_replace(());
             sqlx::query("DELETE FROM sign_ins WHERE cookie = ?").bind(&hash)
         } else if since >= HOUR_MS {
             browser.used_at = now;
@@ -890,6 +893,7 @@ impl HandleCall<SignOut> for Access {
             let hash = hashed(value);
             // First, as in `sign_everyone_out`; signing out again deletes a row that stayed.
             self.browsers.remove(&hash);
+            self.changed.send_replace(());
             let gone = sqlx::query("DELETE FROM sign_ins WHERE cookie = ?")
                 .bind(&hash)
                 .execute(&self.pool);
@@ -925,6 +929,7 @@ impl HandleCall<SetName> for Access {
             return Reply::now(Err(e.into()));
         }
         self.name = name;
+        self.changed.send_replace(());
         Reply::now(Ok(()))
     }
 }

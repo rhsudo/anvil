@@ -145,8 +145,9 @@
 					<dd class="m-0 font-mono text-foreground [overflow-wrap:anywhere]">{offer.previews}</dd>
 				</dl>
 				<span class={small}>
-					Only devices on your Tailscale network reach them, and they need the password. This Mac's name appears in a public log of certificates, for good.
+					Only devices on your Tailscale network reach them, and they need the password.
 					Browsers then use the first address only, and every browser signs in again.
+					As with any Tailscale HTTPS address, this Mac's name is listed in the public certificate log. That lets nobody in.
 				</span>
 				<span class="flex justify-end gap-2">
 					<button type="button" class={btn()} disabled={busy} onclick={() => (offer = undefined)}>Cancel</button>

@@ -71,6 +71,7 @@ fi
 
 if [ "$mode" = full ] || [ "$mode" = release ]; then
   cargo clippy -p anvil-app --all-targets -- -D warnings
+  cargo test -p anvil-app
   if git rev-parse -q --verify HEAD~1 >/dev/null; then
     "$buf" breaking --against '.git#ref=HEAD~1'
   else

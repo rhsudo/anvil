@@ -1,0 +1,101 @@
+# Browser access
+
+Use Anvil from a browser: on this Mac, or on your iPhone and other computers through Tailscale. It is off until you turn it on. The Anvil app itself never asks for a password.
+
+## Turn it on
+
+**In the Anvil app:** open Settings › Browser access.
+
+1. Click **Generate** (or type a password), then **Set password**. Save it in your password manager: Anvil keeps only a hash.
+2. Click **Turn on**. A browser on this Mac can now sign in at the address shown.
+3. For your other devices, click **Set up** under "Your other devices, through Tailscale". Anvil shows the two addresses it will add. Click **Add to Tailscale**.
+
+The first connection can take 2 minutes, while Tailscale gets a certificate. Browsers then use the new `https://` address only, and sign in again.
+
+Tailscale needs:
+
+- to be installed and connected on this Mac, and on each device you use;
+- HTTPS certificates on, in its admin console under DNS. As with any Tailscale HTTPS address, this Mac's name is then listed in the public certificate log. That is how Tailscale works, not something Anvil adds, and it lets nobody in;
+- a release build of Anvil (`just app`, or `cargo run --release -p anvil-server`). A debug build, as `just run` makes, never uses the installed Tailscale.
+
+Anvil adds two entries to Tailscale, one for itself and one for VS Code's previews. It changes no other, and removes them when you turn browser access off.
+
+## On an iPhone
+
+1. Connect Tailscale on the phone.
+2. Open the address in Safari and sign in.
+3. Tap Share, then **Add to Home Screen**.
+4. Open the new icon. It may ask for the password once more, since iOS can keep its sign-in apart from Safari's.
+
+A browser stays signed in until you sign it out, change the password, or don't use it for 30 days.
+
+## On a Mac with no screen
+
+Anvil must be running there: `just ui-build`, then `cargo run --release -p anvil-server`. In a second terminal on that Mac, in the same folder:
+
+```sh
+sudo target/release/anvil access password   # asks for a new password, twice
+sudo target/release/anvil access on         # for that Mac only
+```
+
+Then set Tailscale up from your own computer:
+
+1. Run `ssh -L 7878:127.0.0.1:7878 <that Mac>` and leave it open. Your own Anvil must not be running: it uses the same port.
+2. Open `http://127.0.0.1:7878` and sign in.
+3. Go to Settings › Browser access and click **Set up**, as above. From then on, use the `https://` address.
+
+`sudo target/release/anvil access status` says what is on. With a database of your own (`ANVIL_DB`), add `--db <file>` to each command.
+
+## If you forget the password
+
+Set a new one in the Anvil app, in Settings › Browser access, or with `sudo anvil access password`. Neither asks for the old one, and every browser is signed out. The app holds the same command: `sudo <path to Anvil.app>/Contents/MacOS/anvil-app access password`.
+
+## Turn it off
+
+- **Everything:** click **Turn off** in Settings, or run `sudo anvil access off`. Every browser is cut off at once, and Anvil's entries leave Tailscale. From a browser this cuts you off too: only the app or `sudo anvil access on` turns it on again.
+- **A lost device:** click **Sign out everywhere**. If the password was saved on it, change the password instead.
+
+Terminals go on running in both cases. Closing the desktop app's window turns nothing off either: Anvil keeps running, and answering browsers, until you choose Quit.
+
+## Threat model
+
+Anvil is for one person, on that person's machine. It listens on this machine only (`127.0.0.1`), and refuses any other `ANVIL_ADDR`. Tailscale is the only way in from elsewhere.
+
+**Trusted:**
+
+- **You**, and whoever has the password. There is one password and one level of access: all of it.
+- **Programs that run as you on this Mac.** They can read your files, Anvil's database included, so Anvil can't keep them out. Agents' shell commands run in a sandbox that denies them those files, but a shell you open yourself has no such limit.
+- **Whoever has root on this Mac.** `sudo anvil access` needs no password of Anvil's.
+- **Tailscale**, to let only your network's devices reach Anvil, and to name them honestly.
+
+**Not trusted:**
+
+- **A browser that hasn't signed in**, on this Mac or on your Tailscale network. It gets the password page and nothing else.
+- **Any other website you have open.** A request must come from Anvil's own page, by its address, or it is refused.
+- **Other users of this Mac.** They can reach the address, and need the password.
+
+**What each secret protects:**
+
+| Secret | Protects | Who gets it |
+|---|---|---|
+| Password | Every way in from a browser | You. Anvil keeps a hash |
+| Sign-in cookie | One browser's access | That browser; its pages' scripts can't read it |
+| Terminal token | The terminals' WebSocket, on top of the sign-in | Anvil's own page. New at each start |
+| Each agent session's MCP token | Anvil's tools, as that session | That agent only |
+
+**Risks that stay:**
+
+- **A password can be copied or guessed.** There is no second factor. After 3 wrong tries each next one waits, up to 5 minutes, but a short password is still a weak one: use **Generate**.
+- **Whoever signs in has a full terminal as you.** They can read, change and delete whatever you can.
+- **Another server under the same address name could receive a browser's sign-in.** Browsers send cookies by host name, whatever the port. Anything else served at this Mac's Tailscale name, or at `127.0.0.1`, gets the cookie when you open it in the same browser. Serve only what you trust there.
+- **One token serves every terminal** (ANVIL-58). A signed-in page can open any of them, not only the one it shows.
+
+## Your checklist, once
+
+No test or agent uses the real Tailscale or a real phone, so these are for you to check:
+
+1. In Settings › Browser access, set Tailscale up.
+2. Sign in on the iPhone, in Safari and from the home-screen icon.
+3. From a second computer, open VS Code and a Markdown preview.
+4. In the desktop app, check that VS Code still opens.
+5. Close the app's window, then open it from the Dock and from the menu bar icon.

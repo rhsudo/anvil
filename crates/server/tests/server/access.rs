@@ -6,8 +6,8 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use anvil_server::access::{
-    self, Access, Admit, At, By, GetStatus, PaneTicket, Password, Refused, SetState, SignOut,
-    SignOutEverywhere, State, Status, TurnOn, Uses, Who,
+    self, Access, Admit, At, By, GetStatus, PaneTicket, Password, Refused, SetName, SetState,
+    SignOut, SignOutEverywhere, State, Status, TurnOn, Uses, Watch, Who,
     tailscale::{self, Offer, Step, Tailscale},
 };
 use anvil_server::actors::{Event, EventBus, Publish};
@@ -1150,7 +1150,9 @@ async fn a_merge_an_approval_and_a_terminal_need_a_recent_password() {
     assert!(refused(&browser).await, "a new password");
     let browser = cookie(s.type_password("new-one").await.headers());
     days(30);
+    let watch = s.access.send(Watch).await.unwrap();
     assert!(refused(&browser).await, "unused for 30 days");
+    assert!(watch.has_changed().unwrap(), "whoever watches hears of it");
 }
 
 /// What the app's window gets for a call, over IPC: the status and the answer.
@@ -1219,6 +1221,33 @@ async fn only_the_app_sets_a_password_without_the_current_one() {
     s.ok(&two[1], "AccessService/SignOutEverywhere", json!({}))
         .await;
     assert_eq!(s.who(&two[1]).await, None);
+}
+
+/// A page can hear an older status after its own call's answer: only the next one puts it right.
+#[tokio::test]
+async fn whoever_watches_hears_of_every_change() {
+    let s = on().await;
+    let mut watch = s.access.send(Watch).await.unwrap();
+    let mut heard = |what: &str| {
+        assert!(watch.has_changed().unwrap(), "{what}");
+        watch.mark_unchanged();
+    };
+    let one = s.browser().await;
+    heard("a sign-in");
+    s.access
+        .send(SetName("Studio".into()))
+        .await
+        .unwrap()
+        .unwrap();
+    heard("a new name");
+    s.access.send(SignOut(vec![one])).await.unwrap().unwrap();
+    heard("one browser signed out");
+    s.access.send(SignOutEverywhere).await.unwrap().unwrap();
+    heard("every browser signed out");
+    access::set_password(&s.access, password(PASSWORD), By::Desktop)
+        .await
+        .unwrap();
+    heard("a password from the app");
 }
 
 #[tokio::test]

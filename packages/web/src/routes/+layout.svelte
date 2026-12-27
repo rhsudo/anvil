@@ -97,6 +97,9 @@
 		};
 	});
 	function menu(id: string) {
+		// From the menu bar icon, which has just shown the window.
+		if (id === 'open') return;
+		if (id.startsWith('session:')) return openFromIcon(id.slice('session:'.length));
 		// The menu's keys reach this page even while the workbench has the keyboard: then they are the workbench's.
 		const focused = document.activeElement;
 		if (focused instanceof HTMLIFrameElement && focused.title === 'Workbench') {
@@ -189,6 +192,8 @@
 		loadRepos();
 	}
 	const onSessionPage = $derived(page.route.id === '/local/terminal');
+	// eslint-disable-next-line svelte/no-navigation-without-resolve -- the route is resolved; only the query differs
+	const openFromIcon = (id: string) => void (onSessionPage ? goto(`${resolve('/local/terminal')}?id=${encodeURIComponent(id)}`) : showInDock(id));
 	$effect(() => {
 		const q = about;
 		if (!q) {

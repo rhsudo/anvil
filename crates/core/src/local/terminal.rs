@@ -29,6 +29,15 @@ impl Kind {
         }
     }
 
+    /// Its name on screen, as the page's `kindLabel`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Pi => "pi",
+            Self::Shell => "Shell",
+        }
+    }
+
     /// The command Settings starts with when its field is empty.
     pub fn default_command(self) -> &'static str {
         match self {

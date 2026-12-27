@@ -204,7 +204,7 @@ test('Tailscale shows what it will add and waits for an OK', async ({ page, brow
 	await box.getByRole('button', { name: 'Retry' }).click();
 	await expect(box).toContainText(`Anvil https://${name}`);
 	await expect(box).toContainText(`VS Code previews https://${name}:8443`);
-	await expect(box).toContainText('public log of certificates');
+	await expect(box).toContainText('public certificate log');
 	// Nothing before the OK, and nothing without it.
 	await settings.waitForTimeout(1000);
 	expect(pages()).toEqual([]);
