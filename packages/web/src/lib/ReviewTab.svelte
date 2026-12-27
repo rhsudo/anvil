@@ -12,6 +12,7 @@
 	import { commentable, comments, isLocal, loadThreads } from '#lib/comments.svelte.ts';
 	import { btn, fieldLabel, SelectField } from '@anvil/design-system';
 	import type { PrRef } from '#lib/review.svelte.ts';
+	import { reviewMark, type ReviewMark } from '#lib/pr/marks.ts';
 	import type { AiReviewOptions, GetAiReviewSetupResponse, WatchAiReviewResponse } from '../client/anvil/v1/ai_review_pb.ts';
 	import type { ReviewDraft } from '../client/anvil/v1/pr_pb.ts';
 
@@ -27,7 +28,7 @@
 		/** Opens Changes at a finding's lines. */
 		onjump: (path: string, start: number, end: number) => void;
 		/** For the tab: a dot while a review runs, then its findings' count. */
-		mark?: { dot?: 'running'; count?: number };
+		mark?: ReviewMark;
 	} = $props();
 
 	const caption = 'text-[length:var(--type-caption)] text-muted-foreground';
@@ -97,7 +98,7 @@
 	const running = $derived(rs?.state.case === 'running' ? rs.state.value : undefined);
 	const result = $derived(rs?.result);
 	$effect(() => {
-		mark = running ? { dot: 'running' } : result ? { count: result.important + result.nit + result.preExisting } : {};
+		mark = reviewMark(rs);
 	});
 
 	$effect(() => {

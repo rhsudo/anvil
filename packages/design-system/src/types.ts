@@ -320,6 +320,8 @@ export interface PhoneSectionData {
 	label: string;
 	href: string;
 	count?: string | number;
+	/** A mark after the label: its work runs, or is ready to read. */
+	dot?: 'ready' | 'running';
 }
 
 /** A section of the settings form: a caption and an optional sentence under it. */

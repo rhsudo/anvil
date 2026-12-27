@@ -37,8 +37,8 @@ const PAGES: Record<RouteId, PhonePage> = {
 	'/local/issue': { tab: 'work', name: 'Issue', layout: 'ANVIL-445' },
 	'/local/goal': { tab: 'work', name: 'Goal', layout: 'ANVIL-445' },
 	'/queue': { tab: 'review', name: 'Review', root: true, layout: 'ready' },
-	'/pr/[owner]/[repo]/[index]': { tab: 'review', name: 'Pull request', layout: 'ANVIL-444' },
-	'/local/pr': { tab: 'review', name: 'Pull request', layout: 'ANVIL-444' },
+	'/pr/[owner]/[repo]/[index]': { tab: 'review', name: 'Pull request', layout: 'ready' },
+	'/local/pr': { tab: 'review', name: 'Pull request', layout: 'ready' },
 	'/local/review': { tab: 'review', name: 'Local review', layout: 'ANVIL-444' },
 	'/sessions': { tab: 'sessions', name: 'Sessions', root: true, layout: 'ready' },
 	'/local/terminal': { tab: 'sessions', name: 'Session', layout: 'ANVIL-446' },
@@ -47,6 +47,18 @@ const PAGES: Record<RouteId, PhonePage> = {
 	'/local': { tab: 'more', name: 'Local', layout: 'ANVIL-447' },
 	'/': { tab: 'more', name: 'Settings', layout: 'ANVIL-447' },
 	'/workbench': { tab: 'review', name: 'VS Code', layout: 'never' }
+};
+
+export const PR_TABS = ['summary', 'changes', 'commits', 'checks', 'guide', 'review'] as const;
+export type PrTab = (typeof PR_TABS)[number];
+/** A pull request's tabs that wait for a phone layout, each with the issue that will draw it: the phone says so on the tab,
+ * and offers its desktop version. The others are drawn by `Phone<Tab>.svelte` in lib/pr. */
+export const WAITING_TABS: Partial<Record<PrTab, `ANVIL-${number}`>> = {
+	changes: 'ANVIL-444',
+	commits: 'ANVIL-444',
+	checks: 'ANVIL-444',
+	guide: 'ANVIL-444',
+	review: 'ANVIL-444'
 };
 
 /** The page at this address. What is open in the Inbox (its query) is a page of its own on the phone, opened from the list. */

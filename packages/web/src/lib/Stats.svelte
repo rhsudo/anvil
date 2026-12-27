@@ -13,7 +13,15 @@
 		tones,
 		words,
 		compact = false,
-	}: { stats: Stats; tones: Record<string, Tone>; words: Record<string, string>; compact?: boolean } = $props();
+		phone = false,
+	}: {
+		stats: Stats;
+		tones: Record<string, Tone>;
+		words: Record<string, string>;
+		compact?: boolean;
+		/** On the phone: what is tapped is 44 px, and it lines up with the page. */
+		phone?: boolean;
+	} = $props();
 
 	let timeline = $state(false);
 	const totals = $derived(stats.totals.filter((t) => t.ms > 0n));
@@ -49,10 +57,10 @@
 		<div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1">{@render each()}</div>
 	</div>
 {:else}
-	<details open class="group/stats px-6 py-3" data-testid="stats">
-		<summary class="flex cursor-pointer list-none items-center gap-2 font-sans text-[12px] text-muted-foreground">
+	<details open class="group/stats {phone ? 'px-4 py-1' : 'px-6 py-3'}" data-testid="stats">
+		<summary class="flex cursor-pointer list-none items-center gap-2 font-sans text-[12px] text-muted-foreground {phone ? 'min-h-11' : ''}">
 			<span class="transition-transform group-open/stats:rotate-90" aria-hidden="true">›</span>Stats
-			<button type="button" class="{link} ml-auto normal-case tracking-normal" aria-pressed={timeline} onclick={(e) => (e.preventDefault(), (timeline = !timeline))}>Timeline</button>
+			<button type="button" class="{link} ml-auto normal-case tracking-normal {phone ? 'min-h-11 min-w-11' : ''}" aria-pressed={timeline} onclick={(e) => (e.preventDefault(), (timeline = !timeline))}>Timeline</button>
 		</summary>
 		{@render bar()}
 		<div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1">

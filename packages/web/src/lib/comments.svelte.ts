@@ -61,6 +61,14 @@ export function commentable(s: Spot) {
 	return !!comments.data?.lines[s.path]?.keys.includes(`${s.side === 'before' ? 'b' : 'a'}${s.line}`);
 }
 
+/** Where a thread is, in words. */
+export const threadPlace = (t: ReviewThread) => `${t.path}:${t.line}${t.side === 'before' ? ' (old)' : ''}`;
+/** The last lines of code a thread was written on. */
+export const threadHunk = (t: ReviewThread) => t.diffHunk.split('\n').filter((l) => !l.startsWith('@@')).slice(-4).join('\n');
+/** Who resolved a thread, where; empty while it is open. */
+export const threadStatus = (t: ReviewThread) =>
+	[t.forgejoResolvedBy && `Resolved in Forgejo by ${t.forgejoResolvedBy}`, t.localResolved && 'Resolved (local)'].filter(Boolean).join(' · ');
+
 /** Threads on the current diff. Outdated ones are listed apart (`outdatedThreads`). */
 export const threadsAt = (s: Spot): ReviewThread[] => (comments.data?.threads ?? []).filter((t) => !t.outdated && at(s)(t));
 export const outdatedThreads = () => (comments.data?.threads ?? []).filter((t) => t.outdated);

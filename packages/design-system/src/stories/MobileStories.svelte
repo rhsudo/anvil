@@ -41,7 +41,7 @@
 		{ id: 'changes', label: 'Changes', href: '#changes', count: 3 },
 		{ id: 'commits', label: 'Commits', href: '#commits', count: 2 },
 		{ id: 'checks', label: 'Checks', href: '#checks', count: '1/3' },
-		{ id: 'guide', label: 'Guide', href: '#guide' },
+		{ id: 'guide', label: 'Guide', href: '#guide', dot: 'ready' },
 		{ id: 'findings', label: 'AI review', href: '#findings', count: 1 }
 	];
 	const agents = ['Claude Code', 'pi'].map((name) => ({ value: name, label: name }));

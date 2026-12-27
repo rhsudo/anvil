@@ -3,6 +3,7 @@
 	// (`preview`) the whole diagram fits a box at most PREVIEW_MAX_HEIGHT tall (⤢ opens it large); a vertical wheel
 	// scrolls the page. `expanded` fills its container and a plain wheel pans. Drag pans, ⌘/Ctrl-wheel zooms at the
 	// pointer, and the focused canvas takes arrows, + / − and 0. Panning moves the art with a transform only.
+	import { phoneWindow } from '#lib/phone.svelte.ts';
 	import { btn } from '@anvil/design-system';
 	import {
 		MAX_SCALE,
@@ -108,12 +109,12 @@
 		}
 	}
 
-	const button = `${btn('ghost')} border bg-card px-2 py-0.5 disabled:opacity-40`;
+	const button = $derived(`${btn('ghost')} border bg-card px-2 py-0.5 disabled:opacity-40 ${phoneWindow() ? 'min-h-11 min-w-11' : ''}`);
 </script>
 
 <div class="flex w-full flex-col overflow-hidden rounded-md border bg-card {mode === 'expanded' ? 'h-full' : ''}" data-mode={mode} data-scale={view.scale.toFixed(3)}>
 	<!-- Its own row, so the controls never sit over the art. -->
-	<div class="flex justify-end gap-1 border-b px-2 py-1.5">
+	<div class="flex flex-wrap justify-end gap-1 border-b px-2 py-1.5">
 		<button type="button" class={button} aria-label="Zoom out" title="Zoom out (−)" disabled={view.scale <= low + 1e-6} onclick={() => zoom(1 / ZOOM_STEP)}>−</button>
 		<button type="button" class={button} aria-label="Zoom in" title="Zoom in (+)" disabled={view.scale >= MAX_SCALE - 1e-6} onclick={() => zoom(ZOOM_STEP)}>+</button>
 		<button type="button" class={button} aria-label="Fit diagram" title="Fit the whole diagram" onclick={() => (moved = fitView(art, box))}>Fit</button>

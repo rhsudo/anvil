@@ -1,6 +1,7 @@
 <script lang="ts">
 	// A ```d2 or ```mermaid fence, drawn (ported from the donor's MermaidDiagram.tsx and the fence use of D2Diagram.tsx).
 	// A source that does not compile shows the parser's message and the source, never a blank frame.
+	import { phoneWindow } from '#lib/phone.svelte.ts';
 	import DiagramCanvas from './DiagramCanvas.svelte';
 	import { renderD2, type D2Frame } from './d2.ts';
 	import { renderMermaid } from './mermaid.ts';
@@ -41,6 +42,8 @@
 	});
 
 	const frame = $derived(frames?.[step]);
+	/** On the phone, what is tapped is 44 px. */
+	const tap = $derived(phoneWindow() ? 'min-h-11 min-w-11' : '');
 </script>
 
 <figure class="my-2 flex flex-col gap-1" aria-label={lang === 'd2' ? 'D2 diagram' : 'Mermaid diagram'} data-testid="fence-diagram" data-lang={lang}>
@@ -48,15 +51,15 @@
 		<DiagramCanvas svg={frame.svg} {source} mode="preview" onExpand={() => (dialog?.showModal(), (open = true))} />
 		{#if frames && frames.length > 1}
 			<div class="flex flex-wrap items-center gap-1 text-[length:var(--type-caption)]" role="group" aria-label="Diagram frames">
-				<button type="button" class={btn('ghost')} disabled={step === 0} onclick={() => step--}>‹ Previous</button>
+				<button type="button" class="{btn('ghost')} {tap}" disabled={step === 0} onclick={() => step--}>‹ Previous</button>
 				{#each frames as f, i (f.id)}
-					<button type="button" class="{btn('ghost')} {i === step ? 'font-medium text-foreground' : ''}" aria-pressed={i === step} onclick={() => (step = i)}>{f.name}</button>
+					<button type="button" class="{btn('ghost')} {tap} {i === step ? 'font-medium text-foreground' : ''}" aria-pressed={i === step} onclick={() => (step = i)}>{f.name}</button>
 				{/each}
-				<button type="button" class={btn('ghost')} disabled={step === frames.length - 1} onclick={() => step++}>Next ›</button>
+				<button type="button" class="{btn('ghost')} {tap}" disabled={step === frames.length - 1} onclick={() => step++}>Next ›</button>
 			</div>
 		{/if}
 		<details class="text-[length:var(--type-caption)] text-muted-foreground">
-			<summary class="cursor-pointer">Diagram source</summary>
+			<summary class="cursor-pointer {tap && 'min-h-11 content-center'}">Diagram source</summary>
 			<pre><code>{source}</code></pre>
 		</details>
 	{:else if error}
@@ -74,7 +77,7 @@
 		<div class="flex h-full flex-col gap-2">
 			<div class="flex items-center justify-between">
 				<span class="font-medium">{frame?.name ?? 'Diagram'}</span>
-				<button type="button" class={btn('ghost')} onclick={() => dialog?.close()}>Close</button>
+				<button type="button" class="{btn('ghost')} {tap}" onclick={() => dialog?.close()}>Close</button>
 			</div>
 			<div class="min-h-0 flex-1">
 				{#if open && frame}<DiagramCanvas svg={frame.svg} {source} mode="expanded" />{/if}

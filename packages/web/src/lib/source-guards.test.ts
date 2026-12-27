@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { RouteId } from '$app/types';
-import { phonePage } from './shell/pages.ts';
+import { phonePage, PR_TABS, WAITING_TABS } from './shell/pages.ts';
 
 const root = join(import.meta.dirname, '..');
 const sources = (readdirSync(root, { recursive: true }) as string[])
@@ -27,7 +27,9 @@ void test('the scan sees the UI', () => {
 
 void test('every non-Pair AI surface reads the mode store, so Pair and Quiet modes hide it', () => {
 	const surfaces = [
-		'lib/PrPage.svelte',
+		'lib/pr/state.svelte.ts',
+		'lib/pr/Desktop.svelte',
+		'lib/pr/Phone.svelte',
 		'routes/local/review/+page.svelte',
 		'lib/DraftView.svelte',
 		'lib/review-list/state.svelte.ts',
@@ -169,4 +171,21 @@ void test('every page has a phone layout or is listed as waiting for one', () =>
 		return drawn ? [`${route} has a phone layout: take it off the waiting list (${layout})`] : [];
 	});
 	assert.deepEqual(wrong, [], 'docs/adding-a-group.md, "Both layouts"');
+});
+
+/** Each of a pull request's tabs that is both drawn for the phone and waiting, or neither. */
+const wrongTabs = (phone: string, waiting: typeof WAITING_TABS) =>
+	PR_TABS.flatMap((tab) => {
+		const drawn = phone.includes(`<Phone${tab[0].toUpperCase()}${tab.slice(1)} `);
+		if (waiting[tab]) return drawn ? [`${tab} has a phone layout: take it off the waiting list (${waiting[tab]})`] : [];
+		return drawn ? [] : [`${tab} is not on the waiting list, and lib/pr/Phone.svelte draws no phone layout for it`];
+	});
+
+void test("a pull request's tab has a phone layout or is listed as waiting for one, never both", () => {
+	const rest = { commits: 'ANVIL-1', checks: 'ANVIL-1', guide: 'ANVIL-1', review: 'ANVIL-1' } as const;
+	assert.equal(wrongTabs('<PhoneSummary {view} />', { ...rest, changes: 'ANVIL-1' }).length, 0);
+	assert.match(wrongTabs('<PhoneSummary {view} />', { ...rest, summary: 'ANVIL-1', changes: 'ANVIL-1' }).join(), /^summary has a phone layout/);
+	assert.match(wrongTabs('<PhoneSummary {view} />', rest).join(), /^changes is not on the waiting list/);
+	const phone = sources.find((s) => s.path.split('\\').join('/') === 'lib/pr/Phone.svelte')?.text ?? '';
+	assert.deepEqual(wrongTabs(phone, WAITING_TABS), [], 'docs/adding-a-group.md, "Both layouts"');
 });

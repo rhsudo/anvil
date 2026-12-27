@@ -1,7 +1,7 @@
 <script lang="ts">
 	// A page's sections, under its top bar. They scroll sideways when they don't fit; the current one is kept in view.
 	import type { PhoneSectionData } from '../types.ts';
-	import { section, sectionCount, sections as sectionsClass } from './classes.ts';
+	import { section, sectionCount, sectionDot, sections as sectionsClass } from './classes.ts';
 
 	let { sections, current, label = 'Sections' }: { sections: PhoneSectionData[]; current?: string; label?: string } = $props();
 
@@ -22,7 +22,8 @@
 	{#each sections as entry (entry.id)}
 		<a class={section} href={entry.href} aria-current={entry.id === current ? 'page' : undefined}>
 			{entry.label}
-			{#if entry.count != null}<small class={sectionCount}>{entry.count}</small>{/if}
+			{#if entry.count != null && entry.count !== ''}<small class={sectionCount}>{entry.count}</small>{/if}
+			{#if entry.dot}<span role="img" aria-label={entry.dot === 'running' ? 'Running' : 'Ready'} class={sectionDot(entry.dot === 'running')}></span>{/if}
 		</a>
 	{/each}
 </nav>

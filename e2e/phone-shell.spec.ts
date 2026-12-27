@@ -1,6 +1,7 @@
 // The phone's frame, in WebKit, the engine an iPhone uses: its tabs and Back, the AI that runs, and the pages it can't
 // draw yet.
 import { devices, type Locator, type Page } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -319,7 +320,7 @@ test('a page without a phone layout says so and opens its desktop version; VS Co
 	await expect(open).toBeVisible();
 
 	// No tab, and nothing under More, leads to a broken page.
-	for (const url of ['/goals', '/work', '/overview', '/local', '/', `/local/review?path=${encodeURIComponent(dir)}`, '/pr/team/phone/1']) {
+	for (const url of ['/goals', '/work', '/overview', '/local', '/', `/local/review?path=${encodeURIComponent(dir)}`]) {
 		await page.goto(url);
 		await expect(open, url).toBeVisible();
 	}
@@ -534,6 +535,8 @@ test("the phone's pages load no VS Code, editor or terminal code", async ({ page
 	await agents(page);
 	const planner = await plan(page, dir);
 	const { threadId } = await ok(page, 'InboxService/StartThread', { repo: dir, subject: 'Where the notes go', body: 'Hi', tags: [] });
+	execFileSync('sh', ['-c', 'git checkout -q -b feature && git commit -q --allow-empty -m notes && git checkout -q main'], { cwd: dir });
+	await ok(page, 'LocalService/CreateLocalPr', { path: dir, head: 'feature', base: 'main', title: 'Notes', body: 'Why.' });
 
 	// Words only that code has: the terminal's, Monaco's, and VS Code's workbench.
 	const words = ['xterm-helper-textarea', 'monaco-editor', 'monaco-workbench'];
@@ -551,6 +554,7 @@ test("the phone's pages load no VS Code, editor or terminal code", async ({ page
 		[inbox(planner)]: page.getByTestId('proposal-body').getByRole('group', { name: 'Diagram' }),
 		'/new-issue': page.getByRole('textbox', { name: 'The problem' }),
 		'/queue': page.getByTestId('review-list'),
+		[`/local/pr?${new URLSearchParams({ path: dir, n: '1' })}`]: page.getByTestId('description'),
 		'/sessions': page.getByRole('main').getByRole('link').first(),
 		'/more': page.getByText('Connected')
 	};

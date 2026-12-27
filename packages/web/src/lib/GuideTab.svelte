@@ -22,6 +22,7 @@
 	import type { Evidence, GetSetupResponse, GuideOptions, WatchGuideResponse } from '../client/anvil/v1/guide_pb.ts';
 	import type { PrFile } from '../client/anvil/v1/pr_pb.ts';
 	import type { PrRef } from '#lib/review.svelte.ts';
+	import { guideMark, type GuideMark } from '#lib/pr/marks.ts';
 
 	let {
 		prRef,
@@ -31,7 +32,7 @@
 		prRef: PrRef;
 		files: PrFile[];
 		/** For the tab: a dot while the guide writes or once it is written; none while the reader sets up a new one. */
-		mark?: { dot?: 'ready' | 'running' };
+		mark?: GuideMark;
 	} = $props();
 
 	const STYLES = [
@@ -80,7 +81,7 @@
 	const current = $derived(gs?.guide);
 	const writing = $derived(gs?.state.case === 'writing' ? gs.state.value : undefined);
 	$effect(() => {
-		mark = { dot: writing ? 'running' : current && !editing ? 'ready' : undefined };
+		mark = !writing && editing ? {} : guideMark(gs);
 	});
 	const showSetup = $derived(!!gs && !writing && (editing || !current));
 

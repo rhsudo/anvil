@@ -5,7 +5,7 @@
 	// mark, kept in Anvil and labelled local; one resolved in Forgejo shows who resolved it. Resolved threads fold.
 	import CommentComposer from '#lib/CommentComposer.svelte';
 	import DraftView from '#lib/DraftView.svelte';
-	import { comments, open, repliesTo, setResolved } from '#lib/comments.svelte.ts';
+	import { comments, open, repliesTo, setResolved, threadHunk, threadPlace, threadStatus } from '#lib/comments.svelte.ts';
 	import { btn } from '@anvil/design-system';
 	import type { ReviewThread } from '../client/anvil/v1/pr_pb.ts';
 
@@ -13,25 +13,20 @@
 	const resolved = $derived(!!thread.forgejoResolvedBy || thread.localResolved);
 	let expanded = $state(false);
 	const replying = $derived(comments.composer?.replyTo === thread.id && !comments.composer.draft);
-	const place = $derived(`${thread.path}:${thread.line}${thread.side === 'before' ? ' (old)' : ''}`);
-	const hunk = $derived(thread.diffHunk.split('\n').filter((l) => !l.startsWith('@@')).slice(-4));
+	const hunk = $derived(threadHunk(thread));
 	const when = (at: string) => (at ? new Date(at).toLocaleString() : '');
-	const status = $derived(
-		[thread.forgejoResolvedBy && `Resolved in Forgejo by ${thread.forgejoResolvedBy}`, thread.localResolved && 'Resolved (local)']
-			.filter(Boolean)
-			.join(' · ')
-	);
+	const status = $derived(threadStatus(thread));
 </script>
 
 <div class="rounded-md border bg-background font-sans text-foreground" data-testid="thread" data-thread={thread.id}>
 	{#if onopen}
 		<div class="flex items-center gap-2 border-b px-3 py-1.5 text-[length:var(--type-caption)] text-muted-foreground">
-			<code class="font-mono">{place}</code>
+			<code class="font-mono">{threadPlace(thread)}</code>
 			{#if thread.outdated}<span class="rounded-full border px-2">Not on this diff</span>{/if}
 			<button type="button" class="{btn('ghost')} ml-auto" onclick={onopen}>Open in Changes</button>
 		</div>
-		{#if hunk.length && !(resolved && !expanded)}
-			<pre class="overflow-x-auto border-b bg-muted px-3 py-1 font-code text-[length:var(--type-code)]">{hunk.join('\n')}</pre>
+		{#if hunk && !(resolved && !expanded)}
+			<pre class="overflow-x-auto border-b bg-muted px-3 py-1 font-code text-[length:var(--type-code)]">{hunk}</pre>
 		{/if}
 	{/if}
 	{#if resolved && !expanded}

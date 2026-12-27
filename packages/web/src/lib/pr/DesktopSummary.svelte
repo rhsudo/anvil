@@ -1,98 +1,22 @@
+<!--
+	A pull request's Summary on a computer (the donor's components/PrFeedbackView.tsx): the description, then the timeline on
+	a rail (components/ui/timeline.tsx). Its behaviour is summary.svelte.ts's. Code threads have Reply and Resolve (local) as
+	in the diff; unread marks, filters and keys are not ported.
+-->
 <script lang="ts">
-	import { fences } from './diagrams/fences.ts';
-	// The donor's Summary tab (components/PrFeedbackView.tsx): the PR's description, then one timeline of pushes,
-	// reviews, comments and events, oldest first, on a rail (components/ui/timeline.tsx). Code threads (G10) take their
-	// place by their first comment's time, with Reply and Resolve (local) as in the diff; unread marks, filters and keys
-	// are not ported.
-	import { ConnectError } from '@connectrpc/connect';
-	import { pr } from '#lib/api.ts';
-	import { btn, type Tone } from '@anvil/design-system';
+	import { fences } from '../diagrams/fences.ts';
+	import { btn } from '@anvil/design-system';
 	import ThreadView from '#lib/ThreadView.svelte';
 	import Stats from '#lib/Stats.svelte';
-	import { stateWord } from '#lib/duration.ts';
-	import { comments } from '#lib/comments.svelte.ts';
-	import type { ReviewThread } from '../client/anvil/v1/pr_pb.ts';
-	import type { GetSummaryResponse, TimelineCommit, TimelineEntry, TimelineItem } from '../client/anvil/v1/pr_pb.ts';
+	import type { TimelineCommit, TimelineEntry, TimelineItem } from '../../client/anvil/v1/pr_pb.ts';
+	import type { PrView } from './state.svelte.ts';
+	import { BIG_GROUP } from './summary.svelte.ts';
+	import { ago, eventWords, full, short, statTones, verdicts } from './timeline.ts';
 
-	let {
-		prRef,
-		updatedAt,
-		onchanges,
-		onthread
-	}: {
-		prRef: { owner: string; repo: string; index: number };
-		/** The PR's update time: a change (a new comment, a push) reads the summary again. */
-		updatedAt: string;
-		onchanges: () => void;
-		/** Opens a code thread where it is in Changes. */
-		onthread: (t: ReviewThread) => void;
-	} = $props();
+	let { view }: { view: PrView } = $props();
 
-	let summary = $state<GetSummaryResponse>();
-	/** A PR's states' tones for its Stats. */
-	const statTones: Record<string, Tone> = { open: 'open', 'in review': 'review', 'changes requested': 'warn', approved: 'info', merged: 'merged', closed: 'muted' };
-	const statWords = $derived(Object.fromEntries((summary?.stats?.totals ?? []).map((t) => [t.state, stateWord(t.state)])));
-	let error = $state('');
+	const { data: summary, error, open, rows, events, statWords } = $derived(view.summary);
 
-	$effect(() => {
-		const ref = prRef;
-		void updatedAt;
-		let current = true;
-		error = '';
-		pr.getSummary({ pr: ref })
-			.then((s) => current && (summary = s))
-			.catch((e) => current && (error = ConnectError.from(e).rawMessage));
-		return () => (current = false);
-	});
-
-	/** The donor's BIG_GROUP: a longer push or bot run shows a summary and a preview until Show all. */
-	const BIG_GROUP = 8;
-	let open = $state<Record<string, boolean>>({});
-
-	const relative = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
-	function ago(at: string): string {
-		const seconds = (Date.parse(at) - Date.now()) / 1000;
-		const steps: [Intl.RelativeTimeFormatUnit, number][] = [
-			['year', 31536000],
-			['month', 2592000],
-			['week', 604800],
-			['day', 86400],
-			['hour', 3600],
-			['minute', 60]
-		];
-		for (const [unit, size] of steps) if (Math.abs(seconds) >= size) return relative.format(Math.round(seconds / size), unit);
-		return 'just now';
-	}
-	const day = (at: string) => new Date(at).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
-	const full = (at: string) => new Date(at).toLocaleString();
-	const short = (sha: string) => sha.slice(0, 7);
-
-	/** Entries with a day line before the first entry of each day, as the donor's rail parts days. */
-	const rows = $derived.by(() => {
-		type Row = { kind: 'day'; key: string; label: string } | { kind: 'entry'; entry: TimelineEntry } | { kind: 'thread'; thread: ReviewThread };
-		const out: Row[] = [];
-		const timed: { at: string; row: Row }[] = [
-			...(summary?.entries ?? []).map((entry) => ({ at: entry.at, row: { kind: 'entry' as const, entry } })),
-			...(comments.data?.threads ?? []).map((thread) => ({ at: thread.comments[0]?.createdAt ?? '', row: { kind: 'thread' as const, thread } }))
-		];
-		// Stable: a thread posted with its review comes after it.
-		timed.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-		let last = '';
-		for (const { at, row } of timed) {
-			const label = day(at);
-			if (label !== last) out.push({ kind: 'day', key: `day:${label}`, label });
-			last = label;
-			out.push(row);
-		}
-		return out;
-	});
-
-	const verdicts: Record<string, { label: string; tone: string }> = {
-		APPROVED: { label: 'Approved', tone: 'success' },
-		CHANGES_REQUESTED: { label: 'Changes requested', tone: 'danger' },
-		COMMENTED: { label: 'Reviewed', tone: 'muted' },
-		DISMISSED: { label: 'Dismissed', tone: 'muted' }
-	};
 	const toneText: Record<string, string> = {
 		success: 'text-[color:var(--color-success)] border-[color:var(--color-success)]/40 bg-[color:var(--color-success)]/10',
 		danger: 'text-[color:var(--color-danger)] border-[color:var(--color-danger)]/40 bg-[color:var(--color-danger)]/10',
@@ -103,17 +27,8 @@
 	const node = 'absolute left-1 top-1 z-[1] grid size-6 place-items-center rounded-full border text-[10px] font-semibold shadow-[0_0_0_3px_var(--background)]';
 	const title = 'text-[length:var(--type-body)] leading-snug';
 	const meta = 'text-[length:var(--type-caption)] text-muted-foreground tabular-nums whitespace-nowrap';
-	const eventWords: Record<string, string> = {
-		'force-push': 'force-pushed',
-		'review-requested': 'requested a review from',
-		merged: 'merged this pull request',
-		closed: 'closed this pull request',
-		reopened: 'reopened this pull request'
-	};
 	const eventTone: Record<string, string> = { merged: 'info', closed: 'danger', reopened: 'success' };
 	let timeline = $state<HTMLElement>();
-	/** The timeline's entries and code threads, not its day headings. */
-	const events = $derived(rows.filter((r) => r.kind !== 'day').length);
 </script>
 
 {#snippet when(at: string)}
@@ -257,7 +172,7 @@
 			<div class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[length:var(--type-control)] text-muted-foreground">
 				<span><b class="font-semibold text-foreground">{summary.author}</b> opened this pull request</span>
 				{@render when(summary.openedAt)}
-				<button type="button" class={btn('ghost')} onclick={onchanges}>
+				<button type="button" class={btn('ghost')} onclick={() => view.show('changes')}>
 					{summary.files}
 					{summary.files === 1 ? 'file' : 'files'}
 					<span class="text-[color:var(--code-added)]">+{summary.additions}</span>
@@ -286,7 +201,7 @@
 			<span class="text-[length:var(--type-control)] text-muted-foreground">{events} {events === 1 ? 'event' : 'events'}</span>
 		</div>
 		<ol class="max-w-[960px]" aria-label="Timeline">
-			{#each rows as r, i (r.kind === 'day' ? r.key : r.kind === 'thread' ? `thread:${r.thread.id}` : r.entry.key)}
+			{#each rows as r, i (r.key)}
 				<li class="relative pb-6 pl-10" data-entry={r.kind === 'day' ? 'day' : r.kind === 'thread' ? 'thread' : r.entry.entry.case}>
 					{#if i < rows.length - 1}<span class="absolute top-4 bottom-0 left-[15px] w-0.5 bg-border" aria-hidden="true"></span>{/if}
 					{#if r.kind === 'day'}
@@ -299,7 +214,7 @@
 							<p class={title}><b class="font-semibold">{t.comments[0]?.author}</b> commented on code</p>
 							{@render when(t.comments[0]?.createdAt ?? '')}
 						</div>
-						<div class="mt-2"><ThreadView thread={t} onopen={() => onthread(t)} /></div>
+						<div class="mt-2"><ThreadView thread={t} onopen={() => view.openThread(t)} /></div>
 					{:else}
 						{@render row(r.entry)}
 					{/if}

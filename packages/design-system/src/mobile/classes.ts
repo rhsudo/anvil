@@ -26,6 +26,7 @@ export const tabCount = 'absolute left-[calc(50%+5px)] top-1 h-[17px] min-w-[17p
 export const sections = 'flex flex-none overflow-x-auto border-b border-border bg-sidebar px-1.5 font-sans [scrollbar-width:none] [&::-webkit-scrollbar]:hidden';
 export const section = `flex h-11 min-w-11 flex-none items-center justify-center gap-1.5 whitespace-nowrap border-b-2 border-transparent px-3 text-[14px] leading-[1.5] text-muted-foreground aria-[current=page]:border-foreground aria-[current=page]:font-semibold aria-[current=page]:text-foreground ${tap}`;
 export const sectionCount = 'font-mono text-[12px] font-normal leading-none text-muted-foreground';
+export const sectionDot = (running = false) => `size-1.5 flex-none rounded-full ${running ? 'animate-pulse bg-[var(--ds-brand)]' : 'bg-[var(--ds-success)]'}`;
 
 /* Rows, and the caption above a run of them */
 export const caption = 'flex items-baseline justify-between px-4 pb-2 pt-5 font-sans';
