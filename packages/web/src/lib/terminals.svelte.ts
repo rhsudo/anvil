@@ -8,6 +8,7 @@ import { applyFlags } from './flags.svelte.ts';
 import { proposals } from './issues.svelte.ts';
 import { inboxList } from './inbox.svelte.ts';
 import { applyMode, pairAvailable } from './mode.svelte.ts';
+import { phoneWindow } from './phone.svelte.ts';
 import { detach, insert, isLive, keepsTab, newTab, pairPane, paneId, paneIdsOf, panesOf, parseTabs, searchPane, sessionPane, sessionsOf, settle, SEARCH_PANE_KEY, type Pane, type Side, type Tab } from './consoleLayout.ts';
 
 export const sessions = $state({
@@ -153,8 +154,15 @@ export function setExpanded(on: boolean) {
 	save();
 }
 
-/** Opens the console on a session: its tab, with it focused (it gets a tab of its own once the list has it). */
+function toSessionPage(id: string) {
+	// eslint-disable-next-line svelte/no-navigation-without-resolve -- the route is resolved; only the query differs
+	void goto(`${resolve('/local/terminal')}?id=${encodeURIComponent(id)}`);
+}
+
+/** Opens the console on a session: its tab, with it focused (it gets a tab of its own once the list has it). The phone's
+ * layout has no console: there it is the session's page. */
 export function showInDock(id: string) {
+	if (phoneWindow()) return toSessionPage(id);
 	dock.all = false;
 	dock.adding = false;
 	show = id;
@@ -335,8 +343,7 @@ export function showAllSessions() {
 /** Opens a session where it starts: a running one in the dock, an ended one on its page (its last screen). */
 export function openSession(id: string) {
 	if (sessions.list.some((s) => s.id === id && s.running)) return showInDock(id);
-	// eslint-disable-next-line svelte/no-navigation-without-resolve -- the route is resolved; only the query differs
-	void goto(`${resolve('/local/terminal')}?id=${encodeURIComponent(id)}`);
+	toSessionPage(id);
 }
 
 /** The page is about `repo` now: a new session starts there. The console's tabs stay as they are. */

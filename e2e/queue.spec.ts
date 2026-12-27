@@ -127,7 +127,7 @@ test('the queue lists, filters, saves a view, stars, snoozes and mutes, and keep
 
 	// Snooze #1 until tomorrow: it leaves the list for Snoozed, survives a reload, and Unsnooze brings it back.
 	// In a short window the menu opens above its button, whole, rather than clipped by the grid's scroll.
-	await page.setViewportSize({ width: 1280, height: 420 });
+	await page.setViewportSize({ width: 1280, height: 480 });
 	// Snooze and Mute show over the card on hover.
 	await row(page, 1).hover();
 	await row(page, 1).getByText('Snooze…').click();

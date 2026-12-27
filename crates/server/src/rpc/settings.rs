@@ -199,7 +199,7 @@ impl SettingsService for SettingsSvc {
             .running
             .into_iter()
             .chain(queue.waiting)
-            .filter(|c| target != Mode::Pair || !matches!(c.place, Place::Pair))
+            .filter(|c| target != Mode::Pair || !matches!(c.place, Place::Pair { .. }))
             .map(|c| ModeItem {
                 id: match c.place {
                     Place::Chat(id) => id,

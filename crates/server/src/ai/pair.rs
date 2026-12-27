@@ -1376,7 +1376,7 @@ async fn run_answer(run: RunAnswer) -> Result<String, String> {
             &chat_id,
             QueueCall {
                 label,
-                place: Place::Pair,
+                place: Place::Pair { repo: repo.clone() },
             },
         )
         .await;

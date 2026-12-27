@@ -241,7 +241,7 @@ test('Orchestrate on the Work queue page: refused with no point of contact, then
 		aboves.push(above);
 	}
 	const size = page.viewportSize()!;
-	await page.setViewportSize({ width: size.width, height: 240 });
+	await page.setViewportSize({ width: size.width, height: 480 });
 	await link.click();
 	await expect(page).toHaveURL(/\/work#/);
 	await expect(section).toBeInViewport();

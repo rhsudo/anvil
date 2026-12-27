@@ -4,14 +4,12 @@
 	import { page } from '$app/state';
 	import { afterNavigate, goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { AppShell, Banner, Brand, Button, Menu, Sheet, Sidebar, StatusBar, TabStrip, btn, statusItem, type MenuItemData, type NavGroupData, type NavItemData, type StatusItemData } from '@anvil/design-system';
+	import { AppShell, Banner, Brand, Menu, Sidebar, StatusBar, TabStrip, statusItem, type MenuItemData, type NavGroupData, type NavItemData, type StatusItemData } from '@anvil/design-system';
 	import favicon from '#lib/assets/favicon.svg';
 	import { dock, dockRepository, openPair, sessionName, sessions, setDockOpen, showAllSessions, showInDock, watchTerminals } from '#lib/terminals.svelte.ts';
 	import { proposals } from '#lib/issues.svelte.ts';
-	import { inboxList } from '#lib/inbox.svelte.ts';
 	import { modelQueue, watchModelQueue } from '#lib/modelQueue.svelte.ts';
 	import { pollHealth, server } from '#lib/health.svelte.ts';
-	import { unreachable } from '#lib/health.ts';
 	import { activate, closeTabs, openBeside, openNew, pin, tabs as openTabs, unpin, updateTab, visit } from '#lib/tabs.svelte.ts';
 	import { browserAccess, loadAccess } from '#lib/access.svelte.ts';
 	import { pageOf } from '#lib/title.ts';
@@ -20,16 +18,30 @@
 	import type { QueueCall } from '../client/anvil/v1/agent_pb.ts';
 	import { inTauri, openExternal } from '#lib/ipc.ts';
 	import { listen } from '@tauri-apps/api/event';
-	import TerminalDock from '#lib/TerminalDock.svelte';
-	import { goal, issue, local, pr, settings, terminal } from '#lib/api.ts';
+	import { goal, issue, local, pr } from '#lib/api.ts';
 	import { applyScale, savedScale } from '#lib/appScale.ts';
 	import { SCREEN_KEY, checkFor, parseSaved, reopenTo, shouldSave } from '#lib/screen.ts';
-	import { aiSessions, type Stop } from '#lib/aiSessions.ts';
-	import { assistant, mode, pairAvailable, setMode } from '#lib/mode.svelte.ts';
-	import { Mode, type ModeItem } from '../client/anvil/v1/settings_pb.ts';
+	import { MODES, chooseMode, inboxWaiting, modeSwitch, modelRunsShow, runningSessions, serverWord, stopSession } from '#lib/shell/state.svelte.ts';
+	import Phone from '#lib/shell/Phone.svelte';
+	import ModeQuestion from '#lib/shell/ModeQuestion.svelte';
+	import { phoneWindow } from '#lib/phone.svelte.ts';
+	import { assistant, mode, pairAvailable } from '#lib/mode.svelte.ts';
+	import { Mode } from '../client/anvil/v1/settings_pb.ts';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
+
+	/** The phone's layout: the page stays where it is, and only what is around it changes. */
+	const phone = $derived(phoneWindow());
+	/** The console, the desktop's alone: a phone never downloads the terminal. Once drawn it stays, with what was typed in it. */
+	let Console = $state<typeof import('#lib/TerminalDock.svelte').default>();
+	$effect(() => {
+		if (phone || bare || Console) return;
+		import('#lib/TerminalDock.svelte').then(
+			(m) => (Console = m.default),
+			(e: unknown) => console.error('Anvil: the console did not load', e)
+		);
+	});
 
 	/** The workbench's own page, in the Workbench sub-tab's iframe: no shell, no streams, no menu. */
 	const bare = page.route.id === '/workbench';
@@ -110,10 +122,7 @@
 		else if (id === 'settings') void goto(resolve('/'));
 	}
 
-
-	// The inbox first, its badge live: everything that waits for the reader there: threads, proposals and manual steps.
-	// Quiet mode hides proposals and manual steps, so they don't count.
-	const waiting = $derived(inboxList.waiting + (assistant() ? proposals.list.length + inboxList.steps.length : 0) + inboxList.ci.length);
+	const waiting = $derived(inboxWaiting());
 	// The inbox and the overview first, uncaptioned; then review, then the work.
 	const top: NavGroupData = $derived({
 		caption: '',
@@ -255,7 +264,8 @@
 	afterNavigate(({ type }) => {
 		// The window's first load at `/` while the restore runs is not a visit: the restore's own navigation is.
 		if (bare || (type === 'enter' && restoring)) return;
-		visit(here(), held, type === 'enter');
+		// The phone shows one page at a time: none is kept in a tab beside it, where Back would lose its way.
+		visit(here(), phone ? () => false : held, type === 'enter');
 	});
 	onMount(() => {
 		if (bare) return;
@@ -345,16 +355,16 @@
 
 	// The status bar: what runs, and a way to each of it.
 	// A model call links to where its work shows (a PR's Guide or Review tab, a local review, a chat, a briefing, or
-	// Pair's pane for the page's repository).
+	// Pair's pane for its own repository).
 	function callItem(call: QueueCall) {
 		const t = queueTarget(call);
 		if (t.to === 'pair') {
-			const available = !!repoPath && pairAvailable();
+			const available = pairAvailable();
 			return {
 				label: call.label,
-				hint: !repoPath ? 'Open a repository page first' : pairAvailable() ? undefined : 'Pair is hidden in Quiet mode',
+				hint: available ? undefined : 'Pair is hidden in Quiet mode',
 				disabled: !available,
-				onselect: available ? () => openPair(repoPath) : undefined
+				onselect: available ? () => openPair(t.repo) : undefined
 			};
 		}
 		const href =
@@ -379,84 +389,28 @@
 	// A session opens in the dock; on a session's own page (no dock there), on its page.
 	const sessionItem = (s: (typeof sessions.list)[number]) =>
 		onSessionPage ? { label: sessionName(s), href: `${resolve('/local/terminal')}?id=${encodeURIComponent(s.id)}` } : { label: sessionName(s), onselect: () => showInDock(s.id) };
-	// Every running AI session, on every page (invariant 6): what it is, its goal, how long it has run, and a Stop.
-	let now = $state(Date.now());
-	$effect(() => {
-		const tick = setInterval(() => (now = Date.now()), 15_000);
-		return () => clearInterval(tick);
-	});
-	const stopping: Record<Stop, (s: { id: string; goalId: string }) => Promise<unknown>> = {
-		pause: (s) => terminal.pauseSession({ id: s.id }),
-		stop: (s) => terminal.stopTerminal({ id: s.id })
-	};
-	// The mode picker: choosing Pair or Quiet with AI running asks first, listing what pauses and what stops (the
-	// server's preview); with nothing running, and choosing Assistant, it switches at once.
 	let modeMenuOpen = $state(false);
 	let modeAnchor = $state<HTMLButtonElement>();
-	let modeAsk = $state<{ target: Mode; pause: ModeItem[]; stop: ModeItem[] } | null>(null);
-	let modeOpen = $state(false);
-	let modeError = $state('');
-	async function switching(run: () => Promise<void>) {
-		modeError = '';
-		try {
-			await run();
-		} catch (e) {
-			modeError = (e as Error).message;
-		}
-	}
-	const chooseMode = (target: Mode) =>
-		switching(async () => {
-			if (target === mode.current) return;
-			if (target === Mode.ASSISTANT) return setMode(Mode.ASSISTANT);
-			const r = await settings.previewMode({ mode: target });
-			if (!r.pause.length && !r.stop.length) return setMode(target);
-			modeAsk = { target, pause: r.pause, stop: r.stop };
-			modeOpen = true;
-		});
-	const confirmMode = () =>
-		switching(async () => {
-			const target = modeAsk?.target;
-			modeOpen = false;
-			if (target !== undefined) await setMode(target);
-		});
 	const modeText = $derived(
 		mode.current === Mode.PAIR ? 'PAIR MODE' : mode.current === Mode.QUIET ? 'QUIET MODE' : 'ASSISTANT MODE'
 	);
-	const modeItems = $derived<MenuItemData[]>([
-		{
-			label: `${mode.current === Mode.ASSISTANT ? '✓ ' : ''}Assistant`,
-			hint: 'Every AI surface',
-			onselect: () => void chooseMode(Mode.ASSISTANT)
-		},
-		{
-			label: `${mode.current === Mode.PAIR ? '✓ ' : ''}Pair`,
-			hint: 'Only Pair; other AI hidden',
-			onselect: () => void chooseMode(Mode.PAIR)
-		},
-		{
-			label: `${mode.current === Mode.QUIET ? '✓ ' : ''}Quiet`,
-			hint: 'No AI starts or shows',
-			onselect: () => void chooseMode(Mode.QUIET)
-		}
-	]);
-	const ai = $derived(aiSessions(sessions.list, now));
+	const modeItems = $derived<MenuItemData[]>(
+		MODES.map((m) => ({ label: `${mode.current === m.mode ? '✓ ' : ''}${m.name}`, hint: m.hint, onselect: () => void chooseMode(m.mode) }))
+	);
+	const ai = $derived(runningSessions());
 	const statusItems = $derived.by(() => {
 		const running = sessions.list.filter((s) => s.running);
 		const wanting = sessions.list.filter((s) => s.attention && (assistant() || s.kind === 'shell'));
 		// In the app the server runs inside the window's process, so its health says nothing; the terminal helper (the
 		// separate process that keeps sessions alive) is what can fail there, and its dot leads the terminals item.
 		const app = inTauri();
-		const away = unreachable(server);
-		const items: StatusItemData[] = app
-			? []
-			: [{ id: 'health', label: server.failed ? 'server down' : away ? 'server unreachable' : 'server ok', beacon: server.failed || away ? 'down' : 'ok' }];
+		const items: StatusItemData[] = app ? [] : [{ id: 'health', label: `server ${serverWord()}`, beacon: serverWord() === 'ok' ? 'ok' : 'down' }];
 		if (modelQueue.running.length) {
 			const { running: now, waiting } = modelQueue;
-			const shows = assistant() || (pairAvailable() && [...now, ...waiting].some((c) => c.kind === 'pair'));
 			items.push({
 				id: 'model',
 				testid: 'model-queue',
-				hidden: !shows,
+				hidden: !modelRunsShow(),
 				label: `model: ${now.map((c) => c.label).join(', ')}${waiting.length ? ` · ${waiting.length} waiting` : ''}`,
 				menu: [{ caption: 'Running' }, ...now.map(callItem), ...(waiting.length ? [{ caption: 'Waiting' }, ...waiting.map(callItem)] : [])]
 			});
@@ -479,7 +433,7 @@
 				title: 'AI sessions running',
 				menu: ai.flatMap(({ s, elapsed, stop }) => [
 					{ ...sessionItem(s), label: `${sessionName(s)} · ${elapsed}` },
-					...(stop ? [{ label: `Stop ${sessionName(s)}`, onselect: () => void stopping[stop](s).catch(() => {}) }] : [])
+					...(stop ? [{ label: `Stop ${sessionName(s)}`, onselect: () => void stopSession(stop, s.id).catch(() => {}) }] : [])
 				])
 			});
 		const proposed = assistant() ? proposals.list.length : 0;
@@ -509,7 +463,7 @@
 	{@render children()}
 {:else}
 	<div class="h-dvh">
-		<AppShell>
+		<AppShell bars={!phone}>
 			{#snippet corner()}
 				<!-- In the app the traffic lights sit first in the corner (main.rs places them at x 14). The bar stays as it is
 				     when the sidebar collapses. -->
@@ -558,53 +512,35 @@
 				</StatusBar>
 			{/snippet}
 
-			<div class="grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
-				<div data-testid={server.failed ? 'server-failed' : undefined}>
-					{#if modeError}
-						<Banner tone="danger" icon="alert">Switching the mode failed: {modeError}</Banner>
-					{/if}
-					{#if server.failed}
-						<Banner tone="danger" icon="alert">Anvil's server stopped working: {server.failed}. Restart Anvil.</Banner>
-					{/if}
-				</div>
+			<Phone on={phone}>
+				{#snippet banners()}
+					<div data-testid={server.failed ? 'server-failed' : undefined}>
+						{#if modeSwitch.error}
+							<Banner tone="danger" icon="alert">Switching the mode failed: {modeSwitch.error}</Banner>
+						{/if}
+						{#if server.failed}
+							<Banner tone="danger" icon="alert">Anvil's server stopped working: {server.failed}. Restart Anvil.</Banner>
+						{/if}
+					</div>
+				{/snippet}
+
 				<div class="flex min-h-0 min-w-0">
 					<!-- The console expanded covers the page; the page stays drawn under it, as it was. -->
-					<div class="min-h-0 min-w-0 flex-1 {dock.open && dock.expanded && !onSessionPage ? 'hidden' : ''}">{#if !restoring}{@render children()}{/if}</div>
-					{#if !onSessionPage}
+					<div class="min-h-0 min-w-0 flex-1 {dock.open && dock.expanded && !onSessionPage && !phone ? 'hidden' : ''}">{#if !restoring}{@render children()}{/if}</div>
+					{#if !onSessionPage && Console}
 						<!-- Folded, the console stays drawn (hidden): opening it again shows its layout as it was. -->
-						<div class="min-h-0 {dock.open ? (dock.expanded ? 'flex min-w-0 flex-1' : 'flex') : 'hidden'}">
-							<TerminalDock path={repoPath} folder={page.route.id === '/local/review' ? (page.url.searchParams.get('path') ?? '') : ''} {unadded} {repos} onpick={pick} oncollapse={() => setDockOpen(false)} />
+						<div class="min-h-0 {dock.open && !phone ? (dock.expanded ? 'flex min-w-0 flex-1' : 'flex') : 'hidden'}">
+							<Console path={repoPath} folder={page.route.id === '/local/review' ? (page.url.searchParams.get('path') ?? '') : ''} {unadded} {repos} onpick={pick} oncollapse={() => setDockOpen(false)} />
 						</div>
-						{#if !dock.open}
+						{#if !dock.open && !phone}
 							<button type="button" class="shrink-0 bg-sidebar px-1.5 text-[12px] text-muted-foreground [writing-mode:vertical-rl] hover:text-foreground" onclick={() => setDockOpen(true)} aria-label="Open the console">
 								Console
 							</button>
 						{/if}
 					{/if}
 				</div>
-			</div>
+			</Phone>
 		</AppShell>
 	</div>
-	<Sheet bind:open={modeOpen} title={modeAsk?.target === Mode.PAIR ? 'Switch to Pair mode?' : 'Go quiet?'}>
-		{#if modeAsk}
-			<div class="flex flex-col gap-3 font-sans text-[13px]" data-testid="mode-preview">
-				{#if modeAsk.pause.length}
-					<div>
-						<p class="m-0 mb-1 text-muted-foreground">These sessions pause, and start again when you switch back:</p>
-						<ul class="m-0 list-disc pl-5">{#each modeAsk.pause as item, i (i)}<li>{item.label}</li>{/each}</ul>
-					</div>
-				{/if}
-				{#if modeAsk.stop.length}
-					<div>
-						<p class="m-0 mb-1 text-muted-foreground">These stop, and what they wrote so far is dropped:</p>
-						<ul class="m-0 list-disc pl-5">{#each modeAsk.stop as item, i (i)}<li>{item.label}</li>{/each}</ul>
-					</div>
-				{/if}
-			</div>
-		{/if}
-		{#snippet footer()}
-			<Button onclick={() => (modeOpen = false)}>Cancel</Button>
-			<button type="button" class={btn('primary')} onclick={() => void confirmMode()}>{modeAsk?.target === Mode.PAIR ? 'Switch to Pair' : 'Go quiet'}</button>
-		{/snippet}
-	</Sheet>
+	<ModeQuestion />
 {/if}

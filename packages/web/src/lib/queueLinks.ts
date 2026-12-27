@@ -5,6 +5,7 @@
 export interface QueuedCall {
 	kind: string;
 	chatId: string;
+	repo: string;
 	pr?: { owner: string; repo: string; index: number; local?: { path: string; mode: string; base: string } };
 }
 
@@ -15,7 +16,7 @@ export type QueueTarget =
 	| { to: 'chat'; id: string }
 	| { to: 'queue' }
 	| { to: 'overview' }
-	| { to: 'pair' }
+	| { to: 'pair'; repo: string }
 	| { to: 'none' };
 
 export function queueTarget(call: QueuedCall): QueueTarget {
@@ -41,7 +42,7 @@ export function queueTarget(call: QueuedCall): QueueTarget {
 		case 'overview':
 			return { to: 'overview' };
 		case 'pair':
-			return { to: 'pair' };
+			return call.repo ? { to: 'pair', repo: call.repo } : { to: 'none' };
 		default:
 			return { to: 'none' };
 	}

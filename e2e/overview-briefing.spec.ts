@@ -117,7 +117,7 @@ test('a stopped run keeps the previous briefing and says why it ended', async ({
 });
 
 test('the box keeps a third of the window while it runs and after, and its readout scrolls inside', async ({ page }) => {
-	await page.setViewportSize({ width: 1280, height: 300 });
+	await page.setViewportSize({ width: 1280, height: 480 });
 	await page.goto('/overview');
 	const third = await page.evaluate(() => window.innerHeight / 3);
 	const height = async () => (await panel(page).boundingBox())!.height;

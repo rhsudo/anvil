@@ -131,6 +131,7 @@ test('a phone is told to open VS Code on a computer', async ({ browser, baseURL,
 	small.on('websocket', (w) => w.url().includes('/workbench') && loaded.push(w.url()));
 	await small.goto(review(dir));
 	const told = small.getByTestId('open-on-computer');
+	await small.getByRole('button', { name: 'Open the desktop version' }).click();
 	await expect(told).toContainText('Open VS Code on a computer');
 	await small.waitForTimeout(2000);
 	expect(loaded).toEqual([]);

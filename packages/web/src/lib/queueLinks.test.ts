@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { queueTarget, type QueuedCall } from './queueLinks.ts';
 
-const call = (kind: string, more: Partial<QueuedCall> = {}): QueuedCall => ({ kind, chatId: '', ...more });
+const call = (kind: string, more: Partial<QueuedCall> = {}): QueuedCall => ({ kind, chatId: '', repo: '', ...more });
 
 void test('a guide or review links to its PR tab, or to its local review with the same tab', () => {
 	const pr = { owner: 'team', repo: 'app', index: 12 };
@@ -17,7 +17,11 @@ void test('a chat links to itself; a PR\'s briefing to the queue, the Overview\'
 	assert.deepEqual(queueTarget(call('chat', { chatId: 'c1' })), { to: 'chat', id: 'c1' });
 	assert.deepEqual(queueTarget(call('briefing')), { to: 'queue' });
 	assert.deepEqual(queueTarget(call('overview')), { to: 'overview' });
-	assert.deepEqual(queueTarget(call('pair')), { to: 'pair' });
+});
+
+void test('a Pair run opens its own repository, whichever page shows', () => {
+	assert.deepEqual(queueTarget(call('pair', { repo: '/work/app' })), { to: 'pair', repo: '/work/app' });
+	assert.deepEqual(queueTarget(call('pair')), { to: 'none' });
 });
 
 void test('a call with nowhere to go links nowhere, rather than to a broken page', () => {

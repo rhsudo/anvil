@@ -357,7 +357,7 @@ impl AgentService for AgentSvc {
     }
 }
 
-/// A queued call as the status bar links it: the kind of work, and its PR (or local review) or chat.
+/// A queued call as the status bar links it: the kind of work, and its PR (or local review), chat or repository.
 pub(super) fn queue_call(c: &crate::ai::agent::QueueCall) -> QueueCall {
     use crate::ai::agent::Place;
     let (kind, pr, chat_id) = match &c.place {
@@ -368,13 +368,18 @@ pub(super) fn queue_call(c: &crate::ai::agent::QueueCall) -> QueueCall {
         }
         Place::Briefing => ("briefing", None, String::new()),
         Place::Overview => ("overview", None, String::new()),
-        Place::Pair => ("pair", None, String::new()),
+        Place::Pair { .. } => ("pair", None, String::new()),
+    };
+    let repo = match &c.place {
+        Place::Pair { repo } => repo.clone(),
+        _ => String::new(),
     };
     QueueCall {
         label: c.label.clone(),
         kind: kind.into(),
         pr: pr.into(),
         chat_id,
+        repo,
         ..Default::default()
     }
 }
@@ -424,6 +429,7 @@ mod tests {
         let chat = call(Place::Chat("c1".into()));
         assert_eq!((chat.kind.as_str(), chat.chat_id.as_str()), ("chat", "c1"));
         assert!(chat.pr.as_option().is_none());
+        assert!(chat.repo.is_empty());
 
         let guide = call(Place::Guide {
             repo: "team/app".into(),
@@ -460,8 +466,13 @@ mod tests {
 
         assert_eq!(call(Place::Briefing).kind, "briefing");
         assert_eq!(call(Place::Overview).kind, "overview");
-        let pair = call(Place::Pair);
-        assert_eq!(pair.kind, "pair");
+        let pair = call(Place::Pair {
+            repo: "/work/app".into(),
+        });
+        assert_eq!(
+            (pair.kind.as_str(), pair.repo.as_str()),
+            ("pair", "/work/app")
+        );
         assert!(pair.chat_id.is_empty());
         assert!(pair.pr.as_option().is_none());
     }

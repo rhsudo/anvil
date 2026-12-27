@@ -1,0 +1,79 @@
+<!--
+	The phone's frame around a page: the top bar, Work's sections and the five tabs. Off (`on` false: the desktop's layout),
+	it draws nothing of its own. The page is drawn in one place either way, so it stays mounted when the window's size
+	changes, with what was typed in it. A page without a phone layout (pages.ts) says so instead, and opens its desktop
+	version here when asked; it isn't drawn before, but one already open stays, hidden behind the note.
+-->
+<script lang="ts">
+	import type { Snippet } from 'svelte';
+	import { page } from '$app/state';
+	import { EmptyState, PhoneSections, PhoneTabBar, PhoneTopBar, phone } from '@anvil/design-system';
+	import { assistant } from '#lib/mode.svelte.ts';
+	import { tabs as openTabs } from '#lib/tabs.svelte.ts';
+	import Title from '#lib/Title.svelte';
+	import { pageTitle } from '#lib/title.svelte.ts';
+	import RunningAi from './RunningAi.svelte';
+	import { PAGES, TABS } from './pages.ts';
+	import { inboxWaiting } from './state.svelte.ts';
+
+	let { on, banners, children }: { on: boolean; banners: Snippet; children: Snippet } = $props();
+
+	// No page at this address: the error page, opened from nowhere.
+	const here = $derived(page.route.id ? PAGES[page.route.id] : { tab: 'inbox' as const, name: 'Anvil', root: undefined, layout: 'ready' as const });
+	const path = $derived(page.url.pathname);
+	/** The page whose desktop version was opened, until it is left. */
+	let opened = $state('');
+	/** The page that is drawn as on the desktop, shown or not, until it is left. */
+	let kept = $state('');
+	$effect.pre(() => {
+		if (opened !== path) opened = '';
+		kept = !on || opened === path || kept === path ? path : '';
+	});
+	const desktop = $derived(on && opened === path);
+	const note = $derived(on && here.layout.startsWith('ANVIL-') && !desktop);
+	const drawn = $derived(!note || kept === path);
+	const root = $derived(here.root && !desktop);
+	const tabs = $derived(TABS.map((t) => (t.id === 'inbox' ? { ...t, count: inboxWaiting() } : t)));
+	/** The page this one was opened from, as the desktop's back links know it, else the tab's own. */
+	const back = $derived(openTabs.list.find((t) => t.id === openTabs.active)?.trail?.at(-1)?.url ?? TABS.find((t) => t.id === here.tab)?.href);
+	// Goals are AI work: Pair and Quiet modes leave them out, as the desktop's sidebar does.
+	const sections = $derived([
+		{ id: '/issues', label: 'Issues', href: '/issues' },
+		...(assistant() ? [{ id: '/goals', label: 'Goals', href: '/goals' }] : []),
+		{ id: '/work', label: 'Queue', href: '/work' }
+	]);
+</script>
+
+<div class="min-h-0 min-w-0 {on ? 'flex flex-col' : 'grid grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]'}">
+	{#if on}
+		<PhoneTopBar
+			title={here.root ? here.name : pageTitle.now || here.name}
+			back={root ? undefined : back}
+			onback={(event: MouseEvent) => {
+				// A tab's own page: back to its note, which has the tabs.
+				if (!here.root) return;
+				event.preventDefault();
+				opened = '';
+			}}
+		>
+			{#snippet actions()}<RunningAi />{/snippet}
+		</PhoneTopBar>
+		{#if root && here.tab === 'work'}<PhoneSections {sections} current={page.route.id ?? ''} />{/if}
+	{/if}
+	{@render banners()}
+	{#if note}
+		<div class="min-h-0 flex-1 overflow-y-auto p-4" data-testid="no-phone-layout">
+			{#if !drawn}<Title page={here.name} />{/if}
+			<EmptyState title="This page has no phone layout yet" text="Its desktop version works here: scroll and zoom to get around.">
+				<button type="button" class={phone.btn('primary')} onclick={() => (opened = path)}>Open the desktop version</button>
+			</EmptyState>
+		</div>
+	{/if}
+	<!-- The desktop version gets the smallest window the app allows (crates/desktop/tauri.conf.json). -->
+	<div class={!on ? 'contents' : note ? 'hidden' : `min-h-0 flex-1 ${desktop ? 'overflow-auto' : ''}`}>
+		<div class={on ? `relative grid h-full grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] ${desktop ? 'min-h-[620px] min-w-[980px]' : ''}` : 'contents'}>
+			{#if drawn}{@render children()}{/if}
+		</div>
+	</div>
+	{#if on && root}<PhoneTabBar {tabs} current={here.tab} />{/if}
+</div>
