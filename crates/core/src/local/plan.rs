@@ -816,10 +816,28 @@ pub fn missing_paths(md: &str, exists: impl Fn(&str) -> bool) -> Vec<Issue> {
     issues
 }
 
+/// Where `cd to` leads from `dir` (both from the repository's root, which is empty); `None` when it leaves the
+/// repository or only the shell knows.
+fn folder(dir: &str, to: &str) -> Option<String> {
+    if to.starts_with(['/', '~', '-']) || to.contains('$') {
+        return None;
+    }
+    let mut parts: Vec<&str> = dir.split('/').filter(|p| !p.is_empty()).collect();
+    for part in to.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => drop(parts.pop()?),
+            _ => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
+}
+
 /// Every step whose verify command names a repository path that is missing, or a test file's `file:line` whose line
 /// starts no test (Playwright runs nothing there and passes nothing), unless the step says it makes it ("new",
-/// "create"), as `missing_paths` reads the step's text. A leading `cd <dir> &&` is where the rest's paths are. Quoted
-/// words are skipped: a pattern, not a path. `read` gives a file's text; `None` for a missing one.
+/// "create"), as `missing_paths` reads the step's text. Each path is read from the last `cd` before it, inside its
+/// own parentheses. Quoted words are skipped: a pattern, not a path. `read` gives a file's text; `None` for a
+/// missing one.
 pub fn verify_issues(
     md: &str,
     exists: impl Fn(&str) -> bool,
@@ -827,8 +845,10 @@ pub fn verify_issues(
 ) -> Vec<Issue> {
     static MAKES: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)\b(new|creat\w*)\b").expect("valid"));
-    static CD: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^cd\s+([^\s;&|]+)\s*&&").expect("valid"));
+    // A shell word, its quoted stretches whole, or one operator character.
+    static WORD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s;&|()'"\\])+|[;&|()]"#).expect("valid")
+    });
     static TEST_FILE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\.(spec|test)\.[cm]?[jt]sx?$").expect("valid"));
     static STARTS_TEST: LazyLock<Regex> = LazyLock::new(|| {
@@ -876,13 +896,6 @@ pub fn verify_issues(
         if MAKES.is_match(&c[1]) {
             continue;
         }
-        let base = CD
-            .captures(verify)
-            .map(|d| d[1].trim_end_matches('/').to_owned());
-        let at = |p: &str| match &base {
-            Some(b) => format!("{b}/{p}"),
-            None => p.to_owned(),
-        };
         let mut issue = |message: String| {
             issues.push(Issue {
                 line: i + 1,
@@ -891,11 +904,38 @@ pub fn verify_issues(
             })
         };
         let mut seen = vec![];
-        for word in verify.split_whitespace() {
-            if word.starts_with(['"', '\'']) {
+        // The folder of each open parenthesis, the whole command's first; `None` when it can't be known.
+        let mut dirs = vec![Some(String::new())];
+        let (mut starts, mut cd) = (true, false);
+        for word in WORD.find_iter(verify).map(|m| m.as_str()) {
+            let dir = dirs.last().cloned().flatten();
+            let (first, target) = (std::mem::take(&mut starts), std::mem::take(&mut cd));
+            if matches!(word, ";" | "&" | "|" | "(" | ")" | "{") {
+                match word {
+                    "(" => dirs.push(dir),
+                    ")" if dirs.len() > 1 => drop(dirs.pop()),
+                    _ => {}
+                }
+                starts = true;
                 continue;
             }
-            let word = word.trim_end_matches([',', ';', ')']);
+            if first && word == "cd" {
+                cd = true;
+                continue;
+            }
+            if target {
+                *dirs.last_mut().expect("the command's own") =
+                    dir.and_then(|d| folder(&d, word.trim_matches(['"', '\''])));
+                continue;
+            }
+            let Some(dir) = dir else {
+                continue;
+            };
+            let at = |p: &str| match dir.as_str() {
+                "" => p.to_owned(),
+                d => format!("{d}/{p}"),
+            };
+            let word = word.trim_end_matches(',');
             let mut parts = word.splitn(2, ':');
             let (path, line) = (parts.next().unwrap_or_default(), parts.next());
             let full = at(path);
@@ -903,11 +943,11 @@ pub fn verify_issues(
             if !path_like(path, false, |d| exists(&at(d)))
                 || made.contains(&path)
                 || made.contains(&full.as_str())
-                || seen.contains(&word)
+                || seen.contains(&at(word))
             {
                 continue;
             }
-            seen.push(word);
+            seen.push(at(word));
             if !exists(&full) {
                 issue(format!(
                     "This step's verify names `{full}`, which is not in the repository. Fix the path, or say the \

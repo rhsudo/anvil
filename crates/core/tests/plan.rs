@@ -326,6 +326,63 @@ fn a_verify_naming_a_missing_path_or_a_line_that_starts_no_test_is_an_issue() {
     );
 }
 
+/// Each path is read from the last `cd` before it, inside its own parentheses.
+#[test]
+fn a_verify_path_is_read_from_the_last_cd_in_its_parentheses() {
+    use anvil_core::local::plan::verify_issues;
+    let have = ["web", "web/src", "web/src/a.test.ts", "src", "src/lib.rs"];
+    let check = |verify: &str| {
+        verify_issues(
+            &format!("## Group 1: A\n\n- [ ] Test it — verify: `{verify}`\n"),
+            |p| have.contains(&p),
+            |p| have.contains(&p).then(String::new),
+        )
+        .into_iter()
+        .map(|i| i.message)
+        .collect::<Vec<_>>()
+    };
+    for good in [
+        "cargo test -p x && (cd web && npm run gen && node --test src/a.test.ts)",
+        "(cd web && node --test src/a.test.ts) && grep -q x src/lib.rs",
+        "true; cd web; node --test src/a.test.ts",
+        "cd web && cd src/.. && node --test src/a.test.ts && cd .. && grep -q x src/lib.rs",
+        "cd 'web' && node --test src/a.test.ts",
+        // A pattern's parenthesis closes nothing.
+        "(cd web && grep -q 'a) b' src/a.test.ts)",
+        // A folder that can't be known, until its parentheses close.
+        "(cd $DIR && cat src/gone.rs) && grep -q x src/lib.rs",
+        "cd ../other && cat src/gone.rs",
+    ] {
+        assert!(check(good).is_empty(), "{good}: {:?}", check(good));
+    }
+    for (bad, named) in [
+        (
+            "true && (cd web && cat src/lib.rs)",
+            vec!["`web/src/lib.rs`"],
+        ),
+        (
+            "(cd web && true) && cat src/a.test.ts",
+            vec!["`src/a.test.ts`"],
+        ),
+        (
+            "(cd $DIR && true) && cat src/gone.rs",
+            vec!["`src/gone.rs`"],
+        ),
+        // `cd` as an argument moves nothing.
+        ("grep -q cd web src/a.test.ts", vec!["`src/a.test.ts`"]),
+        (
+            "cat src/gone.rs && cd web && cat src/gone.rs",
+            vec!["`src/gone.rs`", "`web/src/gone.rs`"],
+        ),
+    ] {
+        let found = check(bad);
+        assert_eq!(found.len(), named.len(), "{bad}: {found:?}");
+        for (message, path) in found.iter().zip(named) {
+            assert!(message.contains(path), "{bad}: {found:?}");
+        }
+    }
+}
+
 #[test]
 fn a_verify_may_check_what_an_earlier_step_makes_and_each_spec_line_is_checked() {
     use anvil_core::local::plan::verify_issues;
