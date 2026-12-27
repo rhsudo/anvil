@@ -2,6 +2,7 @@
 // has a phone layout. A page without one says so (Phone.svelte) and offers its desktop version.
 import type { RouteId } from '$app/types';
 import type { PhoneTabData } from '@anvil/design-system';
+import { openOf } from '#lib/inbox/machine.ts';
 
 export type PhoneTab = 'inbox' | 'work' | 'review' | 'sessions' | 'more';
 
@@ -19,13 +20,15 @@ export interface PhonePage {
 	name: string;
 	/** The tab opens on it: the tabs show below it, and it has no Back. */
 	root?: true;
+	/** Where Back leads, when it isn't the page before. */
+	back?: '/inbox';
 	/** Whether the phone's layout has it: `ready`, `never` (VS Code, which says so itself: OpenOnComputer.svelte), or the issue
 	 * that will draw it. */
 	layout: 'ready' | 'never' | `ANVIL-${number}`;
 }
 
-export const PAGES: Record<RouteId, PhonePage> = {
-	'/inbox': { tab: 'inbox', name: 'Inbox', root: true, layout: 'ANVIL-443' },
+const PAGES: Record<RouteId, PhonePage> = {
+	'/inbox': { tab: 'inbox', name: 'Inbox', root: true, layout: 'ready' },
 	'/issues': { tab: 'work', name: 'Work', root: true, layout: 'ANVIL-445' },
 	'/goals': { tab: 'work', name: 'Work', root: true, layout: 'ANVIL-445' },
 	'/work': { tab: 'work', name: 'Work', root: true, layout: 'ANVIL-445' },
@@ -44,3 +47,10 @@ export const PAGES: Record<RouteId, PhonePage> = {
 	'/': { tab: 'more', name: 'Settings', layout: 'ANVIL-447' },
 	'/workbench': { tab: 'review', name: 'VS Code', layout: 'never' }
 };
+
+/** The page at this address. What is open in the Inbox (its query) is a page of its own on the phone, opened from the list. */
+export function phonePage(route: RouteId, query: Parameters<typeof openOf>[0]): PhonePage {
+	const { kind } = route === '/inbox' ? openOf(query) : { kind: 'nothing' };
+	if (kind === 'nothing') return PAGES[route];
+	return { tab: 'inbox', name: 'Inbox', back: '/inbox', layout: kind === 'proposal' ? 'ANVIL-443' : 'ready' };
+}

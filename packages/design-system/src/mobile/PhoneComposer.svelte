@@ -11,6 +11,7 @@
 		placeholder = label,
 		sending = false,
 		disabled = false,
+		blocked = false,
 		inline = false,
 		onsend
 	}: {
@@ -20,13 +21,15 @@
 		/** On its way: Send waits, and the text can still be read and edited. */
 		sending?: boolean;
 		disabled?: boolean;
+		/** Send alone waits, for something else on the page. */
+		blocked?: boolean;
 		/** Inside a page that scrolls, not at the bottom of the screen. */
 		inline?: boolean;
 		onsend: (text: string) => void;
 	} = $props();
 
 	let box = $state<HTMLTextAreaElement>();
-	const ready = $derived(!disabled && !sending && value.trim() !== '');
+	const ready = $derived(!disabled && !sending && !blocked && value.trim() !== '');
 
 	function grow() {
 		if (!box) return;

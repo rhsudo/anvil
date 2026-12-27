@@ -185,11 +185,12 @@
 	</div>
 </StorySection>
 
-<StorySection title="PhoneComposer" note="The message box: empty, with a long text, on its way, and inside a page that scrolls.">
+<StorySection title="PhoneComposer" note="The message box: empty, with a long text, on its way, held back by the page, and inside a page that scrolls.">
 	<div class="flex flex-col gap-4">
 		<div class={screen}><PhoneComposer label="Write a reply" bind:value={draft} onsend={() => { draft = ''; say('Sent'); }} /></div>
 		<div class={screen}><PhoneComposer label="Write a reply" bind:value={long} onsend={() => say('Sent')} /></div>
 		<div class={screen}><PhoneComposer label="Write a reply" value="On its way" sending onsend={() => {}} /></div>
+		<div class={screen}><PhoneComposer label="Write a message" value="No repository picked yet" blocked onsend={() => {}} /></div>
 		<div class={screen}><PhoneComposer label="Write a comment" inline onsend={() => {}} /></div>
 	</div>
 </StorySection>

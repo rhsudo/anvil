@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, test } from './anvil.ts';
+import { editorText, typeIn } from './editor.ts';
 import { api, fake, repo, setCommands } from './goal.ts';
 
 test.use({ ...devices['iPhone 15'] });
@@ -313,7 +314,7 @@ test('a page without a phone layout says so and opens its desktop version; VS Co
 	await expect(open).toBeVisible();
 
 	// No tab, and nothing under More, leads to a broken page.
-	for (const url of ['/inbox', '/goals', '/work', '/queue', '/overview', '/local', '/', `/local/review?path=${encodeURIComponent(dir)}`, '/pr/team/phone/1']) {
+	for (const url of ['/goals', '/work', '/queue', '/overview', '/local', '/', `/local/review?path=${encodeURIComponent(dir)}`, '/pr/team/phone/1']) {
 		await page.goto(url);
 		await expect(open, url).toBeVisible();
 	}
@@ -367,4 +368,42 @@ test('the frame downloads no terminal on a phone, and Sessions and More show in 
 		await expect(page).toHaveURL(url);
 	}
 	await api(page, 'TerminalService/StopAllTerminals', {});
+});
+
+test("the window's size picks the layout, and a change keeps the page and the typed text", async ({ page }) => {
+	const dir = repo();
+	expect((await api(page, 'LocalService/AddRepo', { path: dir })).ok()).toBe(true);
+	const started = await api(page, 'InboxService/StartThread', { repo: dir, subject: 'Where the notes go', body: 'Hi', tags: [] });
+	const url = `/inbox?thread=${((await started.json()) as { threadId: string }).threadId}`;
+	const upright = page.viewportSize()!;
+	const sizes = [upright, { width: upright.height, height: upright.width }, { width: 1280, height: 720 }, upright];
+	const desktop = ({ width }: { width: number }) => width === 1280;
+	const back = page.getByRole('link', { name: 'Back', exact: true });
+	const box = page.getByRole('textbox', { name: 'Write a reply' });
+
+	await page.goto(url);
+	let text = 'Half a reply';
+	await box.fill(text);
+	for (const size of sizes) {
+		await page.setViewportSize(size);
+		await expect(back).toHaveCount(desktop(size) ? 0 : 1);
+		await expect(page.getByTestId('mode-toggle')).toHaveCount(desktop(size) ? 1 : 0);
+		await expect(page).toHaveURL(url);
+		if (desktop(size)) {
+			await expect.poll(() => editorText(page, 'Message')).toBe(text);
+			// What is typed there comes back to the phone.
+			text = 'Half a reply, and more';
+			await typeIn(page, page, 'Message', text);
+		} else await expect(box).toHaveValue(text);
+	}
+
+	// A page of the phone's own keeps its address too.
+	await page.goto('/sessions');
+	for (const size of sizes) {
+		await page.setViewportSize(size);
+		await expect(page.getByTestId('mode-toggle')).toHaveCount(desktop(size) ? 1 : 0);
+		await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Sessions' })).toHaveCount(desktop(size) ? 0 : 1);
+		await expect(page).toHaveURL('/sessions');
+	}
+	await api(page, 'LocalService/RemoveRepo', { path: dir });
 });

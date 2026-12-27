@@ -13,29 +13,32 @@
 	import Title from '#lib/Title.svelte';
 	import { pageTitle } from '#lib/title.svelte.ts';
 	import RunningAi from './RunningAi.svelte';
-	import { PAGES, TABS } from './pages.ts';
+	import { phonePage, TABS, type PhonePage } from './pages.ts';
 	import { inboxWaiting } from './state.svelte.ts';
+	import { topBar } from './topBar.svelte.ts';
 
 	let { on, banners, children }: { on: boolean; banners: Snippet; children: Snippet } = $props();
 
 	// No page at this address: the error page, opened from nowhere.
-	const here = $derived(page.route.id ? PAGES[page.route.id] : { tab: 'inbox' as const, name: 'Anvil', root: undefined, layout: 'ready' as const });
+	const here: PhonePage = $derived(page.route.id ? phonePage(page.route.id, page.url.searchParams) : { tab: 'inbox', name: 'Anvil', layout: 'ready' });
 	const path = $derived(page.url.pathname);
-	/** The page whose desktop version was opened, until it is left. */
+	/** The page as Back leaves it: in the Inbox, what is open is one. */
+	const place = $derived(here.back ? path + page.url.search : path);
+	/** The place whose desktop version was opened, until it is left. */
 	let opened = $state('');
-	/** The page that is drawn as on the desktop, shown or not, until it is left. */
+	/** The page that is drawn, shown or not, until it is left. */
 	let kept = $state('');
 	$effect.pre(() => {
-		if (opened !== path) opened = '';
-		kept = !on || opened === path || kept === path ? path : '';
+		if (opened !== place) opened = '';
+		kept = !on || here.layout === 'ready' || opened === place || kept === path ? path : '';
 	});
-	const desktop = $derived(on && opened === path);
+	const desktop = $derived(on && opened === place);
 	const note = $derived(on && here.layout.startsWith('ANVIL-') && !desktop);
 	const drawn = $derived(!note || kept === path);
 	const root = $derived(here.root && !desktop);
 	const tabs = $derived(TABS.map((t) => (t.id === 'inbox' ? { ...t, count: inboxWaiting() } : t)));
 	/** The page this one was opened from, as the desktop's back links know it, else the tab's own. */
-	const back = $derived(openTabs.list.find((t) => t.id === openTabs.active)?.trail?.at(-1)?.url ?? TABS.find((t) => t.id === here.tab)?.href);
+	const back = $derived(here.back ?? openTabs.list.find((t) => t.id === openTabs.active)?.trail?.at(-1)?.url ?? TABS.find((t) => t.id === here.tab)?.href);
 	// Goals are AI work: Pair and Quiet modes leave them out, as the desktop's sidebar does.
 	const sections = $derived([
 		{ id: '/issues', label: 'Issues', href: '/issues' },
@@ -48,6 +51,7 @@
 	{#if on}
 		<PhoneTopBar
 			title={here.root ? here.name : pageTitle.now || here.name}
+			sub={topBar.now.sub}
 			back={root ? undefined : back}
 			onback={(event: MouseEvent) => {
 				// A tab's own page: back to its note, which has the tabs.
@@ -56,7 +60,7 @@
 				opened = '';
 			}}
 		>
-			{#snippet actions()}<RunningAi />{/snippet}
+			{#snippet actions()}<RunningAi />{@render topBar.now.actions?.()}{/snippet}
 		</PhoneTopBar>
 		{#if root && here.tab === 'work'}<PhoneSections {sections} current={page.route.id ?? ''} />{/if}
 	{/if}
@@ -65,7 +69,7 @@
 		<div class="min-h-0 flex-1 overflow-y-auto p-4" data-testid="no-phone-layout">
 			{#if !drawn}<Title page={here.name} />{/if}
 			<EmptyState title="This page has no phone layout yet" text="Its desktop version works here: scroll and zoom to get around.">
-				<button type="button" class={phone.btn('primary')} onclick={() => (opened = path)}>Open the desktop version</button>
+				<button type="button" class={phone.btn('primary')} onclick={() => (opened = place)}>Open the desktop version</button>
 			</EmptyState>
 		</div>
 	{/if}

@@ -24,7 +24,7 @@
 	import { MODES, chooseMode, inboxWaiting, modeSwitch, modelRunsShow, runningSessions, serverWord, stopSession } from '#lib/shell/state.svelte.ts';
 	import Phone from '#lib/shell/Phone.svelte';
 	import ModeQuestion from '#lib/shell/ModeQuestion.svelte';
-	import { phoneWindow } from '#lib/phone.svelte.ts';
+	import { aboveKeyboard, phoneWindow } from '#lib/phone.svelte.ts';
 	import { assistant, mode, pairAvailable } from '#lib/mode.svelte.ts';
 	import { Mode } from '../client/anvil/v1/settings_pb.ts';
 	import type { LayoutProps } from './$types';
@@ -462,7 +462,7 @@
 {#if bare}
 	{@render children()}
 {:else}
-	<div class="h-dvh">
+	<div class="relative h-dvh" style={phone ? aboveKeyboard() : undefined}>
 		<AppShell bars={!phone}>
 			{#snippet corner()}
 				<!-- In the app the traffic lights sit first in the corner (main.rs places them at x 14). The bar stays as it is

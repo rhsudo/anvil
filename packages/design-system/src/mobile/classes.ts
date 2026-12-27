@@ -34,7 +34,7 @@ export const heading = 'font-sans text-[13px] font-[550] leading-[1.5] text-mute
 export const row = (one = false) => `flex w-full gap-3 border-b border-border px-4 py-3 text-left font-sans text-[15px] leading-[1.5] [a&]:active:bg-muted [button&]:active:bg-muted ${one ? 'min-h-[52px] items-center' : 'min-h-[60px] items-start'} ${tap}`;
 export const rowText = 'min-w-0 flex-1';
 export const rowTitle = 'line-clamp-2 font-[550] leading-[1.35]';
-export const rowSub = 'mt-[3px] block text-[13px] leading-[1.4] text-muted-foreground';
+export const rowSub = 'mt-[3px] line-clamp-2 text-[13px] leading-[1.4] text-muted-foreground';
 /** A state's dot, in the text's colour; its row says the state in words. */
 export const dot = (one = false) => `size-2 flex-none rounded-full bg-current ${one ? '' : 'mt-[7px]'}`;
 
