@@ -101,3 +101,20 @@ export function laneOf(issue: IssueLike, goal: GoalLike | undefined, groups: Gro
 	}
 	return 'inbox';
 }
+
+/** The Ready for work tab's groups: queue it, set its goal up, or wait for its turn. */
+export type ReadyGroup = 'queue' | 'goal' | 'queued';
+
+/** Where an issue sits in the Ready for work tab, from Anvil's own marks: the reader's ready, its goal's progress and
+ * state, and its place in the work queue. Undefined for one being built, finished, parked or not ready. An approved goal
+ * counts before its issue is marked ready, so it is never lost; so does a goal still in setup. */
+export function readyGroup(issue: IssueLike & { ready: boolean }, goal: (GoalLike & { state: string }) | undefined, inQueue?: 'queued' | 'running'): ReadyGroup | undefined {
+	if (issue.state === 'closed' || issue.state === 'parked' || inQueue === 'running') return undefined;
+	if (inQueue) return 'queued';
+	if (goal?.progress === 'ready') return goal.state === 'not_started' ? 'queue' : undefined;
+	if (goal?.progress === 'setup') return 'goal';
+	// In progress with no goal, the reader works on it by hand; with a setup that stopped, it needs one again.
+	const waits = issue.state === 'open' || goal?.progress === 'setup_failed' || goal?.progress === 'setup_cancelled';
+	if (!issue.ready || !waits) return undefined;
+	return issue.type === 'bug' || issue.type === 'correction' ? 'queue' : 'goal';
+}

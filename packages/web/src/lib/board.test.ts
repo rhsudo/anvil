@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { NO_LANE, NO_MILESTONE, goalOf, goalWords, laneLine, laneOf, laneOrder, matches, overdue, priorityRank, runningGoals } from './board.ts';
+import { NO_LANE, NO_MILESTONE, goalOf, goalWords, laneLine, laneOf, laneOrder, matches, overdue, priorityRank, readyGroup, runningGoals } from './board.ts';
 
 const issue = (over: Partial<{ id: string; type: string; state: string }> = {}) => ({ id: 'i1', type: 'bug', state: 'open', ...over });
 const goal = (progress: string, over: Partial<{ issueId: string; continuedById: string }> = {}) => ({ issueId: 'i1', progress, continuedById: '', ...over });
@@ -77,4 +77,27 @@ void test('a search matches every word anywhere in the fields, case aside; an em
 void test("an issue's running goals are its goals being set up or built, never ended, done or another issue's", () => {
 	const goals = ['setup', 'ready', 'done', 'ended', 'setup_cancelled'].map((p) => goal(p));
 	assert.deepEqual(runningGoals([...goals, goal('ready', { issueId: 'other' })], 'i1').map((g) => g.progress), ['setup', 'ready']);
+});
+
+void test('Ready for work: a ready bug queues, other work needs a goal, an approved goal queues marked or not', () => {
+	const ready = (over = {}) => ({ ...issue(over), ready: true });
+	const stands = (progress: string, state = progress) => ({ ...goal(progress), state });
+	assert.equal(readyGroup(ready(), undefined), 'queue');
+	assert.equal(readyGroup(ready({ type: 'work' }), undefined), 'goal');
+	assert.equal(readyGroup({ ...issue(), ready: false }, undefined), undefined);
+	const started = { type: 'work', state: 'in_progress' };
+	assert.equal(readyGroup(ready(started), undefined), undefined);
+	assert.equal(readyGroup(ready(started), stands('setup')), 'goal');
+	assert.equal(readyGroup(ready(started), stands('setup_cancelled')), 'goal');
+	assert.equal(readyGroup(ready(started), stands('ready', 'not_started')), 'queue');
+	assert.equal(readyGroup({ ...issue(started), ready: false }, stands('ready', 'not_started')), 'queue');
+	assert.equal(readyGroup(ready(started), stands('ready', 'building')), undefined);
+});
+
+void test('Ready for work: a queued issue waits its turn, and one running, closed or parked is not there', () => {
+	const ready = (over = {}) => ({ ...issue(over), ready: true });
+	assert.equal(readyGroup(ready(), undefined, 'queued'), 'queued');
+	assert.equal(readyGroup(ready(), undefined, 'running'), undefined);
+	assert.equal(readyGroup(ready({ state: 'closed' }), undefined), undefined);
+	assert.equal(readyGroup(ready({ state: 'parked' }), undefined), undefined);
 });

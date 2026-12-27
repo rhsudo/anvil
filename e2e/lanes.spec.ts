@@ -1,7 +1,8 @@
 import { expect, test } from './anvil.ts';
 import { combobox } from './combobox.ts';
 import type { Page } from '@playwright/test';
-import { api, repo } from './goal.ts';
+import { basename } from 'node:path';
+import { api, fake, repo, setCommands, setUpGoal } from './goal.ts';
 
 // Lanes on the Goals board (initiatives are first-class, group 1): the reader makes, renames, writes
 // the goal of, reorders (by drag and by keyboard), archives and restores a repository's lanes, and each row shows its
@@ -103,33 +104,81 @@ test('the reader manages lanes on the board and sees their progress', async ({ p
 	}
 });
 
-test('Issues › Ready for work lists ready issues not started yet, never one in progress', async ({ page }) => {
+test('Issues › Ready for work: what to queue, what needs a goal, and what is queued, never one in progress', async ({ page }) => {
 	const dir = repo();
+	const queued: string[] = [];
 	try {
 		const added = await (await api(page, 'LocalService/AddRepo', { path: dir })).json();
-		const made = async (title: string) =>
-			(await (await api(page, 'IssueService/CreateIssue', { cwd: added.path, type: 'work', title, body: 'B.' })).json()).issue.id as string;
-		const waiting = await made('Waiting to start');
-		const started = await made('Started already');
-		for (const id of [waiting, started]) expect((await api(page, 'IssueService/SetIssueReady', { id, ready: true })).ok()).toBe(true);
+		const made = async (title: string, type: string) => {
+			const id = (await (await api(page, 'IssueService/CreateIssue', { cwd: added.path, type, title, body: 'B.' })).json()).issue.id as string;
+			expect((await api(page, 'IssueService/SetIssueReady', { id, ready: true })).ok()).toBe(true);
+			return id;
+		};
+		const first = await made('Bug queued first', 'bug');
+		const second = await made('Bug to queue', 'bug');
+		await made('Work without a goal', 'work');
+		const started = await made('Started already', 'work');
 		expect((await api(page, 'IssueService/SetIssueState', { id: started, state: 'in_progress' })).ok()).toBe(true);
+		queued.push(first);
+		expect((await api(page, 'WorkService/AddWork', { issueId: first, oneShot: true })).ok()).toBe(true);
+
+		await page.goto('/issues');
+		const tab = page.getByRole('tab', { name: /^Ready for work/ });
+		await tab.click();
+		// Earlier tests' issues can be here too: a row names its repository.
+		const group = (name: string) => page.getByRole('region', { name }).getByTestId('board-card');
+		const mine = (name: string) => group(name).filter({ hasText: `${basename(dir)} · ` });
+		const count = async () => Number((await tab.textContent())?.match(/\d+/)?.[0] ?? 0);
+		await expect(mine('Ready to queue')).toHaveText([/Bug to queue/]);
+		await expect(mine('Needs a goal first')).toHaveText([/Work without a goal/]);
+		await expect(mine('Needs a goal first').getByRole('link', { name: 'Set up its goal' })).toBeVisible();
+		await expect(mine('Already queued')).toHaveText([/Bug queued first/]);
+		await expect(mine('Already queued')).toContainText('Next in the queue');
+		await expect(mine('Already queued').getByTestId('queued-agent')).toHaveText("No agent picked: the pool's turn");
+		await expect(page.getByTestId('board-card').filter({ hasText: 'Started already' })).toHaveCount(0);
+		// The tab counts only what the reader can queue.
+		await expect.poll(count).toBe(await group('Ready to queue').count());
+
+		// Queued from its row: it takes its place behind the first, with no reload.
+		queued.push(second);
+		await mine('Ready to queue').getByRole('button', { name: 'Queue as one-shot' }).click();
+		await expect(mine('Already queued')).toHaveText([/Bug queued first/, /Bug to queue/]);
+		await expect(mine('Already queued').last()).toContainText('Number 2 in the queue');
+		await expect(mine('Ready to queue')).toHaveCount(0);
+		await expect.poll(count).toBe(await group('Ready to queue').count());
+	} finally {
+		for (const issueId of queued) await api(page, 'WorkService/RemoveWork', { issueId });
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+	}
+});
+
+test('Issues › Ready for work shows an approved goal before its issue is marked ready, then queues it', async ({ page }) => {
+	test.setTimeout(150_000);
+	await setCommands(page, fake);
+	const dir = repo();
+	const sessions: string[] = [];
+	let issueId = '';
+	try {
+		await setUpGoal(page, dir, sessions);
+		const id = new URL(page.url()).searchParams.get('id')!;
+		issueId = (await (await api(page, 'GoalService/GetGoal', { id })).json()).goal.issueId;
+		expect((await api(page, 'IssueService/SetIssueReady', { id: issueId, ready: false })).ok()).toBe(true);
+
 		await page.goto('/issues');
 		await page.getByRole('tab', { name: /^Ready for work/ }).click();
-		const cards = page.locator(`[id="${dir}"]`).getByTestId('board-card');
-		await expect(cards.filter({ hasText: 'Waiting to start' })).toBeVisible();
-		await expect(cards.filter({ hasText: 'Started already' })).toHaveCount(0);
-		// The reader's own issues start ready, so earlier tests' count too: the tab counts this one, and drops it unmarked.
-		const tab = page.getByRole('tab', { name: /^Ready for work/ });
-		const count = async () => Number((await tab.textContent())?.match(/\d+/)?.[0] ?? 0);
-		const before = await count();
-		expect(before).toBeGreaterThan(0);
-		expect((await api(page, 'IssueService/SetIssueReady', { id: waiting, ready: false })).ok()).toBe(true);
-		await page.reload();
-		await tab.click();
-		await expect(cards.filter({ hasText: 'Waiting to start' })).toHaveCount(0);
-		await expect.poll(count).toBe(before - 1);
+		const mine = (name: string) => page.getByRole('region', { name }).getByTestId('board-card').filter({ hasText: `${basename(dir)} · ` });
+		await expect(mine('Ready to queue')).toHaveCount(1);
+		await expect(mine('Ready to queue').getByRole('button', { name: 'Queue', exact: true })).toHaveCount(0);
+		await mine('Ready to queue').getByRole('button', { name: 'Mark ready for work' }).click();
+		await mine('Ready to queue').getByRole('button', { name: 'Queue', exact: true }).click();
+		await expect(mine('Already queued').getByTestId('queued-agent')).toHaveText('Claude Code');
+		await expect(mine('Ready to queue')).toHaveCount(0);
 	} finally {
+		if (issueId) await api(page, 'WorkService/RemoveWork', { issueId });
+		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });
+		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
 		await api(page, 'LocalService/RemoveRepo', { path: dir });
+		await setCommands(page, '');
 	}
 });
 

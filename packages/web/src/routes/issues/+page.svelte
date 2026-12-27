@@ -15,6 +15,8 @@
 	Two tabs across the top, the pick remembered: Initiatives is all of the above; Milestones draws the same cards with the
 	milestones as the lanes, in one section for every repository, each card naming its repository and lane. A milestone's
 	row shows its due day, and when it is overdue; its menu sets that instead of archiving.
+	The Ready for work tab is the reader's to-do list, not lanes: what they can queue now (its count), what needs a goal
+	first, and what is queued already, in the queue's order. Quiet mode, which hides goals, lists it by lane.
 -->
 <script lang="ts">
 	import Title from '#lib/Title.svelte';
@@ -24,10 +26,12 @@
 	import { ConnectError } from '@connectrpc/connect';
 	import { Banner, EmptyState, Icon, Menu, PRTabs, ProgressBar, SearchField, SegmentedControl, Toolbar, btn, input, paneTitle, pill, textarea, toneText, type Tone } from '@anvil/design-system';
 	import { issue as issues, work } from '#lib/api.ts';
-	import type { Orchestration } from '../../client/anvil/v1/work_pb.ts';
-	import { NO_MILESTONE, dueDate, laneLine, laneOrder, matches, overdue, priorityRank, type Lane } from '#lib/board.ts';
+	import { agentLabel } from '#lib/agents.ts';
+	import { proposals } from '#lib/issues.svelte.ts';
+	import { WorkState, type Orchestration, type WorkItem, type WorkRepository } from '../../client/anvil/v1/work_pb.ts';
+	import { NO_MILESTONE, dueDate, laneLine, laneOrder, matches, overdue, priorityRank, readyGroup, type Lane, type ReadyGroup } from '#lib/board.ts';
 	import { board, boardCards, cardHref, loadBoard, type Card as BoardCard } from '#lib/boardCards.svelte.ts';
-	import { folderName } from '#lib/terminals.svelte.ts';
+	import { folderName, kindLabel } from '#lib/terminals.svelte.ts';
 	import { compact, short } from '#lib/duration.ts';
 	import { localPr, prHref } from '#lib/prLinks.ts';
 	import { assistant } from '#lib/mode.svelte.ts';
@@ -36,14 +40,22 @@
 	onMount(() => void loadBoard());
 	// Orchestrate (issue b8edd650): the repositories whose session keeps the work queue filled, live.
 	let orchestrations = $state<Orchestration[]>([]);
+	/** Every repository's work queue, live; undefined until it is first read. */
+	let queues = $state<WorkRepository[]>();
+	let queueError = $state('');
 	$effect(() => {
 		const stop = new AbortController();
 		void (async () => {
 			while (!stop.signal.aborted) {
 				try {
-					for await (const r of work.watchWork({}, { signal: stop.signal })) orchestrations = r.orchestrations;
-				} catch {
+					for await (const r of work.watchWork({}, { signal: stop.signal })) {
+						orchestrations = r.orchestrations;
+						queues = r.repositories;
+						queueError = '';
+					}
+				} catch (e) {
 					if (stop.signal.aborted) return;
+					queueError = ConnectError.from(e).rawMessage;
 					await new Promise((r) => setTimeout(r, 2000));
 				}
 			}
@@ -299,11 +311,49 @@
 	// Ready for work: marked ready and not started yet (an issue in progress keeps its mark).
 	const fits = (t: (typeof TABS)[number], c: { issue?: { ready: boolean; state: string } }) =>
 		!t.ready || (!!c.issue?.ready && c.issue.state === 'open');
+	/** Each queued or running issue's item, and its place among its repository's queued ones (1 is next, 0 running). */
+	const queueItems = $derived(
+		new Map(
+			(queues ?? []).flatMap((q) => {
+				const waiting = q.items.filter((i) => i.state === WorkState.QUEUED);
+				return q.items
+					.filter((i) => i.issueId && (i.state === WorkState.QUEUED || i.state === WorkState.RUNNING))
+					.map((i): [string, { item: WorkItem; place: number }] => [i.issueId, { item: i, place: waiting.indexOf(i) + 1 }]);
+			})
+		)
+	);
+	// The board is read once; what moves an issue between the tab's groups reads it again.
+	const moves = $derived(queues && [...[...queueItems].map(([id, q]) => `${id} ${q.item.state}`), ...proposals.list.map((p) => `${p.goalId} ${p.kind}`)].join('\n'));
+	let movesRead: string | undefined;
+	$effect(() => {
+		if (moves === undefined || moves === movesRead) return;
+		const first = movesRead === undefined;
+		movesRead = moves;
+		if (!first) void loadBoard();
+	});
+	const READY: { id: ReadyGroup; title: string; none: string }[] = [
+		{ id: 'queue', title: 'Ready to queue', none: 'Nothing waits for you to queue it.' },
+		{ id: 'goal', title: 'Needs a goal first', none: 'Nothing waits for a goal.' },
+		{ id: 'queued', title: 'Already queued', none: 'Nothing is queued.' }
+	];
+	const placeOf = (c: Card) => queueItems.get(c.issue?.id ?? '')?.place ?? 0;
+	const readyIn = (group: ReadyGroup) =>
+		shown
+			.filter((c) => {
+				const q = placeOf(c);
+				return !!c.issue && readyGroup(c.issue, c.goal, q ? 'queued' : queueItems.has(c.issue.id) ? 'running' : undefined) === group;
+			})
+			.map((c) => ({ ...c, place: c.place || `${folderName(c.repo)} · ${c.initiative}` }))
+			.sort((a, b) =>
+				group === 'queued'
+					? (a.issue?.cwd ?? '').localeCompare(b.issue?.cwd ?? '') || placeOf(a) - placeOf(b)
+					: Number(!!b.needs) - Number(!!a.needs) || priorityRank(a.priority) - priorityRank(b.priority) || b.updated - a.updated
+			);
 	const inTab = (t: (typeof TABS)[number], repo?: string, initiative?: string) =>
 		t.lanes.flatMap((l) => inLane(l, repo, initiative)).filter((c) => fits(t, c));
 	// A tab's count is every issue in it: Done's older ones too, which its lanes hide until Show all.
 	const tabItems = $derived(
-		TABS.map((t) => ({ id: t.id, label: t.label, count: shown.filter((c) => t.lanes.some((l) => l === c.lane) && fits(t, c)).length }))
+		TABS.map((t) => ({ id: t.id, label: t.label, count: t.ready && assistant() ? (queues ? readyIn('queue').length : 0) : shown.filter((c) => t.lanes.some((l) => l === c.lane) && fits(t, c)).length }))
 	);
 	const doneCount = $derived(tabItems.find((t) => t.id === 'done')?.count ?? 0);
 	/** The board's four columns, even, each wide enough for a card: the board scrolls sideways when the window is narrower. */
@@ -365,8 +415,8 @@
 	</li>
 {/snippet}
 
-{#snippet row(c: Card)}
-	<!-- The list's row: its state, its title over one quiet line, its age; what waits on the reader marked at its left. -->
+{#snippet row(c: Card, group?: ReadyGroup)}
+	<!-- The list's row: its state, its title over one quiet line, its age (in a Ready for work group, that group's next step); what waits on the reader marked at its left. -->
 	<li class="grid grid-cols-[96px_minmax(0,1fr)_auto] items-start gap-x-4 border-b border-[var(--ds-line)] py-2.5 pr-3 pl-4 last:border-b-0 hover:bg-accent/40 {c.needs ? 'shadow-[inset_2px_0_0_var(--primary)]' : ''}" data-testid="board-card">
 		<span class="pt-px">{#if c.issue?.state}<span class={pill(STATE[c.issue.state] ?? 'muted')}>{c.issue.state.replaceAll('_', ' ')}</span>{/if}</span>
 		<span class="flex min-w-0 flex-col gap-1">
@@ -375,8 +425,52 @@
 			{@render meta(c)}
 			{@render extras(c)}
 		</span>
-		<span class="pt-0.5 text-[12px] whitespace-nowrap text-muted-foreground" title="Last change">{now ? short(now - c.updated) : ''}</span>
+		{#if group === 'queue'}{@render toQueue(c)}{:else if group === 'goal'}{@render toGoal(c)}{:else if group === 'queued'}{@render inQueue(c)}{:else}<span class="pt-0.5 text-[12px] whitespace-nowrap text-muted-foreground" title="Last change">{now ? short(now - c.updated) : ''}</span>{/if}
 	</li>
+{/snippet}
+
+{#snippet toQueue(c: Card)}
+	<!-- Only a ready issue queues: an approved goal whose issue isn't marked yet asks for the mark first. -->
+	{@const id = c.issue?.id ?? ''}
+	{#if c.issue?.ready}
+		<button type="button" class={btn('secondary')} disabled={laneBusy} onclick={() => void laneCall(() => work.addWork({ issueId: id, oneShot: c.goal?.progress !== 'ready' }))}>{c.goal?.progress === 'ready' ? 'Queue' : 'Queue as one-shot'}</button>
+	{:else}
+		<button type="button" class={btn('secondary')} disabled={laneBusy} onclick={() => void laneCall(() => issues.setIssueReady({ id, ready: true }))}>Mark ready for work</button>
+	{/if}
+{/snippet}
+
+{#snippet toGoal(c: Card)}
+	<!-- Its page starts the setup, with the CLI the reader picks; one in setup is on its goal's page. -->
+	{#if c.goal?.progress === 'setup'}
+		<span class="pt-0.5 text-[12px] whitespace-nowrap text-muted-foreground">Being set up</span>
+	{:else}
+		<a class={btn('secondary')} href="{resolve('/local/issue')}?id={encodeURIComponent(c.issue?.id ?? '')}">Set up its goal</a>
+	{/if}
+{/snippet}
+
+{#snippet inQueue(c: Card)}
+	{@const q = queueItems.get(c.issue?.id ?? '')}
+	<span class="flex flex-col items-end gap-1 text-[12px] whitespace-nowrap text-muted-foreground">
+		<a class="hover:underline" href={resolve('/work')}>{q?.place === 1 ? 'Next' : `Number ${q?.place}`} in the queue</a>
+		<!-- A goal runs with its own CLI; only a one-shot takes a picked agent, or the pool's turn. -->
+		<span data-testid="queued-agent">{q && !q.item.oneShot ? kindLabel(c.goal?.kind ?? '') : q?.item.agent ? agentLabel(q.item.agent) : "No agent picked: the pool's turn"}</span>
+	</span>
+{/snippet}
+
+{#snippet readyGroups()}
+	{#each READY as g (g.id)}
+		{@const list = readyIn(g.id)}
+		<section class="mx-3 mt-2 overflow-hidden rounded-lg border border-border bg-card" aria-label={g.title}>
+			<h2 class={paneTitle}>{g.title} <span class="text-[var(--ds-meta)]">{list.length}</span></h2>
+			{#if list.length}
+				<ul class="m-0 list-none pl-0">
+					{#each list as c (c.key)}{@render row(c, g.id)}{/each}
+				</ul>
+			{:else}
+				<p class="m-0 px-4 py-2.5 text-[13px] text-muted-foreground">{g.none}</p>
+			{/if}
+		</section>
+	{/each}
 {/snippet}
 
 {#snippet more(key: string, total: number)}
@@ -552,7 +646,12 @@
 		{#if view === 'list'}<div class="px-3 pt-2"><PRTabs label="Issue states" bind:value={tab} items={tabItems} /></div>{/if}
 	</div>
 	<!-- Empty only when no section is drawn: the Milestones tab has its own with no issue at all. -->
-	{#if loaded && !repos.length && types.length}
+	{#if view === 'list' && tab === 'ready' && assistant()}
+		<div class="min-h-0 overflow-auto pb-3">
+			{#if queueError}<Banner tone="danger" icon="alert">{queueError}</Banner>{/if}
+			{#if loaded && queues}{@render readyGroups()}{/if}
+		</div>
+	{:else if loaded && !repos.length && types.length}
 		<EmptyState title="No match" text="No {pickedNames} {view === 'list' ? `in ${tabOf.label}` : 'on the board'}{query.trim() ? ` matching “${query}”` : ''}.">
 			<button type="button" class={btn()} onclick={() => setTypes([])}>Clear filter</button>
 		</EmptyState>
