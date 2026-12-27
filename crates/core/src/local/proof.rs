@@ -134,6 +134,36 @@ fn cargo_part<'a>(command: &'a str, (file, name): Test) -> Option<&'a str> {
         .or_else(|| parts().last())
 }
 
+/// `command` with all that each `cargo test` pipes away printed too: a filter (`| grep 'test result'`) drops the lines
+/// that name the test, and keeps its say in how the command ends.
+/// shortcut: `|&` and output sent to a file stay hidden, until a verify needs them.
+pub fn unfiltered(command: &str) -> String {
+    let mut out = String::new();
+    // The open quote, and where the command being read starts.
+    let (mut quote, mut start) = (None, 0);
+    for (at, c) in command.char_indices() {
+        out.push(c);
+        let before = &command[..at];
+        match (quote, c) {
+            (Some('"') | None, _) if before.ends_with('\\') => {}
+            (Some(open), _) => quote = quote.filter(|_| c != open),
+            (None, '\'' | '"') => quote = Some(c),
+            (None, ';' | '\n') => start = at + 1,
+            (None, '&') if before.ends_with('&') => start = at + 1,
+            (None, '|') => {
+                // `||` is no pipe.
+                let pipe = !command[at + 1..].starts_with(['|', '&']);
+                if pipe && command[start..at].contains(CARGO) {
+                    out.push_str(" tee /dev/stderr |");
+                }
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// The file and name of a fact's test (`<file> › <test name>`); None for one checked by hand.
 pub fn named(test: &str) -> Option<Test<'_>> {
     let (file, name) = test.split_once(" › ")?;
@@ -554,6 +584,37 @@ mod tests {
         // Another runner's output isn't read when the command names the test.
         let named = "npx playwright test -g \"it adds\"";
         assert_eq!(AtHead::of(named, IT_ADDS, true, ""), AtHead::Passed);
+    }
+
+    #[test]
+    fn a_piped_cargo_run_still_prints_its_results() {
+        for (command, runs) in [
+            (
+                "cargo test adds 2>&1 | grep -E 'ok|FAILED'",
+                "cargo test adds 2>&1 | tee /dev/stderr | grep -E 'ok|FAILED'",
+            ),
+            (
+                "cd x && cargo test a | tail -5 && cargo test b|grep ok; ls | wc -l",
+                "cd x && cargo test a | tee /dev/stderr | tail -5 && cargo test b| tee /dev/stderr |grep ok; ls | wc -l",
+            ),
+            (
+                "cargo test 'a|b' | grep \"it's\\\"|ok\"",
+                "cargo test 'a|b' | tee /dev/stderr | grep \"it's\\\"|ok\"",
+            ),
+        ] {
+            assert_eq!(unfiltered(command), runs);
+        }
+        for command in [
+            RUN,
+            "cargo test adds || cargo test other",
+            "cargo test adds && ls | grep a",
+            "cargo test adds; ls | grep a",
+            "grep -E 'cargo test|cargo run' README",
+            "grep \"a|b\" \"cargo test|c\" README",
+            "cargo test adds |& grep ok",
+        ] {
+            assert_eq!(unfiltered(command), command);
+        }
     }
 
     #[test]

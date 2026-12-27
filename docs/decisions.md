@@ -1137,6 +1137,10 @@ group's fact unseen. Code in `local/goals/gate.rs`; the rules for a fact's test 
   missing container or another part of a compound verify failing is a mark ("not proven at the base") the final review
   judges. So is a test inside a source file, which can't go over the base without the change it tests. In a verify that
   joins commands, only the part that runs the test is read, by the runner of the test's file.
+- *A verify that pipes cargo through a filter* (`cargo test … 2>&1 | grep 'test result'`) runs with `tee /dev/stderr`
+  before the filter, so the gate sees the lines that name the test and the filter still decides how the verify ends.
+  Refusing such a verify in the plan was the alternative: it would turn away sound commands. Another runner's pipe is
+  left as it is.
 - *Then one AI review of the whole diff* for a goal of two or more groups, in the AI review panel, given the goal plan
   and the verify's results. One that can't run or was stopped never holds the goal; one that
   failed runs again at the next `final_gate`, and one that fails twice in a row holds the pull request and tells the reader.

@@ -1017,7 +1017,8 @@ async fn at_base(
     Ok(())
 }
 
-/// Runs `command` in `folder` with its whole output; ends on Stop, and refuses when its container could not start.
+/// Runs `command` in `folder` with its whole output, what it pipes away from cargo too; ends on Stop, and refuses when
+/// its container could not start.
 async fn run(
     goals: &Goals,
     session: &str,
@@ -1025,9 +1026,10 @@ async fn run(
     folder: &str,
     command: &str,
 ) -> Result<(bool, String), AppError> {
+    let command = proof::unfiltered(command);
     // Dropping the run on Stop kills everything it started.
     let (ran, output) = tokio::select! {
-        ran = run_whole(&job.cwd, folder, command, VERIFY_LIMIT) => ran,
+        ran = run_whole(&job.cwd, folder, &command, VERIFY_LIMIT) => ran,
         _ = job.stop.wait_for(|s| *s) => return Err(stopped()),
     };
     let step = Step::Tested {

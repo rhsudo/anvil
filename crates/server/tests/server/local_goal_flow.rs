@@ -1235,8 +1235,8 @@ async fn the_verify_runs_each_facts_test_against_the_base() {
          - [ ] Two — verify: `{}`\n- [ ] Positive — verify: `{}`\n- [ ] Twice — verify: `{}`\n\
          - [ ] Alone — verify: `{}`\n\n## Group 2: The rest\n\nFacts: 5\nLeaves main working: complete. It is the last part.\n\n\
          - [ ] Write b.txt — verify: `test -f b.txt`\n",
-        // Its last part fails at the base: the test before it still runs there.
-        run("new", "value_is_two") + " && grep -q twice src/lib.rs",
+        // Its pipe drops the test's own line, and its last part fails at the base: the test before it still runs there.
+        run("new", "value_is_two") + " 2>&1 | grep 'test result' && grep -q twice src/lib.rs",
         run("both", "value_is_positive"),
         run("missing", "twice_is_four"),
         // Names the test's file, not the test.
