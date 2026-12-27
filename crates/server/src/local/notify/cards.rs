@@ -420,16 +420,23 @@ impl Pass {
             Some(_) => got.running == 0 && got.attention > got.cancelled,
             None => self.base_state(t, got).await? == "failed",
         };
+        let rerun = self
+            .last_event(&id, "ci_rerun")
+            .await?
+            .filter(|j| j["sha"] == sha);
         if !red {
+            if got.running == 0
+                && got.attention == 0
+                && !got.checks.is_empty()
+                && let Some(r) = &rerun
+            {
+                self.unreliable(t, sha, r).await?;
+            }
             return Ok(());
         }
         let scheduled = t.scheduled.is_some();
         let key = run_key(got);
-        match self
-            .last_event(&id, "ci_rerun")
-            .await?
-            .filter(|j| j["sha"] == sha)
-        {
+        match rerun {
             None => {
                 let mut jobs: Vec<i64> = got
                     .checks
@@ -438,8 +445,35 @@ impl Pass {
                     .map(|c| c.job_id)
                     .collect();
                 jobs.dedup();
+                // Read each failing job's log before the rerun starts: the attempt that failed, or none could be
+                // read. A log that can't be read never stops the rerun.
+                let mut tests: Vec<String> = vec![];
+                let mut unreadable: Vec<i64> = vec![];
+                let mut readable_jobs = 0usize;
+                for c in got
+                    .checks
+                    .iter()
+                    .filter(|c| c.group == "attention" && c.job_id > 0)
+                {
+                    match self.read_failures(t, c, sha).await {
+                        Some(found) => {
+                            readable_jobs += 1;
+                            for f in found {
+                                if !tests.contains(&f.test) {
+                                    tests.push(f.test);
+                                }
+                            }
+                        }
+                        None => {
+                            if !unreadable.contains(&c.job_id) {
+                                unreadable.push(c.job_id);
+                            }
+                        }
+                    }
+                }
                 // A job Forgejo won't run again (no rerun there) is skipped: the rerun is spent either way, so the
                 // next pass doesn't try again and a red main still gets its fix.
+                let failed_jobs = jobs.clone();
                 let mut rerun = vec![];
                 if !jobs.is_empty() {
                     let forge = forge_for(&self.forges, &t.repo).await?;
@@ -452,7 +486,20 @@ impl Pass {
                             ),
                         }
                     }
-                    let to = json!({ "how": "rerun", "jobs": rerun, "sha": sha, "key": key, "auto": true });
+                    let mut to = json!({
+                        "how": "rerun", "jobs": rerun, "failed_jobs": failed_jobs,
+                        "sha": sha, "key": key, "auto": true,
+                    });
+                    if !tests.is_empty() {
+                        to["tests"] = json!(tests);
+                    } else if unreadable.is_empty() && readable_jobs > 0 {
+                        to["no_test_names"] = json!(true);
+                    } else {
+                        to["tests_unread"] = json!(true);
+                    }
+                    if !unreadable.is_empty() {
+                        to["unreadable_jobs"] = json!(unreadable);
+                    }
                     self.record_ci(&id, "ci_rerun", Actor::System("anvil"), to)
                         .await?;
                 }
@@ -623,9 +670,89 @@ impl Pass {
         Ok(state)
     }
 
-    /// The failing tests a check's log names (none when it can't be read), of the attempt that failed: `base` may have
-    /// started the next one just before.
-    async fn failures(&self, t: &Target, check: &PrCheck, sha: &str) -> Vec<Failure> {
+    /// A red run whose automatic rerun passed: record at that commit that its failing tests (or the failed job whose
+    /// log couldn't be read) are unreliable, in the Orchestration thread or an info notice. Once per commit.
+    async fn unreliable(&self, t: &Target, sha: &str, rerun: &Value) -> Result<(), AppError> {
+        let id = t.id();
+        if rerun["jobs"].as_array().is_none_or(|j| j.is_empty()) {
+            return Ok(());
+        }
+        let recorded: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE subject = 'ci' AND action = 'ci_unreliable' \
+             AND subject_id = ? AND json_extract(to_json, '$.sha') = ?)",
+        )
+        .bind(&id)
+        .bind(sha)
+        .fetch_one(&self.pool)
+        .await?;
+        if recorded {
+            return Ok(());
+        }
+        let tests: Vec<String> = rerun["tests"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
+        let jobs: Vec<i64> = rerun["failed_jobs"]
+            .as_array()
+            .or_else(|| rerun["jobs"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_i64())
+            .collect();
+        let unread = rerun["tests_unread"] == true
+            || rerun["unreadable_jobs"]
+                .as_array()
+                .is_some_and(|j| !j.is_empty());
+        let no_test_names = rerun["no_test_names"] == true;
+        let mut to = json!({ "cwd": t.cwd, "target": t.name, "sha": sha, "jobs": jobs });
+        if !tests.is_empty() {
+            to["tests"] = json!(tests);
+        } else if unread {
+            to["tests_unread"] = json!(true);
+        } else if no_test_names {
+            to["no_test_names"] = json!(true);
+        } else {
+            to["tests_not_recorded"] = json!(true);
+        }
+        self.record_ci(&id, "ci_unreliable", Actor::System("anvil"), to)
+            .await?;
+        let what = t.what();
+        let job_list = jobs
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let body = if !tests.is_empty() {
+            let names = tests.join("\n");
+            format!(
+                "{what} at `{sha}` failed, then passed on its rerun. Recorded as unreliable at that commit:\n\n{}",
+                anvil_core::ci::fence(&names)
+            )
+        } else if unread {
+            format!(
+                "{what} at `{sha}` failed in job {job_list}, then passed on its rerun. The failing tests couldn't \
+                 be read, so the run is recorded as unreliable at that commit."
+            )
+        } else if no_test_names {
+            format!(
+                "{what} at `{sha}` failed in job {job_list}, then passed on its rerun. The log named no failing \
+                 test, so the run is recorded as unreliable at that commit."
+            )
+        } else {
+            format!(
+                "{what} at `{sha}` failed in job {job_list}, then passed on its rerun. Its failing tests weren't \
+                 recorded, so the run is recorded as unreliable at that commit."
+            )
+        };
+        self.inbox.orchestration_note(&t.cwd, body).await;
+        Ok(())
+    }
+
+    /// The failing tests a check's log names, or `None` when the log couldn't be read; of the attempt that failed:
+    /// `base` may have started the next one just before.
+    async fn read_failures(&self, t: &Target, check: &PrCheck, sha: &str) -> Option<Vec<Failure>> {
         let job_id = check.job_id;
         let got = self
             .pr
@@ -643,11 +770,11 @@ impl Pass {
             Ok(Ok(g)) => g,
             Ok(Err(e)) => {
                 eprintln!("anvil: reading job {job_id}'s log failed: {e:?}");
-                return vec![];
+                return None;
             }
             Err(e) => {
                 eprintln!("anvil: reading job {job_id}'s log failed: {e:?}");
-                return vec![];
+                return None;
             }
         };
         let whole: String = if got.steps.is_empty() {
@@ -655,7 +782,12 @@ impl Pass {
         } else {
             got.steps.iter().map(|s| format!("{}\n", s.text)).collect()
         };
-        anvil_core::ci::failures(&whole)
+        Some(anvil_core::ci::failures(&whole))
+    }
+
+    /// The failing tests a check's log names (none when it can't be read), of the attempt that failed.
+    async fn failures(&self, t: &Target, check: &PrCheck, sha: &str) -> Vec<Failure> {
+        self.read_failures(t, check, sha).await.unwrap_or_default()
     }
 
     /// Marks each failure: `touched` when its test's file is in the change, else `flake` when an open "Flaky …" issue

@@ -29,6 +29,10 @@ waited for all of it. The runner takes one job at a time, so a job of its own on
 pull request's CI. On a schedule, a pull request waits only when it meets one of six runs a day. The price: a browser
 regression can show up about 4 hours after its merge, and one run can cover several merges.
 
+When a red run's automatic rerun passes, Anvil reads that failed attempt's log and records its failing test (or,
+when the log couldn't be read, the failed job) as unreliable at that commit in the repository's Orchestration thread
+as an info note, so the reader and the point of contact can see it without being asked anything.
+
 Anvil's work queue holds while `main`'s CI is pending or red, for any repository, but never for a run a schedule started
 (Forgejo's `trigger_event`; its `event` says `push` there). Each scheduled workflow is followed at the commit its newest
 run took, also once `main` has moved on: red, it is rerun once, shown in the inbox and ticketed, and it stays red until a

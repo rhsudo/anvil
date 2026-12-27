@@ -398,6 +398,264 @@ async fn a_started_repository_with_nothing_queued_has_no_ci_watched() {
 
 /// The watcher reruns a red main before it writes the card: the card names the test of the attempt that failed, not
 /// what the new attempt's log holds so far.
+/// Before the automatic rerun, Anvil reads each failing job's log and `ci_rerun` records the failing tests' names,
+/// or that none could be read; a log that can't be read never stops the rerun.
+#[tokio::test]
+async fn a_red_mains_rerun_records_the_tests_that_failed_or_that_none_could_be_read() {
+    let q = queue_setup().await;
+    q.main_run("failure", 1);
+    {
+        let mut f = q.forge.lock().unwrap();
+        f.rerun_starts = true;
+        f.job_logs.insert(
+            "80:1".into(),
+            "---- tests::adds_up stdout ----\n\nthread 'tests::adds_up' panicked at x.rs:1:1:\nit broke\n\n".into(),
+        );
+    }
+    q.check().await;
+    assert_eq!(q.reruns(), 1);
+    let reruns = q.events("ci_rerun").await;
+    let last = reruns
+        .last()
+        .unwrap_or_else(|| panic!("no ci_rerun: {reruns:?}"));
+    assert_eq!(last["tests"], json!(["tests::adds_up"]), "{last}");
+    assert!(last["tests_unread"].is_null(), "{last}");
+    assert_eq!(last["failed_jobs"], json!([80]), "{last}");
+
+    // An unreadable log is recorded as unreadable and the rerun still runs.
+    let q = queue_setup().await;
+    q.main_run("failure", 1);
+    q.forge.lock().unwrap().rerun_starts = true;
+    q.check().await;
+    assert_eq!(q.reruns(), 1);
+    let reruns = q.events("ci_rerun").await;
+    let last = reruns
+        .last()
+        .unwrap_or_else(|| panic!("no ci_rerun: {reruns:?}"));
+    assert_eq!(last["tests_unread"], true, "{last}");
+    assert_eq!(last["failed_jobs"], json!([80]), "{last}");
+    assert!(last["tests"].is_null(), "{last}");
+    assert!(
+        last["unreadable_jobs"]
+            .as_array()
+            .is_some_and(|j| j == &vec![json!(80)]),
+        "{last}"
+    );
+}
+
+/// A red main whose rerun passes still names its failing test: recorded as unreliable at that commit in the
+/// Orchestration thread, as an info note that never waits on the reader, once per commit and in the same thread for a
+/// later commit.
+#[tokio::test]
+async fn a_red_mains_rerun_that_passes_records_its_failing_test_as_unreliable() {
+    let q = queue_setup().await;
+    q.main_run("failure", 1);
+    {
+        let mut f = q.forge.lock().unwrap();
+        f.rerun_starts = true;
+        f.job_logs.insert(
+            "80:1".into(),
+            "---- tests::adds_up stdout ----\n\nthread 'tests::adds_up' panicked at x.rs:1:1:\nit broke\n\n".into(),
+        );
+    }
+    q.check().await;
+    assert_eq!(q.reruns(), 1);
+    q.main_run("success", 2);
+    q.check().await;
+    assert_eq!(q.state().await, "passed");
+
+    let unreliable = q.events("ci_unreliable").await;
+    assert_eq!(unreliable.len(), 1, "{unreliable:?}");
+    assert_eq!(unreliable[0]["sha"], "mq1");
+    assert_eq!(
+        unreliable[0]["tests"],
+        json!(["tests::adds_up"]),
+        "{:?}",
+        unreliable[0]
+    );
+
+    let told = q.threads("Orchestration").await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    let note = &told[0]["messages"][0];
+    assert_eq!(note["info"], json!(true), "{note}");
+    let body = note["body"].as_str().unwrap();
+    assert!(
+        body.contains("tests::adds_up") && body.contains("mq1"),
+        "{body}"
+    );
+    assert!(told[0]["waiting"] != true, "{:?}", told[0]);
+    let mut inbox = stream(&q.a.base, "InboxService/WatchInbox", json!({})).await;
+    let got = inbox.recv().await.unwrap_or_default();
+    assert_eq!(got["waiting"].as_i64().unwrap_or_default(), 0, "{got}");
+
+    // Once per commit.
+    q.check().await;
+    assert_eq!(q.events("ci_unreliable").await.len(), 1);
+    assert_eq!(
+        q.threads("Orchestration").await[0]["messages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // A second red commit's passed rerun joins the same Orchestration thread, still waiting on nothing.
+    q.main_at("mq2", 9, "failure", 1);
+    q.forge.lock().unwrap().rerun_starts = true;
+    q.forge.lock().unwrap().job_logs.insert(
+        "90:1".into(),
+        "---- tests::other stdout ----\n\nthread 'tests::other' panicked at y.rs:1:1:\nit broke\n\n".into(),
+    );
+    q.check().await;
+    assert_eq!(q.reruns_of(90), 1);
+    q.main_at("mq2", 9, "success", 2);
+    q.check().await;
+    assert_eq!(q.events("ci_unreliable").await.len(), 2);
+    let told = q.threads("Orchestration").await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    let messages = told[0]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(messages.iter().all(|m| m["info"] == true), "{messages:?}");
+    assert!(told[0]["waiting"] != true, "{:?}", told[0]);
+}
+
+/// A rerun that passes after a log that couldn't be read is recorded too, naming the failed job and saying its tests
+/// couldn't be read.
+#[tokio::test]
+async fn a_passed_rerun_with_an_unreadable_log_is_recorded_too() {
+    let q = queue_setup().await;
+    q.main_run("failure", 1);
+    q.forge.lock().unwrap().rerun_starts = true;
+    q.check().await;
+    assert_eq!(q.reruns(), 1);
+    q.main_run("success", 2);
+    q.check().await;
+
+    let unreliable = q.events("ci_unreliable").await;
+    assert_eq!(unreliable.len(), 1, "{unreliable:?}");
+    assert_eq!(unreliable[0]["sha"], "mq1");
+    assert_eq!(unreliable[0]["tests_unread"], true, "{:?}", unreliable[0]);
+    assert_eq!(unreliable[0]["jobs"], json!([80]), "{:?}", unreliable[0]);
+    let told = q.threads("Orchestration").await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    let body = told[0]["messages"][0]["body"].as_str().unwrap();
+    assert!(
+        body.contains("80") && body.contains("couldn't be read"),
+        "{body}"
+    );
+    assert!(told[0]["waiting"] != true, "{:?}", told[0]);
+}
+
+/// A scheduled workflow's red run whose automatic rerun passes is recorded the same way as main's.
+/// A readable log that names no failing test (a build error, say) is recorded as such, not as a log that couldn't be
+/// read.
+#[tokio::test]
+async fn a_passed_rerun_with_a_log_without_test_names_is_recorded_as_named_no_test() {
+    let q = queue_setup().await;
+    q.main_run("failure", 1);
+    {
+        let mut f = q.forge.lock().unwrap();
+        f.rerun_starts = true;
+        f.job_logs
+            .insert("80:1".into(), "error[E0308]: mismatched types\n".into());
+    }
+    q.check().await;
+    let reruns = q.events("ci_rerun").await;
+    let last = reruns
+        .last()
+        .unwrap_or_else(|| panic!("no ci_rerun: {reruns:?}"));
+    assert_eq!(last["no_test_names"], true, "{last}");
+    assert!(last["tests_unread"].is_null(), "{last}");
+    assert!(last["unreadable_jobs"].is_null(), "{last}");
+
+    q.main_run("success", 2);
+    q.check().await;
+    let unreliable = q.events("ci_unreliable").await;
+    assert_eq!(unreliable.len(), 1, "{unreliable:?}");
+    assert_eq!(unreliable[0]["no_test_names"], true, "{:?}", unreliable[0]);
+    assert!(
+        unreliable[0]["tests_unread"].is_null(),
+        "{:?}",
+        unreliable[0]
+    );
+    let told = q.threads("Orchestration").await;
+    let body = told[0]["messages"][0]["body"].as_str().unwrap();
+    assert!(
+        body.contains("named no failing test") && !body.contains("couldn't be read"),
+        "{body}"
+    );
+}
+
+/// An old-shape `ci_rerun` event (no `failed_jobs` or test metadata) still names its failed job and says its tests
+/// weren't recorded, never an empty job list or a false "couldn't be read".
+#[tokio::test]
+async fn an_old_ci_rerun_event_without_failed_jobs_still_names_its_job() {
+    let q = queue_setup().await;
+    sqlx::query(
+        "INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) \
+         VALUES (0, 'system', 'anvil', 'ci', 'o/r:main', 'ci_rerun', 'null', ?)",
+    )
+    .bind(json!({"how": "rerun", "jobs": [80], "sha": "mq1", "key": "k", "auto": true}).to_string())
+    .execute(&q.a.actors.pool)
+    .await
+    .unwrap();
+    q.main_run("success", 2);
+    q.check().await;
+    let unreliable = q.events("ci_unreliable").await;
+    assert_eq!(unreliable.len(), 1, "{unreliable:?}");
+    assert_eq!(unreliable[0]["jobs"], json!([80]), "{:?}", unreliable[0]);
+    assert_eq!(
+        unreliable[0]["tests_not_recorded"], true,
+        "{:?}",
+        unreliable[0]
+    );
+    let told = q.threads("Orchestration").await;
+    let body = told[0]["messages"][0]["body"].as_str().unwrap();
+    assert!(
+        body.contains("job 80") && body.contains("weren't recorded") && !body.contains("job ,"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn a_scheduled_runs_passed_rerun_is_recorded_like_mains() {
+    let q = queue_setup().await;
+    q.main_run("success", 1);
+    q.scheduled_at("mq1", 20, "failure", 1);
+    {
+        let mut f = q.forge.lock().unwrap();
+        f.rerun_starts = true;
+        f.job_logs.insert(
+            "200:1".into(),
+            "---- tests::browser stdout ----\n\nthread 'tests::browser' panicked at x.rs:1:1:\nit broke\n\n".into(),
+        );
+    }
+    q.check().await;
+    assert_eq!(q.reruns_of(200), 1);
+    q.scheduled_at("mq1", 20, "success", 2);
+    q.check().await;
+
+    let unreliable = q.events("ci_unreliable").await;
+    assert_eq!(unreliable.len(), 1, "{unreliable:?}");
+    assert_eq!(unreliable[0]["sha"], "mq1");
+    assert_eq!(unreliable[0]["target"], "main (browser.yml)");
+    assert_eq!(
+        unreliable[0]["tests"],
+        json!(["tests::browser"]),
+        "{:?}",
+        unreliable[0]
+    );
+    let told = q.threads("Orchestration").await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    let body = told[0]["messages"][0]["body"].as_str().unwrap();
+    assert!(
+        body.contains("scheduled browser.yml")
+            && body.contains("tests::browser")
+            && body.contains("mq1"),
+        "{body}"
+    );
+}
+
 #[tokio::test]
 async fn a_red_mains_card_names_the_test_of_the_attempt_that_failed() {
     let q = queue_setup().await;

@@ -304,6 +304,48 @@ impl Inbox {
             .map_err(down)?
     }
 
+    /// Writes `body` as an info note in the repository's open Orchestration thread, or starts it when there is none.
+    /// A failure is logged, never returned: what the note reports is already recorded.
+    pub async fn orchestration_note(&self, folder: &str, body: String) {
+        const SUBJECT: &str = "Orchestration";
+        let message = Message {
+            actor: Actor::System("anvil"),
+            body,
+            tags: vec![],
+            questions: vec![],
+            info: true,
+        };
+        let repo = match crate::local::main_checkout(folder).await {
+            Ok(repo) => repo,
+            Err(e) => {
+                eprintln!("anvil: posting to the Orchestration thread failed: {e:?}");
+                return;
+            }
+        };
+        let thread = {
+            let rx = self.watch();
+            let list = rx.borrow();
+            list.threads
+                .iter()
+                .find(|t| {
+                    t.subject == SUBJECT
+                        && !t.closed
+                        && crate::local::terminals::same_folder(&t.repo, &repo)
+                })
+                .map(|t| t.id.clone())
+        };
+        let sent = match thread {
+            Some(id) => self.send(&id, message).await,
+            None => {
+                self.notice(&repo, Settles::Reader, false, SUBJECT, message.body, vec![])
+                    .await
+            }
+        };
+        if let Err(e) = sent {
+            eprintln!("anvil: posting to the Orchestration thread failed: {e:?}");
+        }
+    }
+
     /// Writes in a thread.
     pub async fn send(&self, thread_id: &str, message: Message) -> Result<Sent, AppError> {
         let m = msg::Send(thread_id.to_owned(), message);

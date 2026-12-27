@@ -499,6 +499,7 @@ message GetJobLogResponse {
   string refused = 4; // over the configured cap: why nothing is shown or stored
   uint64 bytes = 5;
   repeated StepLog steps = 6; // per step; on WatchJobLog, only the steps whose log changed
+  uint32 attempt = 7; // the attempt this log is for (the job's latest when 0 was asked)
 }
 
 message WatchChecksRequest {

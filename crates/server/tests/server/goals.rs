@@ -3805,6 +3805,61 @@ async fn a_session_reads_ci_for_its_branch_head_or_a_pr_without_the_token() {
     }
 }
 
+/// `job_log` takes an attempt and says which one it answers: the earlier attempt's log, not the latest one's.
+#[tokio::test]
+async fn a_job_log_takes_an_attempt_and_says_which_one_it_answered() {
+    let a = setup().await;
+    let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let head = git(&worktree(&a, &goal, 1), &["rev-parse", "HEAD"]);
+    let job = |id: i64, run: i64, status: &str, attempt: i64| {
+        json!({"id": id, "run_id": run, "name": format!("test {id}"), "status": status, "attempt": attempt,
+               "html_url": format!("http://forge.test/rh/anvil/actions/runs/{run}/jobs/0/attempt/{attempt}"),
+               "steps": []})
+    };
+    {
+        let mut f = shared.lock().unwrap();
+        f.prs.push(support::pr(
+            "http://forge.test",
+            "rh/anvil",
+            7,
+            "rh",
+            "2026-12-07T10:00:00Z",
+            "prhead",
+        ));
+        f.runs.insert(
+            head.clone(),
+            vec![json!({"id": 5, "index_in_repo": 5, "workflow_id": "pr.yml", "event": "push", "title": "t",
+                        "commit_sha": head, "html_url": "http://forge.test/rh/anvil/actions/runs/5"})],
+        );
+        f.jobs.insert(5, vec![job(21, 5, "failure", 2)]);
+        f.job_logs
+            .insert("21:1".into(), "first attempt failed\n".into());
+        f.job_logs
+            .insert("21:2".into(), "second attempt failed\n".into());
+    }
+    let (socket, token) = (a.socket(), a.token());
+    let tool = |name: &'static str, args: Value| mcp(&socket, &token, &session, name, args);
+
+    let r = tool("job_log", json!({ "job": 21, "attempt": 1 })).await;
+    assert!(
+        r.contains("attempt 1")
+            && r.contains("first attempt failed")
+            && !r.contains("second attempt failed"),
+        "{r}"
+    );
+    let r = tool("job_log", json!({ "job": 21 })).await;
+    assert!(
+        r.contains("attempt 2")
+            && r.contains("second attempt failed")
+            && !r.contains("first attempt failed"),
+        "{r}"
+    );
+    // ci_status names the attempt, so an agent can ask job_log for an earlier one.
+    let r = tool("ci_status", json!({})).await;
+    assert!(r.contains("attempt 2 (job 21)"), "{r}");
+}
+
 /// One-shot on `issue`: the goal's id and the group session's.
 /// One-shot `steps` (step lines) in the plan template: a one-shot has no accepted facts, so its Facts are sourced.
 pub(crate) fn plan_of(steps: &str) -> String {

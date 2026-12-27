@@ -330,7 +330,9 @@ comes from Anvil, so any agent (Claude Code or pi) gets the same.
   reader accepts one that rewords a fact, on the goal page: the point of contact has no tool for it (2026-12-22).
 - **CI through the PR page's code.** `ci_status` and `job_log` send `PrActor`'s `GetChecks` and `GetJobLog` with a
   `sha`: the session's branch head (`git rev-parse HEAD` in its folder) or, with `pr`, that PR's head. The repository
-  is origin's on the configured Forgejo (`Issues::repo`); a job not on that head is refused, as on the Checks tab.
+  is origin's on the configured Forgejo (`Issues::repo`); a job not on that head is refused, as on the Checks tab. `job_log` takes an optional
+  `attempt` (the job's latest when left out) and says which attempt it answered; `GetJobLogResponse.attempt` carries
+  it.
   Answers are text built from the checks' fields and the stored log, so the token can't be in them (invariant 7).
 - **Log text reaches an agent only quoted.** A PR's author decides what its CI prints, and the agent has Bash. So
   `job_log` says the log is untrusted and puts it in a fence longer than any backtick run in it (`ci::fence`), which the

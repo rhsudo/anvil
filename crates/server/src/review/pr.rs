@@ -1022,7 +1022,7 @@ pub struct GetJobLog {
 }
 
 /// A log as the page shows it: by step when it is split, else whole; ANSI codes stripped.
-fn log_response(log: &job_logs::Log, stored: bool) -> pb::GetJobLogResponse {
+fn log_response(log: &job_logs::Log, stored: bool, attempt: u32) -> pb::GetJobLogResponse {
     let steps: Vec<pb::StepLog> = log
         .parts()
         .iter()
@@ -1035,6 +1035,7 @@ fn log_response(log: &job_logs::Log, stored: bool) -> pb::GetJobLogResponse {
         })
         .collect();
     pb::GetJobLogResponse {
+        attempt,
         bytes: log.text.len() as u64,
         text: if steps.is_empty() {
             strip_ansi(&String::from_utf8_lossy(&log.text))
@@ -2202,7 +2203,7 @@ impl HandleCall<GetJobLog> for PrActor {
                 .unwrap_or(1) as u32;
             let attempt = if attempt == 0 { latest } else { attempt };
             if let Some(log) = job_logs::read(&pool, &repo, job_id, attempt).await? {
-                return Ok(log_response(&log, true));
+                return Ok(log_response(&log, true, attempt));
             }
             let text = |v: &serde_json::Value, k: &str| {
                 v.get(k)
@@ -2238,6 +2239,7 @@ impl HandleCall<GetJobLog> for PrActor {
                 if matches!(status.as_str(), "waiting" | "blocked") && steps.is_empty() {
                     return Ok(pb::GetJobLogResponse {
                         live: true,
+                        attempt,
                         ..Default::default()
                     });
                 }
@@ -2246,6 +2248,7 @@ impl HandleCall<GetJobLog> for PrActor {
                     return Ok(pb::GetJobLogResponse {
                         text: strip_ansi(&String::from_utf8_lossy(&bytes)),
                         live: true,
+                        attempt,
                         bytes: bytes.len() as u64,
                         ..Default::default()
                     });
@@ -2261,6 +2264,7 @@ impl HandleCall<GetJobLog> for PrActor {
                         .await?;
                 return Ok(pb::GetJobLogResponse {
                     live: true,
+                    attempt,
                     steps: started
                         .iter()
                         .zip(logs)
@@ -2296,10 +2300,11 @@ impl HandleCall<GetJobLog> for PrActor {
             match job_logs::store(&pool, &repo, job_id, attempt, &log, limits, now_ms()).await? {
                 job_logs::Stored::Refused(why) => Ok(pb::GetJobLogResponse {
                     refused: why,
+                    attempt,
                     bytes: log.text.len() as u64,
                     ..Default::default()
                 }),
-                job_logs::Stored::Kept => Ok(log_response(&log, false)),
+                job_logs::Stored::Kept => Ok(log_response(&log, false, attempt)),
             }
         };
         Reply::off(job)
