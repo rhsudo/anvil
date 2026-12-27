@@ -1,5 +1,6 @@
 // A pull request's page, written once for both layouts (Desktop.svelte, Phone.svelte): loading it, what it waits for, its
-// tab in the URL, and what each tab's name shows. Its Summary is summary.svelte.ts's, its people people.svelte.ts's.
+// tab in the URL, and what each tab's name shows. Its Summary is summary.svelte.ts's, its people people.svelte.ts's,
+// what can be done to it actions.svelte.ts's.
 // Opening the page marks the PR read. A Forgejo PR's route and a Local PR's (`/local/pr`) both show it; a Local PR's
 // Checks are its repository's own workflows, run by Anvil, and it has no tab in the strip.
 import { untrack } from 'svelte';
@@ -12,6 +13,7 @@ import { assistant } from '#lib/mode.svelte.ts';
 import { store, watchQueue } from '#lib/queue.svelte.ts';
 import { resetReview, type Place, type PrRef } from '#lib/review.svelte.ts';
 import type { GetPrResponse, ReviewThread } from '../../client/anvil/v1/pr_pb.ts';
+import { Actions } from './actions.svelte.ts';
 import { guideMark, reviewMark, type GuideMark, type ReviewMark } from './marks.ts';
 import { People } from './people.svelte.ts';
 import { Summary } from './summary.svelte.ts';
@@ -79,6 +81,7 @@ export class PrView {
 
 	readonly summary: Summary;
 	readonly people: People;
+	readonly actions: Actions;
 
 	/** `at`: the PR, and the page's address up to its tab's query: `/pr/o/r/1?` or `/local/pr?path=…&n=1&`. */
 	constructor(at: () => { prRef: PrRef; href: string }) {
@@ -98,6 +101,7 @@ export class PrView {
 		});
 		this.summary = new Summary(this);
 		this.people = new People(this);
+		this.actions = new Actions(this);
 	}
 
 	#load() {
@@ -120,6 +124,7 @@ export class PrView {
 			this.changes?.reset();
 			this.summary.reset();
 			this.people.reset();
+			this.actions.reset();
 		});
 		pr.getPr({ pr: ref })
 			.then((r) => {

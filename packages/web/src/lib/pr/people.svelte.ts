@@ -135,7 +135,7 @@ export class People {
 	async #edit(field: string, add: string[], remove: string[], milestoneId = 0n) {
 		const ref = this.#view.prRef;
 		this.busy = field;
-		this.error = '';
+		this.error = this.#view.actions.error = '';
 		try {
 			const r = await pr.editPrPeople({ pr: ref, field, add, remove, milestoneId });
 			if (ref !== this.#view.prRef) return;

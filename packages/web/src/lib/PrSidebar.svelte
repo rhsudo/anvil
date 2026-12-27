@@ -1,93 +1,19 @@
 <script lang="ts">
 	// The Summary's side column (donor components/PrReadiness.tsx, PrActions.tsx and ConversationSidebar.tsx): merge
 	// readiness and the PR actions, then reviewers with their verdicts, assignees, labels and milestone (pr/people.svelte.ts).
+	// The actions are pr/actions.svelte.ts's.
 	// The server says what each action may do now and why not; every action waits for Forgejo, then shows the PR as it is after.
-	import { ConnectError } from '@connectrpc/connect';
-	import { pr } from '#lib/api.ts';
 	import { btn, Button, Checkbox, input, Inspector, SelectField, TextArea, type InspectorAction, type InspectorField } from '@anvil/design-system';
 	import MergeSheet from '#lib/MergeSheet.svelte';
 	import type { PrView } from '#lib/pr/state.svelte.ts';
-	import type { PrActions } from '../client/anvil/v1/pr_pb.ts';
 
-	let {
-		view,
-		headSha
-	}: {
-		view: PrView;
-		/** The head the page shows: actions are pinned to it. */
-		headSha: string;
-	} = $props();
+	let { view }: { view: PrView } = $props();
 
 	const people = $derived(view.people);
-	const { actions, error, busy, candidates, candidatesError } = $derived(people);
+	const does = $derived(view.actions);
+	const { actions, busy, candidates, candidatesError } = $derived(people);
+	const error = $derived(people.error || does.error);
 	$effect(() => people.follow());
-
-	/** The open confirmation: merge or auto-merge (a sheet), or close (in place of the actions). */
-	let asking = $state<'merge' | 'auto-merge' | 'close' | ''>('');
-	let merging = $state(false);
-	let comment = $state('');
-
-	function done(a: PrActions | undefined) {
-		if (a) people.actions = a;
-		asking = '';
-		comment = '';
-		people.error = '';
-		view.reload();
-	}
-
-	async function run(kind: string, extra: { comment?: string } = {}) {
-		const ref = view.prRef;
-		people.busy = kind;
-		people.error = '';
-		try {
-			const r = await pr.runPrAction({ pr: ref, kind, headSha, ...extra });
-			if (ref === view.prRef) done(r.actions);
-		} catch (e) {
-			if (ref === view.prRef) people.error = ConnectError.from(e).rawMessage;
-		} finally {
-			if (ref === view.prRef) people.busy = '';
-		}
-	}
-
-	const words: Record<string, string> = {
-		merge: 'Merge',
-		'auto-merge': 'Merge when checks succeed',
-		'cancel-auto-merge': 'Cancel auto-merge',
-		'update-merge': 'Update branch by merge',
-		'update-rebase': 'Update branch by rebase',
-		'mark-ready': 'Mark ready for review',
-		'convert-draft': 'Convert to draft',
-		close: 'Close',
-		reopen: 'Reopen',
-		'delete-branch': 'Delete branch'
-	};
-	/** The actions that fit the PR's state; the rest are not shown at all. */
-	const kinds = $derived.by(() => {
-		const a = actions;
-		if (!a) return [];
-		if (a.state !== 'open') return a.state === 'closed' ? ['reopen', 'delete-branch'] : ['delete-branch'];
-		return [
-			a.autoMergeScheduled ? 'cancel-auto-merge' : 'merge',
-			...(a.blocked['auto-merge'] ? [] : ['auto-merge']),
-			'update-merge',
-			'update-rebase',
-			a.draft ? 'mark-ready' : 'convert-draft',
-			'close'
-		];
-	});
-
-	/** The inspector's actions: the server's reason when one cannot run now; Merge is the primary one. */
-	const listed = $derived<InspectorAction[]>(kinds.map((k) => ({ id: k, label: words[k], why: actions?.blocked[k], primary: k === 'merge' })));
-	function act(action: InspectorAction) {
-		if (action.id === 'merge' || action.id === 'auto-merge') {
-			asking = action.id;
-			merging = true;
-		} else if (action.id === 'close') asking = 'close';
-		else void run(action.id);
-	}
-	$effect(() => {
-		if (!merging && (asking === 'merge' || asking === 'auto-merge')) asking = '';
-	});
 
 	const small = 'font-sans text-[12px]';
 </script>
@@ -110,14 +36,12 @@
 	</div>
 {/snippet}
 
-{#if actions}
-	<MergeSheet bind:open={merging} prRef={view.prRef} actions={actions} {headSha} auto={asking === 'auto-merge'} ondone={done} />
-{/if}
+<MergeSheet form={does.merge} />
 
 <Inspector
 	status={actions ? '' : error || 'Loading actions…'}
 	readiness={people.readiness}
-	actions={listed}
+	actions={does.listed.map((a) => ({ ...a, primary: a.id === 'merge' }))}
 	{busy}
 	reviewers={people.reviewers}
 	assignees={actions?.assignees}
@@ -126,15 +50,15 @@
 	editing={people.picking}
 	editBlocked={actions?.editBlocked}
 	onEdit={people.pick}
-	onAction={act}
-	confirming={asking === 'close'}
+	onAction={(a: InspectorAction) => does.act(a.id)}
+	confirming={does.closing}
 >
 	{#snippet confirm()}
 		<div class="flex flex-col gap-2">
-			<TextArea label="Closing comment" rows={2} placeholder="Why close it? (optional)" bind:value={comment} />
+			<TextArea label="Closing comment" rows={2} placeholder="Why close it? (optional)" bind:value={does.comment} />
 			<div class="flex gap-2">
-				<button type="button" class={btn('primary')} disabled={!!busy} onclick={() => run('close', { comment })}>Close PR</button>
-				<Button variant="ghost" onclick={() => (asking = '')}>Cancel</Button>
+				<button type="button" class={btn('primary')} disabled={!!busy} onclick={does.close}>Close PR</button>
+				<Button variant="ghost" onclick={() => (does.closing = false)}>Cancel</Button>
 			</div>
 		</div>
 	{/snippet}

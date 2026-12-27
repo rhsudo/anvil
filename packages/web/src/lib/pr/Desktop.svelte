@@ -100,7 +100,7 @@
 				</div>
 			</div>
 			<div class={inspector ? 'grid min-h-0' : 'hidden'}>
-				<PrSidebar {view} headSha={p.headSha} />
+				<PrSidebar {view} />
 			</div>
 		</div>
 	</div>

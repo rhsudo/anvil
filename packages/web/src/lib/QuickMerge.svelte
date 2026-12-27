@@ -7,12 +7,12 @@
 	import { prParams } from '#lib/links.ts';
 	import MergeSheet from '#lib/MergeSheet.svelte';
 	import type { PullRequest } from '../client/anvil/v1/queue_pb.ts';
+	import { MergeForm } from '#lib/pr/actions.svelte.ts';
 	import type { PrActions } from '../client/anvil/v1/pr_pb.ts';
 
 	let { member }: { member: PullRequest } = $props();
 
 	let actions = $state<PrActions>();
-	let merging = $state(false);
 	/** Why it cannot merge now: Forgejo's reason, or the read that failed. */
 	let note = $state('');
 	let noting = $state(false);
@@ -20,6 +20,11 @@
 		const p = prParams(member.repo, member.number);
 		return { owner: p.owner, repo: p.repo, index: member.number };
 	});
+
+	const form = new MergeForm(
+		() => ({ prRef, actions, headSha: member.headSha }),
+		(a) => (actions = a)
+	);
 
 	async function start() {
 		note = '';
@@ -30,15 +35,13 @@
 			note = ConnectError.from(e).rawMessage;
 		}
 		if (note) noting = true;
-		else merging = true;
+		else form.start();
 	}
 </script>
 
 <div class="shrink-0">
 	<Button onclick={start}>Merge</Button>
-	{#if actions}
-		<MergeSheet bind:open={merging} {prRef} {actions} headSha={member.headSha} ondone={(a: PrActions) => (actions = a)} />
-	{/if}
+	<MergeSheet {form} />
 	<Sheet bind:open={noting} title="Merge" label="Merge #{member.number}">
 		<p role="status" class="m-0 font-sans text-[12px]">{note}</p>
 		{#snippet footer()}<Button onclick={() => (noting = false)}>Close</Button>{/snippet}

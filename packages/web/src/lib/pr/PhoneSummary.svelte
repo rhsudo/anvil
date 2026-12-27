@@ -15,7 +15,7 @@
 
 	let { view }: { view: PrView } = $props();
 
-	const { summary: story, people, p } = $derived(view);
+	const { summary: story, people } = $derived(view);
 	const { data: summary, open, rows, events } = $derived(story);
 	const { actions, readiness, picking, candidates } = $derived(people);
 	$effect(() => people.follow());
@@ -207,10 +207,6 @@
 					</div>
 				{/each}
 			</div>
-			{#if p?.url.startsWith('http')}
-				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the PR on Forgejo -->
-				<a class={phone.row(true)} href={p.url} target="_blank" rel="noreferrer"><Icon name="external" size={22} class="text-muted-foreground" /><span class="{phone.rowText} {phone.rowTitle}">Open in Forgejo</span></a>
-			{/if}
 		</section>
 	{/if}
 </div>

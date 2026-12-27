@@ -5,13 +5,14 @@
 -->
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { EmptyState, PhoneSections, bannerTone, phone } from '@anvil/design-system';
+	import { EmptyState, Icon, PhoneSections, bannerTone, phone } from '@anvil/design-system';
 	import { assistant } from '#lib/mode.svelte.ts';
 	import type { PrRef } from '#lib/review.svelte.ts';
 	import { WAITING_TABS } from '#lib/shell/pages.ts';
 	import TopBar from '#lib/shell/TopBar.svelte';
 	import Title from '#lib/Title.svelte';
 	import Desktop from './Desktop.svelte';
+	import PhoneActions from './PhoneActions.svelte';
 	import PhoneSummary from './PhoneSummary.svelte';
 	import type { PrView } from './state.svelte.ts';
 
@@ -24,6 +25,8 @@
 	$effect.pre(() => {
 		if (!waits) opened = undefined;
 	});
+
+	let menu = $state(false);
 
 	// The tabs' marks, read again when a tab is left and when the page comes back to the front.
 	$effect(() => {
@@ -53,7 +56,9 @@
 	</div>
 {:else}
 	<Title page="{p.title} · #{p.number}" />
-	<TopBar sub="{view.state} · {p.repo} · +{p.additions} −{p.deletions} · {files.length} {files.length === 1 ? 'file' : 'files'}" />
+	<TopBar sub="{view.state} · {p.repo} · +{p.additions} −{p.deletions} · {files.length} {files.length === 1 ? 'file' : 'files'}">
+		<button type="button" class={phone.iconBtn} aria-label="More actions" aria-haspopup="dialog" onclick={() => (menu = true)}><Icon name="more" size={22} /></button>
+	</TopBar>
 	<div class="flex h-full min-h-0 flex-col">
 		<!-- A tab switch keeps the focus (SvelteKit's `reset`, read from ancestors). -->
 		<div class="flex-none" data-sveltekit-reset="false"><PhoneSections label="Pull request" sections={view.tabs} current={tab} /></div>
@@ -81,5 +86,6 @@
 		{:else}
 			<PhoneSummary {view} />
 		{/if}
+		<PhoneActions {view} foot={tab === 'summary'} bind:menu />
 	</div>
 {/if}
