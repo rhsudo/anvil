@@ -27,6 +27,8 @@ Anvil adds two entries to Tailscale, one for itself and one for VS Code's previe
 3. Tap Share, then **Add to Home Screen**.
 4. Open the new icon. It may ask for the password once more, since iOS can keep its sign-in apart from Safari's.
 
+An icon added before 2026-12-27 leaves an empty strip below the tabs. iOS reads the status bar's setting only when an icon is added: remove the icon and add it again.
+
 A browser stays signed in until you sign it out, change the password, or don't use it for 30 days.
 
 ## On a Mac with no screen

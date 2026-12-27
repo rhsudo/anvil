@@ -127,7 +127,8 @@ void test('Anvil is an app on an iPhone\'s home screen: its icon is inside each 
 	for (const page of [app, password]) {
 		assert.match(page, /<meta name="viewport" content="[^"]*\bviewport-fit=cover"/);
 		assert.match(page, /<meta name="apple-mobile-web-app-capable" content="yes"/);
-		assert.match(page, /<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/);
+		// Never black-translucent: iOS then cuts the status bar's height off the page's end (bugs.webkit.org/313800).
+		assert.match(page, /<meta name="apple-mobile-web-app-status-bar-style" content="black"/);
 		assert.ok(page.includes(`<link rel="apple-touch-icon" href="data:image/png;base64,${icon}"`), 'the icon needs no request, which would need a sign-in');
 	}
 	// Without its cookie the manifest is refused; the password page has none to ask with.
