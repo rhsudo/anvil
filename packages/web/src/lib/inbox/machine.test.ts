@@ -8,7 +8,7 @@ const flush = () => new Promise((r) => setImmediate(r));
 
 /** The machine on thread `t1`, with `draft` typed. */
 function writing(draft: Partial<Draft>) {
-	const actor = createActor(inboxMachine).start();
+	const actor = createActor(inboxMachine, { input: {} }).start();
 	actor.send({ type: 'OPEN', open: { kind: 'thread', id: 't1' }, tags: ['starter'] });
 	actor.send({ type: 'WRITE', draft });
 	const now = () => actor.getSnapshot();

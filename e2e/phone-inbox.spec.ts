@@ -4,36 +4,15 @@ import { devices, type Page } from '@playwright/test';
 import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, test } from './anvil.ts';
-import { api, buildApprovedPlan, fake, PLAN, repo, say, screen, setUpGoal, startGoal } from './goal.ts';
+import { api, buildApprovedPlan, PLAN, repo, say, screen, setUpGoal, startGoal } from './goal.ts';
+import { agents, back, ok, onComputer, start, title } from './phone.ts';
 
 test.use({ ...devices['iPhone 15'] });
 
-/** Calls Anvil; its answer. */
-async function ok(page: Page, method: string, data: object) {
-	const r = await api(page, method, data);
-	expect(r.ok(), `${method}: ${await r.text()}`).toBe(true);
-	return (await r.json()) as Record<string, any>;
-}
-
-const agents = (page: Page) => ok(page, 'SettingsService/UpdateSettings', { settings: { terminals: { claudeCommand: fake, piCommand: fake } } });
-const start = async (page: Page, cwd: string, session: object) => (await ok(page, 'TerminalService/StartTerminal', { kind: 'claude', cwd, prompt: '', purpose: '', ...session })).session.id as string;
 const thread = async (page: Page, repo: string, subject: string, body = 'Hi') => (await ok(page, 'InboxService/StartThread', { repo, subject, body, tags: [] })).threadId as string;
 
 const list = (page: Page, name: string) => page.getByRole('region', { name, exact: true });
-const title = (page: Page) => page.locator('header').getByRole('heading', { level: 1 });
-const back = (page: Page) => page.getByRole('link', { name: 'Back', exact: true });
 const tabs = (page: Page) => page.getByRole('navigation', { name: 'Main' });
-
-/** Runs `what` with a computer's window: a terminal can be typed in there. */
-async function onComputer<T>(page: Page, what: () => Promise<T>): Promise<T> {
-	const phone = page.viewportSize()!;
-	await page.setViewportSize({ width: 1280, height: 720 });
-	try {
-		return await what();
-	} finally {
-		await page.setViewportSize(phone);
-	}
-}
 
 /** Runs `what` on this file's database. */
 function stored<T>(what: (db: DatabaseSync) => T): T {
@@ -107,21 +86,15 @@ test('what waits comes first, then threads, with the repository filter and close
 	await half.fill('Half a reply');
 	await back(page).click();
 
-	// A proposal is a page of its own: it has no phone layout yet, so its desktop version opens from the note, and Back
-	// leads to the list.
+	// A proposal is a page of its own, and Back leads to the list (phone-proposals.spec.ts decides them).
 	await waiting.getByRole('link', { name: 'Read it: Issue: Sort the notes' }).click();
 	await expect(tabs(page)).toHaveCount(0);
-	await page.getByRole('button', { name: 'Open the desktop version' }).click();
 	const review = page.getByRole('region', { name: 'Proposed issue' });
 	await expect(review.getByTestId('proposal-title')).toHaveText('Sort the notes');
 	await back(page).click();
 	await expect(page).toHaveURL('/inbox');
 	await expect(tabs(page)).toBeVisible();
 	await expect(waiting.getByRole('heading', { level: 3 })).toHaveCount(2);
-	// Opened again, it says so again.
-	await waiting.getByRole('link', { name: 'Read it: Issue: Sort the notes' }).click();
-	await expect(page.getByTestId('no-phone-layout')).toBeVisible();
-	await back(page).click();
 	await threads.getByRole('link').click();
 	await expect(half).toHaveValue('Half a reply');
 

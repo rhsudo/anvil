@@ -70,7 +70,7 @@ Anvil is for one person, on that person's machine. It listens on this machine on
 
 **Not trusted:**
 
-- **A browser that hasn't signed in**, on this Mac or on your Tailscale network. It gets the password page and nothing else.
+- **A browser that hasn't signed in**, on this Mac or on your Tailscale network. It gets the password page and nothing else. A tab whose sign-in ended keeps what was half typed in it (a reply, a comment) in its own `sessionStorage` until the next sign-in there, never a password.
 - **Any other website you have open.** A request must come from Anvil's own page, by its address, or it is refused.
 - **Other users of this Mac.** They can reach the address, and need the password.
 

@@ -7,6 +7,7 @@
 	import { Icon, PhoneCard, PhoneComposer, PhoneRow, PhoneSelect, PhoneTextField, phone, type IconName } from '@anvil/design-system';
 	import { clock, short } from '#lib/duration.ts';
 	import { assistant } from '#lib/mode.svelte.ts';
+	import PhoneProposal from '#lib/proposals/PhoneProposal.svelte';
 	import TopBar from '#lib/shell/TopBar.svelte';
 	import Title from '#lib/Title.svelte';
 	import { folderName, sessionName } from '#lib/terminals.svelte.ts';
@@ -14,7 +15,7 @@
 
 	let { inbox }: { inbox: Inbox } = $props();
 
-	const { thread, step, ci } = $derived(inbox);
+	const { thread, step, ci, proposalSession } = $derived(inbox);
 
 	/** What a card that waits is, and what its button says. */
 	const CARD: Record<InboxRow['kind'], { icon: IconName; act: string }> = {
@@ -253,10 +254,16 @@
 			</div>
 		</div>
 	</div>
+{:else if proposalSession}
+	<Title page={inbox.proposalName ?? 'Proposal'} />
+	<TopBar sub="{folderName(proposalSession.repo)} · {sessionName(proposalSession)}">
+		{#if proposalSession}<a class={phone.iconBtn} href="{resolve('/local/terminal')}?id={encodeURIComponent(proposalSession.id)}" aria-label="Open its session"><Icon name="terminal" size={22} /></a>{/if}
+	</TopBar>
+	{#key proposalSession.id}<PhoneProposal id={proposalSession.id} proposal={inbox.proposal?.p} />{/key}
 {:else}
 	<!-- What was open is settled, here or elsewhere, or the lists aren't in yet. -->
 	<Title page="Inbox" />
 	<p class="p-4 font-sans text-[15px] text-muted-foreground">
-		{inbox.kind === 'step' ? 'Ticked: that step no longer waits for you.' : inbox.kind === 'ci' ? 'CI is green there again: nothing waits for you.' : 'That thread is no longer here.'}
+		{inbox.kind === 'proposal' ? 'Decided: that proposal no longer waits for you.' : inbox.kind === 'step' ? 'Ticked: that step no longer waits for you.' : inbox.kind === 'ci' ? 'CI is green there again: nothing waits for you.' : 'That thread is no longer here.'}
 	</p>
 {/if}

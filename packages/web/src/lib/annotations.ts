@@ -9,7 +9,7 @@ export type Annotation = {
 	/** The selected text (empty for the overall comment). */
 	originalText: string;
 	text: string;
-	/** Where the selection starts in the proposal's text (its `textContent`), for document order and the highlight. */
+	/** Where the selection starts in the proposal's text (proposals/quote.ts), for document order and the highlight. */
 	offset: number;
 	/** How long the selection is in that text (block breaks count as nothing there, unlike in `originalText`). */
 	length?: number;

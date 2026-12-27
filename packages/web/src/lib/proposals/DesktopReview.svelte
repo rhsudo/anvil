@@ -6,61 +6,28 @@
 	A goal's plan (goals/group-sessions, `kind` plan) is reviewed the same way, with its parsed groups and steps below.
 -->
 <script lang="ts">
-	import { goal, issue } from './api.ts';
-	import Challenges from './Challenges.svelte';
-	import Editor from './Editor.svelte';
-	import NoteField from './NoteField.svelte';
-	import { TALK_HINT } from './board.ts';
-	import { exportAnnotations, type Annotation } from './annotations.ts';
-	import { fences } from './diagrams/fences.ts';
-	import { startRequest } from './optimistic.ts';
 	import { btn, Icon, SegmentedControl, toneText } from '@anvil/design-system';
-	import { GoalPrs } from '../client/anvil/v1/goal_pb.ts';
-	import { PRS } from './goalPrs.ts';
-	import { Decision, type Proposal } from '../client/anvil/v1/issue_pb.ts';
+	import type { Proposal } from '../../client/anvil/v1/issue_pb.ts';
+	import type { Annotation } from '../annotations.ts';
+	import { TALK_HINT } from '../board.ts';
+	import Challenges from '../Challenges.svelte';
+	import { fences } from '../diagrams/fences.ts';
+	import Editor from '../Editor.svelte';
+	import { PRS } from '../goalPrs.ts';
+	import NoteField from '../NoteField.svelte';
+	import { highlight, quoteOf, rangeOf, type Quote } from './quote.ts';
+	import { Review } from './review.svelte.ts';
 
 	let { proposal, onapproved }: { proposal: Proposal; onapproved?: (issueId: string) => void } = $props();
 
-	let annotations = $state<Annotation[]>([]);
-	let overall = $state('');
-	let pick = $state<{ text: string; offset: number; length: number; top: number } | null>(null);
-	let draft = $state<{ text: string; offset: number; length: number; comment: string } | null>(null);
-	let sending = $state<'pending' | 'failed' | ''>('');
-	let error = $state('');
+	// One per proposal: SessionPanels draws a newer one anew.
+	// svelte-ignore state_referenced_locally
+	const form = new Review(proposal, onapproved);
+	const { draft, noun, groups, council } = form;
+
+	let pick = $state<{ quote: Quote; top: number } | null>(null);
 	let body = $state<HTMLDivElement>();
 	let panel = $state<HTMLDivElement>();
-
-	/** How many pull requests the goal opens: a choice from two groups on, one per group until the reader picks. */
-	let prs = $state(GoalPrs.PER_GROUP);
-
-	// A newer proposal (after a deny) starts with no annotations.
-	let seen = '';
-	$effect.pre(() => {
-		const key = `${proposal.sessionId}/${proposal.n}`;
-		if (key !== seen) {
-			seen = key;
-			annotations = [];
-			overall = '';
-			pick = draft = null;
-			prs = GoalPrs.PER_GROUP;
-		}
-	});
-
-	// A group's plan-mode plan (`kind` draft, goals/workflow-in-app) is decided like a goal's plan, without groups.
-	// So is a step's corrected verify. Only an issue's proposal goes to the issues service.
-	const forIssue = $derived(proposal.kind === 'issue');
-	const correction = $derived(proposal.kind === 'verify');
-	const noun = $derived(correction ? 'verify correction' : proposal.kind);
-	type Groups = { groups: { n: number; title: string; facts: string[]; steps: { id: string; text: string; verify?: string | null }[] }[] };
-	// The plan council's word on a goal plan (goals/council.rs), read before the plan reached the reader.
-	type Council = { council?: { reported: boolean; challenges: { id: string; text: string; resolution: string }[] } };
-	const parsed = $derived(proposal.kind === 'plan' ? (JSON.parse(proposal.json || '{}') as Partial<Groups> & Council) : {});
-	const groups = $derived(parsed.groups ?? []);
-	const council = $derived(parsed.council);
-
-	const all = $derived<Annotation[]>(
-		overall.trim() ? [{ id: 'overall', type: 'GLOBAL_COMMENT', originalText: '', text: overall, offset: 0 }, ...annotations] : annotations
-	);
 
 	function selected() {
 		const sel = getSelection();
@@ -69,23 +36,18 @@
 		if (!body.contains(range.commonAncestorContainer)) return void (pick = null);
 		const text = sel.toString().trim();
 		if (!text) return void (pick = null);
-		const before = document.createRange();
-		before.setStart(body, 0);
-		before.setEnd(range.startContainer, range.startOffset);
 		const top = range.getBoundingClientRect().bottom - panel.getBoundingClientRect().top + panel.scrollTop;
-		// Range text matches the body's textContent, which the highlight walks; the selection's text (with line breaks
-		// between blocks) is what the agent is quoted.
-		pick = { text, offset: before.toString().length, length: range.toString().length, top };
+		pick = { quote: quoteOf(body, range, text), top };
 	}
 
 	function compose(first = '') {
-		if (pick) draft = { text: pick.text, offset: pick.offset, length: pick.length, comment: first };
+		if (pick) draft.writing = { ...pick.quote, comment: first };
 		pick = null;
 	}
 
 	// Plannotator's toolbar: with text selected, typing a character opens the comment with it.
 	function typed(e: KeyboardEvent) {
-		if (!pick || draft || e.metaKey || e.ctrlKey || e.altKey) return;
+		if (!pick || draft.writing || e.metaKey || e.ctrlKey || e.altKey) return;
 		// Typing in a field (focus moved there with Tab, which keeps the selection) is that field's.
 		const t = e.target as HTMLElement | null;
 		if (t?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
@@ -98,37 +60,13 @@
 	}
 
 	function save() {
-		if (!draft) return;
-		annotations = [...annotations, { id: crypto.randomUUID(), type: 'COMMENT', originalText: draft.text, text: draft.comment, offset: draft.offset, length: draft.length }];
-		draft = null;
+		form.comment();
 		getSelection()?.removeAllRanges();
-	}
-
-	// Each comment's text is marked in the proposal with the CSS Custom Highlight API, leaving the rendered HTML as is.
-	/** The comment's text in the rendered proposal, found by its offset in the body's text. */
-	function rangeOf(a: Annotation): Range[] {
-		if (!body) return [];
-		const nodes: Text[] = [];
-		const walk = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-		while (walk.nextNode()) nodes.push(walk.currentNode as Text);
-		const at = (pos: number): [Text, number] | undefined => {
-			for (const n of nodes) {
-				if (pos >= 0 && pos <= n.length) return [n, pos];
-				pos -= n.length;
-			}
-		};
-		const start = at(a.offset);
-		const end = at(a.offset + (a.length ?? a.originalText.length));
-		if (!start || !end) return [];
-		const r = document.createRange();
-		r.setStart(...start);
-		r.setEnd(...end);
-		return [r];
 	}
 
 	/** Scrolls the panel to a comment's highlight. */
 	function jump(a: Annotation) {
-		const [r] = rangeOf(a);
+		const [r] = rangeOf(body, a);
 		if (!r || !panel) return;
 		panel.scrollTo({ top: r.getBoundingClientRect().top - panel.getBoundingClientRect().top + panel.scrollTop - 48, behavior: 'smooth' });
 	}
@@ -148,54 +86,29 @@
 	const POP = 460;
 	function clicked(e: MouseEvent) {
 		// A click that ends a selection is the start of a new comment, not a look at one.
-		if (draft || !panel || !getSelection()?.isCollapsed) return;
-		const a = annotations.find((x) => rangeOf(x).some((r) => [...r.getClientRects()].some((b) => e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom)));
+		if (draft.writing || !panel || !getSelection()?.isCollapsed) return;
+		const a = draft.annotations.find((x) => rangeOf(body, x).some((r) => [...r.getClientRects()].some((b) => e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom)));
 		if (!a) return;
-		const box = rangeOf(a)[0].getBoundingClientRect();
+		const box = rangeOf(body, a)[0].getBoundingClientRect();
 		const at = panel.getBoundingClientRect();
 		pop = { id: a.id, top: box.bottom - at.top + panel.scrollTop + 4, left: Math.max(12, Math.min(box.left - at.left, at.width - POP - 12)) };
 	}
 
-	$effect(() => {
-		if (!body || typeof CSS === 'undefined' || !('highlights' in CSS)) return;
-		const ranges = annotations.flatMap(rangeOf);
-		CSS.highlights.set('anvil-annotation', new Highlight(...ranges));
-		return () => CSS.highlights.delete('anvil-annotation');
-	});
-
-	function decide(decision: Decision) {
-		error = '';
-		const about: [string, string] = forIssue ? ['Issue Feedback', 'issue'] : correction ? ['Verify Feedback', 'verify correction'] : ['Plan Feedback', 'plan'];
-		const feedback = decision === Decision.APPROVE || (decision === Decision.TALK && !all.length) ? '' : exportAnnotations(all, ...about);
-		startRequest(
-			async () => {
-				const { issueId, sessionId } = proposal;
-				const choice = groups.length > 1 && decision !== Decision.DENY && decision !== Decision.TALK ? prs : GoalPrs.UNSPECIFIED;
-				if (!forIssue) return void (await goal.decideGoalProposal({ sessionId, decision, feedback, prs: choice }));
-				await issue.decideProposal({ sessionId, decision, feedback });
-				if (decision !== Decision.DENY) onapproved?.(issueId);
-			},
-			(state, e) => {
-				sending = state;
-				error = e;
-			},
-			() => (sending = '')
-		);
-	}
+	$effect(() => highlight(body, draft.annotations));
 </script>
 
 <!-- Capture: the terminal beside it must not get the key that opens the comment. -->
 <svelte:window onkeydowncapture={typed} />
-<svelte:document onselectionchange={() => draft || selected()} />
+<svelte:document onselectionchange={() => draft.writing || selected()} />
 
 <div class="flex h-full flex-col overflow-hidden rounded-md border bg-card" role="region" aria-label="Proposed {noun}">
 	<div bind:this={panel} class="relative flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-3">
 		<div class="flex flex-wrap items-baseline justify-between gap-2">
 			<p class="m-0 text-[length:var(--type-caption)] font-medium text-[var(--ds-warning)]">Waiting for you · proposal {proposal.n}</p>
 			<div class="flex items-center gap-2 text-[11px] text-muted-foreground">
-				{#if annotations.length && layout === 'below'}
+				{#if draft.annotations.length && layout === 'below'}
 					<button type="button" class="font-mono hover:text-foreground" onclick={() => list?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-						>{annotations.length} {annotations.length === 1 ? 'comment' : 'comments'} ↓</button
+						>{draft.annotations.length} {draft.annotations.length === 1 ? 'comment' : 'comments'} ↓</button
 					>
 				{/if}
 				<span role="group" aria-label="Comments layout" class="inline-flex overflow-hidden rounded border border-border">
@@ -250,19 +163,19 @@
 				<button type="button" class="{btn('primary')} gap-1.5" onmousedown={(e) => e.preventDefault()} onclick={() => compose()}><Icon name="comment" size={14} />Comment</button>
 			</div>
 		{/if}
-		{#if draft}
+		{#if draft.writing}
 			<div class="flex flex-col gap-1 rounded-md border p-2" role="group" aria-label="New comment">
-				<p class="m-0 truncate text-[length:var(--type-caption)] text-muted-foreground">On “{draft.text}”</p>
-				<Editor bind:value={draft.comment} label="Comment" height={110} onsave={save} oncancel={() => (draft = null)} />
+				<p class="m-0 truncate text-[length:var(--type-caption)] text-muted-foreground">On “{draft.writing.text}”</p>
+				<Editor bind:value={draft.writing.comment} label="Comment" height={110} onsave={save} oncancel={() => (draft.writing = null)} />
 				<div class="flex gap-2">
 					<button type="button" class={btn()} onclick={save}>Add comment</button>
-					<button type="button" class={btn('ghost')} onclick={() => (draft = null)}>Cancel</button>
+					<button type="button" class={btn('ghost')} onclick={() => (draft.writing = null)}>Cancel</button>
 				</div>
 			</div>
 		{/if}
 
 		{#if pop}
-			{#each annotations.filter((x) => x.id === pop?.id) as a (a.id)}
+			{#each draft.annotations.filter((x) => x.id === pop?.id) as a (a.id)}
 				<div
 					class="absolute z-20 flex max-w-[calc(100%-24px)] flex-col gap-1.5 rounded-md border bg-popover p-2 shadow-lg"
 					style="top: {pop.top}px; left: {pop.left}px; width: {POP}px"
@@ -274,7 +187,7 @@
 					<button type="button" class="absolute top-1 right-1 grid size-6 place-content-center rounded text-muted-foreground hover:bg-muted hover:text-foreground" aria-label="Close" onclick={() => (pop = null)}
 						><Icon name="x" size={14} /></button
 					>
-					<div class="pr-7"><NoteField bind:value={a.text} label="Comment" onremove={() => ((annotations = annotations.filter((x) => x.id !== a.id)), (pop = null))} /></div>
+					<div class="pr-7"><NoteField bind:value={a.text} label="Comment" onremove={() => (form.remove(a), (pop = null))} /></div>
 				</div>
 			{/each}
 		{/if}
@@ -284,46 +197,40 @@
 
 	<!-- Always in view: the overall comment and the decision. -->
 	<footer class="flex flex-col gap-2 border-t border-border bg-card p-3">
-		{#if layout === 'footer' && annotations.length}
+		{#if layout === 'footer' && draft.annotations.length}
 			<details open class="group/c">
-				<summary class="cursor-pointer text-[length:var(--type-caption)] text-muted-foreground">{annotations.length} {annotations.length === 1 ? 'comment' : 'comments'}</summary>
+				<summary class="cursor-pointer text-[length:var(--type-caption)] text-muted-foreground">{draft.annotations.length} {draft.annotations.length === 1 ? 'comment' : 'comments'}</summary>
 				<div class="mt-1.5 max-h-40 overflow-auto">{@render comments('flex flex-col gap-1.5')}</div>
 			</details>
 		{/if}
-		<NoteField bind:value={overall} label="Overall comment" placeholder="Anything about the {noun} as a whole." />
+		<NoteField bind:value={draft.overall} label="Overall comment" placeholder="Anything about the {noun} as a whole." />
 		{#if groups.length > 1}
 			<div class="flex flex-col gap-1">
 				<div class="flex flex-wrap items-center gap-2">
 					<span class="text-[length:var(--type-control)]">Pull requests</span>
-					<SegmentedControl label="Pull requests" items={PRS} value={String(prs)} onchange={(to: string) => (prs = Number(to))} />
+					<SegmentedControl label="Pull requests" items={PRS} value={String(draft.prs)} onchange={(to: string) => (draft.prs = Number(to))} />
 				</div>
-				{#if prs === GoalPrs.PER_GROUP}
-					<p class="m-0 text-[length:var(--type-caption)] text-muted-foreground">Each builds on the one before. They merge oldest first, while later groups are built.</p>
-				{:else if groups.length > 2}
-					<p class="m-0 text-[length:var(--type-caption)] {toneText('warn')}" data-testid="one-pr-warning">All {groups.length} groups land in one pull request: it is large to review, and nothing merges before the last group.</p>
-				{:else}
-					<p class="m-0 text-[length:var(--type-caption)] text-muted-foreground">Nothing merges before the last group.</p>
-				{/if}
+				<p class="m-0 text-[length:var(--type-caption)] {form.prsHelp.warn ? toneText('warn') : 'text-muted-foreground'}" data-testid={form.prsHelp.warn ? 'one-pr-warning' : undefined}>{form.prsHelp.text}</p>
 			</div>
 		{/if}
-		{#if error}<p role="alert" class="m-0 text-[var(--ds-danger)]">{error}</p>{/if}
+		{#if form.error}<p role="alert" class="m-0 text-[var(--ds-danger)]">{form.error}</p>{/if}
 		<div class="flex flex-wrap gap-2">
-			<button type="button" class={btn('primary')} disabled={sending === 'pending'} onclick={() => decide(Decision.APPROVE)}>Approve</button>
-			<button type="button" class={btn()} disabled={sending === 'pending' || !all.length} onclick={() => decide(Decision.APPROVE_WITH_FEEDBACK)}>Approve with feedback</button>
-			<button type="button" class={btn()} disabled={sending === 'pending' || !all.length} onclick={() => decide(Decision.DENY)}>Deny with feedback</button>
-			{#if proposal.kind === 'plan'}<button type="button" class={btn()} disabled={sending === 'pending'} title={TALK_HINT} onclick={() => decide(Decision.TALK)}>Talk it through</button>{/if}
-			{#if sending === 'pending'}<span class="self-center text-[length:var(--type-caption)] text-muted-foreground" role="status">Sending…</span>{/if}
+			<button type="button" class={btn('primary')} disabled={form.busy} onclick={form.approve}>Approve</button>
+			<button type="button" class={btn()} disabled={form.busy || !form.all.length} onclick={form.approveWithFeedback}>Approve with feedback</button>
+			<button type="button" class={btn()} disabled={form.busy || !form.all.length} onclick={form.deny}>Deny with feedback</button>
+			{#if proposal.kind === 'plan'}<button type="button" class={btn()} disabled={form.busy} title={TALK_HINT} onclick={form.talk}>Talk it through</button>{/if}
+			{#if form.busy}<span class="self-center text-[length:var(--type-caption)] text-muted-foreground" role="status">Sending…</span>{/if}
 		</div>
 	</footer>
 </div>
 
 {#snippet comments(cls: string)}
-	{#if annotations.length}
+	{#if draft.annotations.length}
 		<ul bind:this={list} class="m-0 list-none pl-0 {cls}" aria-label="Comments">
-			{#each annotations as a (a.id)}
+			{#each draft.annotations as a (a.id)}
 				<li class="rounded-md border p-2 text-[length:var(--type-control)]">
 					<button type="button" class="block w-full truncate text-left text-muted-foreground hover:text-foreground" title="Show it in the {noun}" onclick={() => jump(a)}>“{a.originalText}”</button>
-					<NoteField bind:value={a.text} label="Comment" onremove={() => (annotations = annotations.filter((x) => x.id !== a.id))} />
+					<NoteField bind:value={a.text} label="Comment" onremove={() => form.remove(a)} />
 				</li>
 			{/each}
 		</ul>

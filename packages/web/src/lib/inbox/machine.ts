@@ -64,12 +64,12 @@ function settled({ drafts, from, taken, then }: Context): Draft {
 }
 
 export const inboxMachine = setup({
-	types: { context: {} as Context, events: {} as Event },
+	types: { context: {} as Context, events: {} as Event, input: undefined as { drafts?: Context['drafts'] } | undefined },
 	actors: { call: fromPromise(({ input }: { input: () => Promise<unknown> }) => input()) }
 }).createMachine({
 	id: 'inbox',
 	type: 'parallel',
-	context: { id: '', key: '', drafts: {}, error: '', call: () => Promise.resolve(), then: {}, from: '', taken: EMPTY },
+	context: ({ input }) => ({ id: '', key: '', drafts: input?.drafts ?? {}, error: '', call: () => Promise.resolve(), then: {}, from: '', taken: EMPTY }),
 	on: { WRITE: { actions: assign({ drafts: ({ context, event }) => ({ ...context.drafts, [context.key]: { ...draftOf(context), ...event.draft } }) }) } },
 	states: {
 		open: {

@@ -27,9 +27,13 @@
   }
 }
 
-/* A proposed issue's commented text (ProposalReview.svelte), marked with the CSS Custom Highlight API. */
+/* A proposed issue's commented text (lib/proposals/quote.ts), marked with the CSS Custom Highlight API. */
 ::highlight(anvil-annotation) {
   background-color: color-mix(in oklab, var(--color-amber-400) 40%, transparent);
+}
+/* WebKit paints a mark behind an open modal dialog on the dialog's first text instead. */
+dialog *::highlight(anvil-annotation) {
+  background-color: transparent;
 }
 
 /* Markdown rendered and sanitized by the server (crates/core/src/markdown.rs), shown with one {@html}: its elements

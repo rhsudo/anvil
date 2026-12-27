@@ -52,5 +52,5 @@ const PAGES: Record<RouteId, PhonePage> = {
 export function phonePage(route: RouteId, query: Parameters<typeof openOf>[0]): PhonePage {
 	const { kind } = route === '/inbox' ? openOf(query) : { kind: 'nothing' };
 	if (kind === 'nothing') return PAGES[route];
-	return { tab: 'inbox', name: 'Inbox', back: '/inbox', layout: kind === 'proposal' ? 'ANVIL-443' : 'ready' };
+	return { tab: 'inbox', name: 'Inbox', back: '/inbox', layout: 'ready' };
 }

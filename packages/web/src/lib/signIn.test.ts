@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { leaver, watchSignIn } from './signIn.ts';
+import { keepTyped, leaver, takeTyped, watchSignIn } from './signIn.ts';
 
 const answer = (status: number, headers = {}) => () => Promise.resolve(new Response('', { status, headers }));
 
@@ -32,6 +32,23 @@ void test('refused calls together leave once, for the password page and back', (
 	leave();
 	leave();
 	assert.deepEqual(went, ['/sign-in?to=%2Flocal%2Freview%3Fpath%3D%2Fa%26tab%3Dx']);
+});
+
+void test('what was being typed is kept for the way back, once', () => {
+	const kept = new Map<string, string>();
+	const sessionStorage = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v), removeItem: (k: string) => void kept.delete(k) } as unknown as Storage;
+	const { page, went } = windowAt(false);
+	Object.assign(page, { sessionStorage });
+	let text = 'Half';
+	keepTyped('test', () => ({ text }));
+	keepTyped('broken', () => {
+		throw new Error('cannot be kept');
+	});
+	text = 'Half a reply';
+	leaver(page)();
+	assert.equal(went.length, 1);
+	assert.deepEqual(takeTyped('test', sessionStorage), { text: 'Half a reply' });
+	assert.equal(takeTyped('test', sessionStorage), undefined);
 });
 
 void test('a frame tells the page around it instead', () => {

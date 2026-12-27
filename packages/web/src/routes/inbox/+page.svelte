@@ -16,5 +16,4 @@
 	const inbox = new Inbox();
 </script>
 
-<!-- A proposal has no phone layout yet (shell/pages.ts): the phone's frame opens this one. -->
-{#if phoneWindow() && inbox.kind !== 'proposal'}<Phone {inbox} />{:else}<Desktop {inbox} />{/if}
+{#if phoneWindow()}<Phone {inbox} />{:else}<Desktop {inbox} />{/if}

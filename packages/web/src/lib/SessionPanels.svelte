@@ -8,10 +8,12 @@
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
 	import { btn } from '@anvil/design-system';
-	import { goal, issue } from './api.ts';
-	import InterviewPanel from './InterviewPanel.svelte';
-	import FactsPanel from './FactsPanel.svelte';
-	import ProposalReview from './ProposalReview.svelte';
+	import { goal } from './api.ts';
+	import { Approved } from './proposals/approved.svelte.ts';
+	import DesktopFacts from './proposals/DesktopFacts.svelte';
+	import DesktopInterview from './proposals/DesktopInterview.svelte';
+	import DesktopReview from './proposals/DesktopReview.svelte';
+	import { keyOf } from './proposals/drafts.svelte.ts';
 	import GroupSteps from './GroupSteps.svelte';
 	import IssueActions from './IssueActions.svelte';
 	import { isLive } from './consoleLayout.ts';
@@ -43,13 +45,7 @@
 	const waitsFor = $derived(s ? reviewWaitsFor(s.goalId) : '');
 
 	// After an approval the proposal leaves the list; its issue stays beside the terminal for Save.
-	let approved = $state<Issue | undefined>();
-	async function onapproved(issueId: string) {
-		approved = (await issue.getIssue({ id: issueId })).issue;
-	}
-	$effect(() => {
-		if (proposal || approved?.sessionId !== id) approved = undefined;
-	});
+	const approved = new Approved(() => id, () => !!proposal);
 
 	let error = $state('');
 	async function act(call: () => Promise<unknown>) {
@@ -108,7 +104,7 @@
 </script>
 
 <!-- Quiet mode: no agent's proposal or step shows; they are kept, and show again in Assistant mode. -->
-{#if (proposal || steps || approved || stalled) && assistant()}
+{#if (proposal || steps || approved.issue || stalled) && assistant()}
 	<div
 		bind:this={box}
 		class={fill
@@ -143,9 +139,11 @@
 		{/if}
 		{#if proposal}
 			<aside class="min-h-0">
-				{#if proposal.kind === 'interview'}<InterviewPanel {proposal} />
-				{:else if proposal.kind === 'facts'}<FactsPanel {proposal} />
-				{:else}<ProposalReview {proposal} {onapproved} />{/if}
+				{#key keyOf(proposal)}
+					{#if proposal.kind === 'interview'}<DesktopInterview {proposal} />
+					{:else if proposal.kind === 'facts'}<DesktopFacts {proposal} />
+					{:else}<DesktopReview {proposal} onapproved={approved.show} />{/if}
+				{/key}
 			</aside>
 		{:else if steps && s}
 			<aside class="flex flex-col gap-2 {below ? '' : shut ? 'h-full rounded-md border bg-card' : 'overflow-auto rounded-md border bg-card p-3'}" aria-label="Steps">
@@ -170,11 +168,11 @@
 				{/if}
 				{/if}
 			</aside>
-		{:else if approved}
+		{:else if approved.issue}
 			<aside class="flex flex-col gap-2 {below ? '' : 'rounded-md border bg-card p-3'}" aria-label="Approved issue">
-				<h2 class="text-lg font-semibold">{approved.title}</h2>
-				<IssueActions issue={approved} onchange={(i: Issue) => (approved = i)} />
-				<a class="text-[length:var(--type-control)] underline" href="{resolve('/local/issue')}?id={encodeURIComponent(approved.id)}">Open the issue</a>
+				<h2 class="text-lg font-semibold">{approved.issue.title}</h2>
+				<IssueActions issue={approved.issue} onchange={(i: Issue) => (approved.issue = i)} />
+				<a class="text-[length:var(--type-control)] underline" href="{resolve('/local/issue')}?id={encodeURIComponent(approved.issue.id)}">Open the issue</a>
 			</aside>
 		{/if}
 		{#if error}<p role="alert" class="text-[var(--ds-danger)]">{error}</p>{/if}

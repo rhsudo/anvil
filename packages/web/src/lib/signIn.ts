@@ -7,7 +7,22 @@ const SIGN_IN_FIRST = 'x-anvil-sign-in';
 /** What the workbench's frame tells the page around it (WorkbenchPane). */
 export const SIGNED_OUT = 'signed-out';
 
-type Page = Pick<Window, 'top' | 'parent' | 'postMessage'> & { location: Pick<Location, 'pathname' | 'search' | 'origin' | 'assign' | 'ancestorOrigins'> };
+// What the reader was typing is kept for this tab while it is on the password page, then taken back. Only what a part of
+// the app registers here (the Inbox's and the proposals' drafts); never a password.
+const KEPT = 'anvil.typed.';
+const typed: Record<string, () => unknown> = {};
+
+/** Keeps what `now` returns when the page goes to the password page. */
+export const keepTyped = (name: string, now: () => unknown) => void (typed[name] = now);
+
+/** What was kept under `name`, once. */
+export function takeTyped<T>(name: string, storage = globalThis.sessionStorage): T | undefined {
+	const kept = storage?.getItem(KEPT + name);
+	storage?.removeItem(KEPT + name);
+	return kept ? (JSON.parse(kept) as T) : undefined;
+}
+
+type Page = Pick<Window, 'top' | 'parent' | 'postMessage' | 'sessionStorage'> & { location: Pick<Location, 'pathname' | 'search' | 'origin' | 'assign' | 'ancestorOrigins'> };
 
 /** Leaves `page` for the password page: once, however many of its calls are refused together. */
 export function leaver(page: Page): () => void {
@@ -18,7 +33,14 @@ export function leaver(page: Page): () => void {
 		const { pathname, search, origin, ancestorOrigins } = page.location;
 		// A frame can't show the password page: the page around it goes. Firefox has no `ancestorOrigins`; there it is a tab.
 		if (page.top !== page) return page.parent.postMessage({ type: SIGNED_OUT }, ancestorOrigins?.[0] ?? origin);
-		// Whatever must outlive the page (what the reader was typing: ANVIL-443) is kept here, before it goes.
+		for (const [name, now] of Object.entries(typed)) {
+			// A full storage loses the text, never the way to the password page.
+			try {
+				page.sessionStorage.setItem(KEPT + name, JSON.stringify(now()));
+			} catch (e) {
+				console.error(`keeping what was typed (${name})`, e);
+			}
+		}
 		page.location.assign(`/sign-in?to=${encodeURIComponent(pathname + search)}`);
 	};
 }

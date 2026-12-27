@@ -1,5 +1,5 @@
 <!--
-	A goal setup's facts (goals/group-sessions), after Plannotator's fact review (GoalSetupSurface.tsx, FactsSurface):
+	A goal setup's facts (goals/group-sessions) on a computer, after Plannotator's fact review (GoalSetupSurface.tsx, FactsSurface):
 	one row each with its status dot and icon actions (accept, edit, comment, auto-verify, remove), Accept all and a
 	count in the header. Removed facts fold into a line at the end, each with Restore. Every fact accepted or removed with no comment accepts them; anything else sends the comments back for the
 	agent to revise. When the goal continues another, each fact is marked new, changed or kept, and kept ones arrive
@@ -7,72 +7,19 @@
 	moves the talk to the terminal.
 -->
 <script lang="ts">
-	import { goal } from './api.ts';
-	import { startRequest } from './optimistic.ts';
 	import { btn, Icon, type IconName } from '@anvil/design-system';
-	import Editor from './Editor.svelte';
-	import NoteField from './NoteField.svelte';
-	import { TALK_HINT } from './board.ts';
-	import { Decision, type Proposal } from '../client/anvil/v1/issue_pb.ts';
+	import type { Proposal } from '../../client/anvil/v1/issue_pb.ts';
+	import { TALK_HINT } from '../board.ts';
+	import Editor from '../Editor.svelte';
+	import NoteField from '../NoteField.svelte';
+	import { Facts } from './facts.svelte.ts';
 
 	let { proposal }: { proposal: Proposal } = $props();
 
-	type Fact = { id: string; text: string; automated?: boolean; test?: string };
-	type Item = { id: string; text: string; test: string; automated: boolean; accepted: boolean; removed: boolean; comment: string; mark: '' | 'new' | 'changed' | 'kept'; editing: boolean; draft: string; commenting: boolean };
-
-	let items = $state<Item[]>([]);
-	let overall = $state('');
-	let sending = $state<'pending' | 'failed' | ''>('');
-	let error = $state('');
-
-	let seen = '';
-	$effect.pre(() => {
-		const key = `${proposal.sessionId}/${proposal.n}`;
-		if (key === seen) return;
-		seen = key;
-		overall = '';
-		const j = JSON.parse(proposal.json || '{}') as { facts?: Fact[]; previous?: Fact[] };
-		const previous = j.previous ?? [];
-		items = (j.facts ?? []).map((f) => {
-			const old = previous.find((p) => p.id === f.id);
-			const mark = !previous.length ? '' : !old ? 'new' : old.text.trim() === f.text.trim() ? 'kept' : 'changed';
-			return { id: f.id, text: f.text, test: f.test ?? '', automated: !!f.automated, accepted: mark === 'kept', removed: false, comment: '', mark, editing: false, draft: '', commenting: false };
-		});
-	});
-
-	const open = $derived(items.filter((i) => !i.accepted && !i.removed).length);
-	const commented = $derived(items.filter((i) => i.comment.trim()).length);
-
-	function submit(talk = false) {
-		error = '';
-		const revise = open > 0 || commented > 0;
-		// Talked through, each fact's comment goes with its draft.
-		const about =
-			revise && !talk
-				? `# Facts Feedback\n\n${items
-					.filter((i) => i.comment.trim() || (!i.accepted && !i.removed))
-					.map((i) => `- Fact ${i.id} (“${i.text}”): ${i.comment.trim() || 'not accepted yet'}`)
-					.join('\n')}`
-				: '';
-		const feedback = [about, overall.trim()].filter(Boolean).join('\n\n');
-		const decision = talk ? Decision.TALK : revise ? Decision.DENY : Decision.APPROVE;
-		const facts = items.map(({ id, text, test, automated, accepted, removed, comment }) => ({ id, text, test, automated, accepted, removed, comment }));
-		startRequest(
-			() => goal.decideGoalProposal({ sessionId: proposal.sessionId, decision, feedback, json: JSON.stringify({ facts }) }),
-			(state, e) => {
-				sending = state;
-				error = e;
-			},
-			() => (sending = '')
-		);
-	}
-	function keep(f: Item) {
-		if (f.draft.trim()) f.text = f.draft;
-		f.editing = false;
-	}
-	const live = $derived(items.filter((i) => !i.removed));
-	const removed = $derived(items.filter((i) => i.removed));
-	const accepted = $derived(live.filter((i) => i.accepted).length);
+	// One per proposal: SessionPanels draws a newer one anew.
+	// svelte-ignore state_referenced_locally
+	const form = new Facts(proposal);
+	const { draft } = form;
 	let help = $state(false);
 
 	const HELP: { icon: IconName; label: string; text: string }[] = [
@@ -95,10 +42,10 @@
 			<button
 				type="button"
 				class="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[12px] font-medium text-[var(--ds-success)] hover:bg-[var(--ds-success)]/10 disabled:opacity-50"
-				disabled={!live.length}
-				onclick={() => live.forEach((f) => (f.accepted = true))}><Icon name="check" size={14} />Accept all</button
+				disabled={!form.live.length}
+				onclick={form.acceptAll}><Icon name="check" size={14} />Accept all</button
 			>
-			<span class="font-mono text-[11px] text-muted-foreground" data-testid="accepted">{accepted}/{live.length} accepted</span>
+			<span class="font-mono text-[11px] text-muted-foreground" data-testid="accepted">{form.accepted}/{form.live.length} accepted</span>
 		</div>
 	</header>
 	{#if help}
@@ -109,7 +56,7 @@
 		</ul>
 	{/if}
 	<ul class="m-0 list-none pl-0">
-		{#each live as f (f.id)}
+		{#each form.live as f (f.id)}
 			<li class="flex flex-wrap items-start gap-2.5 border-t border-border/60 px-3 py-2.5" data-testid="fact">
 				<button type="button" class="mt-px shrink-0" aria-label="{f.accepted ? 'Unaccept' : 'Accept'} fact {f.id}" onclick={() => (f.accepted = !f.accepted)}>
 					<span
@@ -120,9 +67,9 @@
 				<div class="min-w-0 flex-1">
 					{#if f.editing}
 						<!-- The edit is a copy: Save keeps it, Cancel leaves the fact as it was. -->
-						<Editor bind:value={f.draft} label="Fact {f.id}" height={90} onsave={() => keep(f)} oncancel={() => (f.editing = false)} />
+						<Editor bind:value={f.draft} label="Fact {f.id}" height={90} onsave={() => form.keep(f)} oncancel={() => (f.editing = false)} />
 						<div class="mt-1.5 flex gap-1">
-							<button type="button" class={btn()} onclick={() => keep(f)}>Save</button>
+							<button type="button" class={btn()} onclick={() => form.keep(f)}>Save</button>
 							<button type="button" class={btn('ghost')} onclick={() => (f.editing = false)}>Cancel</button>
 						</div>
 					{:else}
@@ -149,7 +96,7 @@
 						title={f.editing ? 'Done editing' : 'Edit'}
 						aria-pressed={f.editing}
 						aria-label="Edit fact {f.id}"
-						onclick={() => (f.editing ? (f.editing = false) : ((f.draft = f.text), (f.editing = true)))}><Icon name="edit" size={14} /></button
+						onclick={() => (f.editing ? (f.editing = false) : form.edit(f))}><Icon name="edit" size={14} /></button
 					>
 					<button
 						type="button"
@@ -171,7 +118,7 @@
 						class="{tool} hover:bg-[var(--ds-danger)]/10 hover:text-[var(--ds-danger)]"
 						title="Remove"
 						aria-label="Remove fact {f.id}"
-						onclick={() => ((f.removed = true), (f.accepted = false))}><Icon name="trash" size={14} /></button
+						onclick={() => form.remove(f)}><Icon name="trash" size={14} /></button
 					>
 				</div>
 				<!-- The comment runs the row's full width, under its text and actions. -->
@@ -185,11 +132,11 @@
 			<li class="border-t border-border/60 px-4 py-8 text-center text-[length:var(--type-control)] text-muted-foreground">All facts have been removed.</li>
 		{/each}
 	</ul>
-	{#if removed.length}
+	{#if form.removed.length}
 		<details class="border-t border-border/60 px-3 py-2 text-[12px] text-muted-foreground">
-			<summary class="cursor-pointer">{removed.length} removed</summary>
+			<summary class="cursor-pointer">{form.removed.length} removed</summary>
 			<ul class="m-0 mt-1.5 flex list-none flex-col gap-1 pl-0">
-				{#each removed as f (f.id)}
+				{#each form.removed as f (f.id)}
 					<li class="flex items-baseline gap-2" data-testid="removed-fact">
 						<span class="min-w-0 flex-1 line-through">{f.id}. {f.text}</span>
 						<button type="button" class={btn('ghost')} onclick={() => (f.removed = false)}>Restore</button>
@@ -200,14 +147,14 @@
 	{/if}
 	<footer class="mt-auto flex flex-col gap-2 border-t border-border/60 px-3 py-3">
 		<p class="m-0 text-[length:var(--type-caption)] text-muted-foreground">
-			{open || commented ? `${open} not decided, ${commented} commented: sending asks the agent to revise.` : 'All decided: sending accepts them.'}
+			{form.outcome}
 		</p>
-		{#if error}<p role="alert" class="m-0 text-[var(--ds-danger)]">{error}</p>{/if}
-		<NoteField bind:value={overall} label="Overall note" placeholder="Anything about the facts as a whole" />
+		{#if form.error}<p role="alert" class="m-0 text-[var(--ds-danger)]">{form.error}</p>{/if}
+		<NoteField bind:value={draft.overall} label="Overall note" placeholder="Anything about the facts as a whole" />
 		<div class="flex flex-wrap gap-2">
-			<button type="button" class={btn('primary')} disabled={sending === 'pending'} onclick={() => submit()}>{open || commented ? 'Send for revision' : 'Accept facts'}</button>
-			<button type="button" class={btn()} disabled={sending === 'pending'} title={TALK_HINT} onclick={() => submit(true)}>Talk it through</button>
-			{#if sending === 'pending'}<span class="self-center text-[length:var(--type-caption)] text-muted-foreground" role="status">Sending…</span>{/if}
+			<button type="button" class={btn('primary')} disabled={form.busy} onclick={form.send}>{form.revise ? 'Send for revision' : 'Accept facts'}</button>
+			<button type="button" class={btn()} disabled={form.busy} title={TALK_HINT} onclick={form.talk}>Talk it through</button>
+			{#if form.busy}<span class="self-center text-[length:var(--type-caption)] text-muted-foreground" role="status">Sending…</span>{/if}
 		</div>
 	</footer>
 </div>

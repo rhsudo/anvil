@@ -11,6 +11,7 @@ import { inboxList } from '#lib/inbox.svelte.ts';
 import { proposals } from '#lib/issues.svelte.ts';
 import { mentionAt, mentionCandidates, reachable, stillShut, tagLabel } from '#lib/mentions.ts';
 import { assistant } from '#lib/mode.svelte.ts';
+import { keepTyped, takeTyped } from '#lib/signIn.ts';
 import { folderName, kindLabel, sessionName, sessions } from '#lib/terminals.svelte.ts';
 import type { InboxMessage, InboxQuestion, InboxThread } from '../../client/anvil/v1/inbox_pb.ts';
 import type { Proposal } from '../../client/anvil/v1/issue_pb.ts';
@@ -43,7 +44,7 @@ const pickKey = (m: InboxMessage, q: InboxQuestion) => `${m.id}/${q.id}`;
 
 /** The Inbox of one page: create it as the page starts. It outlives a change of layout, with what was typed. */
 export class Inbox {
-	#actor = createActor(inboxMachine);
+	#actor = createActor(inboxMachine, { input: { drafts: takeTyped<Record<string, Draft>>('inbox') } });
 	#at = $state.raw(this.#actor.getSnapshot());
 	readonly #draft = $derived(draftOf(this.#at.context));
 	readonly #open = $derived({ kind: this.#at.value.open, id: this.#at.context.id });
@@ -142,6 +143,7 @@ export class Inbox {
 	constructor() {
 		this.#actor.subscribe((at) => (this.#at = at));
 		this.#actor.start();
+		keepTyped('inbox', () => this.#at.context.drafts);
 		onDestroy(() => this.#actor.stop());
 
 		$effect.pre(() => {
