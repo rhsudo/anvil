@@ -1473,21 +1473,70 @@ async fn base_ci_at(a: &Anvil, dir: &std::path::Path, issue: &str, state: &str, 
     .await;
 }
 
+/// ANVIL-471: a run still going holds nothing: only a red one does.
 #[tokio::test]
-async fn main_pending_or_red_holds_the_next_item_and_green_lets_it_start() {
+async fn main_pending_after_a_green_run_starts_the_next_item() {
     let a = setup().await;
     agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
     let repo = tempfile::tempdir().unwrap();
     let next = issue_in(&a, repo.path()).await;
-    base_ci(&a, repo.path(), &next, "pending").await;
+    base_ci_at(&a, repo.path(), &next, "passed", "m1").await;
+    base_ci_at(&a, repo.path(), &next, "pending", "m2").await;
     queue(&a, &next).await;
-    for state in ["pending", "failed"] {
-        base_ci(&a, repo.path(), &next, state).await;
+    item_until(&a, &next, |i| i.0 == "running").await;
+}
+
+/// ANVIL-471: a run going at a new commit, or a commit no workflow runs on, doesn't prove a red main is fixed.
+#[tokio::test]
+async fn a_red_main_holds_the_next_item_until_a_run_passes() {
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    let repo = tempfile::tempdir().unwrap();
+    let next = issue_in(&a, repo.path()).await;
+    base_ci_at(&a, repo.path(), &next, "failed", "m1").await;
+    queue(&a, &next).await;
+    for (state, sha) in [("failed", "m1"), ("pending", "m2"), ("none", "m2")] {
+        base_ci_at(&a, repo.path(), &next, state, sha).await;
         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
         assert_eq!(item(&a, &next).await.0, "queued", "main {state}");
     }
-    base_ci(&a, repo.path(), &next, "passed").await;
+    base_ci_at(&a, repo.path(), &next, "passed", "m3").await;
     item_until(&a, &next, |i| i.0 == "running").await;
+}
+
+/// The watcher's ticket for a red main at `m1`: `issue` is its fix.
+async fn base_fix(a: &Anvil, dir: &std::path::Path, issue: &str) {
+    event(
+        a,
+        0,
+        ("system", "anvil"),
+        ("ci", "o/r:main"),
+        "base_fix",
+        serde_json::Value::Null,
+        json!({ "cwd": dir.to_string_lossy(), "sha": "m1", "issue": issue }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn only_the_fix_starts_while_the_run_after_a_red_one_is_pending() {
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    let repo = tempfile::tempdir().unwrap();
+    for _ in 0..3 {
+        open_pr(&a, repo.path()).await;
+    }
+    let (other, fix) = (
+        issue_in(&a, repo.path()).await,
+        issue_in(&a, repo.path()).await,
+    );
+    base_ci_at(&a, repo.path(), &fix, "failed", "m1").await;
+    base_fix(&a, repo.path(), &fix).await;
+    base_ci_at(&a, repo.path(), &fix, "pending", "m2").await;
+    add(&a, &other).await;
+    queue(&a, &fix).await;
+    item_until(&a, &fix, |i| i.0 == "running").await;
+    assert_eq!(item(&a, &other).await.0, "queued", "main holds it");
 }
 
 #[tokio::test]
@@ -2383,6 +2432,80 @@ async fn named_agent_cleared_follows_the_pool() {
     assert_eq!(turn_now(&a).await, Some(1));
 }
 
+/// What a goal's session was told of main's CI, in order: whether it was red.
+async fn told_of_main(a: &Anvil, goal: &str) -> Vec<bool> {
+    sqlx::query_scalar(
+        "SELECT json_extract(to_json, '$.red') FROM events WHERE subject = 'goal' AND subject_id = ? \
+         AND action = 'main_ci' ORDER BY id",
+    )
+    .bind(goal)
+    .fetch_all(&a.pool().await)
+    .await
+    .unwrap()
+}
+
+/// ANVIL-471: main turning red never stops the running item: its session is told once, and once when main is green,
+/// also when its item has left the queue for its final gate by then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_item_is_told_once_that_main_is_red_and_once_that_it_is_green() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    printing_cli(&a).await;
+    let mine = issue_of(&a, "bug").await;
+    let repo = cwd_of(&a, &mine).await;
+    add(&a, &mine).await;
+    control(&a, &mine, "WORK_CONTROL_STARTED").await;
+    let (_, goal, _) = item_until(&a, &mine, |i| i.0 == "running").await;
+    let work = group_runs(&a, &goal, 1).await;
+
+    base_ci_at(&a, &repo, &mine, "pending", "m1").await;
+    base_ci_at(&a, &repo, &mine, "failed", "m1").await;
+    shows(&a, &work, "main's CI failed at m1").await;
+    for (state, sha) in [("pending", "m2"), ("failed", "m2")] {
+        base_ci_at(&a, &repo, &mine, state, sha).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert_eq!(told_of_main(&a, &goal).await, [true], "once");
+    assert_eq!(item(&a, &mine).await.0, "running");
+
+    base_ci_at(&a, &repo, &mine, "passed", "m3").await;
+    shows(&a, &work, "main is green again at m3").await;
+    base_ci_at(&a, &repo, &mine, "passed", "m4").await;
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert_eq!(told_of_main(&a, &goal).await, [true, false], "once");
+
+    base_ci_at(&a, &repo, &mine, "failed", "m5").await;
+    shows(&a, &work, "main's CI failed at m5").await;
+    sqlx::query("UPDATE work_queue SET state = 'done' WHERE issue_id = ?")
+        .bind(&mine)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    base_ci_at(&a, &repo, &mine, "passed", "m6").await;
+    shows(&a, &work, "main is green again at m6").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_red_mains_fix_is_not_told_that_main_is_red() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    printing_cli(&a).await;
+    let fix = issue_of(&a, "bug").await;
+    let repo = cwd_of(&a, &fix).await;
+    base_ci(&a, &repo, &fix, "failed").await;
+    base_fix(&a, &repo, &fix).await;
+    queue(&a, &fix).await;
+    let (_, goal, _) = item_until(&a, &fix, |i| i.0 == "running").await;
+    let work = group_runs(&a, &goal, 1).await;
+    in_state(&a, &work, "running").await;
+    base_ci_at(&a, &repo, &fix, "failed", "m2").await;
+    base_ci_at(&a, &repo, &fix, "passed", "m3").await;
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert_eq!(told_of_main(&a, &goal).await, [] as [bool; 0]);
+}
+
 /// Main's CI for `dir`, recorded with no pass of the runner.
 async fn main_ci(a: &Anvil, dir: &std::path::Path, state: &str) {
     sqlx::query(
@@ -2405,14 +2528,14 @@ async fn named_agent_waits_for_a_pool_start_in_the_same_pass() {
     std::fs::create_dir_all(&da).unwrap();
     std::fs::create_dir_all(&db).unwrap();
     let (first, picked) = (issue_in(&a, &da).await, issue_in(&a, &db).await);
-    main_ci(&a, &da, "pending").await;
-    main_ci(&a, &db, "pending").await;
+    main_ci(&a, &da, "failed").await;
+    main_ci(&a, &db, "failed").await;
     add(&a, &first).await;
     add_named(&a, &picked, ("AGENT_KIND_PI", "m1")).await;
     control(&a, &first, "WORK_CONTROL_STARTED").await;
     control(&a, &picked, "WORK_CONTROL_STARTED").await;
-    main_ci(&a, &da, "success").await;
-    main_ci(&a, &db, "success").await;
+    main_ci(&a, &da, "passed").await;
+    main_ci(&a, &db, "passed").await;
     passes(&a, &first).await;
     // The turn's pool agent (pi, m1) takes the first; the pick on the same CLI and model waits.
     assert_eq!(
@@ -3103,20 +3226,24 @@ async fn cwd_of(a: &Anvil, issue: &str) -> std::path::PathBuf {
 }
 
 #[tokio::test]
-async fn status_main_ci_pending_then_failed_then_green() {
+async fn status_main_ci_failed_then_pending_then_green() {
     let a = setup().await;
     agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
     let repo = tempfile::tempdir().unwrap();
     let next = issue_in(&a, repo.path()).await;
-    base_ci(&a, repo.path(), &next, "pending").await;
-    queue(&a, &next).await;
-    let st = status_of(&a, repo.path(), "MAIN_CI_PENDING").await;
-    assert_eq!(st["text"], "Waiting for main's CI (pending)", "{st}");
-    assert_eq!(st["url"], "http://forge/o/r/commit/m1", "{st}");
     base_ci(&a, repo.path(), &next, "failed").await;
+    queue(&a, &next).await;
     let st = status_of(&a, repo.path(), "MAIN_CI_FAILED").await;
     assert_eq!(st["text"], "Waiting for main's CI (failed)", "{st}");
-    base_ci(&a, repo.path(), &next, "passed").await;
+    assert_eq!(st["url"], "http://forge/o/r/commit/m1", "{st}");
+    base_ci_at(&a, repo.path(), &next, "pending", "m2").await;
+    let st = status_of(&a, repo.path(), "MAIN_CI_PENDING").await;
+    assert_eq!(st["text"], "Waiting for main's CI (pending)", "{st}");
+    assert_eq!(st["url"], "http://forge/o/r/commit/m2", "{st}");
+    // No run is coming at this commit: nothing is pending, and main is still red.
+    base_ci_at(&a, repo.path(), &next, "none", "m2").await;
+    status_of(&a, repo.path(), "MAIN_CI_FAILED").await;
+    base_ci_at(&a, repo.path(), &next, "passed", "m3").await;
     item_until(&a, &next, |i| i.0 == "running").await;
     status_of(&a, repo.path(), "RUNNING").await;
 }

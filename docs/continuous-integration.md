@@ -33,10 +33,18 @@ When a red run's automatic rerun passes, Anvil reads that failed attempt's log a
 when the log couldn't be read, the failed job) as unreliable at that commit in the repository's Orchestration thread
 as an info note, so the reader and the point of contact can see it without being asked anything.
 
-Anvil's work queue holds while `main`'s CI is pending or red, for any repository, but never for a run a schedule started
-(Forgejo's `trigger_event`; its `event` says `push` there). Each scheduled workflow is followed at the commit its newest
-run took, also once `main` has moved on: red, it is rerun once, shown in the inbox and ticketed, and it stays red until a
-later scheduled run passes, or its workflow file is gone. A run started by hand (`workflow_dispatch`) holds the queue as a push's does.
+Once `main`'s CI is red, Anvil's work queue starts nothing but the fix until a run passes, for any repository, with a
+forge or local checks. A run still going holds nothing after a green one, and doesn't release the queue after a red one;
+nor does a commit no workflow runs on. What a running session is told: `docs/goal-spec-workflow.md`, Flow, automated.
+
+*Changed 2026-12-27 (ANVIL-471):* a pending run held the queue too, up to 18 minutes after every merge. Each pull request
+is already tested merged with `main`, and of 54 runs over three days none failed. The price: an item can start on a
+`main` that then turns red.
+
+A run a schedule started never holds the queue (Forgejo's `trigger_event`; its `event` says `push` there). Each
+scheduled workflow is followed at the commit its newest run took, also once `main` has moved on: red, it is rerun once,
+shown in the inbox and ticketed, and it stays red until a later scheduled run passes, or its workflow file is gone. A
+run started by hand (`workflow_dispatch`) counts as a push's does.
 
 ### Quarantine
 

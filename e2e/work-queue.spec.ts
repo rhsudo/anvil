@@ -485,7 +485,7 @@ test('an issue names its agent: picked from the pool, shown on the Work queue, k
 	}
 });
 
-test("the Work queue page's status: nothing queued, main's CI holding the head, then running once it is green", async ({ page }) => {
+test("the Work queue page's status: nothing queued, main's red CI holding the head, then running once it is green", async ({ page }) => {
 	test.setTimeout(60_000);
 	await setCommands(page, fake);
 	const agents = async (list: object[]) => expect((await api(page, 'SettingsService/UpdateSettings', { settings: { agents: { agents: list } } })).ok()).toBe(true);
@@ -500,13 +500,13 @@ test("the Work queue page's status: nothing queued, main's CI holding the head, 
 
 	// shortcut: main's CI is the Forgejo watcher's record; with no forge here, this spec's own database (never the
 	// reader's) gets it directly.
-	const url = 'http://forge.test/o/r/commit/m1';
-	const mainCi = (state: string) => {
+	const url = (sha: string) => `http://forge.test/o/r/commit/${sha}`;
+	const mainCi = (state: string, sha: string) => {
 		const db = new DatabaseSync(join(process.env.ANVIL_E2E_DATA!, 'anvil.db'), { timeout: 5000 });
 		try {
 			db.prepare("INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) VALUES (?, 'system', 'forgejo', 'ci', 'o/r:main', 'base_ci', 'null', ?)").run(
 				Date.now(),
-				JSON.stringify({ cwd: created.cwd, sha: 'm1', state, url })
+				JSON.stringify({ cwd: created.cwd, sha, state, url: url(sha) })
 			);
 		} finally {
 			db.close();
@@ -514,15 +514,21 @@ test("the Work queue page's status: nothing queued, main's CI holding the head, 
 	};
 	await agents([{ kind: 'AGENT_KIND_CLAUDE', model: '' }]);
 	try {
-		mainCi('pending');
+		mainCi('failed', 'm1');
 		await ready(page, id);
 		await api(page, 'WorkService/AddWork', { issueId: id, oneShot: true });
 		await section.getByRole('button', { name: 'Start', exact: true }).click();
+		await expect(status).toContainText("Waiting for main's CI (failed)");
+		await expect(status.getByRole('link', { name: "main's run" })).toHaveAttribute('href', url('m1'));
+
+		// A run going after the red one still holds it.
+		mainCi('pending', 'm2');
+		await api(page, 'IssueService/AddIssueComment', { id, body: 'main runs again' });
 		await expect(status).toContainText("Waiting for main's CI (pending)");
-		await expect(status.getByRole('link', { name: "main's run" })).toHaveAttribute('href', url);
+		await expect(status.getByRole('link', { name: "main's run" })).toHaveAttribute('href', url('m2'));
 
 		// Green, then any recorded change runs the queue: the head starts, and the status names it.
-		mainCi('passed');
+		mainCi('passed', 'm2');
 		await api(page, 'IssueService/AddIssueComment', { id, body: 'main is green' });
 		await expect(status).toContainText('Running: Held by main');
 	} finally {

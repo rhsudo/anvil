@@ -407,9 +407,9 @@ impl Pass {
         self.ledger.commit(tx).await
     }
 
-    /// A branch target's CI, for the work queue: main's is recorded (`base_state`) and holds the queue while pending or
-    /// red; a scheduled workflow's never does. Either one red is rerun once (its failing Actions jobs); red again (or
-    /// nothing to rerun), an automated ticket is filed (`base_fix`), and the inbox asks the reader to mark it ready and
+    /// A branch target's CI, for the work queue: main's is recorded (`base_state`) and holds the queue from a red run
+    /// until one passes; a scheduled workflow's never does. Either one red is rerun once (its failing Actions jobs);
+    /// red again (or nothing to rerun), an automated ticket is filed (`base_fix`), and the inbox asks the reader to mark it ready and
     /// queue it: nothing is queued that the reader didn't mark ready. Queued, main's fix runs despite the hold. A
     /// ticket is never filed again at its commit; while it is open and not deferred, a new red commit comments on it instead of filing.
     async fn base(&self, t: &Target, got: &GetChecksResponse) -> Result<(), AppError> {
@@ -633,7 +633,7 @@ impl Pass {
             "pending"
         } else if got.checks.is_empty() {
             // No run yet at a new head, in a repository that has CI: it is on its way, for a few passes. A commit no
-            // workflow runs on (a path filter) has none: then it is `none`, which holds nothing.
+            // workflow runs on (a path filter) has none: then it is `none`, which leaves the queue as it was.
             let Some(last) = &last else {
                 return Ok("none");
             };
@@ -908,7 +908,7 @@ pub(crate) async fn rerun(
     Ok(how.to_owned())
 }
 
-/// Passes with no run at main's head before it holds the queue no longer (a commit no workflow runs on).
+/// Passes with no run at main's head before it reads `none`, not `pending` (a commit no workflow runs on).
 const EMPTY_PASSES: i64 = 5;
 
 /// A run's identity: its head and each check's id, attempt and group. A rerun changes it.

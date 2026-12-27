@@ -798,7 +798,7 @@ async fn a_red_main_is_rerun_once_then_a_fix_is_filed_once_for_the_reader_and_gr
 }
 
 #[tokio::test]
-async fn a_head_no_workflow_runs_on_stops_holding_the_queue_after_a_few_passes() {
+async fn a_head_no_workflow_runs_on_reads_none_after_a_few_passes() {
     let q = queue_setup().await;
     q.main_run("success", 1);
     q.check().await;
@@ -813,11 +813,7 @@ async fn a_head_no_workflow_runs_on_stops_holding_the_queue_after_a_few_passes()
     for _ in 0..5 {
         q.check().await;
     }
-    assert_eq!(
-        q.state().await,
-        "none",
-        "no run came: nothing holds the queue"
-    );
+    assert_eq!(q.state().await, "none", "no run came: none is pending");
     q.check().await;
     assert_eq!(q.state().await, "none");
 }
@@ -988,17 +984,19 @@ async fn settled_when_main_is_green() {
         .expect("the notice never closed");
 }
 
-/// A run a schedule started holds nothing: main passed is passed while it still runs. A push's run still holds.
+/// A run a schedule started holds nothing: main passed is passed while it still runs. A push's run after a red one holds.
 #[tokio::test]
 async fn a_scheduled_run_pending_holds_nothing() {
     let q = queue_setup().await;
-    q.main_run("running", 1);
+    q.main_run("failure", 1);
+    q.check().await;
+    q.main_run("running", 2);
     q.scheduled_at("mq1", 20, "running", 1);
     q.check().await;
     assert_eq!(q.state().await, "pending", "main's own run");
     q.status_is("Waiting for main's CI (pending)").await;
 
-    q.main_run("success", 1);
+    q.main_run("success", 2);
     q.scheduled_at("mq1", 20, "running", 1);
     q.check().await;
     assert_eq!(q.state().await, "passed", "only the scheduled run is left");
@@ -1050,14 +1048,14 @@ async fn a_scheduled_run_red_is_ticketed_and_holds_nothing() {
     )
     .await;
     q.no_reruns();
-    q.main_run("running", 2);
-    q.check().await;
-    q.status_is("Waiting for main's CI (pending)").await;
-    // Red there too: deferring the scheduled ticket lifts nothing.
-    q.decide(&fixes[0], "defer").await;
     q.main_run("failure", 2);
     q.check().await;
     q.status_is("Waiting for main's CI (failed)").await;
+    // Deferring the scheduled ticket lifts nothing, also while main's next run goes on.
+    q.decide(&fixes[0], "defer").await;
+    q.main_run("running", 3);
+    q.check().await;
+    q.status_is("Waiting for main's CI (pending)").await;
 }
 
 /// Main moves on while a scheduled run is pending: the run's red result is still rerun, shown and ticketed, at the

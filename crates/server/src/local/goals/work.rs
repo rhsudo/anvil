@@ -176,7 +176,8 @@ impl Control {
 /// Why a started queue's head didn't start this pass: the runner's first reason for it.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Hold {
-    /// main's last CI run is pending or failed; its fix issue when one is queued.
+    /// main's last finished CI run failed (`failed` is false while a run after it goes on); its fix issue when one is
+    /// queued.
     MainCi {
         failed: bool,
         url: String,
@@ -2141,6 +2142,9 @@ impl GoalsServer {
         if self.terminals.pauses_ai() {
             return Ok(());
         }
+        if let Err(e) = self.tell_main().await {
+            eprintln!("anvil: telling the queue's sessions of main's CI failed: {e:?}");
+        }
         let agents = crate::actors::agents(&self.pool).await?;
         let rows: Vec<RunningRow> = sqlx::query_as(
             "SELECT issue_id, lane_id, cwd, goal_id, agent, agent_kind, agent_model FROM work_queue WHERE state = ?",
@@ -2248,7 +2252,7 @@ impl GoalsServer {
             // Open PRs cap the queue; a red main's fix (swapped in, or at the head already while main is still red)
             // runs past the limit, so a red main never blocks it for good.
             let fix = held
-                || (self.base_red(&cwd).await?
+                || (self.finished_ci(&cwd).await?.0
                     && self.queued_fix(&cwd).await?.as_deref() == item.issue());
             let open = self.open_prs(&cwd).await?;
             if !fix && open >= OPEN_PR_LIMIT {
@@ -2597,11 +2601,11 @@ impl GoalsServer {
         self.holds.entry(cwd.to_owned()).or_insert(hold);
     }
 
-    /// main's last CI run as the watcher recorded it: whether it failed, and its commit page (empty in an event older
-    /// than the url).
+    /// What the status of a queue main holds says: whether it waits on red itself, not on a run still going after it,
+    /// and main's commit page (empty in an event older than the url).
     async fn base_ci(&self, cwd: &str) -> Result<(bool, String), sqlx::Error> {
         let row: Option<(bool, String)> = sqlx::query_as(
-            "SELECT COALESCE(json_extract(to_json, '$.state') = 'failed', 0), COALESCE(json_extract(to_json, '$.url'), '') \
+            "SELECT COALESCE(json_extract(to_json, '$.state') != 'pending', 0), COALESCE(json_extract(to_json, '$.url'), '') \
              FROM events WHERE subject = 'ci' AND action = 'base_ci' AND json_extract(to_json, '$.cwd') = ? \
              ORDER BY id DESC LIMIT 1",
         )
@@ -2642,17 +2646,18 @@ impl GoalsServer {
         }
     }
 
-    /// Whether main's CI holds a repository's queue: its last `base_ci` (the watcher's, at the default branch's head)
-    /// is pending or red. A red main's fix (the watcher's `base_fix` ticket, once the reader queues it) runs anyway; a
-    /// scheduled workflow's ticket (`scheduled`) is neither a fix nor a defer here.
+    /// Whether a red main holds a repository's queue: its last finished `base_ci` (the watcher's, at the default
+    /// branch's head) failed. A run still going, or a commit with none, changes nothing. A red main's fix (the watcher's
+    /// `base_fix` ticket, once the reader queues it) runs anyway; a scheduled workflow's ticket (`scheduled`) is neither
+    /// a fix nor a defer here.
     async fn base_held(&self, cwd: &str, issue_id: &str) -> Result<bool, sqlx::Error> {
-        // Held while main's latest CI is pending or red, unless the item is a fix, or the point of contact's latest
-        // decision on a ticket filed (or commented) at that red commit is a defer.
+        // Held from a red run until one passes, unless the item is a fix, or the point of contact's latest decision on
+        // a ticket filed (or commented) at that red commit is a defer.
         sqlx::query_scalar(
             "WITH last AS (SELECT json_extract(to_json, '$.state') AS state, json_extract(to_json, '$.sha') AS sha \
                FROM events WHERE subject = 'ci' AND action = 'base_ci' AND json_extract(to_json, '$.cwd') = ?1 \
-               ORDER BY id DESC LIMIT 1) \
-             SELECT COALESCE((SELECT state IN ('pending', 'failed') FROM last), 0) \
+               AND json_extract(to_json, '$.state') IN ('passed', 'failed') ORDER BY id DESC LIMIT 1) \
+             SELECT COALESCE((SELECT state = 'failed' FROM last), 0) \
              AND NOT EXISTS (SELECT 1 FROM events WHERE subject = 'ci' AND action = 'base_fix' \
                AND json_extract(to_json, '$.scheduled') IS NOT 1 \
                AND json_extract(to_json, '$.issue') = ?2) \
@@ -2670,16 +2675,82 @@ impl GoalsServer {
         .await
     }
 
-    /// Whether main's latest CI, as the watcher recorded it, is pending or failed.
-    async fn base_red(&self, cwd: &str) -> Result<bool, sqlx::Error> {
-        sqlx::query_scalar(
-            "SELECT COALESCE((SELECT json_extract(to_json, '$.state') IN ('pending', 'failed') FROM events \
-               WHERE subject = 'ci' AND action = 'base_ci' AND json_extract(to_json, '$.cwd') = ? \
-               ORDER BY id DESC LIMIT 1), 0)",
+    /// main's last finished CI run, as the watcher recorded it: whether it failed, and its commit. Not red with none.
+    async fn finished_ci(&self, cwd: &str) -> Result<(bool, String), sqlx::Error> {
+        let row: Option<(bool, String)> = sqlx::query_as(
+            "SELECT json_extract(to_json, '$.state') = 'failed', COALESCE(json_extract(to_json, '$.sha'), '') \
+             FROM events WHERE subject = 'ci' AND action = 'base_ci' AND json_extract(to_json, '$.cwd') = ? \
+             AND json_extract(to_json, '$.state') IN ('passed', 'failed') ORDER BY id DESC LIMIT 1",
         )
         .bind(cwd)
-        .fetch_one(&self.pool)
-        .await
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.unwrap_or_default())
+    }
+
+    /// Tells each running item's work session once that main is red, so it doesn't chase a failure that isn't its own,
+    /// and once that it is green again, also when its item has left the queue for its final gate by then. A red main's
+    /// fix is told neither. The ledger keeps what a session was told (`main_ci`).
+    async fn tell_main(&self) -> Result<(), AppError> {
+        let rows: Vec<(String, String, String, bool, bool)> = sqlx::query_as(
+            "SELECT w.cwd, g.id, g.session_id, w.state = ?, \
+               COALESCE((SELECT json_extract(e.to_json, '$.red') FROM events e WHERE e.subject = 'goal' \
+                 AND e.subject_id = g.id AND e.action = 'main_ci' \
+                 AND json_extract(e.to_json, '$.session') = g.session_id ORDER BY e.id DESC LIMIT 1), 0) \
+             FROM work_queue w JOIN goals g ON g.id = w.goal_id WHERE COALESCE(g.session_id, '') != '' \
+             AND NOT EXISTS (SELECT 1 FROM events f WHERE f.subject = 'ci' AND f.action = 'base_fix' \
+               AND json_extract(f.to_json, '$.scheduled') IS NOT 1 \
+               AND json_extract(f.to_json, '$.issue') = w.issue_id)",
+        )
+        .bind(Stage::Running.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+        for (cwd, goal, session, running, told) in rows {
+            if !running && !told {
+                continue;
+            }
+            let (red, sha) = self.finished_ci(&cwd).await?;
+            // Told already, or red only once its item left the queue.
+            if red == told || (red && !running) {
+                continue;
+            }
+            // Paused, it is told on a later pass, if that is still so; at rest, its pull request is out already.
+            if self.terminals.purpose_session_state(&session).await?
+                != Some((
+                    crate::local::terminals::Purpose::Work,
+                    crate::local::terminals::SessionState::Running,
+                ))
+            {
+                continue;
+            }
+            let at = &sha[..sha.len().min(10)];
+            let line = match red {
+                true => format!(
+                    "[Anvil] main's CI failed at {at}: a failure you share with main isn't yours to fix. Go on with your \
+                     work; Anvil tells you when main is green."
+                ),
+                false => format!(
+                    "[Anvil] main is green again at {at}: take it in (merge_main) before your pull request is ready, \
+                     then go on."
+                ),
+            };
+            // Kept before it is recorded: a crash in between says it twice rather than never.
+            if let Err(e) = self.terminals.wake(&session, &line).await {
+                eprintln!("anvil: telling session {session} of main's CI failed: {e:?}");
+                continue;
+            }
+            let mut tx = crate::begin(&self.pool).await?;
+            let change = Change {
+                subject: Subject::Goal,
+                id: &goal,
+                action: "main_ci",
+                from: serde_json::Value::Null,
+                to: json!({ "red": red, "sha": sha, "session": session }),
+            };
+            ledger::record(&mut tx, &Actor::System("anvil"), change).await?;
+            self.ledger.commit(tx).await?;
+        }
+        Ok(())
     }
 
     /// The repository's items holding a slot of `OPEN_PR_LIMIT`: running, or with a PR not yet merged or closed that

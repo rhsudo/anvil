@@ -554,6 +554,10 @@ The same diagrams, with these substitutions:
 - **The work queue resumes the work session** at the plan of the goal's next group not started, instead of the reader
   steering it. A one-shot or a fix for a red main has no setup: the queue starts its work session at the group plan.
   Cancelling the running group takes the item off the queue; queued again, the goal goes on with that group.
+- **A red `main` holds the queue until a run passes**: only its fix starts, past the open-PR limit. A run still going
+  holds nothing after a green one (`docs/continuous-integration.md`). The running item goes on: its work session is told
+  once that `main` is red, so it doesn't chase a failure that isn't its own, and once that it is green, so it takes
+  `main` in before its PR is ready. The fix's session is told neither.
 
 One PR per group, automated. Building never waits for a merge, and merging never waits for the last group:
 
