@@ -1,7 +1,7 @@
 {
 	"name": "@anvil/design-system",
 	"version": "0.1.0",
-	"description": "Anvil's desktop design system: Svelte 5 components on Tailwind v4, with a storybook.",
+	"description": "Anvil's design system for the desktop and the phone: Svelte 5 components on Tailwind v4, with a storybook.",
 	"type": "module",
 	"private": true,
 	"svelte": "./src/index.ts",

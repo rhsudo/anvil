@@ -28,7 +28,12 @@ export type IconName =
 	| 'refresh'
 	| 'close'
 	| 'chevron-down'
+	| 'chevron-left'
 	| 'chevron-right'
+	| 'inbox'
+	| 'menu'
+	| 'more'
+	| 'pull-request'
 	| 'external'
 	| 'star'
 	| 'pin'
@@ -297,6 +302,24 @@ export interface PaletteResultData {
 	label: string;
 	group: string;
 	icon?: IconName;
+}
+
+/** One of the phone's tabs. */
+export interface PhoneTabData {
+	id: string;
+	label: string;
+	icon: IconName;
+	href: string;
+	/** How many things wait there; none at 0. */
+	count?: number;
+}
+
+/** One of a phone page's sections. */
+export interface PhoneSectionData {
+	id: string;
+	label: string;
+	href: string;
+	count?: string | number;
 }
 
 /** A section of the settings form: a caption and an optional sentence under it. */

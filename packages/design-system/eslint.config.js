@@ -5,7 +5,8 @@ import globals from 'globals';
 import ts from 'typescript-eslint';
 
 export default defineConfig(
-	{ ignores: ['dist/'] },
+	// The prototype is a sketch, outside the package's sources (mobile-prototype/README.md).
+	{ ignores: ['dist/', 'mobile-prototype/'] },
 	js.configs.recommended,
 	ts.configs.recommendedTypeChecked,
 	svelte.configs.recommended,

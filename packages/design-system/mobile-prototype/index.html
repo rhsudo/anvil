@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#101010">
+<title>Anvil on a phone (mockup)</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<header class="bench" aria-label="Mockup controls">
+  <b>Anvil on a phone</b><span>Mockup, made-up data</span>
+  <div class="sizes" role="group" aria-label="Phone size">
+    <button data-size="375x667">Small</button><button data-size="393x852" aria-pressed="true">Regular</button><button data-size="430x932">Large</button>
+  </div>
+  <button id="reset">Start over</button>
+</header>
+<div class="phone" id="phone">
+  <div class="status" aria-hidden="true"><span>9:41</span><i></i><span>5G ▮</span></div>
+  <main id="screen" tabindex="-1"></main>
+  <nav id="tabs" aria-label="Main"></nav>
+  <div class="keyboard" id="keyboard" aria-hidden="true"></div>
+  <div id="sheet" hidden></div>
+  <div id="toast" role="status"></div>
+</div>
+<script type="module" src="./pages.js"></script>
+</body>
+</html>

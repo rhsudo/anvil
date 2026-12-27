@@ -6,6 +6,8 @@ import { defineConfig } from 'vite';
 
 export default defineConfig({
 	plugins: [tailwindcss(), svelte()],
+	// Two pages: the storybook, and the phone's prototype it shows in a frame.
+	build: { rolldownOptions: { input: ['index.html', 'mobile-prototype/index.html'] } },
 	server: {
 		host: '127.0.0.1',
 		port: 5174,

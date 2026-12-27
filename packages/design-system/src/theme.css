@@ -32,6 +32,13 @@
 	--ds-inspector-w: 292px;
 	--ds-tree-w: 232px;
 
+	/* The phone's radii: larger than the desktop's, for controls a thumb taps. */
+	--ds-phone-radius: 10px;
+	--ds-phone-radius-lg: 12px;
+	--ds-phone-radius-sheet: 18px;
+	/* A phone field's arrow: a select has no pseudo-element to draw it with, and an image can't read a token. */
+	--ds-phone-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%23bbb' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2 4 4 4 4-4'/%3E%3C/svg%3E");
+
 	/* The anvil mark is the primary colour: one orange for the brand and the one filled control, never a status. */
 	--ds-brand: var(--primary);
 	/* The anvil mark keeps its orange in every palette: the one colour that is not a state. */

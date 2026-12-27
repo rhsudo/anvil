@@ -1,4 +1,4 @@
-// Anvil's desktop design system. Import a component, or the shared class strings, from one place:
+// Anvil's design system: the desktop's controls, and the phone's (mobile/). Import a component, or the shared class strings, from one place:
 //
 //   import { Button, QueueTable, badge } from '@anvil/design-system';
 //
@@ -55,6 +55,20 @@ export { default as TextArea } from './components/TextArea.svelte';
 export { default as TextField } from './components/TextField.svelte';
 export { default as Toast } from './components/Toast.svelte';
 export { default as Toolbar } from './components/Toolbar.svelte';
+
+// The phone's controls, and their class strings as one group (`phone.btn('primary')`): the desktop has the same names.
+export { default as PhoneCard } from './mobile/PhoneCard.svelte';
+export { default as PhoneComposer } from './mobile/PhoneComposer.svelte';
+export { default as PhoneRow } from './mobile/PhoneRow.svelte';
+export { default as PhoneSections } from './mobile/PhoneSections.svelte';
+export { default as PhoneSelect } from './mobile/PhoneSelect.svelte';
+export { default as PhoneSheet } from './mobile/PhoneSheet.svelte';
+export { default as PhoneSwitch } from './mobile/PhoneSwitch.svelte';
+export { default as PhoneTabBar } from './mobile/PhoneTabBar.svelte';
+export { default as PhoneTextField } from './mobile/PhoneTextField.svelte';
+export { default as PhoneToast } from './mobile/PhoneToast.svelte';
+export { default as PhoneTopBar } from './mobile/PhoneTopBar.svelte';
+export * as phone from './mobile/classes.ts';
 
 export * from './charts.ts';
 export * from './classes.ts';

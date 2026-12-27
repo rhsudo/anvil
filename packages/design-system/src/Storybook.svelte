@@ -1,13 +1,15 @@
 <script lang="ts">
-	// The storybook shell: a header with its two sections, then the chosen one. The screens live in Anvil itself.
+	// The storybook shell: a header with its sections, then the chosen one. The screens live in Anvil itself.
 	import ComponentStories from './stories/ComponentStories.svelte';
+	import MobileStories from './stories/MobileStories.svelte';
 	import TokenStories from './stories/TokenStories.svelte';
 
-	let tab = $state<'components' | 'tokens'>('components');
+	let tab = $state<'components' | 'mobile' | 'tokens'>('components');
 	// Anvil is dark only: index.html sets the class.
 
 	const tabs = [
 		{ id: 'components' as const, label: 'Components' },
+		{ id: 'mobile' as const, label: 'Mobile' },
 		{ id: 'tokens' as const, label: 'Tokens' }
 	];
 </script>
@@ -34,6 +36,12 @@
 		<div class="min-h-0 flex-1 overflow-y-auto px-6 py-6">
 			<div class="mx-auto flex max-w-[1100px] flex-col gap-8">
 				<ComponentStories />
+			</div>
+		</div>
+	{:else if tab === 'mobile'}
+		<div class="min-h-0 flex-1 overflow-y-auto px-6 py-6">
+			<div class="mx-auto flex max-w-[1100px] flex-col gap-8">
+				<MobileStories />
 			</div>
 		</div>
 	{:else}

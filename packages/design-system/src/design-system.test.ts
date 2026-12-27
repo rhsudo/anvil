@@ -17,17 +17,18 @@ void test('no component <style> blocks: the design system is Tailwind utilities 
 });
 
 void test('every component is exported from src/index.ts', () => {
-	const components = readdirSync(join(root, 'components')).map(String).filter((p) => p.endsWith('.svelte'));
 	const barrel = readFileSync(join(root, 'index.ts'), 'utf8');
-	const missing = components.filter((file) => !barrel.includes(`./components/${file}`));
+	const missing = components.map((s) => s.path).filter((path) => !barrel.includes(`./${path}`));
 	assert.deepEqual(missing, []);
 });
 
 void test('the scan sees the components', () => {
-	assert.ok(sources.some((s) => s.path.endsWith('Button.svelte')));
+	assert.ok(components.some((s) => s.path.endsWith('Button.svelte')));
+	assert.ok(components.some((s) => s.path.endsWith('PhoneRow.svelte')));
 });
 
-const components = sources.filter((s) => s.path.startsWith('components'));
+// The desktop's and the phone's.
+const components = sources.filter((s) => /^(components|mobile)\b/.test(s.path));
 
 void test('no hex colours in components: colour comes from the theme tokens', () => {
 	const hits = components.filter((s) => /#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?\b/.test(s.text)).map((s) => s.path);
