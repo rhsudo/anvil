@@ -1,8 +1,9 @@
 // The Checks tab, for both layouts: the head's jobs and commit statuses, attention first, superseded runs apart; the open
-// check's steps and its log, stored by Anvil once the job completes; running a failed job again, and a Local PR's checks run,
+// check's steps and its log, stored by Anvil once the job completes; running a failed job again, asking an agent to fix it, and a Local PR's checks run,
 // run again and stopped. The donor's Graph view, annotations and stacks are not ported (docs/parity.md).
 import { ConnectError } from '@connectrpc/connect';
 import { local, pr } from '#lib/api.ts';
+import { assistant } from '#lib/mode.svelte.ts';
 import type { PrRef } from '#lib/review.svelte.ts';
 import { LocalRunState, type GetChecksResponse, type GetJobLogResponse, type PrCheck } from '../../client/anvil/v1/pr_pb.ts';
 
@@ -166,6 +167,15 @@ export class Checks {
 	readonly again = (c: PrCheck) =>
 		this.#act(async () => {
 			await pr.rerunCheck({ pr: this.prRef, jobId: c.jobId });
+			return undefined;
+		}, c.id);
+
+	/** Agents can be asked, and the ones asked are shown: Assistant mode only. */
+	readonly agents = $derived.by(assistant);
+	/** Has an agent fix a failed check; the list then names its session. */
+	readonly askFix = (c: PrCheck) =>
+		this.#act(async () => {
+			await pr.askFix({ pr: this.prRef, checkId: c.id });
 			return undefined;
 		}, c.id);
 

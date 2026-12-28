@@ -530,7 +530,7 @@ async fn builds(a: &Anvil, goal: &str, session: &str, n: i32) -> String {
 }
 
 /// A plan of `count` groups, each writing its own file; facts 1 and 2 are the first two groups'.
-fn groups_plan(count: i32) -> String {
+pub(crate) fn groups_plan(count: i32) -> String {
     let group = |n: i32| {
         let facts = if n < 3 {
             format!("Facts: {n}\n")
@@ -894,7 +894,7 @@ fn writes(a: &Anvil, goal: &str, n: i32) {
 }
 
 /// A goal of `count` groups with a pull request each, all built, gated and described.
-async fn built(a: &Anvil, goal: &str, count: i32) -> String {
+pub(crate) async fn built(a: &Anvil, goal: &str, count: i32) -> String {
     set_choice(a, goal, "GOAL_PRS_PER_GROUP").await;
     let session = start_group(a, goal, 1).await;
     for n in 1..=count {
@@ -1533,7 +1533,7 @@ fn local(a: &Anvil, n: usize) -> Value {
 }
 
 /// What the goal says its session has to look at, per group.
-async fn looks(a: &Anvil, goal: &str) -> Vec<String> {
+pub(crate) async fn looks(a: &Anvil, goal: &str) -> Vec<String> {
     let got = get_goal(a, goal).await;
     let groups = got["groups"].as_array().unwrap().iter();
     groups

@@ -766,6 +766,36 @@ impl Terminals {
         self.server.send(start).await.map_err(down)?
     }
 
+    /// `start_session` for a session that fixes a pull request's failed check: refused while `CLI_RUNS` of its CLI's
+    /// sessions work, the running work sessions and those of `asked` (started so before) that are open.
+    pub async fn start_fix(
+        &self,
+        start: StartSession,
+        asked: Vec<String>,
+    ) -> Result<TerminalSession, AppError> {
+        self.server
+            .send(StartFix { start, asked })
+            .await
+            .map_err(down)?
+    }
+
+    /// Refused, with why, when `start_fix` would be.
+    pub async fn fix_turn(&self, kind: Kind, asked: Vec<String>) -> Result<(), AppError> {
+        self.server
+            .send(FixTurn { kind, asked })
+            .await
+            .map_err(down)?
+    }
+
+    /// The newest agent session running in `folder` that may change its code: an ordinary, repository or work session.
+    pub async fn agent_in(&self, folder: &str) -> Result<Option<String>, AppError> {
+        self.sync().await;
+        self.server
+            .send(AgentIn(folder.to_owned()))
+            .await
+            .map_err(down)?
+    }
+
     /// The CLI conversation id a session's row holds (`agent_session_id`), empty when none.
     pub async fn conversation(&self, id: &str) -> Result<String, AppError> {
         self.server
@@ -997,6 +1027,15 @@ pub struct StartSession {
     /// starting one.
     pub resume: String,
 }
+pub struct StartFix {
+    pub start: StartSession,
+    pub asked: Vec<String>,
+}
+pub struct FixTurn {
+    pub kind: Kind,
+    pub asked: Vec<String>,
+}
+pub struct AgentIn(pub String);
 /// The CLI conversation id a session's row holds (`agent_session_id`), empty when none.
 pub struct Conversation(pub String);
 pub struct Resume(pub String);
@@ -1036,6 +1075,9 @@ pub struct QuietResume;
 // one that does.
 requests!(TerminalsServer, Call {
     StartSession => Result<TerminalSession, AppError>, timeout = INFINITY;
+    StartFix => Result<TerminalSession, AppError>, timeout = INFINITY;
+    FixTurn => Result<(), AppError>, timeout = INFINITY;
+    AgentIn => Result<Option<String>, AppError>, timeout = INFINITY;
     Conversation => Result<String, AppError>, timeout = INFINITY;
     SetConversation => Result<(), AppError>, timeout = INFINITY;
     Resume => Result<(), AppError>, timeout = INFINITY;
@@ -1151,6 +1193,40 @@ impl GenServer for TerminalsServer {
 impl HandleCall<StartSession> for TerminalsServer {
     async fn handle_call(&mut self, m: StartSession, me: &Ctx<Self>) -> Reply<Self, StartSession> {
         Reply::now(self.start_session(m, me).await)
+    }
+}
+
+/// Counted and started in one message, so two requests can't both take the last place.
+impl HandleCall<StartFix> for TerminalsServer {
+    async fn handle_call(
+        &mut self,
+        StartFix { start, asked }: StartFix,
+        me: &Ctx<Self>,
+    ) -> Reply<Self, StartFix> {
+        Reply::now(match self.fix_turn(&start.kind, &asked).await {
+            Ok(()) => self.start_session(start, me).await,
+            Err(e) => Err(e),
+        })
+    }
+}
+
+impl HandleCall<FixTurn> for TerminalsServer {
+    async fn handle_call(
+        &mut self,
+        FixTurn { kind, asked }: FixTurn,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, FixTurn> {
+        Reply::now(self.fix_turn(kind.as_str(), &asked).await)
+    }
+}
+
+impl HandleCall<AgentIn> for TerminalsServer {
+    async fn handle_call(
+        &mut self,
+        AgentIn(folder): AgentIn,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, AgentIn> {
+        Reply::now(self.agent_in(&folder).await)
     }
 }
 
@@ -1829,6 +1905,51 @@ impl TerminalsServer {
             }
         }
         Ok(())
+    }
+
+    /// Refuses a session of `kind` that fixes a check while `CLI_RUNS` of that CLI work, naming them.
+    async fn fix_turn(&self, kind: &str, asked: &[String]) -> Result<(), AppError> {
+        let open: Vec<(String, String)> = sqlx::query_as(
+            "SELECT id, purpose FROM terminals WHERE kind = ? AND ((purpose = 'work' AND state = 'running') \
+             OR (purpose = '' AND ended_ms IS NULL)) ORDER BY started_ms",
+        )
+        .bind(kind)
+        .fetch_all(&self.shared.pool)
+        .await?;
+        let work: Vec<String> = open
+            .into_iter()
+            .filter(|(id, purpose)| !purpose.is_empty() || asked.contains(id))
+            .map(|(id, _)| id)
+            .collect();
+        if work.len() < CLI_RUNS {
+            return Ok(());
+        }
+        let list = self.shared.list.borrow();
+        let names: Vec<String> = work
+            .iter()
+            .map(|id| match list.sessions.iter().find(|s| s.id == *id) {
+                Some(s) => format!("\u{201c}{}\u{201d}", session_name(s)),
+                None => id.clone(),
+            })
+            .collect();
+        Err(AppError::Precondition(format!(
+            "No agent started: {CLI_RUNS} sessions of a CLI work at once, and these do now: {}. Stop one, or ask again \
+             once one is done.",
+            names.join(", ")
+        )))
+    }
+
+    async fn agent_in(&self, folder: &str) -> Result<Option<String>, AppError> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT id, cwd FROM terminals WHERE kind != 'shell' AND ended_ms IS NULL \
+             AND purpose IN ('', 'repo', 'work') ORDER BY started_ms DESC",
+        )
+        .fetch_all(&self.shared.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .find(|(id, cwd)| self.live.contains_key(id) && same_folder(cwd, folder))
+            .map(|(id, _)| id))
     }
 
     /// Whether a review or plan council on `kind` and `model` may start: fewer of them run on it than Settings › Calls

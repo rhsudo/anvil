@@ -2,6 +2,10 @@ import { expect, test } from './anvil.ts';
 import type { Page } from '@playwright/test';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { execFileSync } from 'node:child_process';
+import { showsNoAi } from './ai-free.ts';
+import { agents, ok } from './phone.ts';
+import { scratch } from './scratch.ts';
 
 // The Checks tab: PR #1's head has a re-triggered run (the older one superseded) with a failed and a passed job; the
 // failed job's steps and log (ANSI stripped), stored after the first read. And CI on the base branch: PR #2, merged by
@@ -329,5 +333,65 @@ test('a failed job runs again, and a check that cannot says why', async ({ page 
 		logs[21] = itsLog;
 		serves = undefined;
 		refuse = 0;
+	}
+});
+
+test('asking an agent links to its session, asks once, and is absent in Quiet mode', async ({ page }) => {
+	// The pull request's repository, its branch checked out here; no session runs in it.
+	const dir = scratch('checks-fix-');
+	const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args], { cwd: dir });
+	git('init', '-q', '-b', 'b1');
+	git('commit', '-q', '--allow-empty', '-m', 'Checked change');
+	git('remote', 'add', 'origin', `${base}/team/app.git`);
+	// Before the sign-in: this save leaves out the forge's address, which clears it.
+	await agents(page);
+	await signIn(page);
+	await ok(page, 'LocalService/AddRepo', { path: dir });
+	const settings = (list: object[]) => ok(page, 'SettingsService/UpdateSettings', { settings: { forgejoBaseUrl: base, agents: { agents: list } } });
+	const checks = async () => (await ok(page, 'PrService/GetChecks', { pr: { owner: 'team', repo: 'app', index: 1 } })).checks as { id: string; fixSession?: string }[];
+	const asked = async () => (await checks()).find((c) => c.id === 'job:21')?.fixSession;
+	const ask = page.getByRole('button', { name: 'Ask an agent to fix it' });
+	const open = page.getByRole('link', { name: "Open the agent's session" });
+	const failed = page.locator('[data-check="job:21"]');
+	let session = '';
+	try {
+		await page.goto('/pr/team/app/1?tab=checks');
+		// On the failed check alone; seeing it asks nothing, and a request that can't start says why.
+		await expect(failed.getByRole('button', { name: 'Ask an agent to fix it' })).toBeVisible();
+		await expect(ask).toHaveCount(1);
+		expect(await asked()).toBeUndefined();
+		await ask.click();
+		await expect(failed.getByRole('alert')).toContainText('No agent is set up');
+		await expect(ask).toBeEnabled();
+
+		await settings([{ kind: 'AGENT_KIND_CLAUDE' }]);
+		await ask.click();
+		await expect(open).toBeVisible();
+		await expect(ask).toHaveCount(0);
+		session = (await asked())!;
+		expect(session).toBeTruthy();
+		await page.reload();
+		await expect(open).toHaveAttribute('href', `/local/terminal?id=${session}`);
+		await expect(ask).toHaveCount(0);
+		// Asked again from a page that hadn't heard, it is the same session.
+		expect((await ok(page, 'PrService/AskFix', { pr: { owner: 'team', repo: 'app', index: 1 }, checkId: 'job:21' })).sessionId).toBe(session);
+
+		// Its session is watched and stopped like any other; then the check can be asked again.
+		await open.click();
+		await page.getByRole('button', { name: 'Stop', exact: true }).click();
+		await expect.poll(asked).toBeUndefined();
+		await page.goto('/pr/team/app/1?tab=checks');
+		await expect(ask).toBeVisible();
+
+		await ok(page, 'SettingsService/SetMode', { mode: 'MODE_QUIET' });
+		await expect(ask).toHaveCount(0);
+		await page.reload();
+		await expect(failed).toBeVisible();
+		await expect(page.getByTestId('mode-toggle')).toHaveText('QUIET MODE');
+		await expect(ask).toHaveCount(0);
+		await showsNoAi(page, 'the Checks tab');
+	} finally {
+		await ok(page, 'SettingsService/SetMode', { mode: 'MODE_ASSISTANT' });
+		await settings([]);
 	}
 });

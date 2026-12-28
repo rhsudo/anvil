@@ -393,6 +393,29 @@ impl PrService for PrSvc {
         Response::ok(RerunCheckResponse::default())
     }
 
+    async fn ask_fix(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, AskFixRequest>,
+    ) -> ServiceResult<AskFixResponse> {
+        let r = request.to_owned_message();
+        let (repo, number) = forge_ref(r.pr.as_option())?;
+        let session_id = self
+            .actor
+            .send(AskFix {
+                repo,
+                number,
+                check_id: r.check_id,
+            })
+            .await
+            .map_err(unavailable)?
+            .map_err(app_error)?;
+        Response::ok(AskFixResponse {
+            session_id,
+            ..Default::default()
+        })
+    }
+
     async fn watch_checks(
         &self,
         _: RequestContext,

@@ -888,7 +888,7 @@ fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
-fn new_id() -> Result<String, AppError> {
+pub(crate) fn new_id() -> Result<String, AppError> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes)
         .map_err(|e| AppError::Precondition(format!("No random source for an id: {e}")))?;

@@ -7,7 +7,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { expect, test } from './anvil.ts';
-import { back, fits, ok, title } from './phone.ts';
+import { agents, back, fits, ok, title } from './phone.ts';
 import { scratch } from './scratch.ts';
 
 test.use({ ...devices['iPhone 15'], serverEnv: { PATH: `${join(import.meta.dirname, '../tests/fake-act')}:${process.env.PATH}` } });
@@ -228,6 +228,46 @@ test('a Forgejo that cannot run a job again says so, and a check gone from the l
 	await expect(page.getByText('This check is no longer listed')).toBeVisible();
 	await back(page).tap();
 	await expect(page.getByTestId('failure')).toBeVisible();
+});
+
+test('an agent asked to fix a check is linked from it', async ({ page }) => {
+	reset();
+	const dir = scratch('phone-fix-');
+	const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args], { cwd: dir });
+	git('init', '-q', '-b', 'sort');
+	git('commit', '-q', '--allow-empty', '-m', 'Sort the notes');
+	git('remote', 'add', 'origin', `${base}/team/notes.git`);
+	await agents(page);
+	await ok(page, 'LocalService/AddRepo', { path: dir });
+	await open(page);
+	const ask = page.getByRole('button', { name: 'Ask an agent to fix it' });
+	const session = page.getByRole('link', { name: "Open the agent's session" });
+	const failure = page.getByTestId('failure');
+	const settings = (list: object[]) => ok(page, 'SettingsService/UpdateSettings', { settings: { forgejoBaseUrl: base, agents: { agents: list } } });
+	try {
+		await fits(page, 'a failure an agent can fix');
+		await ask.tap();
+		await expect(failure.getByRole('alert')).toContainText('No agent is set up');
+		await settings([{ kind: 'AGENT_KIND_CLAUDE' }]);
+		await ask.tap();
+		await expect(session).toBeVisible();
+		await expect(ask).toHaveCount(0);
+		await fits(page, 'a failure an agent fixes');
+		// The check's own page says the same; a cancelled one has no failure to fix.
+		await list(page).filter({ hasText: /^\s*test/ }).tap();
+		await expect(session).toBeVisible();
+		await back(page).tap();
+		await list(page).filter({ hasText: 'audit' }).tap();
+		await expect(page.getByTestId('check-detail')).toContainText('Cancelled');
+		await expect(ask.or(session)).toHaveCount(0);
+		await back(page).tap();
+		const id = new URL((await session.getAttribute('href'))!, 'http://x').searchParams.get('id');
+		await session.tap();
+		await expect(page).toHaveURL(new RegExp(`/local/terminal\\?id=${id}$`));
+		await ok(page, 'TerminalService/StopTerminal', { id });
+	} finally {
+		await settings([]);
+	}
 });
 
 test("a Local PR's checks run, stop and run again", async ({ page }) => {

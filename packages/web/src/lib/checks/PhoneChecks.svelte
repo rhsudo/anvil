@@ -3,6 +3,7 @@
 	screen of its own. Its behaviour is state.svelte.ts's.
 -->
 <script lang="ts">
+	import { resolve } from '$app/paths';
 	import { untrack } from 'svelte';
 	import { PhoneRow, phone, toneText, type Tone } from '@anvil/design-system';
 	import type { PrView } from '#lib/pr/state.svelte.ts';
@@ -42,11 +43,16 @@
 	const code = 'font-code text-[13px] leading-[1.5] whitespace-pre-wrap [overflow-wrap:anywhere] select-text';
 </script>
 
-<!-- Running a failed check again, or why it can't. -->
+<!-- Running a failed check again, or why it can't, and the agent that fixes it. -->
 {#snippet again(c: PrCheck)}
 	{#if c.canRerun}<button type="button" class={phone.btn()} disabled={tab.acting} onclick={() => tab.again(c)}>Run again</button>{/if}
 	{#if failed?.id === c.id}<p role="alert" class={alert}>{failed?.why}</p>
 	{:else if c.group === 'attention' && c.noRerun}<p class={quiet} data-testid="no-rerun">{c.noRerun}</p>{/if}
+	{#if tab.agents && c.canAskFix}<button type="button" class={phone.btn()} disabled={tab.acting} onclick={() => tab.askFix(c)}>Ask an agent to fix it</button>{/if}
+	{#if tab.agents && c.fixSession}
+		<a href="{resolve('/local/terminal')}?id={encodeURIComponent(c.fixSession)}" class={phone.btn()}>Open the agent's session</a>
+		{#if c.fixNote}<p role="status" class={quiet}>{c.fixNote}</p>{/if}
+	{/if}
 {/snippet}
 
 {#snippet logTrouble()}

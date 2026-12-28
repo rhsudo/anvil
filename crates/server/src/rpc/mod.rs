@@ -23,7 +23,7 @@ use crate::local;
 use crate::proto::anvil::v1::*;
 use crate::review::comments::{Comments, Op, Written};
 use crate::review::pr::{
-    GetChecks, GetCommit, GetCommits, GetFileParts, GetJobLog, GetMoves, GetPr, GetSummary,
+    AskFix, GetChecks, GetCommit, GetCommits, GetFileParts, GetJobLog, GetMoves, GetPr, GetSummary,
     PrActor, RerunCheck, SetViewed,
 };
 use crate::review::pr_actions::{self as actions, PrActions, PrCandidates};

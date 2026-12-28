@@ -1,5 +1,6 @@
 <script lang="ts">
 	// The Checks tab on a computer: one card per check, with its steps and their logs. Its behaviour is checks/state.svelte.ts's.
+	import { resolve } from '$app/paths';
 	import { tail } from './tail.ts';
 	import { btn, toneText } from '@anvil/design-system';
 	import { Checks, about } from '#lib/checks/state.svelte.ts';
@@ -82,12 +83,15 @@
 				</p>
 			</button>
 			{#if c.canRerun}<button type="button" class={btn()} disabled={acting} onclick={() => tab.again(c)}>Run again</button>{/if}
+			{#if tab.agents && c.canAskFix}<button type="button" class={btn()} disabled={acting} onclick={() => tab.askFix(c)}>Ask an agent to fix it</button>{/if}
+			{#if tab.agents && c.fixSession}<a href="{resolve('/local/terminal')}?id={encodeURIComponent(c.fixSession)}" class={btn()}>Open the agent's session</a>{/if}
 			{#if c.url}
 				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the job on Forgejo, not an app route -->
 				<a href={c.url} target="_blank" rel="noreferrer" class="text-xs underline underline-offset-3">Open in Forgejo ↗</a>
 			{/if}
 		</div>
 		{#if failed && failed.id === c.id}<p class="px-4 py-2 text-[13px] text-[var(--ds-danger)]" role="alert">{failed.why}</p>{/if}
+		{#if tab.agents && c.fixNote}<p class="px-4 py-2 text-[13px] text-muted-foreground" role="status">{c.fixNote}</p>{/if}
 		{#if isOpen && check}
 			<div class="min-w-0 p-4 text-sm leading-relaxed" data-testid="check-detail">
 		{#if failed?.id !== check.id && check.group === 'attention' && check.noRerun}<p class="mb-3 text-[13px] text-muted-foreground" data-testid="no-rerun">{check.noRerun}</p>{/if}

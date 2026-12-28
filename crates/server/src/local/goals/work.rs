@@ -13,6 +13,7 @@ use crate::actors::AppError;
 use crate::local::inbox::Settles;
 use crate::local::ledger::{self, Actor, Change, Subject};
 use crate::local::proposals::readers_alone;
+use crate::local::terminals::Terminals;
 use crate::otp::{Ctx, HandleCall, Reply};
 use crate::proto::anvil::v1 as pb;
 use crate::proto::anvil::v1::{
@@ -3048,18 +3049,12 @@ impl GoalsServer {
                 Some(_) => {}
             }
         }
-        let kind = kind_of(agent);
-        let command = self.terminals.command(kind).await?;
-        let program = match anvil_core::local::terminal::argv(kind, &command, "", "", "x", "") {
-            Ok(argv) => argv.first().cloned().unwrap_or_default(),
+        let (program, host) = match needs(&self.terminals, agent).await? {
+            Ok(needs) => needs,
             Err(why) => {
                 self.remember(key, Err(why.clone()), me);
                 return Ok(Ready::No(why));
             }
-        };
-        let host = match agent.model.trim().split_once('/') {
-            Some((provider, _)) if kind == Kind::Pi => self.model_host(provider),
-            _ => None,
         };
         self.probes.insert(
             key.clone(),
@@ -3155,15 +3150,6 @@ impl GoalsServer {
             Ok(None) => {}
             Err(e) => eprintln!("anvil: reading goal {goal} failed: {e}"),
         }
-    }
-
-    /// A pi provider's host and port, from the models.json Anvil's pi sessions read; `None` for a built-in one.
-    fn model_host(&self, provider: &str) -> Option<(String, u16)> {
-        let file = self.terminals.cli().dir(Kind::Pi).join("models.json");
-        let models: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
-        let url = url::Url::parse(models["providers"][provider]["baseUrl"].as_str()?).ok()?;
-        Some((url.host_str()?.to_owned(), url.port_or_known_default()?))
     }
 
     async fn post_skip(&self, cwd: &str, i: i64, agent: &Agent, why: &str) {
@@ -3295,6 +3281,46 @@ enum Ready {
 
 /// How long an agent's probe holds; one that can't run is looked at again after it.
 const RECHECK: Duration = Duration::from_secs(60);
+
+/// A pi provider's host and port, from the models.json Anvil's pi sessions read; `None` for a built-in one.
+fn model_host(terminals: &Terminals, provider: &str) -> Option<(String, u16)> {
+    let file = terminals.cli().dir(Kind::Pi).join("models.json");
+    let models: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
+    let url = url::Url::parse(models["providers"][provider]["baseUrl"].as_str()?).ok()?;
+    Some((url.host_str()?.to_owned(), url.port_or_known_default()?))
+}
+
+/// What an agent needs to run: its program, and its model's host when it names one.
+type Needs = (String, Option<(String, u16)>);
+
+/// What `agent` needs, or why its command can't be read.
+async fn needs(terminals: &Terminals, agent: &Agent) -> Result<Result<Needs, String>, AppError> {
+    let kind = kind_of(agent);
+    let command = terminals.command(kind).await?;
+    let host = match agent.model.trim().split_once('/') {
+        Some((provider, _)) if kind == Kind::Pi => model_host(terminals, provider),
+        _ => None,
+    };
+    Ok(
+        anvil_core::local::terminal::argv(kind, &command, "", "", "x", "")
+            .map(|argv| (argv.first().cloned().unwrap_or_default(), host)),
+    )
+}
+
+/// `agent`'s CLI, once it is seen able to run; refused with why it can't.
+pub(crate) async fn ready_agent(terminals: &Terminals, agent: &Agent) -> Result<Kind, AppError> {
+    let can = match needs(terminals, agent).await? {
+        Ok((program, host)) => can_run(&program, host).await,
+        Err(why) => Err(why),
+    };
+    can.map_err(|why| {
+        AppError::Precondition(format!(
+            "The first agent in Settings › Agents can't run: {why}."
+        ))
+    })?;
+    Ok(kind_of(agent))
+}
 
 /// Whether an agent's CLI can run: its program is found, and a pi model's host (when there is one) accepts a
 /// connection within `HOST_WAIT`.

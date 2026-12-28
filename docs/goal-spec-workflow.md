@@ -274,6 +274,41 @@ Merge · Done, a card each across the top of the goal page (a one-shot has only 
   them.
 - **Only a work session** rests, wakes or ends this way: a repository session that drives a goal runs on.
 
+### A failed check, sent to an agent
+
+"Ask an agent to fix it" on a failed check, on a phone and a computer, sends the failure to one session. It runs only when
+the reader taps it, and only in Assistant mode; Pair and Quiet mode have no button. The PR server records which session was
+asked for which check and attempt (`fix_requests`), so the same failure isn't asked twice while that session is open: the
+check links to it instead.
+
+```mermaid
+flowchart TD
+  T[The reader taps it on a failed check] --> A{Asked already, and that session is still open?}
+  A -- yes --> L[The check links to that session]
+  A -- no --> G{Did a goal's work session make this PR, and is it open?}
+  G -- yes --> W[Wake it: the same path as red CI, which switches to this PR's branch first]
+  G -- no --> O{Does an agent session run in the worktree of this PR's branch?}
+  O -- yes --> M[Send it the failure as a message from the reader]
+  O -- no --> R{Fewer than two working sessions of that CLI?}
+  R -- no --> N[Says which sessions run, starts nothing]
+  R -- yes --> S[An ordinary session in the branch's worktree, made if missing]
+  W --> L
+  M --> L
+  S --> L
+```
+
+- **What is sent** names the pull request, the job and the tools that read them (`ci_status`, `job_log`), never the check's
+  name or its log: whoever wrote the workflow wrote those.
+- **The wake** is red CI's: a session the reader paused keeps the line for its Resume, and the check says so. With one PR
+  per group the PR owes the session a look, which `final_gate` ends.
+- **The new session** runs the first agent in Settings › Agents, in the worktree that has the branch checked out, or in a
+  new one under `worktrees/prs/`. The branch comes from the forge, unless this clone's has commits of its own. The
+  worktree stays when the session ends, and the next request reuses it.
+- **The limit** is the work sessions': two of a CLI at once. It counts the running work sessions and the open sessions
+  this button started, which hold their place until the reader stops them.
+- **It is refused, saying why,** at that limit, with no agent set up or one that can't run, for a repository that isn't
+  added here, a fork's branch, and a closed pull request.
+
 ### Paused, and reopened
 
 ```mermaid

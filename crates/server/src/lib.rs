@@ -319,7 +319,21 @@ pub async fn start_actors_with_search(
             ChildSpec::worker(
                 "pr",
                 &pr,
-                (pool.clone(), queue.clone(), forges.clone(), goals.clone()),
+                (
+                    pool.clone(),
+                    queue.clone(),
+                    forges.clone(),
+                    goals.clone(),
+                    // It calls the servers that start later only off the loop, for a reader's request.
+                    review::fix_check::Fixer::new(
+                        pool.clone(),
+                        forges.clone(),
+                        goals.clone(),
+                        terminals.clone(),
+                        inbox.clone(),
+                        data_dir.clone(),
+                    ),
+                ),
             ),
             // Pair reads Settings and calls Search and Agent, all started above; its writes go only through itself.
             pair.child_spec(ai::pair::Args {

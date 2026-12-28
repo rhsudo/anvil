@@ -61,6 +61,7 @@ use crate::local::goals::Goals;
 use crate::local::{self, LocalRef};
 use crate::otp::{Ctx, GenServer, Handle, HandleCall, INFINITY, Reply};
 use crate::proto::anvil::v1 as pb;
+use crate::review::fix_check::Fixer;
 use crate::review::moves::{self, PrMoves};
 use crate::review::queue::{Account, MarkRead, QueueActor, convert};
 use crate::review::viewed::{self, FileOutline, file_outline, symbol_rows, viewed_state};
@@ -70,7 +71,7 @@ use anvil_core::code::moved_symbols_view::moved_line_keys;
 use anvil_core::code::tree_symbol_review::{FileMark, file_after_tick, review_stops};
 use anvil_core::diff::files::is_unchanged_move;
 use anvil_core::diff::viewed::{content_key, file_mark, symbol_mark};
-use anvil_core::pr::checks::{NoRerun, PrCheck, can_rerun, strip_ansi};
+use anvil_core::pr::checks::{NoRerun, PrCheck, can_rerun, failed, strip_ansi};
 
 /// A PR with its diff, at one head commit.
 pub(crate) struct Loaded {
@@ -90,6 +91,8 @@ pub struct PrActor {
     pub(crate) forges: Handle<Forges>,
     /// Says when a goal's PR waits for the one it is stacked on.
     pub(crate) goals: Goals,
+    /// Has an agent fix a failed check.
+    pub(crate) fixer: Fixer,
     /// By `owner/name#index`.
     pub(crate) diffs: HashMap<String, Arc<Loaded>>,
     /// After-side lines by (repo, head sha, path).
@@ -116,12 +119,14 @@ impl PrActor {
         queue: Handle<QueueActor>,
         forges: Handle<Forges>,
         goals: Goals,
+        fixer: Fixer,
     ) -> Self {
         Self {
             pool,
             queue,
             forges,
             goals,
+            fixer,
             diffs: HashMap::new(),
             afters: HashMap::new(),
             structures: HashMap::new(),
@@ -138,6 +143,7 @@ impl PrActor {
 // clients bound the wait. A handler returns `Reply::then`: the read runs off the loop and ends in a step that caches
 // the result and makes the reply, run in the server's loop.
 pub use crate::review::comments::{Comments, Written};
+pub use crate::review::fix_check::AskFix;
 pub use crate::review::pr_actions::{PrActions, PrCandidates};
 
 casts!(PrActor, Cast {});
@@ -153,6 +159,7 @@ requests!(PrActor, Call {
     GetChecks => Result<pb::GetChecksResponse, AppError>, timeout = INFINITY;
     GetJobLog => Result<pb::GetJobLogResponse, AppError>, timeout = INFINITY;
     RerunCheck => Result<(), AppError>, timeout = INFINITY;
+    AskFix => Result<String, AppError>, timeout = INFINITY;
     GetGuideSource => Result<GuideSource, AppError>, timeout = INFINITY;
     Comments => Result<Written, AppError>, timeout = INFINITY;
     PrActions => Result<pb::PrActions, AppError>, timeout = INFINITY;
@@ -160,14 +167,17 @@ requests!(PrActor, Call {
 });
 
 impl GenServer for PrActor {
-    type Args = (SqlitePool, Handle<QueueActor>, Handle<Forges>, Goals);
+    type Args = (SqlitePool, Handle<QueueActor>, Handle<Forges>, Goals, Fixer);
     type Call = Call;
     type Cast = Cast;
     type Info = ();
 
     /// Starts with nothing cached: a restart reads again what it needs.
-    async fn init((pool, queue, forges, goals): Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
-        Ok(Self::new(pool, queue, forges, goals))
+    async fn init(
+        (pool, queue, forges, goals, fixer): Self::Args,
+        _: &Ctx<Self>,
+    ) -> Result<Self, String> {
+        Ok(Self::new(pool, queue, forges, goals, fixer))
     }
 }
 
@@ -905,7 +915,7 @@ pub struct GetCommit {
     pub sha: String,
 }
 
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
@@ -2101,7 +2111,7 @@ fn run_state_wire(s: Option<RunState>) -> pb::LocalRunState {
 }
 
 /// The PR's head checks, read fresh each time: the tab re-reads while jobs run, as the donor's list does.
-async fn read_checks(
+pub(super) async fn read_checks(
     pool: &SqlitePool,
     forges: &Handle<Forges>,
     GetChecks { repo, number, sha }: GetChecks,
@@ -2195,7 +2205,11 @@ async fn read_checks(
         run_state: run_state_wire(run_state).into(),
         checks: ordered_checks(&current, CheckFilter::All)
             .iter()
-            .map(|c| check_proto(c, rerun(c, false), now))
+            .map(|c| pb::PrCheck {
+                // A local review has no pull request to fix.
+                can_ask_fix: number > 0 && failed(c),
+                ..check_proto(c, rerun(c, false), now)
+            })
             .collect(),
         superseded: ordered_checks(&superseded, CheckFilter::All)
             .iter()
@@ -2207,8 +2221,8 @@ async fn read_checks(
 
 impl HandleCall<GetChecks> for PrActor {
     async fn handle_call(&mut self, msg: GetChecks, _: &Ctx<Self>) -> Reply<Self, GetChecks> {
-        let (pool, forges) = (self.pool.clone(), self.forges.clone());
-        Reply::off(async move { read_checks(&pool, &forges, msg).await })
+        let fixer = self.fixer.clone();
+        Reply::off(async move { fixer.checks(msg).await })
     }
 }
 

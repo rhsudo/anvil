@@ -954,6 +954,21 @@ impl GoalsServer {
         Ok(true)
     }
 
+    /// The goal whose pull request is at `url`, and its work session while that is live.
+    async fn made_by(&self, url: &str) -> Result<Option<(String, String)>, AppError> {
+        let goals: Vec<String> =
+            sqlx::query_scalar("SELECT DISTINCT goal_id FROM goal_groups WHERE pr_url = ?")
+                .bind(url)
+                .fetch_all(self.pool())
+                .await?;
+        for goal in goals {
+            if let Some((session, _)) = self.live_work_session(&goal).await? {
+                return Ok(Some((goal, session)));
+            }
+        }
+        Ok(None)
+    }
+
     /// A sync stopped at `branch`: its pull request owes a look, unless its own gate is still to come, which takes it in.
     async fn conflicted(&self, goal: &str, branch: &str) -> Result<(), AppError> {
         let all = branches(self.pool(), goal).await?;
@@ -1086,6 +1101,16 @@ impl HandleCall<goal::OwesLook> for GoalsServer {
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::OwesLook> {
         Reply::now(self.owes_look(&m).await)
+    }
+}
+
+impl HandleCall<goal::MadeBy> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        goal::MadeBy(url): goal::MadeBy,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::MadeBy> {
+        Reply::now(self.made_by(&url).await)
     }
 }
 

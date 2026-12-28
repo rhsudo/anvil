@@ -324,7 +324,12 @@ pub(crate) async fn merge_tree(
 /// Fetches `branch` from origin into `refs/remotes/origin/<branch>`, which every worktree of the clone shares: no local
 /// branch or checkout moves (no tags, no submodules, no gc).
 pub(crate) async fn fetch_branch(cwd: &str, branch: &str) -> Result<(), AppError> {
-    let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
+    fetch_from(cwd, "origin", branch).await
+}
+
+/// `fetch_branch`, from the remote named `remote`.
+pub(crate) async fn fetch_from(cwd: &str, remote: &str, branch: &str) -> Result<(), AppError> {
+    let refspec = format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}");
     git(
         cwd,
         &[
@@ -336,7 +341,7 @@ pub(crate) async fn fetch_branch(cwd: &str, branch: &str) -> Result<(), AppError
             "--quiet",
             "--no-tags",
             "--recurse-submodules=no",
-            "origin",
+            remote,
             &refspec,
         ],
     )

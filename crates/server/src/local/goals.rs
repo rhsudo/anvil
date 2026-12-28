@@ -18,7 +18,7 @@ pub(crate) use group::add_worktree;
 pub use group::finish::finish_group;
 pub use group::sync::{Landed, Stop, sync};
 pub use group::trusted;
-pub(crate) use work::OPEN_PR_LIMIT;
+pub(crate) use work::{OPEN_PR_LIMIT, ready_agent};
 
 use std::collections::{HashMap, HashSet};
 
@@ -613,6 +613,14 @@ impl Goals {
         let msg = goal::Looks(look);
         self.server.send(msg).await.map_err(down)??;
         Ok(Some(line))
+    }
+
+    /// The goal whose PR is at `url`, and its live work session.
+    pub async fn made_by(&self, url: &str) -> Result<Option<(String, String)>, AppError> {
+        self.server
+            .send(goal::MadeBy(url.to_owned()))
+            .await
+            .map_err(down)?
     }
 
     /// Why the PR at `url` can't merge yet: it is stacked on another group's, was closed, or owes the session a look.
@@ -2298,6 +2306,8 @@ pub mod goal {
     pub struct UnderWay(pub String);
     /// Why the PR at this url can't merge yet: another group's goes first, it was closed, or the session looks first.
     pub struct StackedOn(pub String);
+    /// The goal of the PR at this url, with its live work session.
+    pub struct MadeBy(pub String);
     /// A commit made: what to answer, and its pull request's size when git could say.
     pub struct Committed {
         pub said: String,
@@ -2457,6 +2467,7 @@ pub mod goal {
         MergeCandidates => Result<Vec<String>, AppError>;
         Unanswered => Result<bool, AppError>;
         StackedOn => Result<Option<String>, AppError>;
+        MadeBy => Result<Option<(String, String)>, AppError>, timeout = INFINITY;
         Counted => Result<(), AppError>;
         LargePr => Result<Option<String>, AppError>;
         OwesLook => Result<bool, AppError>;

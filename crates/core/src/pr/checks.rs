@@ -404,6 +404,11 @@ pub fn can_rerun(c: &PrCheck, superseded: bool) -> Result<(), NoRerun> {
     }
 }
 
+/// Whether the check failed: cancelled is not a failure to fix.
+pub fn failed(c: &PrCheck) -> bool {
+    group_of(c) == CheckGroup::Attention && c.conclusion.as_deref() != Some("cancelled")
+}
+
 fn workflow_key(run: &CheckRun) -> (String, String) {
     (run.workflow_id.clone(), run.event.clone())
 }
