@@ -9,9 +9,9 @@ import { page } from '$app/state';
 import { pr } from '#lib/api.ts';
 import { phoneAppearance } from '#lib/diff.svelte.ts';
 import { markJump } from '#lib/here.ts';
-import { answersFor, fileViewed, folded, review, setNoise, setSymbols, tick, unfold, type Place, type PrRef } from '#lib/review.svelte.ts';
+import { answersFor, failedTicks, fileViewed, folded, review, setNoise, setSymbols, tick, unfold, type Place, type PrRef } from '#lib/review.svelte.ts';
 import { queued } from '#lib/structureQueue.ts';
-import type { PrFile } from '../../client/anvil/v1/pr_pb.ts';
+import type { PrFile, SymbolRow } from '../../client/anvil/v1/pr_pb.ts';
 import { Finish } from './finish.svelte.ts';
 import { filesUnder, folderTree, Tree } from './tree.svelte.ts';
 
@@ -25,6 +25,17 @@ export interface ChangesOf {
 	moved: boolean;
 	/** A phone: the list of files or one file, which the address names (`&file=`), so a reload and Back keep to it. */
 	paged?: boolean;
+	/** One of the PR's commits, on a phone: the files are as it changed them, with marks of its own, and nothing of it goes
+	 * in the PR's review state. */
+	commit?: {
+		sha: string;
+		viewed: (path: string) => boolean;
+		mark: (paths: string[], viewed: boolean) => void;
+		/** Its marks that were not saved. */
+		failed: { path: string; error: string }[];
+		/** Goes to the next commit; none after the last. */
+		next?: () => void;
+	};
 }
 
 export const anchor = (path: string) => `file-${encodeURIComponent(path)}`;
@@ -34,6 +45,7 @@ export class Changes {
 	readonly prRef = $derived.by(() => this.#of().prRef);
 	readonly files = $derived.by(() => this.#of().files);
 	readonly moved = $derived.by(() => this.#of().moved);
+	readonly commit = $derived.by(() => this.#of().commit);
 	readonly #paged = $derived.by(() => !!this.#of().paged);
 	readonly tree = new Tree();
 	readonly finish = new Finish();
@@ -58,7 +70,7 @@ export class Changes {
 	/** How far a phone's list was scrolled when a file opened. */
 	place = 0;
 	/** The files whose symbols a phone's list asked for: on their way, read, or why not. */
-	readonly #outlines = $state<Record<string, { read?: boolean; error?: string }>>({});
+	readonly #outlines = $state<Record<string, { read?: boolean; error?: string; symbols?: SymbolRow[] }>>({});
 
 	constructor(of: () => ChangesOf) {
 		this.#of = of;
@@ -80,8 +92,13 @@ export class Changes {
 	}
 
 	readonly #file = (path: string) => this.files.find((f) => f.path === path);
-	readonly viewed = (path: string) => fileViewed(path, this.#file(path)?.viewed);
-	readonly mark = (path: string | string[], viewed: boolean) => tick(this.prRef, [path].flat(), [], viewed);
+	readonly viewed = (path: string) => (this.commit ? this.commit.viewed(path) : fileViewed(path, this.#file(path)?.viewed));
+	readonly mark = (path: string | string[], viewed: boolean) => (this.commit ? this.commit.mark([path].flat(), viewed) : tick(this.prRef, [path].flat(), [], viewed));
+	/** The marks that were not saved. */
+	readonly failed = $derived.by(() => this.commit?.failed ?? failedTicks());
+	/** A file's quiet changes; a commit hides none. */
+	readonly noise = (path: string) => (this.commit ? undefined : review.files[path]?.noise);
+	readonly symbols = (path: string) => (this.commit ? this.#outlines[path]?.symbols : review.files[path]?.symbols) ?? [];
 
 	/** Goes to a file, or to one of its symbols (a folded file opens first), and marks the place. */
 	readonly jump = async (path: string, row?: Place) => {
@@ -169,8 +186,13 @@ export class Changes {
 		const path = this.#unviewed(this.at);
 		return path === this.open?.path ? undefined : path;
 	});
-	/** A phone's main button: marks the open file Viewed and opens the next one not viewed; after the last, the review's
-	 * form, or the list when the PR takes no review. */
+	/** What a phone offers once every file is read: the review's form, or in a commit the next one. */
+	readonly after = $derived.by(() => {
+		if (this.commit) return this.commit.next && { label: 'next commit', go: this.commit.next };
+		return this.finish.can ? { label: 'finish review…', go: this.finish.toggle } : undefined;
+	});
+	/** A phone's main button: marks the open file Viewed and opens the next one not viewed; after the last, what comes
+	 * `after`, or the list. */
 	readonly readNext = () => {
 		const path = this.open?.path;
 		if (!path) return;
@@ -180,7 +202,7 @@ export class Changes {
 			this.#marked.push(path);
 		}
 		if (next) this.#go(next);
-		else if (this.finish.can) this.finish.toggle();
+		else if (this.after) this.after.go();
 		else void this.#show('');
 	};
 	/** Posts the review, then shows the list, which says so. */
@@ -192,19 +214,20 @@ export class Changes {
 	/** Folds a file's symbols in the list, or unfolds them: those of a file not opened yet are read first. */
 	readonly toggleSymbols = (path: string) => {
 		this.tree.toggle(`file:${path}`);
-		if (this.tree.isClosed(`file:${path}`) || (this.#outlines[path] && !this.#outlines[path].error) || review.files[path]?.symbols.length) return;
-		const ref = this.prRef;
+		if (this.tree.isClosed(`file:${path}`) || (this.#outlines[path] && !this.#outlines[path].error) || this.symbols(path).length) return;
+		const [ref, commit] = [this.prRef, this.commit?.sha ?? ''];
 		const asked = answersFor(path);
 		this.#outlines[path] = {};
 		queued(
-			() => pr.getFileParts({ pr: ref, path, structure: true, quiet: { ...phoneAppearance.quiet }, moves: this.moved }),
+			() => pr.getFileParts({ pr: ref, path, structure: true, commit, quiet: { ...phoneAppearance.quiet }, moves: this.moved }),
 			() => 0
 		)
 			.answer.then((r) => {
 				if (ref !== this.prRef) return;
+				this.#outlines[path] = { read: true, symbols: r.symbols };
+				if (commit) return;
 				setSymbols(path, r.symbols, r.outlineSummary, r.viewed, asked);
 				setNoise(path, r.noise);
-				this.#outlines[path] = { read: true };
 			})
 			.catch((e) => {
 				if (ref === this.prRef) this.#outlines[path] = { error: ConnectError.from(e).rawMessage };

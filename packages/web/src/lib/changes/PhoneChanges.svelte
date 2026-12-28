@@ -1,24 +1,23 @@
 <!--
-	Changes on a phone: the list of files (search, folders, each file's symbols, what is viewed), or the open file
+	Changes on a phone, a pull request's or one commit's (`head` says which): the list of files (search, folders, each file's symbols, what is viewed), or the open file
 	(PhoneFile.svelte), and the sheet that finishes the review. Its behaviour is state.svelte.ts's.
 -->
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { untrack, type Snippet } from 'svelte';
 	import { Icon, PhoneSheet, PhoneTextField, phone } from '@anvil/design-system';
 	import { comments, outdatedThreads } from '#lib/comments.svelte.ts';
 	import { fileIcon } from '#lib/file-icons.ts';
 	import PhoneThread from '#lib/PhoneThread.svelte';
-	import { failedTicks, review } from '#lib/review.svelte.ts';
 	import { treeIconMask } from '#lib/tree-icons.ts';
 	import type { PrFile, SymbolRow } from '../../client/anvil/v1/pr_pb.ts';
 	import PhoneFile from './PhoneFile.svelte';
 	import type { Changes } from './state.svelte.ts';
-	import { filesUnder, folderTree, symbolIcon, symbolTint, viewedCount, type Folder } from './tree.svelte.ts';
+	import { filesUnder, folderTree, symbolIcon, symbolTint, type Folder } from './tree.svelte.ts';
 
-	let { changes }: { changes: Changes } = $props();
+	let { changes, head }: { changes: Changes; head?: Snippet } = $props();
 
-	const { files, shown, tree, finish, open, first, viewedCount: done } = $derived(changes);
-	const outdated = $derived(outdatedThreads());
+	const { files, shown, tree, finish, after, open, first, viewedCount: done } = $derived(changes);
+	const outdated = $derived(changes.commit ? [] : outdatedThreads());
 	const s = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 	const keepPlace = (el: HTMLElement) => untrack(() => void (el.scrollTop = changes.place));
 
@@ -52,7 +51,7 @@
 {#snippet children(f: Folder, depth: number)}
 	{#each f.folders as sub (sub.path)}
 		{@const under = filesUnder(sub)}
-		{@const count = viewedCount(sub)}
+		{@const count = under.filter((x) => changes.viewed(x.path)).length}
 		{@const all = count === under.length}
 		<li data-testid="tree-folder" data-path={sub.path}>
 			<div class={line}>
@@ -70,7 +69,7 @@
 	{/each}
 	{#each f.files as file (file.path)}
 		{@const viewed = changes.viewed(file.path)}
-		{@const noise = review.files[file.path]?.noise}
+		{@const noise = changes.noise(file.path)}
 		{@const look = fileIcon(file.path)}
 		{@const name = file.path.slice(file.path.lastIndexOf('/') + 1)}
 		{@const shut = tree.isClosed(`file:${file.path}`)}
@@ -93,7 +92,7 @@
 				<button type="button" class="{phone.iconBtn} self-center" aria-label="Symbols in {name}" aria-expanded={!shut} onclick={() => changes.toggleSymbols(file.path)}>{@render chevron(shut)}</button>
 			</div>
 			{#if !shut}
-				{@const rows = tree.visible(file.path, review.files[file.path]?.symbols ?? [])}
+				{@const rows = tree.visible(file.path, changes.symbols(file.path))}
 				{@const read = changes.outline(file.path)}
 				<ul>
 					{#each rows as { s: row } (row.id)}{@render symbol(file, row, depth)}{:else}
@@ -109,14 +108,15 @@
 	<PhoneFile {changes} file={open} />
 {:else}
 	<div class="min-h-0 flex-1 overflow-y-auto pb-4 font-sans text-[15px] leading-[1.5]" data-testid="files" {@attach keepPlace} onscroll={(event) => (changes.place = event.currentTarget.scrollTop)}>
+		{@render head?.()}
 		<div class="flex flex-col gap-2 border-b border-border p-4">
 			<label class={phone.search}>
 				<Icon name="search" size={18} />
 				<input class={phone.searchInput} type="search" placeholder="Find a file" aria-label="Find a file" autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={changes.filter} />
 			</label>
-			<p class={quiet} data-testid="viewed-count">{done} of {s(files.length, 'file')} viewed{finish.drafts ? ` · ${s(finish.drafts, 'unsent comment')}` : ''}</p>
+			<p class={quiet} data-testid="viewed-count">{done} of {s(files.length, 'file')} viewed{finish.drafts && !changes.commit ? ` · ${s(finish.drafts, 'unsent comment')}` : ''}</p>
 			{#if finish.notice}<p role="status">{finish.notice}</p>{/if}
-			{#each failedTicks() as t (t.id + t.path)}<p role="alert" class={alert}>Viewed not saved: {t.error}</p>{/each}
+			{#each changes.failed as t, i (i)}<p role="alert" class={alert}>Viewed not saved: {t.error}</p>{/each}
 		</div>
 		<ul aria-label="Changed files" data-testid="file-list">{@render children(folderTree(shown), 0)}</ul>
 		{#if !shown.length}<p class="p-4 text-muted-foreground">{files.length ? 'No files match.' : 'No files changed.'}</p>{/if}
@@ -129,9 +129,9 @@
 			{/if}
 		{/if}
 	</div>
-	{#if first || finish.can}
+	{#if first || after}
 		<div class="{phone.foot} {phone.btns}">
-			{#if finish.can}<button type="button" class={phone.btn(first ? 'default' : 'primary')} onclick={finish.toggle}>Finish review…</button>{/if}
+			{#if after}<button type="button" class={phone.btn(first ? 'default' : 'primary')} onclick={after.go}>{after.label[0].toUpperCase() + after.label.slice(1)}</button>{/if}
 			{#if first}<button type="button" class={phone.btn('primary')} onclick={() => changes.jump(first)}>{done ? 'Continue reading' : 'Start reading'}</button>{/if}
 		</div>
 	{/if}

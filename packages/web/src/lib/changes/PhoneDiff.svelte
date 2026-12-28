@@ -7,9 +7,9 @@
 	import HunkCode from './HunkCode.svelte';
 	import PhoneLineComments from './PhoneLineComments.svelte';
 
-	let { prRef, file, moves, onjump }: { prRef: PrRef; file: PrFile; moves: boolean; onjump: (path: string, place?: Place) => void } = $props();
+	let { prRef, file, commit, moves, onjump }: { prRef: PrRef; file: PrFile; commit: string; moves: boolean; onjump: (path: string, place?: Place) => void } = $props();
 
-	const diff = new FileDiff(() => ({ prRef, file, moves, commit: '', quiet: phoneAppearance.quiet, onjump }));
+	const diff = new FileDiff(() => ({ prRef, file, moves, commit, quiet: phoneAppearance.quiet, onjump }));
 	const { items, summary, structured, whole, noise, quietHidden, lockHidden, parts, shown, status, error, loading, code, reveal, show, jump, go } = $derived(diff);
 
 	const bar = 'flex min-h-11 items-center gap-1 border-b border-black/40 bg-[#2d333b] pl-3 pr-1 font-mono text-[12px] leading-[1.4] text-[#a9b4c2]';
@@ -102,7 +102,7 @@
 							{#if n.otherPath}<button type="button" class="text-left" onclick={() => go(n)}>⇄ {n.text}</button>{:else}<p class="py-2">⇄ {n.text}</p>{/if}
 						</div>
 					{/each}
-					<HunkCode {hunk} {file} view={phoneAppearance} {go} under={PhoneLineComments} />
+					<HunkCode {hunk} {file} {commit} view={phoneAppearance} {go} under={PhoneLineComments} />
 				{/if}
 			</div>
 		{:else if part.part.case === 'gap'}

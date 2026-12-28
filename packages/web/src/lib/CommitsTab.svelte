@@ -1,18 +1,14 @@
 <script lang="ts">
-	// The donor's Commits tab (components/PrCommitsView.tsx), one commit at a time against its first parent: the list
-	// (newest first, an unread dot until every file is viewed), the commit's message and baseline, then its files
-	// through the Changes diff with `commit` set. Ranges, the parent picker, stacks, prefetch and Ask are not ported.
-	import { ConnectError } from '@connectrpc/connect';
-	import { pr } from '#lib/api.ts';
+	// The Commits tab on the desktop: the list beside the open commit, whose files show through the Changes diff with
+	// `commit` set. Its behaviour is commits/state.svelte.ts's.
 	import ChangesDiff from '#lib/ChangesDiff.svelte';
+	import { Commits } from '#lib/commits/state.svelte.ts';
 	import DiffFileHeader from '#lib/DiffFileHeader.svelte';
 	import { markJump } from '#lib/here.ts';
-	import { startRequest } from '#lib/optimistic.ts';
-	import { btn } from '@anvil/design-system';
-	import type { GetCommitResponse, PrCommit } from '../client/anvil/v1/pr_pb.ts';
-	import type { Stats as StatsData } from '../client/anvil/v1/issue_pb.ts';
+	import { ago, short } from '#lib/pr/timeline.ts';
 	import Stats from '#lib/Stats.svelte';
 	import type { Place, PrRef } from '#lib/review.svelte.ts';
+	import { btn } from '@anvil/design-system';
 
 	let {
 		prRef,
@@ -35,81 +31,16 @@
 		count?: number;
 	} = $props();
 
-	let commits = $state<PrCommit[]>();
-	/** Local changes' branch stats (working, then idle since the last commit); unset for a PR. */
-	let stats = $state<StatsData>();
-	let listError = $state('');
+	const tab = new Commits(() => ({ prRef, updatedAt, selected }));
+	const { list: commits, stats, listError, sha, detail, error, allViewed, failed, viewed, unread } = $derived(tab);
 	$effect(() => {
-		const ref = prRef;
-		void updatedAt;
-		let current = true;
-		listError = '';
-		pr.getCommits({ pr: ref })
-			.then((r) => {
-				if (!current) return;
-				commits = r.commits;
-				stats = r.stats;
-				count = r.commits.length;
-			})
-			.catch((e) => current && (listError = ConnectError.from(e).rawMessage));
-		return () => (current = false);
+		if (commits) count = commits.length;
 	});
-	const sha = $derived(selected || commits?.[0]?.sha || '');
 
 	let opened = $state(false);
 	$effect(() => {
 		if (open) opened = true;
 	});
-
-	let detail = $state<GetCommitResponse>();
-	let error = $state('');
-	let attempt = $state(0);
-	$effect(() => {
-		const [ref, at] = [prRef, sha];
-		void attempt;
-		if (!at) return;
-		let current = true;
-		detail = undefined;
-		error = '';
-		pr.getCommit({ pr: ref, sha: at })
-			.then((r) => current && (detail = r))
-			.catch((e) => current && (error = ConnectError.from(e).rawMessage));
-		return () => (current = false);
-	});
-
-	/** Ticks in flight or failed, by path, over the commit's own marks (`detail.files[].viewed`). */
-	let ticks = $state<Record<string, { viewed: boolean; error: string }>>({});
-	$effect(() => {
-		void sha;
-		ticks = {};
-	});
-	const viewed = (path: string) => ticks[path]?.viewed ?? !!detail?.files.find((f) => f.path === path)?.viewed;
-	const allViewed = $derived(!!detail?.files.length && detail.files.every((f) => viewed(f.path)));
-	const unread = (c: PrCommit) => (c.sha === detail?.commit?.sha ? !allViewed : !c.viewed);
-
-	function toggle(path: string) {
-		const at = sha;
-		const on = !viewed(path);
-		ticks[path] = { viewed: on, error: '' };
-		startRequest(
-			async () => {
-				const r = await pr.setViewed({ pr: prRef, paths: [path], viewed: on, commit: at });
-				if (at !== sha || !detail) return;
-				for (const s of r.files) {
-					const f = detail.files.find((f) => f.path === s.path);
-					if (f) f.viewed = s.viewed;
-				}
-				const c = commits?.find((c) => c.sha === at);
-				if (c) c.viewed = detail.files.every((f) => f.viewed);
-			},
-			(state, e) => {
-				if (state === 'failed' && at === sha) ticks[path] = { viewed: !on, error: e };
-			},
-			() => {
-				if (at === sha && !ticks[path]?.error) delete ticks[path];
-			}
-		);
-	}
 
 	const anchor = (path: string) => `commit-file-${encodeURIComponent(path)}`;
 	function jump(path: string, row?: Place) {
@@ -119,21 +50,6 @@
 		section.scrollIntoView({ block: 'start' });
 	}
 
-	const relative = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
-	function ago(at: string): string {
-		const seconds = (Date.parse(at) - Date.now()) / 1000;
-		const steps: [Intl.RelativeTimeFormatUnit, number][] = [
-			['year', 31536000],
-			['month', 2592000],
-			['week', 604800],
-			['day', 86400],
-			['hour', 3600],
-			['minute', 60]
-		];
-		for (const [unit, size] of steps) if (Math.abs(seconds) >= size) return relative.format(Math.round(seconds / size), unit);
-		return 'just now';
-	}
-	const short = (s: string) => s.slice(0, 7);
 	const caption = 'text-[length:var(--type-caption)] text-muted-foreground';
 </script>
 
@@ -182,7 +98,7 @@
 		{#if error}
 			<div role="alert" class="flex items-center gap-3 rounded-md border border-[var(--ds-danger-border)] bg-[var(--ds-danger-bg)] px-3 py-2 text-[var(--ds-danger)]">
 				<span class="flex-1">{error}</span>
-				<button type="button" class={btn('ghost')} onclick={() => attempt++}>Retry</button>
+				<button type="button" class={btn('ghost')} onclick={tab.retry}>Retry</button>
 			</div>
 		{:else if !detail?.commit}
 			{#if sha}<p role="status" class={caption}>Loading this commit…</p>{/if}
@@ -219,12 +135,12 @@
 				<p class={caption}>This commit has no file changes.</p>
 			{:else}
 				{#if allViewed}<p role="status" class={caption} data-testid="commit-all-viewed">All files viewed</p>{/if}
-				{#each Object.entries(ticks).filter(([, t]) => t.error) as [path, t] (path)}
+				{#each failed as t (t.path)}
 					<p role="alert" class="text-[length:var(--type-caption)] text-[var(--ds-danger)]">Viewed not saved: {t.error}</p>
 				{/each}
 				{#each detail.files as f (f.path)}
 					<section id={anchor(f.path)} class="scroll-mt-4 overflow-clip rounded-md border border-black/40" aria-label={f.path}>
-						<DiffFileHeader {prRef} file={f} commit={{ viewed: viewed(f.path), toggle: () => toggle(f.path) }} />
+						<DiffFileHeader {prRef} file={f} commit={{ viewed: viewed(f.path), toggle: () => tab.mark([f.path], !viewed(f.path)) }} />
 						{#if opened && !viewed(f.path)}
 							<ChangesDiff {prRef} file={f} commit={c.sha} onjump={jump} />
 						{/if}

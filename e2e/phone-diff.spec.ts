@@ -27,8 +27,8 @@ const files: Record<string, [string?, string?]> = {
 /** The files in the order the list has them: a folder's folders, then its files. */
 const ORDER = ['docs/guide.md', 'src/lib/deep.ts', 'src/fmt.ts', 'src/from.ts', 'src/to.ts', 'package-lock.json'];
 
-/** A new Local PR with those files: its folder, and its page's address. */
-async function localPr(page: Page) {
+/** A new Local PR with those files: its folder, and its page's address. `later`: files a second commit writes. */
+async function localPr(page: Page, later?: Record<string, string>) {
 	const dir = repo();
 	const git = (...args: string[]) => execFileSync('git', args, { cwd: dir });
 	const write = (side: 0 | 1) => {
@@ -43,6 +43,11 @@ async function localPr(page: Page) {
 	write(0);
 	git('checkout', '-q', '-b', 'feature');
 	write(1);
+	if (later) {
+		for (const [path, text] of Object.entries(later)) writeFileSync(join(dir, path), text);
+		git('add', '-A');
+		git('commit', '-qm', 'Say what b is\n\nIt was never written down.');
+	}
 	git('checkout', '-q', 'main');
 	await ok(page, 'LocalService/CreateLocalPr', { path: dir, head: 'feature', base: 'main', title: 'Move the price', body: 'Why.' });
 	return { dir, url: `/local/pr?path=${encodeURIComponent(dir)}&n=1&tab=changes` };
@@ -275,4 +280,70 @@ test('hidden lines, quiet changes, moves and lock files open as on the desktop',
 	await fits(page, 'moved code');
 	await note.tap();
 	await reads(page, 'src/from.ts');
+});
+
+test('a commit is read on its own with its own marks', async ({ page }) => {
+	test.setTimeout(60_000);
+	const { url } = await localPr(page, { 'src/to.ts': `/** Two. */\nexport const b = 2;\n\n${price}`, 'src/zed.ts': 'export function zed() {\n  return 26;\n}\n' });
+	const commits = page.getByTestId('commits').getByRole('link');
+	const header = page.locator('header');
+	await page.goto(url);
+	await page.getByRole('link', { name: /^Commits/ }).tap();
+	await expect(commits).toHaveText([/Say what b is\s*Not read yet/, /Move the price\s*Not read yet/]);
+	await fits(page, 'the list of commits');
+
+	// A commit that can't be read says why, and is asked for again.
+	await page.route('**/*PrService/GetCommit', (route) => route.abort(), { times: 1 });
+	await commits.first().tap();
+	await button(page, 'Retry').tap();
+	await expect(header).toContainText('Commit 1 of 2');
+	const about = page.getByRole('region', { name: 'Commit' });
+	await expect(about).toContainText('It was never written down.');
+	await expect(about).toContainText(/Parent [0-9a-f]{7} → [0-9a-f]{7}/);
+	await about.getByText('Full details').tap();
+	await expect(about).toContainText('Committed by');
+	await expect(viewed(page)).toHaveText('0 of 2 files viewed');
+	await button(page, 'Symbols in zed.ts').tap();
+	await expect(file(page, 'src/zed.ts').getByTestId('tree-symbol')).toContainText(['zed']);
+	await fits(page, 'a commit');
+
+	// File by file, each as this commit changed it.
+	await button(page, 'Start reading').tap();
+	await expect(page.getByTestId('changes-diff')).toHaveAttribute('data-path', 'src/to.ts');
+	await expect(header).toContainText('File 1 of 2');
+	await expect(code(page).filter({ hasText: 'Two.' })).toHaveCount(1);
+	await expect(page.locator('[data-testid="diff-scroller"] [data-line-type="change-addition"][data-line]')).toHaveCount(1);
+	await button(page, 'Viewed, next file').tap();
+	await expect(page.getByTestId('changes-diff')).toHaveAttribute('data-path', 'src/zed.ts');
+	await fits(page, "a commit's file");
+
+	// A mark that isn't saved says so, and is taken back.
+	await page.route('**/*PrService/SetViewed', (route) => route.abort(), { times: 1 });
+	await back(page).tap();
+	await button(page, 'Mark folder src as viewed').tap();
+	await expect(page.getByRole('alert').first()).toContainText('Viewed not saved');
+	await expect(viewed(page)).toHaveText('1 of 2 files viewed');
+
+	// The last file leads to the next commit, whose own files are not viewed though the first has one of them; Back is the list.
+	await button(page, 'Continue reading').tap();
+	await button(page, 'Viewed, next commit').tap();
+	await expect(header).toContainText('Commit 2 of 2');
+	await expect(about).toContainText('Move the price');
+	await expect(viewed(page)).toHaveText(`0 of ${ORDER.length} files viewed`);
+	await expect(button(page, 'Next commit')).toHaveCount(0);
+	await back(page).tap();
+	await expect(commits).toHaveText([/Say what b is\s*Read/, /Move the price\s*Not read yet/]);
+
+	// The marks are the server's, and the pull request has none of them.
+	await commits.first().tap();
+	await expect(header).toContainText('Commit 1 of 2');
+	await page.reload();
+	await expect(viewed(page)).toHaveText('2 of 2 files viewed');
+	await button(page, 'Next commit').tap();
+	await expect(header).toContainText('Commit 2 of 2');
+	await page.goBack();
+	await expect(commits).toHaveCount(2);
+	await page.goto(url);
+	await expect(viewed(page)).toHaveText(`0 of ${ORDER.length + 1} files viewed`);
+	await expect(file(page, 'src/to.ts')).toHaveAttribute('data-viewed', 'false');
 });
