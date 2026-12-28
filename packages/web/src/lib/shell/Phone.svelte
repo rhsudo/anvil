@@ -23,7 +23,7 @@
 	// No page at this address: the error page, opened from nowhere.
 	const here: PhonePage = $derived(page.route.id ? phonePage(page.route.id, page.url.searchParams) : { tab: 'inbox', name: 'Anvil', layout: 'ready' });
 	const path = $derived(page.url.pathname);
-	/** The page as Back leaves it: in the Inbox, what is open is one. */
+	/** The page as Back leaves it: in the Inbox and the Sessions tab, what is open is one. */
 	const place = $derived(here.back ? path + page.url.search : path);
 	/** The place whose desktop version was opened, until it is left. */
 	let opened = $state('');

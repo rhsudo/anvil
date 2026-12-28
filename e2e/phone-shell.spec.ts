@@ -533,6 +533,7 @@ test("the phone's pages load no VS Code, editor or terminal code", async ({ page
 	const dir = repo();
 	await ok(page, 'LocalService/AddRepo', { path: dir });
 	await agents(page);
+	await ok(page, 'SettingsService/UpdateSettings', { settings: { pair: { model: 'local/fast', thinking: 'low', maxSearches: 3, maxFetches: 3 } } });
 	const planner = await plan(page, dir);
 	const { threadId } = await ok(page, 'InboxService/StartThread', { repo: dir, subject: 'Where the notes go', body: 'Hi', tags: [] });
 	execFileSync('sh', ['-c', 'git checkout -q -b feature && git commit -q --allow-empty -m notes && git checkout -q main'], { cwd: dir });
@@ -558,6 +559,8 @@ test("the phone's pages load no VS Code, editor or terminal code", async ({ page
 		'/queue': page.getByTestId('review-list'),
 		[`/local/pr?${new URLSearchParams({ path: dir, n: '1' })}`]: page.getByTestId('description'),
 		'/sessions': session,
+		[`/sessions?${new URLSearchParams({ pair: dir })}`]: page.getByRole('textbox', { name: 'Ask about your code' }),
+		'/sessions?search': page.getByRole('textbox', { name: 'Search the web' }),
 		'/more': page.getByText('Connected')
 	};
 	for (const [url, content] of Object.entries(shows)) {

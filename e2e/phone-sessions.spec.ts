@@ -2,11 +2,11 @@
 // clearing sessions from it.
 import { devices, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { rmSync } from 'node:fs';
+import { mkdirSync, renameSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { expect, test } from './anvil.ts';
-import { api, repo, say, screen } from './goal.ts';
-import { agents, fits, ok, onComputer, start } from './phone.ts';
+import { api, buildApprovedPlan, repo, say, screen, setUpGoal, startGoal } from './goal.ts';
+import { agents, fits, ok, onComputer, start, stubPair } from './phone.ts';
 
 test.use({ ...devices['iPhone 15'] });
 
@@ -75,7 +75,7 @@ test('the list puts sessions that want you first and follows them live', async (
 	await expect(row(page, shell)).toContainText('wants you');
 	expect(await names(page, 'Running')).toEqual(['an-ordinary-one']);
 	const headings = page.getByRole('main').getByRole('heading', { level: 2 });
-	await expect(headings).toHaveText(['Wants you', 'Running', 'Ended']);
+	await expect(headings).toHaveText(['Wants you', 'Running', 'Ended', 'Ask']);
 	await fits(page, 'the list');
 	await ok(page, 'TerminalService/MarkTerminalSeen', { id: shell });
 	await expect(group(page, 'Running').getByRole('link')).toHaveCount(2);
@@ -273,6 +273,9 @@ test('Quiet and Pair modes hide what the computer hides', async ({ page }) => {
 	const form = sheet(page, 'New session');
 	const asked = page.getByRole('link', { name: /^Read it/ });
 
+	const asks = group(page, 'Ask');
+	const tabMenu = sheet(page, 'Sessions');
+
 	for (const [mode, shown] of [['MODE_ASSISTANT', true], ['MODE_PAIR', false], ['MODE_QUIET', false]] as const) {
 		await ok(page, 'SettingsService/SetMode', { mode });
 		await page.goto('/inbox');
@@ -285,12 +288,26 @@ test('Quiet and Pair modes hide what the computer hides', async ({ page }) => {
 		await expect(row(page, shell), mode).toBeVisible();
 		for (const id of [writer, ended]) await expect(row(page, id), mode).toHaveCount(shown ? 1 : 0);
 		for (const name of ['Wants you', 'Ended']) await expect(group(page, name), mode).toHaveCount(shown ? 1 : 0);
+		// Pair goes in Quiet alone; web search has no AI and stays.
+		const pair = mode === 'MODE_QUIET' ? 0 : 1;
+		await expect(asks.getByRole('link', { name: /^Search the web/ }), mode).toBeVisible();
+		await expect(asks.getByRole('link', { name: /^Pair/ }), mode).toHaveCount(pair);
+		await button(page, 'Sessions menu').tap();
+		await expect(tabMenu.getByRole('button', { name: 'Search the web' }), mode).toBeVisible();
+		await expect(tabMenu.getByRole('button', { name: 'Pair' }), mode).toHaveCount(pair);
+		await tabMenu.getByRole('button', { name: 'Close' }).tap();
 		await button(page, 'New session').tap();
 		await expect(form.getByLabel('Repository', { exact: true })).toBeVisible();
 		await expect(form.getByRole('button', { name: shown ? 'Start' : 'Start a shell', exact: true })).toBeVisible();
 		for (const what of [form.getByRole('group', { name: 'Run' }), form.getByLabel('First prompt'), form.getByRole('button', { name: 'Resume by id…' }), form.getByRole('region', { name: 'Repository session' })])
 			await expect(what, mode).toHaveCount(shown ? 1 : 0);
 	}
+
+	// Its page, opened by its address, says why it is empty.
+	await page.goto('/sessions?pair');
+	await expect(page.getByText('Pair is hidden in Quiet mode.')).toBeVisible();
+	await page.goto('/sessions');
+	await button(page, 'New session').tap();
 
 	// A shell starts in Quiet mode, and the agents' sessions are back with Assistant mode.
 	await form.getByRole('button', { name: 'Start a shell' }).tap();
@@ -300,4 +317,143 @@ test('Quiet and Pair modes hide what the computer hides', async ({ page }) => {
 	await page.goto('/sessions');
 	await expect(row(page, writer)).toContainText('Sort the notes');
 	await expect(row(page, ended)).toBeVisible();
+});
+
+test('every sessions screen fits three phone sizes', async ({ page }) => {
+	test.setTimeout(300_000);
+	// Names and paths that don't break and are far wider than a phone.
+	const long = 'a-name-nobody-would-choose-but-somebody-has-'.repeat(3);
+	const first = repo();
+	const dir = join(first, '..', 'a-folder-with-a-long-name-of-its-own'.repeat(2), `${long}repository`);
+	mkdirSync(join(dir, '..'));
+	renameSync(first, dir);
+	const { path } = await ok(page, 'LocalService/AddRepo', { path: dir });
+	await ok(page, 'LocalService/AddRepo', { path: repo() });
+	await agents(page);
+	const tap = (scope: Page | ReturnType<typeof sheet>, name: string | RegExp) => scope.getByRole('button', { name, exact: true }).tap();
+	const session = sheet(page, 'Session');
+	const show = async (id: string) => {
+		await page.goto(url(id));
+		await expect(screen(page)).toHaveText(/\S/);
+	};
+
+	// The list, with each group, and what opens over it.
+	const plain = await start(page, dir, { prompt: long });
+	const own = await start(page, dir, { purpose: 'repo' });
+	const ended = await start(page, dir, { prompt: `${long}ended` });
+	await ok(page, 'TerminalService/StopTerminal', { id: ended });
+	const writer = await start(page, dir, { purpose: 'issue', issueType: 'work', prompt: 'an-issue' });
+	await type(page, writer, `propose ${long}`, 'proposed, waiting');
+	await page.goto('/sessions');
+	for (const name of ['Wants you', 'Running', 'Ended', 'Ask']) await expect(group(page, name)).toBeVisible();
+	await fits(page, 'the list');
+	await row(page, plain).locator('xpath=ancestor::div[2]').getByRole('button').tap();
+	await fits(page, "a session's menu in the list");
+	await page.locator('dialog[open]').getByRole('button', { name: 'Close' }).tap();
+	await tap(page, 'Sessions menu');
+	await fits(page, "the tab's menu");
+	await tap(sheet(page, 'Sessions'), 'Stop all…');
+	await fits(page, 'Stop all');
+	await tap(sheet(page, 'Stop all sessions?'), 'Keep them');
+	await tap(page, 'New session');
+	const form = sheet(page, 'New session');
+	await form.getByLabel('Repository', { exact: true }).selectOption({ label: basename(dir) });
+	await tap(form, 'Resume by id…');
+	for (const kind of ['Claude Code', 'pi', 'Shell']) {
+		await tap(form, kind);
+		await fits(page, `New session with ${kind}`);
+	}
+
+	// A session: running, its menu and text, what it proposed, and ended.
+	await show(plain);
+	await fits(page, 'a session');
+	await tap(page, 'Session menu');
+	await fits(page, 'its menu');
+	await tap(session, 'Select text');
+	await expect(page.getByTestId('terminal-text')).toBeVisible();
+	await fits(page, 'its text');
+	await show(own);
+	await tap(page, 'Session menu');
+	await fits(page, "the repository's session's menu");
+	await show(writer);
+	await page.getByRole('link', { name: 'It waits for your answer' }).tap();
+	await expect(button(page, 'Approve')).toBeVisible();
+	await fits(page, 'the issue it proposed');
+	await tap(page, 'Approve');
+	await expect(group(page, 'Approved issue')).toBeVisible();
+	await show(writer);
+	await expect(group(page, 'Approved issue')).toBeVisible();
+	await fits(page, 'the approved issue');
+	await page.goto(url(ended));
+	await expect(page.getByTestId('last-screen')).toBeVisible();
+	await fits(page, 'an ended session');
+
+	// A goal's group: its steps, and Cancel's question.
+	const sessions: string[] = [];
+	const builder = await onComputer(page, async () => {
+		await setUpGoal(page, repo(), sessions);
+		await startGoal(page, sessions);
+		return buildApprovedPlan(page, 1, ['1'], [`- [ ] ${long} — verify: \`cat ${long}\``, '- [ ] Look at it — verify: evidence']);
+	});
+	await show(builder);
+	await button(page, /^Steps 0\/2/).tap();
+	await tap(page, 'Tick with a reason…');
+	await fits(page, 'the steps');
+	await tap(sheet(page, 'Steps'), 'Close');
+	await tap(page, 'Session menu');
+	await fits(page, "a goal's session's menu");
+	await tap(session, 'Cancel group 1');
+	await expect(sheet(page, 'Cancel group 1?')).toBeVisible();
+	await fits(page, "Cancel's question");
+
+	// Pair: picking a repository, a new conversation, its menu, an answer with its steps open, and one being written.
+	await ok(page, 'SettingsService/UpdateSettings', { settings: { pair: { model: 'local/fast', thinking: 'low', maxSearches: 3, maxFetches: 3 } } });
+	await page.goto('/sessions?pair');
+	const pair = page.getByTestId('pair-pane');
+	await expect(page.getByRole('heading', { name: 'Ask about which repository?' })).toBeVisible();
+	await fits(page, "Pair's repositories");
+	await page.goto(`/sessions?pair=${encodeURIComponent(path)}`);
+	await expect(pair).toContainText('Ask pi anything');
+	await fits(page, 'Pair');
+	await tap(page, 'Pair menu');
+	await fits(page, "Pair's menu");
+	await tap(sheet(page, 'Pair'), 'Close');
+	const ask = async (text: string) => {
+		await page.getByRole('textbox', { name: 'Ask about your code' }).fill(text);
+		await tap(page, 'Send');
+	};
+	await ask(`${long} replay-tool`);
+	await expect(pair.getByTestId('answer').locator('strong')).toHaveText('42', { timeout: 20_000 });
+	await pair.getByTestId('tool').first().locator('summary').tap();
+	await fits(page, 'an answer');
+	await ask('slow-reply:20000');
+	await expect(pair.getByRole('button', { name: 'Stop', exact: true })).toBeVisible({ timeout: 15_000 });
+	await fits(page, 'an answer being written');
+	await tap(page, 'Stop');
+	await expect(pair.getByText('Answer stopped.')).toBeVisible({ timeout: 15_000 });
+	const link = `https://example.com/${long}`;
+	const turns = [{ id: 'a', role: 'PAIR_ROLE_PAIR', text: 'So.', state: 'PAIR_TURN_STATE_DONE', sources: [{ url: link, title: long }] }];
+	await stubPair(page, turns);
+	await page.reload();
+	await pair.getByText('Sources (1)').tap();
+	await fits(page, "an answer's sources");
+
+	// Web search: links, and an error.
+	await page.route('**/anvil.v1.SearchService/Search', (r) =>
+		(r.request().postDataJSON() as { query: string }).query === 'broken'
+			? r.fulfill({ status: 500, json: { code: 'internal', message: long } })
+			: r.fulfill({ json: { results: [{ title: long, url: link, snippet: long, engines: ['ENGINE_BING'] }], answered: ['ENGINE_BING'], benched: [{ engine: 'ENGINE_RIGHTDAO', reason: 'BENCH_REASON_CAPTCHA', retrySeconds: 30 }] } })
+	);
+	await page.goto('/sessions?search');
+	const words = page.getByRole('textbox', { name: 'Search the web' });
+	await expect(words).toBeVisible();
+	await fits(page, 'web search');
+	await words.fill(long);
+	await tap(page, 'Send');
+	await expect(page.getByTestId('search-result')).toBeVisible();
+	await fits(page, 'what it found');
+	await words.fill('broken');
+	await tap(page, 'Send');
+	await expect(page.getByTestId('turn').last().getByRole('alert')).toBeVisible();
+	await fits(page, 'a search that failed');
 });

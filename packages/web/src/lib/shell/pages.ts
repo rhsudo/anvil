@@ -21,7 +21,7 @@ export interface PhonePage {
 	/** The tab opens on it: the tabs show below it, and it has no Back. */
 	root?: true;
 	/** Where Back leads, when it isn't the page before. */
-	back?: '/inbox';
+	back?: '/inbox' | '/sessions';
 	/** Whether the phone's layout has it: `ready`, `never` (VS Code, which says so itself: OpenOnComputer.svelte), or the issue
 	 * that will draw it. */
 	layout: 'ready' | 'never' | `ANVIL-${number}`;
@@ -52,9 +52,14 @@ const PAGES: Record<RouteId, PhonePage> = {
 /** A pull request's tabs: a phone draws each with a `Phone<Tab>.svelte`, which lib/pr/Phone.svelte shows. */
 export const PR_TABS = ['summary', 'changes', 'commits', 'checks', 'guide', 'review'] as const;
 
-/** The page at this address. What is open in the Inbox (its query) is a page of its own on the phone, opened from the list. */
+/** What the Sessions tab opens at this address, in place of its list: `pair=<repository>` (empty: to be picked), or `search`. */
+export const openInSessions = (query: Pick<URLSearchParams, 'has'>) => (['pair', 'search'] as const).find((k) => query.has(k));
+
+/** The page at this address. What is open in the Inbox or the Sessions tab (its query) is a page of its own on the phone,
+ * opened from the list. */
 export function phonePage(route: RouteId, query: Parameters<typeof openOf>[0]): PhonePage {
-	const { kind } = route === '/inbox' ? openOf(query) : { kind: 'nothing' };
-	if (kind === 'nothing') return PAGES[route];
-	return { tab: 'inbox', name: 'Inbox', back: '/inbox', layout: 'ready' };
+	if (route === '/inbox' && openOf(query).kind !== 'nothing') return { tab: 'inbox', name: 'Inbox', back: '/inbox', layout: 'ready' };
+	const open = route === '/sessions' && openInSessions(query);
+	if (open) return { tab: 'sessions', name: open === 'pair' ? 'Pair' : 'Search the web', back: '/sessions', layout: 'ready' };
+	return PAGES[route];
 }

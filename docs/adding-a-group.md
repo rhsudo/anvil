@@ -316,6 +316,11 @@ the example, `packages/web/src/lib/inbox/`:
   `PhoneSheet`, `PhoneSelect` and the class strings under `phone.`. A phone page puts its buttons in the top bar with
   `TopBar.svelte`. It loads no Monaco, terminal or VS Code: a text is a `PhoneTextField`. Only a
   session's own page loads the terminal.
+- **The sessions' classes** are in `packages/web/src/lib/terminal/`: `session.svelte.ts` is a session's page, `list.svelte.ts` the
+  Sessions tab, `newSession.svelte.ts` starting one, and `view.svelte.ts` the terminal itself, which `PhoneTerminal.svelte`
+  draws. `typing.ts` turns what a phone's keyboard does into what the program is sent (`docs/decisions.md`, "A phone types
+  into a terminal live"). Pair, its chat and web search are `pairChat.svelte.ts`, `chatRun.svelte.ts` and
+  `searchState.svelte.ts`, one folder up; the phone opens them in the Sessions tab's address (`openInSessions` in `pages.ts`).
 - **The list of pages** is `packages/web/src/lib/shell/pages.ts`: each has its tab, its name and its `layout`: `ready`, or
   the issue that will draw it. A page with an issue there says that it has no phone layout yet, and offers its desktop
   version. **To take a page off the list**, draw its `Phone.svelte` and set its `layout` to `ready`. A new page goes on

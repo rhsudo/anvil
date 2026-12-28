@@ -4,81 +4,17 @@
 	the shared ChatView. The last answer's fetched sources, or its Unsourced flag, show below the conversation.
 -->
 <script lang="ts">
-	import { untrack } from 'svelte';
 	import { Banner, SelectField, btn } from '@anvil/design-system';
-	import { PairRole, PairTurnState } from '../client/anvil/v1/pair_pb.ts';
-	import { pair } from './api.ts';
-	import { ai, loadAi } from './ai.svelte.ts';
 	import { pairAvailable } from './mode.svelte.ts';
 	import ChatView from './ChatView.svelte';
-	import { askPair, clearPair, openPairChat, pairFor, readPair, settlePair, stopPair } from './pairState.svelte.ts';
+	import { PairChat } from './pairChat.svelte.ts';
 
 	let { repo }: { repo: string } = $props();
 
-	const repoState = $derived(pairFor(repo));
-	/** The model the next answer runs: OpenPair's answer, then the reader's pick. */
-	let model = $state('');
-	/** The chat as last opened; a new key remounts the conversation (a model change or Clear reopens pi). */
-	let opened = $state<{ chatId: string; key: number } | undefined>();
-	let opens = 0;
-	/** pi is writing a reply in the chat. */
-	let chatRunning = $state(false);
-	const busy = $derived(chatRunning || repoState.running || repoState.asking);
-
-	const answer = $derived(repoState.turns.findLast((t) => t.role === PairRole.PAIR));
-	const done = $derived(answer?.state === PairTurnState.DONE ? answer : undefined);
-	const models = $derived.by(() => {
-		const listed = ai.models.map((m) => ({ value: m.id, label: m.id }));
-		return model && !listed.some((m) => m.value === model) ? [{ value: model, label: model }, ...listed] : listed;
-	});
-
-	async function open(pick: string) {
-		const r = await openPairChat(repo, pick, pair);
-		if (!r) return;
-		model = r.model;
-		opened = { chatId: r.chatId, key: ++opens };
-	}
-
-	async function clear() {
-		if (!(await clearPair(repo, pair))) return;
-		await readPair(repo, pair);
-		await open(model);
-	}
-
-	async function ask(text: string) {
-		await askPair(repo, text, [], pair, model);
-		// Until pi starts (then its end reads the answer), or the answer ended before it did (a refusal to start).
-		if (!repoState.actionError) await settlePair(repo, pair, (running) => !running || chatRunning);
-	}
-
-	async function stop() {
-		await stopPair(repo, pair);
-		await settlePair(repo, pair);
-	}
-
-	/** pi started or ended a reply: once it ends, Pair's answer turn (its sources) is read. */
-	function onrunning(running: boolean) {
-		const ended = chatRunning && !running;
-		chatRunning = running;
-		if (ended) void settlePair(repo, pair);
-	}
-
-	$effect(() => {
-		if (!pairAvailable() || !repo) return;
-		untrack(() => {
-			opened = undefined;
-			model = '';
-			chatRunning = false;
-			void loadAi();
-			void readPair(repo, pair);
-			// Refused only while an answer runs on settings the chat no longer has: open once it ends.
-			void open('').then(async () => {
-				if (opened) return;
-				await settlePair(repo, pair);
-				await open('');
-			});
-		});
-	});
+	// Its page makes a new one for another repository.
+	// svelte-ignore state_referenced_locally
+	const pair = new PairChat(repo);
+	const { done, opened } = $derived(pair);
 </script>
 
 {#if pairAvailable()}
@@ -88,20 +24,18 @@
 				<SelectField
 					ariaLabel="Pair model"
 					compact
-					bind:value={model}
-					options={models}
-					disabled={busy || !models.length}
-					onchange={(v: string) => void open(v)}
+					bind:value={pair.model}
+					options={pair.models}
+					disabled={pair.busy || !pair.models.length}
+					onchange={(v: string) => void pair.open(v)}
 				/>
 			</div>
-			<button type="button" class={btn()} disabled={busy || repoState.clearing} onclick={() => void clear()}>Clear</button>
+			<button type="button" class={btn()} disabled={pair.busy || pair.state.clearing} onclick={() => void pair.clear()}>Clear</button>
 		</div>
-		{#if repoState.actionError}<Banner tone="danger" icon="alert">{repoState.actionError}</Banner>{/if}
-		{#if repoState.streamError}<Banner tone="danger" icon="alert">{repoState.streamError}</Banner>{/if}
-		{#if repoState.error}<Banner tone="danger" icon="alert">{repoState.error}</Banner>{/if}
+		{#each pair.errors as error, i (i)}<Banner tone="danger" icon="alert">{error}</Banner>{/each}
 		{#if opened}
 			{#key opened.key}
-				<ChatView chatId={opened.chatId} onsend={ask} onstop={stop} {onrunning}>
+				<ChatView chatId={opened.chatId} onsend={pair.ask} onstop={pair.stop} onrunning={pair.onrunning}>
 					{#snippet after()}
 						{#if done?.sources.length}
 							<section class="flex flex-none flex-col gap-1" aria-label="Sources" data-testid="pair-sources">

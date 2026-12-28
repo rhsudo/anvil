@@ -16,6 +16,21 @@ export const start = async (page: Page, cwd: string, session: object) => (await 
 export const title = (page: Page) => page.locator('header').getByRole('heading', { level: 1 });
 export const back = (page: Page) => page.getByRole('link', { name: 'Back', exact: true });
 
+/** Pair's stream answers with these turns, whichever the repository. */
+export function stubPair(page: Page, turns: object[]) {
+	// As Connect frames a server stream: a flag, the length, the message.
+	const frame = (flag: number, body: object) => {
+		const json = Buffer.from(JSON.stringify(body));
+		const head = Buffer.alloc(5);
+		head.writeUInt8(flag, 0);
+		head.writeUInt32BE(json.length, 1);
+		return Buffer.concat([head, json]);
+	};
+	return page.route('**/anvil.v1.PairService/WatchPair', (r) =>
+		r.fulfill({ contentType: 'application/connect+json', body: Buffer.concat([frame(0, { turns, running: false, error: '' }), frame(2, {})]) })
+	);
+}
+
 /** Runs `what` with a computer's window: a terminal can be typed in there. */
 export async function onComputer<T>(page: Page, what: () => Promise<T>): Promise<T> {
 	const phone = page.viewportSize()!;

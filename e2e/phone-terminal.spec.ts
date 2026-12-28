@@ -664,6 +664,36 @@ test('what a session asks for opens from its page', async ({ page }) => {
 	await expect(page).toHaveURL(url(setup));
 	await expect(waits).toBeVisible();
 
+	// Its goal is asked for. An answer that comes once the page shows another session isn't that one's.
+	const { promise: held, resolve: go } = Promise.withResolvers<void>();
+	await page.route('**/anvil.v1.GoalService/ListGoals', async (r) => {
+		await held;
+		await r.continue();
+	});
+	const asked = page.waitForRequest(/GoalService\/ListGoals/);
+	await page.goto(url(setup));
+	await asked;
+	const other = await shell(page, own);
+	// A link from one session to another, as the browser's Back is one: the page stays.
+	await page.evaluate((href) => {
+		const a = Object.assign(document.createElement('a'), { href });
+		document.body.append(a);
+		a.click();
+		a.remove();
+	}, url(other));
+	await expect(page).toHaveURL(url(other));
+	const late = page.waitForResponse(/GoalService\/ListGoals/);
+	go();
+	await late;
+	await page.waitForTimeout(500);
+	const its = await menu(page);
+	await expect(its.getByRole('link', { name: 'See its changes' })).toBeVisible();
+	await expect(its.getByRole('link', { name: 'Open its goal' })).toHaveCount(0);
+	await page.unroute('**/anvil.v1.GoalService/ListGoals');
+	await open(page, setup);
+	await expect((await menu(page)).getByRole('link', { name: 'Open its goal' })).toBeVisible();
+	await ok(page, 'TerminalService/StopTerminal', { id: other });
+
 	// An issue: its card, then its Save here.
 	const writer = await start(page, own, { purpose: 'issue', issueType: 'work', prompt: 'an-issue' });
 	await open(page, writer);

@@ -16,6 +16,7 @@
 		placeholder = 'Type a message',
 		submitLabel = 'Send',
 		loading = false,
+		draft = $bindable(''),
 		onsubmit
 	}: {
 		turns: T[];
@@ -26,10 +27,11 @@
 		placeholder?: string;
 		submitLabel?: string;
 		loading?: boolean;
+		/** What is typed and not sent yet. */
+		draft?: string;
 		onsubmit: (text: string) => void | Promise<void>;
 	} = $props();
 
-	let draft = $state('');
 	let box: HTMLDivElement | undefined = $state();
 	let shown = 0;
 

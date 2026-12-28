@@ -41,7 +41,9 @@ export class SessionPage extends Calls {
 			this.#setupGoal = '';
 			if (this.s?.purpose !== 'work') return;
 			const session = this.id;
-			void goal.listGoals({}).then((r) => (this.#setupGoal = r.goals.find((g) => g.sessionId === session)?.id ?? ''));
+			void goal.listGoals({}).then((r) => {
+				if (session === this.id) this.#setupGoal = r.goals.find((g) => g.sessionId === session)?.id ?? '';
+			});
 		});
 		$effect(() => {
 			if (!this.#closes) return;

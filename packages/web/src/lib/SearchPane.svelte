@@ -1,44 +1,26 @@
 <script lang="ts">
-	import { ConnectError } from '@connectrpc/connect';
 	import { EmptyState } from '@anvil/design-system';
-	import { search } from './api.ts';
 	import ConversationView from './ConversationView.svelte';
 	import SearchAnswer from './SearchAnswer.svelte';
-	import { searchHistoryFor, searchTurnsFor, type SearchTurn } from './searchState.svelte.ts';
+	import { Searches, type SearchTurn } from './searchState.svelte.ts';
 
 	let { paneKey = 'search' }: { paneKey?: string } = $props();
 
-	let loading = $state(false);
-	const turns = $derived(searchTurnsFor(paneKey));
-
-	async function ask(raw: string) {
-		const query = raw.trim();
-		if (!query || loading) return;
-		loading = true;
-		const history = searchHistoryFor(paneKey);
-		const at = history.length;
-		history.push({ query, answer: { kind: 'loading' } });
-		try {
-			const response = await search.search({ query });
-			history[at].answer = { kind: 'done', response };
-		} catch (e) {
-			const error = ConnectError.from(e);
-			history[at].answer = { kind: 'error', message: error.rawMessage || error.message };
-		} finally {
-			loading = false;
-		}
-	}
+	// A pane keeps its key for as long as it is drawn.
+	// svelte-ignore state_referenced_locally
+	const searches = new Searches(paneKey);
 </script>
 
 <section class="flex min-h-0 flex-1 flex-col p-3" data-testid="search-pane" aria-label="Search">
 	<ConversationView
-		{turns}
-		{loading}
+		turns={searches.turns}
+		loading={searches.loading}
+		bind:draft={searches.draft}
 		label="Search history"
 		inputLabel="Search the web"
 		placeholder="Ask a question"
 		submitLabel="Search"
-		onsubmit={ask}
+		onsubmit={searches.ask}
 	>
 		{#snippet render(turn: SearchTurn)}
 			<div class="flex flex-col gap-2">
