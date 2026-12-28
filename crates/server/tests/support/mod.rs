@@ -72,6 +72,8 @@ pub struct Forge {
     /// PR writes (G11) as `METHOD path` with the JSON body (`null` when none), in order; applied to `prs` as Forgejo
     /// would.
     pub writes: Vec<(String, Value)>,
+    /// `/swagger.v1.json`, the list of API calls it serves; none: 404.
+    pub api_list: Option<Value>,
     /// `METHOD path` Forgejo refuses, with its status and message.
     pub refuse: HashMap<String, (u16, String)>,
     /// `METHOD path` that moves the PR's head to this SHA, also when refused (a write Forgejo did though its answer
@@ -162,7 +164,8 @@ fn authorized(h: &HeaderMap) -> bool {
 
 async fn record(State(forge): State<Shared>, h: HeaderMap, uri: Uri) -> Option<Response> {
     forge.lock().unwrap().calls.push(uri.path().to_string());
-    (!authorized(&h)).then(|| {
+    // The list of API calls is public.
+    (!authorized(&h) && uri.path() != "/swagger.v1.json").then(|| {
         (
             StatusCode::UNAUTHORIZED,
             Json(json!({"message": "bad token"})),
@@ -367,6 +370,19 @@ pub async fn start() -> (String, Shared) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let router = Router::new()
+        .route(
+            "/swagger.v1.json",
+            get(|State(forge): State<Shared>, headers: axum::http::HeaderMap| async move {
+                let mut f = forge.lock().unwrap();
+                if headers.contains_key("authorization") {
+                    f.calls.push("/swagger.v1.json with the token".into());
+                }
+                match f.api_list.clone() {
+                    Some(list) => Json(list).into_response(),
+                    None => StatusCode::NOT_FOUND.into_response(),
+                }
+            }),
+        )
         .route("/api/v1/user", get(|| async { Json(json!({"login": LOGIN})) }))
         .route("/api/v1/version", get(|| async { Json(json!({"version": "15.0.11+gitea-1.22.0"})) }))
         .route(

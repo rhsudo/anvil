@@ -33,6 +33,8 @@ service PrService {
   rpc WatchChecks(WatchChecksRequest) returns (stream WatchChecksResponse);
   // A job's log as it grows: each running step's log every 2 s, until the job completes and its log is stored.
   rpc WatchJobLog(WatchJobLogRequest) returns (stream WatchJobLogResponse);
+  // Runs a failed Forgejo job, and the jobs that depend on it, again. Refused where its check says it can't.
+  rpc RerunCheck(RerunCheckRequest) returns (RerunCheckResponse);
   // The PR's code review threads, as Forgejo groups them (by file, side and line), the reader's drafts, and what
   // they may submit. Every write below answers with the threads read again.
   rpc GetThreads(GetThreadsRequest) returns (GetThreadsResponse);
@@ -475,6 +477,8 @@ message PrCheck {
   string duration = 14; // "2m 47s"; empty while it has not started
   repeated CheckStep steps = 15;
   string started_at = 16; // RFC 3339, for a running job's ticking duration
+  bool can_rerun = 17; // RerunCheck takes it
+  string no_rerun = 18; // why it can't run again on its own; empty when it can
 }
 
 message CheckStep {
@@ -485,6 +489,13 @@ message CheckStep {
   string duration = 5;
   string started_at = 6;
 }
+
+message RerunCheckRequest {
+  PrRef pr = 1;
+  int64 job_id = 2;
+}
+
+message RerunCheckResponse {}
 
 message GetJobLogRequest {
   PrRef pr = 1;

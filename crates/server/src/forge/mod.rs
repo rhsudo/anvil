@@ -16,7 +16,9 @@ use anvil_core::pr::review_write::ReviewPlan;
 use anvil_core::queue::signals::{Checks, ChecksState, HeadActors, Readiness, SignalReview};
 use anvil_core::workbench::{ReviewMember, Role};
 
-pub use actor::{Configured, ForRepo, Forges, forge_for, forgejo_signed_in};
+pub use actor::{
+    Attempt, Configured, ForRepo, Forges, NoReruns, RerunRefused, forge_for, forgejo_signed_in,
+};
 pub use repo::RepoForge;
 pub(crate) use repo::push_lease;
 pub use types::*;

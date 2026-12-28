@@ -251,10 +251,10 @@ test('the tabs show their counts, and one without a phone layout opens its deskt
 	await expect(tab(page, 'Commits')).toHaveText(`Commits ${commits.length}`);
 	await expect(tab(page, 'Checks')).toHaveText('Checks 0/1');
 
-	// Only the tab that shows is mounted: on another, Summary is gone, and nothing follows the checks.
+	// Only the tab that shows is mounted: on another, Summary is gone, and it holds no stream.
 	const summary = page.getByTestId('summary');
 	await summary.evaluate((el) => (el.scrollTop = 300));
-	await tab(page, 'Checks').tap();
+	await tab(page, 'Guide').tap();
 	await expect(page.getByTestId('no-phone-layout')).toBeVisible();
 	await expect(summary).toHaveCount(0);
 	await fits(page, 'a tab that waits');
@@ -267,7 +267,7 @@ test('the tabs show their counts, and one without a phone layout opens its deskt
 	await expect(page.getByTestId('outdated-threads')).toContainText('Not on this diff');
 
 	// A tab that waits opens its desktop version here, and its Summary tab leads back to the phone's.
-	await tab(page, 'Checks').tap();
+	await tab(page, 'Guide').tap();
 	await page.getByRole('button', { name: 'Open the desktop version' }).tap();
 	await expect(page.getByTestId('no-phone-layout')).toHaveCount(0);
 	await tab(page, 'Summary').click();

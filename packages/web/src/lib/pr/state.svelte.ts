@@ -66,6 +66,8 @@ export class PrView {
 	readonly commit = $derived.by(() => page.url.searchParams.get('commit') ?? '');
 	/** The open check (`?job=`), as `job:<id>` or `status:<id>`; empty: the first listed. */
 	readonly job = $derived.by(() => page.url.searchParams.get('job') ?? '');
+	/** On a phone, the step of the open check whose log has the screen (`?step=`); `log` for a log that isn't split. */
+	readonly step = $derived.by(() => (this.job && page.url.searchParams.get('step')) || '');
 	readonly tabs = $derived.by(() => [
 		{ id: 'summary' as const, label: 'Summary', href: this.tabHref('summary') },
 		{ id: 'changes' as const, label: 'Changes', count: this.files.length, href: this.tabHref('changes') },

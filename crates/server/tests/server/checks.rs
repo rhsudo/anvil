@@ -131,6 +131,181 @@ async fn the_heads_checks_list_attention_first_with_superseded_runs_apart() {
     assert_eq!(c["checks"][1]["description"], "Deployed");
 }
 
+/// A check's word on running again: `Ok`, or why not.
+fn again(list: &Value, id: &str) -> Result<(), String> {
+    let c = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == id)
+        .unwrap();
+    match c["canRerun"] == true {
+        true => {
+            assert!(c.get("noRerun").is_none(), "{c}");
+            Ok(())
+        }
+        false => Err(c["noRerun"].as_str().unwrap().to_owned()),
+    }
+}
+
+async fn checks(a: &Anvil) -> Value {
+    a.call("PrService/GetChecks", json!({"pr": pr_ref()})).await
+}
+
+fn list_reads(forge: &Shared) -> usize {
+    let f = forge.lock().unwrap();
+    let reads = |of: &str| f.calls.iter().filter(|c| *c == of).count();
+    assert_eq!(reads("/swagger.v1.json with the token"), 0);
+    reads("/swagger.v1.json")
+}
+
+/// The list of API calls of a Forgejo that can run a job again, or can't.
+fn serves(rerun: bool) -> Option<Value> {
+    let mut paths = json!({"/repos/{owner}/{repo}/actions/jobs/{job_id}": {"get": {}}});
+    if rerun {
+        paths["/repos/{owner}/{repo}/actions/jobs/{job_id}/rerun"] = json!({"post": {}});
+    }
+    Some(json!({"swagger": "2.0", "paths": paths}))
+}
+
+const RERUN: &str = "POST /api/v1/repos/o/r/actions/jobs/21/rerun";
+
+fn reruns(forge: &Shared) -> usize {
+    let f = forge.lock().unwrap();
+    f.writes.iter().filter(|(c, _)| c == RERUN).count()
+}
+
+fn job_ref(job: i64) -> Value {
+    json!({"pr": pr_ref(), "jobId": job})
+}
+
+#[tokio::test]
+async fn each_check_says_whether_it_can_run_again_and_why_not() {
+    let (base, forge) = start().await;
+    publish(&forge, &base);
+    forge.lock().unwrap().api_list = serves(true);
+    let dir = tempfile::tempdir().unwrap();
+    let a = ready(&base, &dir.path().join("a.db")).await;
+
+    let c = checks(&a).await;
+    assert_eq!(again(&c["checks"], "job:21"), Ok(()));
+    let why = |list: &str, id: &str| again(&c[list], id).unwrap_err();
+    assert_eq!(
+        why("checks", "job:22"),
+        "Only a failed check can run again."
+    );
+    assert!(why("checks", "status:3").starts_with("Another service reported"));
+    assert_eq!(
+        why("superseded", "job:11"),
+        "A newer run replaced this one."
+    );
+
+    // The list of API calls is read once, for all of them.
+    checks(&a).await;
+    assert_eq!(list_reads(&forge), 1);
+    assert_eq!(reruns(&forge), 0, "nothing was tried");
+}
+
+#[tokio::test]
+async fn a_forgejo_without_the_call_offers_no_rerun_until_the_next_sign_in() {
+    let (base, forge) = start().await;
+    publish(&forge, &base);
+    forge.lock().unwrap().api_list = serves(false);
+    let dir = tempfile::tempdir().unwrap();
+    let a = ready(&base, &dir.path().join("a.db")).await;
+
+    let no = "This Forgejo's API can't run a job again.";
+    let c = checks(&a).await;
+    assert_eq!(again(&c["checks"], "job:21"), Err(no.into()));
+    let said = a.refused("PrService/RerunCheck", job_ref(21)).await;
+    assert_eq!(said, no);
+    assert_eq!(reruns(&forge), 0, "refused without trying");
+
+    // It was upgraded: a new sign-in reads the list again.
+    forge.lock().unwrap().api_list = serves(true);
+    a.call("AuthService/ClearToken", json!({})).await;
+    a.refused("PrService/GetChecks", json!({"pr": pr_ref()}))
+        .await;
+    a.sign_in(&base).await;
+    let c = checks(&a).await;
+    assert_eq!(again(&c["checks"], "job:21"), Ok(()));
+}
+
+#[tokio::test]
+async fn an_unreadable_list_leaves_the_button_until_the_rerun_is_refused() {
+    let (base, forge) = start().await;
+    publish(&forge, &base);
+    let dir = tempfile::tempdir().unwrap();
+    let a = ready(&base, &dir.path().join("a.db")).await;
+    let refuse = |status: u16| {
+        let mut f = forge.lock().unwrap();
+        f.refuse.insert(RERUN.into(), (status, "no".into()));
+    };
+
+    // A page instead of the list (a sign-in form, say) is no list either.
+    forge.lock().unwrap().api_list = Some(json!("Sign in"));
+    assert_eq!(again(&checks(&a).await["checks"], "job:21"), Ok(()));
+
+    // A server's error says nothing about the job: it can be tried again.
+    refuse(502);
+    a.refused("PrService/RerunCheck", job_ref(21)).await;
+    assert_eq!(again(&checks(&a).await["checks"], "job:21"), Ok(()));
+
+    refuse(404);
+    let said = a.refused("PrService/RerunCheck", job_ref(21)).await;
+    assert!(
+        said.starts_with("This Forgejo can't run this job again"),
+        "{said}"
+    );
+    assert_eq!(
+        again(&checks(&a).await["checks"], "job:21"),
+        Err(said.clone())
+    );
+    assert_eq!(a.refused("PrService/RerunCheck", job_ref(21)).await, said);
+    assert_eq!(reruns(&forge), 2, "not asked again");
+
+    // Its next attempt failed too (run again on Forgejo's page): that one can be tried.
+    forge.lock().unwrap().jobs.get_mut(&202).unwrap()[0]["attempt"] = json!(2);
+    assert_eq!(again(&checks(&a).await["checks"], "job:21"), Ok(()));
+    refuse(403);
+    let said = a.refused("PrService/RerunCheck", job_ref(21)).await;
+    assert!(said.contains("write access to o/r"), "{said}");
+}
+
+#[tokio::test]
+async fn a_failed_job_runs_again_once_and_no_other_does() {
+    let (base, forge) = start().await;
+    publish(&forge, &base);
+    {
+        let mut f = forge.lock().unwrap();
+        f.rerun_starts = true;
+        f.jobs
+            .insert(999, vec![job(99, 999, "other", "failure", 1)]);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let a = ready(&base, &dir.path().join("a.db")).await;
+
+    // Passed, of an older run, of another pull request, and no job at all (a status has none).
+    let refused = |job: i64| a.refused("PrService/RerunCheck", job_ref(job));
+    assert_eq!(refused(22).await, "Only a failed check can run again.");
+    assert_eq!(refused(11).await, "A newer run replaced this one.");
+    for job in [99, 0] {
+        let said = refused(job).await;
+        assert_eq!(said, "This job is not one of this pull request's checks.");
+    }
+
+    a.call("PrService/RerunCheck", job_ref(21)).await;
+    let c = checks(&a).await;
+    assert_eq!(c["checks"][0]["id"], "job:21");
+    assert_eq!(c["checks"][0]["group"], "running");
+    assert_eq!(c["checks"][0]["attempt"], 2);
+    // A second tap finds it running.
+    assert_eq!(refused(21).await, "Only a failed check can run again.");
+    let f = forge.lock().unwrap();
+    let asked = f.writes.iter().filter(|(c, _)| c.ends_with("/rerun"));
+    assert_eq!(asked.count(), 1);
+}
+
 #[tokio::test]
 async fn a_completed_jobs_log_is_fetched_once_then_read_from_sqlite() {
     let (base, forge) = start().await;

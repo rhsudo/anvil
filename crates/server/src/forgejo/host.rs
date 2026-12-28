@@ -752,6 +752,30 @@ pub async fn rerun_job(forgejo: &Forgejo, repo: &str, job_id: i64) -> Result<(),
         .map_err(classify)
 }
 
+/// How long the list of API calls may take: the checks wait for it.
+const LIST_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether the Forgejo at `base` can run a job again: the list of API calls it serves names it. A list that can't be
+/// read (turned off, behind a sign-in, late) says yes, and `rerun_job` finds out. It is public: read without the token.
+pub async fn serves_rerun(base: &str) -> bool {
+    let read = async {
+        reqwest::Client::new()
+            .get(format!("{base}/swagger.v1.json"))
+            .timeout(LIST_WAIT)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<serde_json::Value>()
+            .await
+    };
+    let Ok(list) = read.await else { return true };
+    list["paths"].as_object().is_none_or(|paths| {
+        paths
+            .keys()
+            .any(|p| p.contains("/actions/jobs/") && p.ends_with("/rerun"))
+    })
+}
+
 /// A repository's default branch.
 pub async fn default_branch(forgejo: &Forgejo, repo: &str) -> Result<String, HostFailure> {
     let (owner, name) = split(repo);

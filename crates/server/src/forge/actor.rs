@@ -1,12 +1,17 @@
 //! `Forges`: resolves a repository to the forges it is on. It holds the Forgejo client, built from the base URL and
 //! token the settings actor gives it, and checks both on every resolve so a sign-out or a new token counts at once.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use anvil_core::host_access::access_message;
+use anvil_core::pr::checks::NoRerun;
+use tokio::sync::OnceCell;
 
 use crate::actors::{AppError, ForgejoAccess, SettingsActor};
 use crate::forge::Secret;
-use crate::forgejo::Client;
-use crate::otp::{Ctx, GenServer, Handle, HandleCall, Reply};
+use crate::forgejo::{Client, host};
+use crate::otp::{Ctx, GenServer, Handle, HandleCall, INFINITY, Reply};
 use crate::{casts, requests};
 
 use super::RepoForge;
@@ -18,9 +23,34 @@ pub struct Forges {
     local: Handle<crate::local::prs::LocalPrs>,
     /// The Local forge's checks.
     checks: Handle<crate::local::checks::LocalChecks>,
-    /// The base URL and token the client was built for.
-    held: Option<(String, Secret, Client)>,
+    held: Option<Held>,
 }
+
+/// The Forgejo client and what was learnt through it: a new sign-in starts afresh.
+struct Held {
+    /// The base URL and token the client was built for.
+    base: String,
+    token: Secret,
+    client: Client,
+    /// Whether this Forgejo can run a job again, read once.
+    serves_rerun: Arc<OnceCell<bool>>,
+    /// The attempts of jobs it refused to run again, with why.
+    refused: HashMap<Attempt, String>,
+}
+
+/// One attempt of a job in a repository.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Attempt {
+    pub repo: String,
+    pub job_id: i64,
+    pub attempt: u32,
+}
+
+/// Which of these attempts, failed ones, their forge can't run again, and why.
+pub struct NoReruns(pub Vec<Attempt>);
+
+/// The forge refused to run it again, and would again.
+pub struct RerunRefused(pub Attempt, pub String);
 
 /// The forges a repository is on: a local key (`local:…`) is on Local, signed in or not; `owner/name` on Forgejo,
 /// none when it is not configured.
@@ -39,6 +69,8 @@ pub mod msg {
         ForRepo => Result<Vec<RepoForge>, AppError>;
         Configured => Result<Vec<RepoForge>, AppError>;
         SignedInBase => Result<Option<String>, AppError>;
+        NoReruns => HashMap<Attempt, NoRerun>, timeout = INFINITY;
+        RerunRefused => ();
     });
     casts!(Forges, Cast {});
 }
@@ -82,14 +114,20 @@ impl Forges {
             self.held = None;
             return Ok(vec![]);
         };
-        let same = matches!(&self.held, Some((b, t, _)) if *b == base && t.0 == token.0);
+        let same = matches!(&self.held, Some(h) if h.base == base && h.token.0 == token.0);
         if !same {
             let client = Client::new(&base, &token)
                 .map_err(|f| AppError::Host(access_message(&f, None), f))?;
-            self.held = Some((base, token, client));
+            self.held = Some(Held {
+                base,
+                token,
+                client,
+                serves_rerun: Arc::default(),
+                refused: HashMap::new(),
+            });
         }
-        let (_, _, client) = self.held.as_ref().expect("held above");
-        Ok(vec![RepoForge::Forgejo(client.clone())])
+        let held = self.held.as_ref().expect("held above");
+        Ok(vec![RepoForge::Forgejo(held.client.clone())])
     }
 }
 
@@ -116,6 +154,46 @@ impl HandleCall<Configured> for Forges {
 impl HandleCall<SignedInBase> for Forges {
     async fn handle_call(&mut self, _: SignedInBase, _: &Ctx<Self>) -> Reply<Self, SignedInBase> {
         Reply::now(self.access().await.map(|a| a.map(|(base, _)| base)))
+    }
+}
+
+impl HandleCall<NoReruns> for Forges {
+    async fn handle_call(
+        &mut self,
+        NoReruns(asked): NoReruns,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, NoReruns> {
+        let held = self.held.as_ref().filter(|_| !asked.is_empty());
+        let Some((base, cell)) = held.map(|h| (h.base.clone(), h.serves_rerun.clone())) else {
+            return Reply::now(HashMap::new());
+        };
+        Reply::then(async move {
+            let served = *cell.get_or_init(|| host::serves_rerun(&base)).await;
+            move |s: &mut Self| {
+                let refused = s.held.as_ref().map(|h| &h.refused);
+                let no = |at: &Attempt| match served {
+                    false => Some(NoRerun::Unserved),
+                    true => refused?.get(at).cloned().map(NoRerun::Refused),
+                };
+                asked
+                    .into_iter()
+                    .filter_map(|at| no(&at).map(|why| (at, why)))
+                    .collect()
+            }
+        })
+    }
+}
+
+impl HandleCall<RerunRefused> for Forges {
+    async fn handle_call(
+        &mut self,
+        RerunRefused(at, why): RerunRefused,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, RerunRefused> {
+        if let Some(held) = &mut self.held {
+            held.refused.insert(at, why);
+        }
+        Reply::now(())
     }
 }
 

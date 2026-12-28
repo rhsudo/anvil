@@ -369,6 +369,30 @@ impl PrService for PrSvc {
         Response::ok(response)
     }
 
+    async fn rerun_check(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, RerunCheckRequest>,
+    ) -> ServiceResult<RerunCheckResponse> {
+        let r = request.to_owned_message();
+        let ChecksAt {
+            repo, number, sha, ..
+        } = checks_at(&self.local_checks, r.pr.as_option())
+            .await?
+            .ok_or_else(|| ConnectError::not_found("No local checks have run here."))?;
+        self.actor
+            .send(RerunCheck {
+                repo,
+                number,
+                sha,
+                job_id: r.job_id,
+            })
+            .await
+            .map_err(unavailable)?
+            .map_err(app_error)?;
+        Response::ok(RerunCheckResponse::default())
+    }
+
     async fn watch_checks(
         &self,
         _: RequestContext,

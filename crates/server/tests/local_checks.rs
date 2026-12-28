@@ -812,6 +812,14 @@ async fn forge_get_checks_and_job_log_read_a_local_pr() {
     )
     .await;
     assert!(log.to_string().contains("lint broke"), "{log}");
+
+    // One job never runs again alone: the PR's own Run again runs them all.
+    assert!(lint.get("canRerun").is_none(), "{lint}");
+    let again = serde_json::json!({ "pr": pr, "jobId": lint["jobId"] });
+    let (status, refused) = post(&base, "PrService/RerunCheck", again).await;
+    assert_ne!(status, 200, "{refused}");
+    assert_eq!(refused["message"], lint["noRerun"]);
+    assert!(refused["message"].as_str().unwrap().contains("together"));
 }
 
 #[tokio::test]

@@ -363,6 +363,47 @@ pub fn ordered_checks(checks: &[PrCheck], filter: CheckFilter) -> Vec<PrCheck> {
     shown
 }
 
+/// Why a check can't run again on its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoRerun {
+    /// A commit status: another service ran it.
+    Status,
+    /// A local run runs whole.
+    Local,
+    Superseded,
+    NotFailed,
+    /// The forge has no call for it.
+    Unserved,
+    /// The forge was asked and refused, for this reason.
+    Refused(String),
+}
+
+impl NoRerun {
+    pub fn why(&self) -> &str {
+        match self {
+            Self::Status => "Another service reported this check: run it again there.",
+            Self::Local => "These checks run again together, not one by one.",
+            Self::Superseded => "A newer run replaced this one.",
+            Self::NotFailed => "Only a failed check can run again.",
+            Self::Unserved => "This Forgejo's API can't run a job again.",
+            Self::Refused(why) => why,
+        }
+    }
+}
+
+/// What the check itself says about running again; whether its forge can is the forge's to say.
+pub fn can_rerun(c: &PrCheck, superseded: bool) -> Result<(), NoRerun> {
+    if c.run.is_none() {
+        Err(NoRerun::Status)
+    } else if superseded {
+        Err(NoRerun::Superseded)
+    } else if group_of(c) != CheckGroup::Attention {
+        Err(NoRerun::NotFailed)
+    } else {
+        Ok(())
+    }
+}
+
 fn workflow_key(run: &CheckRun) -> (String, String) {
     (run.workflow_id.clone(), run.event.clone())
 }

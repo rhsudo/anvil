@@ -43,7 +43,7 @@ use anvil_core::diff::quiet_changes::quiet_header;
 use anvil_core::diff::show_scope::{
     SCOPE_CONTEXT_BUDGET, SCOPE_JOIN_LINES, ShownScope, show_scope_plan,
 };
-use anvil_core::host_access::access_message;
+use anvil_core::host_access::{HostFailure, access_message};
 use anvil_core::local::checks::RunState;
 use anvil_core::markdown::Links;
 use anvil_core::pr::commits::{
@@ -54,7 +54,9 @@ use anvil_core::workbench::{ReviewMember, Role};
 
 use crate::actors::{self, AppError};
 use crate::forge::job_logs;
-use crate::forge::{Forge, ForgeError, Forges, RepoForge, forge_for};
+use crate::forge::{
+    Attempt, Forge, ForgeError, Forges, NoReruns, RepoForge, RerunRefused, forge_for,
+};
 use crate::local::goals::Goals;
 use crate::local::{self, LocalRef};
 use crate::otp::{Ctx, GenServer, Handle, HandleCall, INFINITY, Reply};
@@ -68,7 +70,7 @@ use anvil_core::code::moved_symbols_view::moved_line_keys;
 use anvil_core::code::tree_symbol_review::{FileMark, file_after_tick, review_stops};
 use anvil_core::diff::files::is_unchanged_move;
 use anvil_core::diff::viewed::{content_key, file_mark, symbol_mark};
-use anvil_core::pr::checks::strip_ansi;
+use anvil_core::pr::checks::{NoRerun, PrCheck, can_rerun, strip_ansi};
 
 /// A PR with its diff, at one head commit.
 pub(crate) struct Loaded {
@@ -150,6 +152,7 @@ requests!(PrActor, Call {
     GetCommit => Result<pb::GetCommitResponse, AppError>, timeout = INFINITY;
     GetChecks => Result<pb::GetChecksResponse, AppError>, timeout = INFINITY;
     GetJobLog => Result<pb::GetJobLogResponse, AppError>, timeout = INFINITY;
+    RerunCheck => Result<(), AppError>, timeout = INFINITY;
     GetGuideSource => Result<GuideSource, AppError>, timeout = INFINITY;
     Comments => Result<Written, AppError>, timeout = INFINITY;
     PrActions => Result<pb::PrActions, AppError>, timeout = INFINITY;
@@ -908,7 +911,7 @@ fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
-fn check_proto(c: &anvil_core::pr::checks::PrCheck, now: i64) -> pb::PrCheck {
+fn check_proto(c: &PrCheck, rerun: Result<(), NoRerun>, now: i64) -> pb::PrCheck {
     use anvil_core::pr::checks::{check_duration, check_group, check_label};
     let run = c.run.clone().unwrap_or_default();
     pb::PrCheck {
@@ -934,6 +937,8 @@ fn check_proto(c: &anvil_core::pr::checks::PrCheck, now: i64) -> pb::PrCheck {
             now,
         ),
         started_at: c.started_at.clone().unwrap_or_default(),
+        can_rerun: rerun.is_ok(),
+        no_rerun: rerun.err().map_or_else(String::new, |no| no.why().into()),
         steps: c
             .steps
             .iter()
@@ -963,6 +968,33 @@ pub struct GetChecks {
     pub number: u64,
     /// A commit to read instead of the PR's head (an agent's branch with no PR yet); empty: the PR's head.
     pub sha: String,
+}
+
+/// Runs a failed job of the PR's head (or of `sha`) again.
+pub struct RerunCheck {
+    pub repo: String,
+    pub number: u64,
+    pub sha: String,
+    pub job_id: i64,
+}
+
+/// Why the forge refused to run a job again, when it would refuse the next time too. A lost connection, a token to
+/// enter again or a server's error says nothing about the job.
+fn refused_for_good(e: &ForgeError, repo: &str) -> Option<String> {
+    match e {
+        ForgeError::Host(HostFailure::NotFound) => Some(
+            "This Forgejo can't run this job again: it has no such call, or no longer has the job."
+                .into(),
+        ),
+        ForgeError::Host(HostFailure::Forbidden { .. }) => Some(format!(
+            "Forgejo didn't let your account run this job again: that takes write access to {repo}, and a token that has it."
+        )),
+        ForgeError::Host(HostFailure::Other(s @ (400 | 405 | 409 | 422))) => {
+            Some(format!("Forgejo refused to run this job again ({s})."))
+        }
+        ForgeError::Host(_) => None,
+        ForgeError::Refused(why) => Some(why.clone()),
+    }
 }
 
 /// How often `wait_checks` reads the checks again.
@@ -2069,84 +2101,159 @@ fn run_state_wire(s: Option<RunState>) -> pb::LocalRunState {
 }
 
 /// The PR's head checks, read fresh each time: the tab re-reads while jobs run, as the donor's list does.
+async fn read_checks(
+    pool: &SqlitePool,
+    forges: &Handle<Forges>,
+    GetChecks { repo, number, sha }: GetChecks,
+) -> Result<pb::GetChecksResponse, AppError> {
+    use anvil_core::pr::checks::{
+        CheckFilter, check_counts, check_summary, check_tally, current_checks, from_forgejo_job,
+        from_forgejo_status, ordered_checks,
+    };
+    let f = forge_for(forges, &repo).await?;
+    let base = actors::base(pool).await?.unwrap_or_default();
+    let sha = if sha.is_empty() {
+        let (member, _) = f
+            .pull_with_base(&repo, number, Role::Watched)
+            .await
+            .map_err(host_error(&repo))?;
+        member.head_sha
+    } else {
+        sha
+    };
+    let (runs, statuses) =
+        futures::try_join!(f.action_runs(&repo, &sha), f.commit_statuses(&repo, &sha),)
+            .map_err(host_error(&repo))?;
+    // The newest run's state, for a local repository only: a Forgejo run's `status` means something else. A run
+    // queued behind another has no job yet, so the jobs alone would hide it.
+    let run_state = local::parse_key(&repo)
+        .and_then(|_| RunState::parse(runs.first()?.get("status")?.as_str()?));
+    let id = |v: &serde_json::Value, k: &str| v.get(k).and_then(serde_json::Value::as_i64);
+    let run_ids: Vec<i64> = runs.iter().filter_map(|r| id(r, "id")).collect();
+    let jobs = f
+        .run_jobs(&repo, &run_ids)
+        .await
+        .map_err(host_error(&repo))?;
+    let mut all: Vec<_> = jobs
+        .iter()
+        .filter_map(|j| {
+            let run = runs.iter().find(|r| id(r, "id") == id(j, "run_id"))?;
+            Some(from_forgejo_job(j, run))
+        })
+        .collect();
+    // Statuses come newest first: the first of each context is its state now.
+    let mut seen = std::collections::HashSet::new();
+    all.extend(
+        statuses
+            .iter()
+            .filter(|s| {
+                let key = s
+                    .get("context")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                seen.insert(key.to_string())
+            })
+            .filter_map(|s| from_forgejo_status(s, &base, &repo)),
+    );
+    let (current, superseded) = current_checks(all);
+    let local = local::parse_key(&repo).is_some();
+    let attempt = |c: &PrCheck| Attempt {
+        repo: repo.clone(),
+        job_id: c.job_id,
+        attempt: c.attempt,
+    };
+    let itself = |c: &PrCheck, old: bool| match local {
+        true => Err(NoRerun::Local),
+        false => can_rerun(c, old),
+    };
+    // The forge is asked only for the checks that could: most lists have none.
+    let asked: Vec<Attempt> = current
+        .iter()
+        .filter(|c| itself(c, false).is_ok())
+        .map(attempt)
+        .collect();
+    let no = match asked.is_empty() {
+        true => HashMap::new(),
+        false => forges
+            .send(NoReruns(asked))
+            .await
+            .map_err(|_| AppError::Precondition("Anvil's forges are not running.".into()))?,
+    };
+    let rerun = |c: &PrCheck, old: bool| {
+        itself(c, old)?;
+        no.get(&attempt(c)).cloned().map_or(Ok(()), Err)
+    };
+    let now = now_ms();
+    let counts = check_counts(&current);
+    Ok(pb::GetChecksResponse {
+        head_sha: sha,
+        summary: check_summary(&current),
+        tally: check_tally(&current),
+        attention: counts.attention as u32,
+        cancelled: counts.cancelled as u32,
+        running: counts.running as u32,
+        run_state: run_state_wire(run_state).into(),
+        checks: ordered_checks(&current, CheckFilter::All)
+            .iter()
+            .map(|c| check_proto(c, rerun(c, false), now))
+            .collect(),
+        superseded: ordered_checks(&superseded, CheckFilter::All)
+            .iter()
+            .map(|c| check_proto(c, rerun(c, true), now))
+            .collect(),
+        ..Default::default()
+    })
+}
+
 impl HandleCall<GetChecks> for PrActor {
     async fn handle_call(&mut self, msg: GetChecks, _: &Ctx<Self>) -> Reply<Self, GetChecks> {
-        use anvil_core::pr::checks::{
-            CheckFilter, check_counts, check_summary, check_tally, current_checks,
-            from_forgejo_job, from_forgejo_status, ordered_checks,
-        };
-        let pool = self.pool.clone();
-        let forges = self.forges.clone();
-        let GetChecks { repo, number, sha } = msg;
-        let job = async move {
-            let f = forge_for(&forges, &repo).await?;
-            let base = actors::base(&pool).await?.unwrap_or_default();
-            let sha = if sha.is_empty() {
-                let (member, _) = f
-                    .pull_with_base(&repo, number, Role::Watched)
-                    .await
-                    .map_err(host_error(&repo))?;
-                member.head_sha
-            } else {
-                sha
+        let (pool, forges) = (self.pool.clone(), self.forges.clone());
+        Reply::off(async move { read_checks(&pool, &forges, msg).await })
+    }
+}
+
+/// The checks are read again first: the job must be one of them, and able to run again now.
+impl HandleCall<RerunCheck> for PrActor {
+    async fn handle_call(&mut self, msg: RerunCheck, _: &Ctx<Self>) -> Reply<Self, RerunCheck> {
+        let (pool, forges) = (self.pool.clone(), self.forges.clone());
+        let RerunCheck {
+            repo,
+            number,
+            sha,
+            job_id,
+        } = msg;
+        Reply::off(async move {
+            let at = GetChecks {
+                repo: repo.clone(),
+                number,
+                sha,
             };
-            let (runs, statuses) =
-                futures::try_join!(f.action_runs(&repo, &sha), f.commit_statuses(&repo, &sha),)
-                    .map_err(host_error(&repo))?;
-            // The newest run's state, for a local repository only: a Forgejo run's `status` means something else. A run
-            // queued behind another has no job yet, so the jobs alone would hide it.
-            let run_state = local::parse_key(&repo)
-                .and_then(|_| RunState::parse(runs.first()?.get("status")?.as_str()?));
-            let id = |v: &serde_json::Value, k: &str| v.get(k).and_then(serde_json::Value::as_i64);
-            let run_ids: Vec<i64> = runs.iter().filter_map(|r| id(r, "id")).collect();
-            let jobs = f
-                .run_jobs(&repo, &run_ids)
-                .await
-                .map_err(host_error(&repo))?;
-            let mut all: Vec<_> = jobs
-                .iter()
-                .filter_map(|j| {
-                    let run = runs.iter().find(|r| id(r, "id") == id(j, "run_id"))?;
-                    Some(from_forgejo_job(j, run))
-                })
-                .collect();
-            // Statuses come newest first: the first of each context is its state now.
-            let mut seen = std::collections::HashSet::new();
-            all.extend(
-                statuses
-                    .iter()
-                    .filter(|s| {
-                        let key = s
-                            .get("context")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or_default();
-                        seen.insert(key.to_string())
-                    })
-                    .filter_map(|s| from_forgejo_status(s, &base, &repo)),
-            );
-            let (current, superseded) = current_checks(all);
-            let now = now_ms();
-            let counts = check_counts(&current);
-            Ok(pb::GetChecksResponse {
-                head_sha: sha,
-                summary: check_summary(&current),
-                tally: check_tally(&current),
-                attention: counts.attention as u32,
-                cancelled: counts.cancelled as u32,
-                running: counts.running as u32,
-                run_state: run_state_wire(run_state).into(),
-                checks: ordered_checks(&current, CheckFilter::All)
-                    .iter()
-                    .map(|c| check_proto(c, now))
-                    .collect(),
-                superseded: ordered_checks(&superseded, CheckFilter::All)
-                    .iter()
-                    .map(|c| check_proto(c, now))
-                    .collect(),
-                ..Default::default()
-            })
-        };
-        Reply::off(job)
+            let now = read_checks(&pool, &forges, at).await?;
+            let mut all = now.checks.iter().chain(&now.superseded);
+            let Some(check) = all.find(|c| job_id > 0 && c.job_id == job_id) else {
+                return Err(AppError::Invalid(
+                    "This job is not one of this pull request's checks.".into(),
+                ));
+            };
+            if !check.can_rerun {
+                return Err(AppError::Precondition(check.no_rerun.clone()));
+            }
+            let forge = forge_for(&forges, &repo).await?;
+            let Err(e) = forge.rerun_job(&repo, job_id).await else {
+                return Ok(());
+            };
+            let Some(why) = refused_for_good(&e, &repo) else {
+                return Err(host_error(&repo)(e));
+            };
+            let at = Attempt {
+                repo,
+                job_id,
+                attempt: check.attempt,
+            };
+            // Not kept, the button stays and says so again.
+            let _ = forges.send(RerunRefused(at, why.clone())).await;
+            Err(AppError::Precondition(why))
+        })
     }
 }
 

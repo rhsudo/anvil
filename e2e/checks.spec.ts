@@ -66,6 +66,10 @@ const jobs: Record<number, ReturnType<typeof job>[]> = {
 // Each job's log by step, as Forgejo slices it.
 const logs: Record<number, string[]> = { 21: ['set up\n', '\u001b[31merror\u001b[0m: test failed\n'], 11: ['set up\n', 'an older failure\n'] };
 let logReads = 0;
+// The API calls this Forgejo says it serves (its /swagger.v1.json); none: it has no such page.
+let serves: string[] | undefined;
+let refuse = 0;
+const reruns: string[] = [];
 
 test.beforeAll(async () => {
 	forgejo = createServer((req, res) => {
@@ -76,6 +80,7 @@ test.beforeAll(async () => {
 			if (count !== undefined) res.setHeader('x-total-count', String(count));
 			res.end(JSON.stringify(body));
 		};
+		if (path === '/swagger.v1.json' && serves) return json({ paths: Object.fromEntries(serves.map((p) => [p, {}])) });
 		if (req.headers.authorization !== `token ${TOKEN}` && path !== '/api/v1/version') {
 			res.statusCode = 401;
 			return json({ message: 'user does not exist' });
@@ -113,6 +118,19 @@ test.beforeAll(async () => {
 			const parts = logs[Number(m[1])] ?? [];
 			const step = url.searchParams.get('step');
 			return res.end(step === null ? parts.join('') : (parts[Number(step)] ?? ''));
+		}
+		if ((m = path.match(/\/actions\/jobs\/(\d+)\/rerun$/)) && req.method === 'POST') {
+			reruns.push(m[1]);
+			if (refuse) {
+				res.statusCode = refuse;
+				return json({ message: 'no' });
+			}
+			// The same job, at its next attempt.
+			const again = jobs[202].find((j) => j.id === Number(m![1]))!;
+			Object.assign(again, job(again.id, 202, again.name, 'running'), { attempt: again.attempt + 1 });
+			logs[again.id] = ['set up\n', 'testing again\n'];
+			res.statusCode = 204;
+			return res.end();
 		}
 		if ((m = path.match(/\/actions\/jobs\/(\d+)$/))) {
 			const found = Object.values(jobs)
@@ -250,4 +268,66 @@ test('a log that arrives after switching job is not shown', async ({ page }) => 
 	await expect(page).toHaveURL(/job=job%3A21$/);
 	await page.waitForTimeout(2000);
 	await expect(failed.getByTestId('step-log')).toHaveText('error: test failed');
+});
+
+test('a failed job runs again, and a check that cannot says why', async ({ page }) => {
+	const [failedJob, itsLog] = [jobs[202][0], logs[21]];
+	const RERUN = '/repos/{owner}/{repo}/actions/jobs/{job_id}/rerun';
+	const rows = page.getByTestId('checks-list').getByTestId('check-row');
+	const first = rows.first();
+	const again = first.getByRole('button', { name: 'Run again' });
+	const why = first.getByTestId('no-rerun');
+	// What this Forgejo can do is read once per sign-in.
+	const signOut = async () => {
+		const call = (method: string, data: object) => page.request.post(`/api/anvil.v1.${method}`, { data });
+		expect((await call('AuthService/ClearToken', {})).ok()).toBe(true);
+		expect((await call('PrService/GetChecks', { pr: { owner: 'team', repo: 'app', index: 1 } })).ok()).toBe(false);
+	};
+	try {
+		// This Forgejo can't: no button, and why.
+		serves = ['/repos/{owner}/{repo}/actions/jobs/{job_id}'];
+		await signOut();
+		await signIn(page);
+		await page.goto('/pr/team/app/1?tab=checks');
+		await expect(why).toHaveText("This Forgejo's API can't run a job again.");
+		await expect(again).toHaveCount(0);
+
+		// One that can, after a new sign-in: only the failed job of the newest run has the button.
+		serves = [RERUN];
+		await signOut();
+		await signIn(page);
+		await page.goto('/pr/team/app/1?tab=checks');
+		await expect(again).toBeVisible();
+		await expect(why).toHaveCount(0);
+		await expect(page.getByRole('button', { name: 'Run again' })).toHaveCount(1);
+		await page.getByText('Superseded runs (1)').click();
+		await page.locator('[data-check="job:11"]').getByRole('button').first().click();
+		await expect(page.locator('[data-check="job:11"]').getByTestId('no-rerun')).toHaveText('A newer run replaced this one.');
+		await expect(page.getByRole('button', { name: 'Run again' })).toHaveCount(1);
+
+		// It runs, live, with no reload.
+		await again.click();
+		await expect(first).toHaveAttribute('data-state', 'running');
+		await expect(first).toContainText('attempt 2');
+		await expect(again).toHaveCount(0);
+		await first.getByRole('button', { name: /^test/ }).click();
+		await expect(first.locator('li[data-state=running]').getByTestId('step-log')).toHaveText('testing again');
+		expect(reruns).toEqual(['21']);
+
+		// It fails again, and this time Forgejo refuses: the button goes, and the page says why.
+		refuse = 403;
+		Object.assign(jobs[202][0], job(21, 202, 'test', 'failure'), { attempt: 2 });
+		await expect(again).toBeVisible({ timeout: 10_000 });
+		await again.click();
+		await expect(first).toContainText("Forgejo didn't let your account run this job again");
+		await expect(again).toHaveCount(0);
+		await page.reload();
+		await expect(why).toContainText('write access to team/app');
+		await expect(again).toHaveCount(0);
+	} finally {
+		jobs[202][0] = failedJob;
+		logs[21] = itsLog;
+		serves = undefined;
+		refuse = 0;
+	}
 });

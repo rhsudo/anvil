@@ -11,6 +11,7 @@
 	import { WAITING_TABS } from '#lib/shell/pages.ts';
 	import TopBar from '#lib/shell/TopBar.svelte';
 	import Title from '#lib/Title.svelte';
+	import PhoneChecks from '#lib/checks/PhoneChecks.svelte';
 	import PhoneCommits from '#lib/commits/PhoneCommits.svelte';
 	import PhoneComposer from '#lib/PhoneComposer.svelte';
 	import PhoneChanges from '#lib/changes/PhoneChanges.svelte';
@@ -30,8 +31,8 @@
 	});
 
 	let menu = $state(false);
-	/** One file of Changes is open, or one commit: it has the screen, and a top bar of its own. */
-	const reading = $derived(tab === 'changes' ? !!view.changes.open : tab === 'commits' && !!view.commit);
+	/** One file of Changes is open, one commit or one check: it has the screen, and a top bar of its own. */
+	const reading = $derived(tab === 'changes' ? !!view.changes.open : tab === 'commits' ? !!view.commit : tab === 'checks' && !!view.job);
 
 	// The tabs' marks, read again when a tab is left and when the page comes back to the front.
 	$effect(() => {
@@ -94,6 +95,8 @@
 			<PhoneChanges changes={view.changes} reread={view.reread} />
 		{:else if tab === 'commits'}
 			<PhoneCommits {view} />
+		{:else if tab === 'checks'}
+			<PhoneChecks {view} />
 		{:else}
 			<PhoneSummary {view} />
 		{/if}
