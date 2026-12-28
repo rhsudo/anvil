@@ -1924,20 +1924,18 @@ async fn a_fact_with_no_gate_of_its_own_is_never_called_proven() {
 }
 
 /// Fact 11: the last pull request's gate runs every fact's test at its head, and at its base only its own group's: of an
-/// earlier one it says what that one's own gate saw. The AI
-/// then reviews the whole goal once: the merged first group is in the diff, what others did on `main` isn't. The pull
-/// request stays WIP until the gate passed.
+/// earlier one it says what that one's own gate saw. No AI
+/// reviews the goal again: each group's review read its own pull request, and the first is merged. The pull request stays
+/// WIP until the gate passed.
 #[tokio::test]
-async fn the_whole_goal_is_reviewed_once_before_the_last_pr() {
+async fn the_last_prs_gate_runs_every_facts_test_and_no_final_review() {
     use crate::local_goal_flow::{MODEL, choose_model};
     let a = setup().await;
     choose_model(&a, MODEL).await;
     let (goal, session) = proven_goal(&a).await;
-    let (repo, wt) = (a.work.path(), worktree(&a, &goal, 1));
     gated(&a, &session).await;
     assert_eq!(a.pi_prompts(), "", "the group's review read this diff");
     let first = kept_gates(&a, &goal).await.pop().unwrap().1;
-    commit_files(repo, &[("other.txt", "other\n")], "Other work");
     reader_merges(&a, &pr_url(&get_goal(&a, &goal).await, 1)).await;
 
     approve_planned(&a, &goal, 2).await;
@@ -1951,9 +1949,7 @@ async fn the_whole_goal_is_reviewed_once_before_the_last_pr() {
     adds(&a, &goal, "three", 3);
     steps_and_finish(&a, &session, &["2.1"]).await;
     assert!(wip().await);
-    a.review_reply(FINDING);
     let r = call_tool(&a, &session, "final_gate", json!({})).await;
-    assert!(r.contains("a.txt loses its first value."), "{r}");
     let gate = kept_gates(&a, &goal).await.pop().unwrap().1;
     assert_eq!(facts(&gate), ["1", "2"]);
     let ran = |n: usize, at: &str| gate["facts"][n][at].clone();
@@ -1968,28 +1964,12 @@ async fn the_whole_goal_is_reviewed_once_before_the_last_pr() {
         "{r}"
     );
     assert_ne!(ran(1, "at_base"), Value::Null);
-    let sent: Vec<Value> = a
-        .pi_prompts()
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    let prompt = sent[0]["prompt"].as_str().unwrap();
-    let base = prompt
-        .split("against base '")
-        .nth(1)
-        .unwrap()
-        .split('\'')
-        .next()
-        .unwrap();
-    assert!(git(&wt, &["show", "HEAD:other.txt"]).contains("other"));
-    let changed = git(&wt, &["diff", "--name-only", base, "HEAD"]);
-    assert_eq!(changed, "src/lib.rs\ntests/three.rs\ntests/two.rs");
-    assert!(git(&wt, &["diff", base, "HEAD"]).contains("+pub fn two()"));
+    assert_eq!(gate["review"]["state"], "not_needed", "{gate}");
     assert!(wip().await);
 
     pass_gate(&a, &session).await;
     write_description(&a, &session).await;
-    assert_eq!(a.pi_prompts().lines().count(), 1, "one review");
+    assert_eq!(a.pi_prompts(), "", "each group's review read its own diff");
     assert_eq!(blocked(&a, local(&a, 2)).await, FREE);
 }
 

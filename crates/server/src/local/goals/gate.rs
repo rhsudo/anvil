@@ -8,7 +8,7 @@
 //! Then the session writes the PR's title and description (`write_pr_description`): one edit, out of `WIP:`.
 
 use super::group::finish::{Ending, Finishing, Step, TOUCHED, unchanged};
-use super::group::stack::{Behind, Whole, behind, stops};
+use super::group::stack::{Behind, behind, stops};
 use super::group::{
     GoalIssue, Ran, Running, VERIFY_LIMIT, check_commits, git_text, on_branch, pr_target,
     prune_volumes, ready_to_merge, run_whole, seed, tail, worktree_path,
@@ -345,8 +345,8 @@ pub struct Job {
     gate: Gate,
     /// The approved goal plan, for the final review.
     plan: String,
-    /// The goal's last of several PRs: the final review reads the whole goal, not this PR alone.
-    whole: Option<Whole>,
+    /// Its PR has one group, whose review read the same diff.
+    one_group: bool,
     /// The approved steps' commands, in plan order.
     verifies: Vec<String>,
     /// Turns true on Stop.
@@ -740,20 +740,7 @@ async fn gate(
         }
         let phase = Finishing::FinalReview;
         goals.phase(session, &job.goal, job.n, phase).await?;
-        let base = match &job.whole {
-            Some(whole) => match whole.base().await {
-                Ok(base) => Ok(base),
-                Err(AppError::Precondition(why) | AppError::Invalid(why)) => Err(why),
-                Err(e) => return Err(e),
-            },
-            None => Ok(job.gate.base.clone()),
-        };
-        let ended = match base {
-            Ok(base) => final_review(ai, job, base).await?,
-            Err(why) => Ok(Review::NotRun(format!(
-                "what the whole goal changed can't be read: {why}"
-            ))),
-        };
+        let ended = final_review(ai, job).await?;
         unchanged(&job.worktree, &head, "final_gate").await?;
         let failed = ended.is_err();
         match ended {
@@ -840,21 +827,17 @@ async fn keep(goals: &Goals, job: &Job, action: &'static str) -> Result<(), AppE
     goals.server.send(msg).await.map_err(down)?
 }
 
-/// The AI review of the goal's whole diff, since `base`, on the options last used in the AI review panel, where it shows and can be
+/// The AI review of the pull request's whole diff, when it has several groups, on the options last used in the AI review panel, where it shows and can be
 /// stopped: how it ended, or why it failed. The outer Err is only for what the session must do again: Stop, Quiet mode, or
 /// a review of the reader's in its place.
-async fn final_review(
-    ai: &AiReviews,
-    job: &mut Job,
-    base: String,
-) -> Result<Result<Review, String>, AppError> {
-    if job.gate.groups.len() < 2 {
+async fn final_review(ai: &AiReviews, job: &mut Job) -> Result<Result<Review, String>, AppError> {
+    if job.one_group {
         return Ok(Ok(Review::NotNeeded));
     }
     let key = LocalRef {
         path: job.worktree.clone(),
         mode: Mode::Committed.name().into(),
-        base,
+        base: job.gate.base.clone(),
     }
     .key();
     let setup = ai.setup(&key).await?;
@@ -1293,8 +1276,7 @@ impl GoalsServer {
         .fetch_all(self.pool())
         .await?;
         let plan = self.approved_plan(&goal).await?;
-        let whole = first_on_pr(self.pool(), &goal, n).await? > 1
-            && first_covered(self.pool(), &goal, n).await? == 1;
+        let one_group = first_on_pr(self.pool(), &goal, n).await? == n;
         if !self.busy.insert(goal.clone()) {
             return Err(AppError::Precondition(
                 "This goal is busy (a verify, a start or run_tests): wait for it.".into(),
@@ -1308,14 +1290,8 @@ impl GoalsServer {
         }
         let (tx, stop) = watch::channel(false);
         self.stops.insert(goal.clone(), tx);
-        let whole = whole.then(|| Whole {
-            pool: self.pool.clone(),
-            forges: self.forges.clone(),
-            r: at,
-            into: into.clone(),
-        });
         Ok(Job {
-            whole,
+            one_group,
             tree: worktree_path(&self.data_dir(), &goal, "base", &cwd),
             goal,
             n,

@@ -368,8 +368,8 @@ flowchart TD
 ```mermaid
 flowchart TD
     A[last group on the PR closed: the work session calls final_gate] --> D[goal verify: completeness, every fact's test at the head and at the base, departures]
-    D --> B{2 or more groups?}
-    B -- yes --> C[final review, once: the built-in AI review of the whole diff, with the goal plan and what the verify found]
+    D --> B{2 or more groups on this PR?}
+    B -- yes --> C[final review, once: the built-in AI review of the PR's whole diff, with the goal plan and what the verify found]
     B -- no --> F
     C --> F{findings?}
     F -- yes --> G[one fix round: verdicts, fixes, final_gate again] --> V[the fixes' touched tests and every fact's test, no second review]
@@ -393,13 +393,13 @@ flowchart TD
     files against the goal's base code). A test that passes either way proves nothing and is a finding. The command is
     the latest step verify that names the test, else the latest that names its module or file, which counts only when
     its output shows the test passing. A verify that pipes `cargo test` through a filter is read by all cargo printed,
-    not by what the filter kept. "Checked by hand" facts are judged by the final review;
+    not by what the filter kept. "Checked by hand" facts are judged by the final review, when the PR has one;
   - *coherence:* the plan's decisions followed, every departure recorded.
-- **Final review:** the built-in AI review of the whole goal's diff, in the AI review panel, with the goal plan, every
-  deviation and the verify's results passed in (its checkout has no `.anvil-goals/`). A PR of one group skips it: its
-  group review read the same diff. With one PR per group, the whole goal is reviewed once, before the last PR: against
-  the head's files with each one the goal changed put back as it was before group 1, so what merged already is in the
-  diff and others' work on the default branch isn't. One that can't run (no model) or was stopped
+- **Final review:** only for a PR with several groups: the built-in AI review of its whole diff, in the AI review panel,
+  with the goal plan, every deviation and the verify's results passed in (its checkout has no `.anvil-goals/`). A PR of
+  one group skips it, the goal's last one too: its group review read the same diff, over a base that has the groups
+  before it, and a review of what merged already could hold nothing back. The goal verify still runs every fact's test.
+  One that can't run (no model) or was stopped
   never holds the goal; the answer and the inbox say why. One that failed (its answer can't be read, its time limit) is not
   done: the next `final_gate` runs it again. When it fails twice in a row, on any head, the PR is held: the gate doesn't pass,
   the inbox tells the reader why, and the session isn't nudged until they have looked.
@@ -519,7 +519,7 @@ sequenceDiagram
         R-->>W: a comment wakes the session
     end
     W->>A: final_gate
-    A->>A: goal verify, then final review (2 or more groups)
+    A->>A: goal verify, then final review (2 or more groups on the PR)
     W->>A: verdicts, one fix round, final_gate again
     W->>A: write_pr_description
     A->>F: WIP removed, CI runs once
