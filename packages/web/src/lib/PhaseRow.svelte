@@ -10,7 +10,7 @@
 	import { openSession } from '#lib/terminals.svelte.ts';
 	import { GoalPhaseState as S, type GoalPhase } from '../client/anvil/v1/goal_pb.ts';
 
-	let { phases }: { phases: GoalPhase[] } = $props();
+	let { phases, phone = false }: { phases: GoalPhase[]; /** On the phone: what is tapped is 44 px. */ phone?: boolean } = $props();
 
 	const BAR: Record<S, string> = {
 		[S.UNSPECIFIED]: 'bg-border',
@@ -34,7 +34,7 @@
 <ol bind:this={row} aria-label="Phases" data-testid="phase-row" class="relative m-0 flex list-none gap-1 overflow-x-auto p-0 pb-1">
 	{#each phases as p, i (p.kind)}
 		{@const lit = p.state === S.CURRENT || p.state === S.YOUR_TURN || (p.current && p.state === S.STOPPED)}
-		{@const line = `text-left text-[12.5px] leading-snug [overflow-wrap:anywhere] ${lit ? 'font-semibold text-foreground' : 'text-muted-foreground'}`}
+		{@const line = `text-left text-[12.5px] leading-snug [overflow-wrap:anywhere] ${lit ? 'font-semibold text-foreground' : 'text-muted-foreground'} ${phone && (p.prUrl || p.threadId || p.sessionId) ? 'inline-block min-h-11 min-w-11' : ''}`}
 		<li
 			aria-current={p.current ? 'step' : undefined}
 			data-testid="phase"

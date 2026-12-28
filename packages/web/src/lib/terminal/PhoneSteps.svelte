@@ -6,10 +6,10 @@
 	import { tickedLabel } from '#lib/ticked.ts';
 	import type { GoalStep } from '../../client/anvil/v1/goal_pb.ts';
 
-	let { goalId, steps, running, verifying }: { goalId: string; steps: GoalStep[]; running: boolean; verifying: string } = $props();
+	let { goalId, steps, running, verifying, ontick }: { goalId: string; steps: GoalStep[]; running: boolean; verifying: string; ontick?: () => void } = $props();
 
 	const next = $derived(steps.find((s) => !s.doneMs)?.id);
-	const ticks = new StepTicks(() => goalId);
+	const ticks = new StepTicks(() => goalId, () => ontick?.());
 	const quiet = 'text-[13px] leading-[1.5] text-muted-foreground';
 </script>
 

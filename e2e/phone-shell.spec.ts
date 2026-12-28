@@ -309,13 +309,13 @@ test('a page without a phone layout says so and opens its desktop version; VS Co
 	await expect(page).toHaveURL('/goals');
 	await expect(tabs(page)).toBeVisible();
 
-	// A page opened from there is left by Back, and leaving a desktop version returns to the phone's layout.
+	// A page opened from there shows its phone layout, and Back returns to the note.
 	await open.click();
 	await card.click();
 	await expect(page).toHaveURL(/\/local\/goal\?id=/);
-	await expect(title(page)).toHaveText('Goal');
-	await open.click();
-	await expect(page.getByText('Sort the notes').first()).toBeVisible();
+	await expect(title(page)).toHaveText('Sort the notes');
+	await expect(page.getByTestId('goal-waits')).toBeVisible();
+	await expect(open).toHaveCount(0);
 	await back(page).click();
 	await expect(page).toHaveURL('/goals');
 	await expect(open).toBeVisible();
@@ -499,6 +499,7 @@ test("targets are 44 px, nothing scrolls sideways and fields don't zoom, at thre
 	const { threadId } = await ok(page, 'InboxService/StartThread', { repo: dir, subject: `A subject ${'as long as they get '.repeat(6)}`, body: `A path/${'without-a-break'.repeat(12)}`, tags: [agent] });
 
 	const { issues } = await ok(page, 'IssueService/ListIssues', {});
+	const { goals } = await ok(page, 'GoalService/ListGoals', {});
 	const pages: Record<string, () => Promise<unknown>> = {
 		'/inbox': () => expect(page.getByRole('link', { name: /^Read it: Plan/ })).toBeVisible(),
 		[`/inbox?thread=${threadId}`]: () => expect(page.getByRole('group', { name: 'Tag sessions' })).toBeVisible(),
@@ -506,6 +507,7 @@ test("targets are 44 px, nothing scrolls sideways and fields don't zoom, at thre
 		'/new-issue': () => expect(page.getByLabel('Agent', { exact: true })).toBeVisible(),
 		'/issues': () => expect(page.getByTestId('board-card').first()).toBeVisible(),
 		[`/local/issue?id=${issues[0].id}`]: () => expect(page.getByTestId('issue-body')).toBeVisible(),
+		[`/local/goal?id=${goals[0].id}`]: () => expect(page.getByTestId('goal-waits')).toBeVisible(),
 		'/sessions': () => expect(page.locator('a[href^="/local/terminal"]').first()).toBeVisible(),
 		'/more': () => expect(page.getByText('Connected')).toBeVisible()
 	};
@@ -544,6 +546,7 @@ test("the phone's pages load no VS Code, editor or terminal code", async ({ page
 	await ok(page, 'LocalService/CreateLocalPr', { path: dir, head: 'feature', base: 'main', title: 'Notes', body: 'Why.' });
 
 	const { issues } = await ok(page, 'IssueService/ListIssues', {});
+	const { goals } = await ok(page, 'GoalService/ListGoals', {});
 
 	// Words only that code has: the terminal's, Monaco's, and VS Code's workbench.
 	const words = ['xterm-helper-textarea', 'monaco-editor', 'monaco-workbench'];
@@ -564,6 +567,7 @@ test("the phone's pages load no VS Code, editor or terminal code", async ({ page
 		'/new-issue': page.getByRole('textbox', { name: 'The problem' }),
 		'/issues': page.getByTestId('board-card').first(),
 		[`/local/issue?id=${issues[0].id}`]: page.getByTestId('issue-body'),
+		[`/local/goal?id=${goals[0].id}`]: page.getByTestId('goal-waits'),
 		'/queue': page.getByTestId('review-list'),
 		[`/local/pr?${new URLSearchParams({ path: dir, n: '1' })}`]: page.getByTestId('description'),
 		'/sessions': session,
