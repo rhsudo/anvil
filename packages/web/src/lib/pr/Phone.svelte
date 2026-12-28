@@ -3,9 +3,7 @@
 	Only that one is mounted, so the others hold no stream. Its behaviour is state.svelte.ts's.
 -->
 <script lang="ts">
-	import { untrack } from 'svelte';
 	import { Icon, PhoneSections, bannerTone, phone } from '@anvil/design-system';
-	import { assistant } from '#lib/mode.svelte.ts';
 	import TopBar from '#lib/shell/TopBar.svelte';
 	import Title from '#lib/Title.svelte';
 	import PhoneReview from '#lib/ai-review/PhoneReview.svelte';
@@ -20,22 +18,12 @@
 
 	let { view }: { view: PrView } = $props();
 
-	const { p, detail, files, tab, queued } = $derived(view);
+	const { p, detail, files, tab, queued, reading } = $derived(view);
 
 	let menu = $state(false);
-	/** One file of Changes is open, one commit, one check or one section of the guide: it has the screen, and a top bar of its own. */
-	const reading = $derived(tab === 'changes' ? !!view.changes.open : tab === 'commits' ? !!view.commit : tab === 'checks' ? !!view.job : !!view.section);
-
-	// The tabs' marks, read again when a tab is left and when the page comes back to the front.
-	$effect(() => {
-		void [view.prRef, tab, assistant()];
-		if (view.loaded) untrack(() => view.readMarks());
-	});
 
 	const banner = 'flex-none border-b border-border px-4 py-2.5 font-sans text-[14px] leading-[1.4] [overflow-wrap:anywhere]';
 </script>
-
-<svelte:document onvisibilitychange={() => document.visibilityState === 'visible' && view.loaded && view.readMarks()} />
 
 {#if !p}
 	<Title page={queued ? `${queued.title} · #${queued.number}` : 'Pull request'} />

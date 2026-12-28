@@ -131,13 +131,13 @@ test('a phone is told to open VS Code on a computer', async ({ browser, baseURL,
 	small.on('websocket', (w) => w.url().includes('/workbench') && loaded.push(w.url()));
 	await small.goto(review(dir));
 	const told = small.getByTestId('open-on-computer');
-	await small.getByRole('button', { name: 'Open the desktop version' }).click();
-	await expect(told).toContainText('Open VS Code on a computer');
+	// A local review's VS Code tab is its Changes on a phone.
+	await expect(small.getByRole('navigation', { name: 'Local review' }).getByRole('link', { name: /^Changes/ })).toHaveAttribute('aria-current', 'page');
 	await small.waitForTimeout(2000);
 	expect(loaded).toEqual([]);
 	// The page VS Code has to itself: nothing after the page.
 	await small.goto(`/workbench?path=${encodeURIComponent(dir)}`);
-	await expect(told).toBeVisible();
+	await expect(told).toContainText('Open VS Code on a computer');
 	await small.waitForTimeout(2000);
 	expect(loaded).toEqual([`${baseURL}/workbench?path=${encodeURIComponent(dir)}`]);
 	await phone.close();

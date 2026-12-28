@@ -1,0 +1,198 @@
+// With no forge set up, on a phone, in WebKit: a Local PR from the Review tab to its merge, and a local review (changes not
+// in a pull request yet) without its VS Code tab. Checks run through the fake act (tests/fake-act), pi is the scripted one.
+import { devices, type Page } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { expect, test } from './anvil.ts';
+import { back, fits, ok, title } from './phone.ts';
+import { scratch } from './scratch.ts';
+
+test.use({ ...devices['iPhone 15'], serverEnv: { PATH: `${join(import.meta.dirname, '../tests/fake-act')}:${process.env.PATH}` } });
+test.setTimeout(120_000);
+
+const PASSES = [
+	'{"job":"CI/build  ","step":"Run make","msg":"built it\\n","raw_output":true}',
+	'{"job":"CI/build  ","step":"Run make","msg":"✅  Success - Run make","stepResult":"success"}',
+	'{"job":"CI/build  ","msg":"🏁  Job succeeded","jobResult":"success"}'
+].join('\n');
+
+/** A repository on its branch `feature`, one commit ahead of main, with a workflow that passes. */
+function repo() {
+	const dir = scratch('phone-local-');
+	const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+	const put = (path: string, text: string) => writeFileSync(join(dir, path), text);
+	git('-c', 'init.defaultBranch=main', 'init', '-q');
+	for (const [key, value] of [['core.excludesFile', '/dev/null'], ['user.name', 'T'], ['user.email', 't@example.com']]) git('config', key, value);
+	put('a.txt', 'a1\n');
+	put('b.txt', 'b1\nb2\nb3\n');
+	mkdirSync(join(dir, 'src'));
+	mkdirSync(join(dir, '.github/workflows'), { recursive: true });
+	put('.github/workflows/ci.yml', 'on: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: make\n');
+	put('.fake-act', PASSES);
+	git('add', '.');
+	git('commit', '-qm', 'base');
+	git('checkout', '-qb', 'feature');
+	put('a.txt', 'a2\n');
+	git('commit', '-qam', 'feature work');
+	return { dir, git, put };
+}
+
+const button = (page: Page, name: string | RegExp) => page.getByRole('button', { name, exact: true });
+const sheet = (page: Page) => page.getByRole('dialog');
+const tab = (page: Page, label: string, name: string) => page.getByRole('navigation', { name: label }).getByRole('link', { name: new RegExp(`^\\s*${name}\\b`) });
+const code = (page: Page, text: RegExp) => page.locator('[data-testid="diff-scroller"] [data-line]').filter({ hasText: text });
+
+/** Adds a comment on the line of the open file with this text. */
+async function comment(page: Page, on: RegExp, text: string) {
+	await code(page, on).tap();
+	await sheet(page).getByRole('textbox', { name: 'Comment' }).fill(text);
+	await sheet(page).getByRole('button', { name: 'Add to review' }).tap();
+	await expect(sheet(page)).toHaveCount(0);
+	await expect(page.getByTestId('unsent')).toContainText(text);
+}
+
+test('a Local PR is read, commented on, checked and merged with no forge', async ({ page }) => {
+	const { dir, git } = repo();
+	git('checkout', '-q', 'main');
+	await ok(page, 'LocalService/AddRepo', { path: dir });
+	await ok(page, 'LocalService/CreateLocalPr', { path: dir, head: 'feature', base: 'main', title: 'Ship the feature', body: 'Why it ships.' });
+	const pr = (name: string) => tab(page, 'Pull request', name);
+
+	await page.goto('/queue');
+	await page.getByTestId('queue-row').getByRole('link', { name: /Ship the feature/ }).tap();
+	await expect(title(page)).toHaveText('Ship the feature · #1');
+	await expect(page.getByTestId('description')).toContainText('Why it ships.');
+	// Not approved yet: nothing merges.
+	const merge = button(page, 'Merge…');
+	await expect(merge).toBeDisabled();
+
+	await pr('Commits').tap();
+	await expect(page.getByTestId('commits').getByRole('link')).toContainText('feature work');
+
+	// Read, with a comment, then approved.
+	await pr('Changes').tap();
+	await button(page, 'Start reading').tap();
+	await comment(page, /a2/, 'Two is right.');
+	await button(page, 'Viewed, finish review…').tap();
+	await sheet(page).getByRole('radio', { name: /^Approve/ }).tap();
+	await sheet(page).getByRole('button', { name: 'Submit review' }).tap();
+	await expect(page.getByText('Review posted.')).toBeVisible();
+	await expect(page.getByTestId('viewed-count')).toHaveText('1 of 1 file viewed');
+
+	// Its checks started as it was opened.
+	await pr('Checks').tap();
+	await expect(page.getByTestId('checks-list')).toContainText('build', { timeout: 30_000 });
+	await expect(pr('Checks')).toHaveText(/1\/1/, { timeout: 30_000 });
+	await page.getByTestId('checks-list').getByRole('link', { name: /build/ }).tap();
+	await page.getByRole('link', { name: /make/ }).tap();
+	await expect(page.getByTestId('step-log')).toContainText('built it');
+	await back(page).tap();
+	await back(page).tap();
+
+	// The comment is in the conversation, and the merge is allowed.
+	await pr('Summary').tap();
+	await expect(page.getByRole('list', { name: 'Timeline' })).toContainText('Two is right.');
+	await merge.tap();
+	await expect(sheet(page)).toContainText('You’ve viewed every file.');
+	await sheet(page).getByRole('button', { name: 'Confirm merge' }).tap();
+	await expect(page.locator('header')).toContainText('merged');
+	expect(git('show', 'main:a.txt')).toBe('a2\n');
+});
+
+test('a local review is read on the phone, without its VS Code tab', async ({ page }) => {
+	const { dir, put } = repo();
+	put('b.txt', 'B1\nB2\nB3\n');
+	await ok(page, 'LocalService/AddRepo', { path: dir });
+	const at = (name: string) => tab(page, 'Local review', name);
+	const loaded: string[] = [];
+	page.on('request', (r) => r.url().includes('/workbench') && loaded.push(r.url()));
+
+	// A link to its VS Code tab opens Changes, and no tab leads there.
+	await page.goto(`/local/review?path=${encodeURIComponent(dir)}&tab=workbench`);
+	await expect(title(page)).toHaveText('feature vs main');
+	await expect(page.locator('header')).toContainText(`${basename(dir)} · All changes · +4 −4 · 2 files`);
+	await expect(page.getByRole('navigation', { name: 'Local review' }).getByRole('link')).toHaveText([/Changes\s+2/, /Commits\s+1/, /Checks/, /Guide/, /Review/]);
+	await expect(page.getByTestId('tree-file')).toHaveCount(2);
+	await fits(page, "a local review's changes");
+
+	// What it compares, and against what.
+	await button(page, 'What it compares').tap();
+	await expect(sheet(page).getByLabel('Against')).toHaveValue('');
+	await fits(page, 'what it compares');
+	await sheet(page).getByLabel('Compare').selectOption({ label: 'Uncommitted' });
+	await expect(sheet(page).getByLabel('Against')).toHaveCount(0);
+	await sheet(page).getByRole('button', { name: 'Close' }).tap();
+	await expect(title(page)).toHaveText('Uncommitted on feature');
+	await expect(page.getByTestId('tree-file')).toHaveCount(1);
+
+	// Its comments are kept, never sent: there is no review to finish.
+	await button(page, 'Start reading').tap();
+	await comment(page, /B2/, 'Is two enough?');
+	await expect(page.getByTestId('unsent')).toContainText('Kept with this review');
+	await expect(button(page, 'Viewed, done')).toBeVisible();
+
+	// A change on disk is announced over the open file, and read when asked.
+	put('src/retry.ts', 'export const tries = 3;\n');
+	await page.evaluate(() => dispatchEvent(new Event('focus')));
+	await expect(page.getByText('Files changed on disk.')).toBeVisible();
+	await fits(page, 'files changed on disk');
+	await expect(page.locator('header')).toContainText('File 1 of 1');
+	await button(page, 'Refresh').tap();
+	await expect(page.getByText('Files changed on disk.')).toHaveCount(0);
+	await expect(page.locator('header')).toContainText('File 2 of 2');
+	await expect(page.getByTestId('unsent')).toContainText('Is two enough?');
+	await back(page).tap();
+	await expect(page.getByTestId('tree-file')).toHaveCount(2);
+
+	// Commits, one read on its own.
+	await at('Commits').tap();
+	await page.getByTestId('commits').getByRole('link', { name: /feature work/ }).tap();
+	await expect(page.locator('header')).toContainText('Commit 1 of 1');
+	await expect(page.getByTestId('tree-file')).toHaveCount(1);
+	await back(page).tap();
+
+	// Checks run on the files as they are, when asked.
+	await at('Checks').tap();
+	await expect(page.getByText(/No checks have run on these files yet/)).toBeVisible();
+	await fits(page, "a local review's checks");
+	await button(page, 'Run checks').tap();
+	await expect(page.getByTestId('checks-list')).toContainText('build', { timeout: 30_000 });
+	await expect(at('Checks')).toHaveText(/1\/1/, { timeout: 30_000 });
+
+	// Its guide and AI review.
+	await at('Guide').tap();
+	const setup = page.getByRole('form', { name: 'Guide setup' });
+	await setup.getByLabel('Model').selectOption('local/fast');
+	await setup.getByRole('button', { name: 'Generate' }).tap();
+	const sections = page.getByRole('list', { name: 'Sections' });
+	await expect(sections.getByRole('link').first()).toBeVisible({ timeout: 30_000 });
+	await sections.getByRole('link').first().tap();
+	await expect(page.getByTestId('guide-section')).toBeVisible();
+	await back(page).tap();
+	await at('Review').tap();
+	const run = page.getByRole('form', { name: 'AI review setup' });
+	await run.getByLabel('Model').selectOption('local/fast');
+	await run.getByRole('button', { name: 'Run review' }).tap();
+	await expect(page.getByTestId('verdict')).toBeVisible({ timeout: 30_000 });
+	await page.getByTestId('finding').first().tap();
+	await expect(page.getByTestId('open-file')).toBeVisible();
+	await back(page).tap();
+	await expect(page.getByTestId('verdict')).toBeVisible();
+
+	// In Quiet mode neither is there.
+	await ok(page, 'SettingsService/SetMode', { mode: 'MODE_QUIET' });
+	try {
+		await expect(at('Guide')).toHaveCount(0);
+		await expect(at('Review')).toHaveCount(0);
+		await expect(page.getByTestId('files')).toBeVisible();
+	} finally {
+		await ok(page, 'SettingsService/SetMode', { mode: 'MODE_ASSISTANT' });
+	}
+	expect(loaded, 'no VS Code').toEqual([]);
+
+	// No folder: the page says so.
+	await page.goto('/local/review');
+	await expect(page.getByRole('alert')).toBeVisible();
+	await fits(page, 'a review without a folder');
+});

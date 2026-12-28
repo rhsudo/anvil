@@ -4,7 +4,7 @@
 -->
 <script lang="ts">
 	import { PhoneSheet, PhoneTextField, phone } from '@anvil/design-system';
-	import { canWiden, close, comments, commentable, discard, isLocal, linesOf, postNow, saveDraft, typeText, widen } from '#lib/comments.svelte.ts';
+	import { canWiden, close, comments, commentable, discard, isLocal, linesOf, noun, postNow, saveDraft, typeText, widen } from '#lib/comments.svelte.ts';
 
 	const c = $derived(comments.composer);
 	const ready = $derived(!!c?.body.trim() && !comments.busy);
@@ -14,7 +14,7 @@
 		!c || c.draft || c.replyTo || commentable(c) || (comments.data ? c.headSha !== comments.data.headSha : c.body)
 			? ''
 			: comments.data
-				? 'This line takes no comment: it is not among the lines this pull request changes, or those next to them.'
+				? `This line takes no comment: it is not among the lines this ${noun()} changes, or those next to them.`
 				: 'The comments have not loaded yet.'
 	);
 </script>
@@ -46,7 +46,7 @@
 					<button type="button" class={phone.btn('primary')} disabled={!ready} onclick={() => saveDraft(c)}>{c.draft ? 'Save' : 'Add to review'}</button>
 				</div>
 				{#if c.body.trim() && c.body !== c.was}<button type="button" class="{phone.btn('default', true)} mt-2.5 w-full" onclick={discard}>Discard</button>{/if}
-				{#if !c.draft}<p class="pt-2 text-[13px] text-muted-foreground">Added to the review, only you see it until you finish it.</p>{/if}
+				{#if !c.draft}<p class="pt-2 text-[13px] text-muted-foreground">{isLocal() ? 'Kept with this review: only you see it.' : 'Added to the review, only you see it until you finish it.'}</p>{/if}
 			</div>
 		{/if}
 	{/if}

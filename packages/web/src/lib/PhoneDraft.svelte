@@ -4,7 +4,7 @@
 -->
 <script lang="ts">
 	import { phone } from '@anvil/design-system';
-	import { comments, deleteDraft, edit, intoText } from '#lib/comments.svelte.ts';
+	import { comments, deleteDraft, edit, intoText, isLocal } from '#lib/comments.svelte.ts';
 	import { assistant } from '#lib/mode.svelte.ts';
 	import type { ReviewDraft } from '../client/anvil/v1/pr_pb.ts';
 
@@ -12,7 +12,7 @@
 
 	const about = $derived(
 		[
-			'You · not sent yet',
+			isLocal() ? 'You · Kept with this review' : 'You · not sent yet',
 			draft.severity.replace('_', ' '),
 			draft.ai && assistant() && 'AI review',
 			draft.startLine && draft.startLine < draft.line && `Lines ${draft.startLine}–${draft.line}`,

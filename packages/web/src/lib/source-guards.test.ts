@@ -27,10 +27,9 @@ void test('the scan sees the UI', () => {
 
 void test('every non-Pair AI surface reads the mode store, so Pair and Quiet modes hide it', () => {
 	const surfaces = [
-		'lib/pr/state.svelte.ts',
+		'lib/pr/tabs.svelte.ts',
 		'lib/pr/Desktop.svelte',
-		'lib/pr/Phone.svelte',
-		'routes/local/review/+page.svelte',
+		'lib/local-review/Desktop.svelte',
 		'lib/DraftView.svelte',
 		'lib/PhoneDraft.svelte',
 		'lib/review-list/state.svelte.ts',
@@ -177,11 +176,13 @@ void test('every page has a phone layout or is listed as waiting for one', () =>
 	assert.deepEqual(wrong, [], 'docs/adding-a-group.md, "Both layouts"');
 });
 
-/** A pull request's tabs that lib/pr/Phone.svelte doesn't draw. */
+/** A pull request's tabs that a phone's page doesn't draw. */
 const undrawn = (phone: string) => PR_TABS.filter((tab) => !phone.includes(`<Phone${tab[0].toUpperCase()}${tab.slice(1)} `));
 
 void test("each of a pull request's tabs has a phone layout", () => {
 	assert.deepEqual(undrawn('<PhoneSummary {view} /><PhoneChanges {view} />'), ['commits', 'checks', 'guide', 'review']);
-	const phone = sources.find((s) => s.path.split('\\').join('/') === 'lib/pr/Phone.svelte')?.text ?? '';
-	assert.deepEqual(undrawn(phone), [], 'docs/adding-a-group.md, "Both layouts"');
+	const text = (path: string) => sources.find((s) => s.path.split('\\').join('/') === path)?.text ?? '';
+	assert.deepEqual(undrawn(text('lib/pr/Phone.svelte')), [], 'docs/adding-a-group.md, "Both layouts"');
+	// A local review has the same tabs, and nothing to sum up.
+	assert.deepEqual(undrawn(text('lib/local-review/Phone.svelte')), ['summary'], 'docs/adding-a-group.md, "Both layouts"');
 });

@@ -320,7 +320,7 @@ test('a page without a phone layout says so and opens its desktop version; VS Co
 	await expect(open).toBeVisible();
 
 	// No tab, and nothing under More, leads to a broken page.
-	for (const url of ['/goals', '/work', '/overview', '/local', '/', `/local/review?path=${encodeURIComponent(dir)}`]) {
+	for (const url of ['/goals', '/work', '/overview', '/local', '/']) {
 		await page.goto(url);
 		await expect(open, url).toBeVisible();
 	}

@@ -1,15 +1,15 @@
 // A pull request on a phone, in WebKit: it opens on its Summary, with its tabs, and says when the forge is late.
 import { devices, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { expect, test } from './anvil.ts';
 import { repo } from './goal.ts';
-import { fits, ok, title } from './phone.ts';
+import { back, fits, ok, title } from './phone.ts';
 
-test.use({ ...devices['iPhone 15'] });
+test.use({ ...devices['iPhone 15'], serverEnv: { PATH: `${join(import.meta.dirname, '../tests/fake-act')}:${process.env.PATH}` } });
 
 const TOKEN = 'e2e-phone-pr-token-77c0';
 const HEAD = 'headp1';
@@ -24,8 +24,10 @@ let broken = false;
 /** The forge refuses the next edit. */
 let refuse = false;
 
-const LABELS = [{ id: 1, name: 'bug', color: 'ee0701' }, { id: 2, name: 'docs', color: '0075ca' }];
-const MILESTONES = [{ id: 3, title: 'v1.0' }];
+/** Wider than any phone held upright, with nowhere to break. */
+const LONG = 'AVeryLongNameWithNowhereToBreakItThatIsWiderThanAnyPhoneHeldUprightAndThenSome';
+const LABELS = [{ id: 1, name: 'bug', color: 'ee0701' }, { id: 2, name: 'docs', color: '0075ca' }, { id: 4, name: LONG, color: '0e8a16' }];
+const MILESTONES = [{ id: 3, title: 'v1.0' }, { id: 5, title: LONG }];
 const commits = JSON.parse(readFileSync(new URL('../crates/server/tests/data/forgejo-pr-commits.json', import.meta.url), 'utf8')) as { sha: string }[];
 const who = (login: string) => ({ login });
 const timeline = [
@@ -126,7 +128,7 @@ test.beforeAll(async () => {
 		if (path.includes('/raw/')) return res.end(query.includes(HEAD) ? 'const a = 1;\nconst b = 3;\nconst c = 4;\nexport { a };\n' : 'const a = 1;\nconst b = 2;\nexport { a };\n');
 		if (path === '/api/v1/repos/team/app/labels') return json(LABELS);
 		if (path === '/api/v1/repos/team/app/milestones') return json(MILESTONES);
-		if (/\/(reviewers|assignees)$/.test(path)) return json([who('ben'), who('dee')]);
+		if (/\/(reviewers|assignees)$/.test(path)) return json([who('ben'), who('dee'), who(LONG)]);
 		if (path === `${one}/reviews`) return json(reviews);
 		if (path === `${one}/reviews/1/comments`) return json([onCode]);
 		if (path === `${one}/commits`) return json(commits);
@@ -308,4 +310,164 @@ test('a Local PR opens on its Summary with no forge', async ({ page }) => {
 	await expect(page.getByTestId('readiness')).toBeVisible();
 	await expect(tab(page, 'Commits')).toHaveText('Commits 1');
 	await fits(page, "a Local PR's Summary");
+});
+
+test('every pull request screen fits the three phone sizes', async ({ page }) => {
+	test.setTimeout(240_000);
+	// Long everywhere: a title, a folder, a file, a branch, a check, a commit's subject, and lines with nowhere to break.
+	const word = LONG;
+	const folder = `src/${word.toLowerCase()}/${word.toLowerCase()}`;
+	const check = 'build-and-test-everything-on-every-platform-that-is-still-supported';
+	const wide = `export const wide = '${word.repeat(6)}';\n`;
+	const dir = repo();
+	const git = (...args: string[]) => execFileSync('git', args, { cwd: dir });
+	const put = (path: string, text: string) => {
+		mkdirSync(dirname(join(dir, path)), { recursive: true });
+		writeFileSync(join(dir, path), text);
+	};
+	put('.github/workflows/ci.yml', `on: pull_request\njobs:\n  ${check}:\n    runs-on: ubuntu-latest\n    steps:\n      - run: make ${word}\n`);
+	put('.fake-act', [{ step: `Run make ${word}`, msg: `${wide}`, raw_output: true }, { step: `Run make ${word}`, msg: '✅  Success', stepResult: 'success' }, { msg: '🏁  Job succeeded', jobResult: 'success' }].map((l) => JSON.stringify({ job: `CI/${check}  `, ...l })).join('\n'));
+	put('src/retry.ts', 'export function attempts() {\n\treturn 1;\n}\n');
+	git('add', '.');
+	git('commit', '-qm', 'base');
+	const branch = `feature/${word.toLowerCase()}`;
+	git('checkout', '-q', '-b', branch);
+	put('a.txt', `a2 ${word.repeat(3)}\n`);
+	put('src/retry.ts', 'export function attempts() {\n\treturn 3;\n}\n');
+	put(`${folder}/${word}.ts`, `${wide}export function ${word}() {\n\treturn wide;\n}\n`);
+	git('add', '.');
+	git('commit', '-qm', `Change ${word} everywhere\n\n${word}`);
+	git('checkout', '-q', 'main');
+	await ok(page, 'LocalService/AddRepo', { path: dir });
+	await ok(page, 'LocalService/CreateLocalPr', { path: dir, head: branch, base: 'main', title: `Rename ${word} in every file`, body: `See \`${word}\`:\n\n\`\`\`\n${wide}\`\`\`\n\n| ${word} | ${word} |\n|---|---|\n| a | b |\n\n${word}` });
+
+	const url = `/local/pr?${new URLSearchParams({ path: dir, n: '1' })}`;
+	const button = (name: string | RegExp) => page.getByRole('button', { name, exact: true });
+	const sheet = page.getByRole('dialog');
+	const close = async () => {
+		await page.keyboard.press('Escape');
+		await expect(sheet).toHaveCount(0);
+	};
+	const line = (text: string) => page.locator('[data-testid="diff-scroller"] [data-line]').filter({ hasText: text }).first();
+	/** Opens a sheet, measures it and closes it. */
+	const opens = async (press: string | RegExp, name: string) => {
+		await button(press).first().tap();
+		await expect(sheet).toBeVisible();
+		await fits(page, name);
+		await close();
+	};
+
+	// The Review tab.
+	await page.goto('/queue');
+	const row = page.getByTestId('queue-row').filter({ hasText: word });
+	await expect(row).toBeVisible();
+	await fits(page, 'the Review tab');
+	await opens('Filters and views', 'its filters');
+	await row.getByRole('button', { name: 'Actions for #1' }).tap();
+	await fits(page, "a row's menu");
+	await close();
+
+	// Summary and its sheets.
+	await page.goto(url);
+	await expect(page.getByTestId('description')).toBeVisible();
+	await fits(page, 'Summary');
+	await opens('More actions', 'the menu');
+	await button('More actions').tap();
+	await sheet.getByRole('button', { name: 'Close without merging…' }).tap();
+	await fits(page, 'closing');
+	await close();
+
+	// Changes: the list, a file, its options, a comment, the review.
+	await tab(page, 'Changes').tap();
+	await button(`Symbols in ${word}.ts`).tap();
+	await expect(page.getByTestId('tree-symbol').first()).toBeVisible();
+	await fits(page, 'the files');
+	await button('Start reading').tap();
+	await page.getByTestId('open-file').tap();
+	await page.getByTestId('tree-file').filter({ hasText: `${word}.ts` }).getByRole('button').first().tap();
+	await expect(line('wide')).toBeVisible();
+	await fits(page, 'a file with long lines');
+	await button('Wrap long lines').tap();
+	await fits(page, 'long lines that scroll');
+	await button('Wrap long lines').tap();
+	await opens('Diff options', 'the diff options');
+	await line('wide').tap();
+	await sheet.getByRole('textbox', { name: 'Comment' }).fill(`${word} is long. ${word}`);
+	await fits(page, 'the comment sheet');
+	await sheet.getByRole('button', { name: 'Add to review' }).tap();
+	await expect(page.getByTestId('unsent')).toBeVisible();
+	await fits(page, 'a comment under a long line');
+	await back(page).tap();
+	await button('Finish review…').tap();
+	await fits(page, 'the review sheet');
+	await sheet.getByRole('radio', { name: /^Approve/ }).tap();
+	await sheet.getByRole('button', { name: 'Submit review' }).tap();
+	await expect(page.getByText('Review posted.')).toBeVisible();
+
+	// Commits: the list, one, its file.
+	await tab(page, 'Commits').tap();
+	await fits(page, 'the commits');
+	await page.getByTestId('commits').getByRole('link').first().tap();
+	await page.getByText('Full details').tap();
+	await fits(page, 'a commit');
+	await button('Start reading').tap();
+	await expect(page.getByTestId('open-file')).toBeVisible();
+	await fits(page, "a commit's file");
+
+	// Checks: the list, one, a step's log.
+	await page.goto(`${url}&tab=checks`);
+	const ran = page.getByTestId('checks-list').getByRole('link');
+	await expect(ran).toContainText('Passed', { timeout: 60_000 });
+	await fits(page, 'the checks');
+	await ran.tap();
+	await expect(page.getByTestId('check-detail')).toBeVisible();
+	await fits(page, 'a check');
+	await page.getByRole('link', { name: /Run make/ }).tap();
+	await expect(page.getByTestId('step-log')).toContainText(word);
+	await fits(page, "a step's log");
+
+	// The merge, with the thread in the conversation.
+	await page.goto(url);
+	await expect(page.getByRole('list', { name: 'Timeline' })).toContainText('is long.');
+	await fits(page, 'the conversation');
+	await opens('Merge…', 'the merge sheet');
+
+	// The guide and the AI review.
+	await page.goto(`${url}&tab=guide`);
+	const setup = page.getByRole('form', { name: 'Guide setup' });
+	await setup.getByLabel('Model').selectOption('local/fast');
+	await fits(page, "the guide's setup");
+	await setup.getByRole('button', { name: 'Generate' }).tap();
+	const sections = page.getByRole('list', { name: 'Sections' }).getByRole('link');
+	await expect(sections.first()).toBeVisible({ timeout: 30_000 });
+	await fits(page, 'the guide');
+	await sections.first().tap();
+	await expect(page.getByTestId('guide-section')).toBeVisible();
+	await fits(page, 'a section of the guide');
+	await page.goto(`${url}&tab=review`);
+	const run = page.getByRole('form', { name: 'AI review setup' });
+	await run.getByLabel('Model').selectOption('local/fast');
+	await fits(page, "the AI review's setup");
+	await run.getByRole('button', { name: 'Run review' }).tap();
+	await expect(page.getByTestId('verdict')).toBeVisible({ timeout: 30_000 });
+	await fits(page, 'the AI review');
+	await opens('Run again', 'running it again');
+
+	// The same branch before it is a pull request: a local review.
+	git('checkout', '-q', branch);
+	await page.goto(`/local/review?path=${encodeURIComponent(dir)}`);
+	await expect(page.getByTestId('tree-file').first()).toBeVisible();
+	await fits(page, 'a local review');
+	await opens('What it compares', 'what it compares');
+	git('checkout', '-q', 'main');
+
+	// A forge's pull request: its people, with long names to choose from.
+	await signIn(page);
+	await page.goto('/pr/team/app/1');
+	for (const field of ['reviewers', 'assignees', 'labels', 'milestone']) {
+		await page.getByTestId(field).getByRole('button').tap();
+		await expect(sheet).toContainText(LONG);
+		await fits(page, `choosing ${field}`);
+		await close();
+	}
 });

@@ -320,9 +320,11 @@ the example, `packages/web/src/lib/inbox/`:
   the issue that will draw it. A page with an issue there says that it has no phone layout yet, and offers its desktop
   version. **To take a page off the list**, draw its `Phone.svelte` and set its `layout` to `ready`. A new page goes on
   the list only when its phone layout has an issue of its own.
-- **A pull request's tabs** (`PR_TABS`, in the same file) each have a `Phone<Tab>.svelte`, which
-  `packages/web/src/lib/pr/Phone.svelte` shows. A phone mounts only the tab that shows: what must outlive a change of tab
-  (what is set up, how far a list was scrolled) lives in the tab's class, which the page makes.
+- **A pull request's tabs** (`PR_TABS`, in the same file) each have a `Phone<Tab>.svelte`. Two pages show them:
+  `packages/web/src/lib/pr/Phone.svelte`, and a local review's `packages/web/src/lib/local-review/Phone.svelte`, which has no
+  Summary. What the two share is the class `Tabbed` (`packages/web/src/lib/pr/tabs.svelte.ts`), and a tab's component takes
+  that. A phone mounts only the tab that shows: what must outlive a change of tab (what is set up, how far a list was
+  scrolled) lives in the tab's class, which the page makes.
 - **Its test** uses `test.use({ ...devices['iPhone 15'] })` and `.tap()`, as `e2e/phone-inbox.spec.ts` does, and calls
   `fits(page, '…')` (`e2e/phone.ts`) on each screen: at three sizes, everything tapped is at least 44 px, nothing scrolls
   sideways and a field's text is at least 16 px.

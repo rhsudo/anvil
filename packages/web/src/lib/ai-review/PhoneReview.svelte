@@ -8,11 +8,11 @@
 	import { PhoneSelect, PhoneSheet, phone, toneText, type Tone } from '@anvil/design-system';
 	import ChatView from '#lib/ChatView.svelte';
 	import { isLocal } from '#lib/comments.svelte.ts';
-	import type { PrView } from '#lib/pr/state.svelte.ts';
+	import type { Tabbed } from '#lib/pr/tabs.svelte.ts';
 	import type { ReviewDraft } from '../../client/anvil/v1/pr_pb.ts';
 	import { lines, placed, PROMPTS, SEVERITIES, split } from './state.svelte.ts';
 
-	let { view }: { view: PrView } = $props();
+	let { view }: { view: Tabbed } = $props();
 
 	const review = $derived(view.aiReview);
 	const { now, setup, options, running, result, chosen, levels, findings, unplaced } = $derived(review);

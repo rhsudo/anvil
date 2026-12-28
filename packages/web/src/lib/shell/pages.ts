@@ -39,7 +39,7 @@ const PAGES: Record<RouteId, PhonePage> = {
 	'/queue': { tab: 'review', name: 'Review', root: true, layout: 'ready' },
 	'/pr/[owner]/[repo]/[index]': { tab: 'review', name: 'Pull request', layout: 'ready' },
 	'/local/pr': { tab: 'review', name: 'Pull request', layout: 'ready' },
-	'/local/review': { tab: 'review', name: 'Local review', layout: 'ANVIL-444' },
+	'/local/review': { tab: 'review', name: 'Local review', layout: 'ready' },
 	'/sessions': { tab: 'sessions', name: 'Sessions', root: true, layout: 'ready' },
 	'/local/terminal': { tab: 'sessions', name: 'Session', layout: 'ready' },
 	'/more': { tab: 'more', name: 'More', root: true, layout: 'ready' },

@@ -1,6 +1,7 @@
 <!-- One commit on a phone: its message and details above its files, which read as Changes' do, with marks of its own. -->
 <script lang="ts">
 	import PhoneChanges from '#lib/changes/PhoneChanges.svelte';
+	import { noun } from '#lib/comments.svelte.ts';
 	import { Changes } from '#lib/changes/state.svelte.ts';
 	import { ago, full, short } from '#lib/pr/timeline.ts';
 	import TopBar from '#lib/shell/TopBar.svelte';
@@ -34,7 +35,7 @@
 						Authored by {c.author}, {full(c.authoredAt)}<br />
 						Committed by {c.committer}, {full(c.committedAt)}
 					</p>
-					<p class="pb-3">What you view here counts for this commit only, not for the pull request.</p>
+					<p class="pb-3">What you view here counts for this commit only, not for the {noun()}.</p>
 				</details>
 				{#if c.url}
 					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the commit on Forgejo, not an app route -->

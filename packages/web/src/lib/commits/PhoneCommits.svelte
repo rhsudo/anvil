@@ -5,14 +5,15 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { PhoneRow, phone } from '@anvil/design-system';
-	import type { PrView } from '#lib/pr/state.svelte.ts';
+	import { noun } from '#lib/comments.svelte.ts';
+	import type { Tabbed } from '#lib/pr/tabs.svelte.ts';
 	import { ago, short } from '#lib/pr/timeline.ts';
 	import TopBar from '#lib/shell/TopBar.svelte';
 	import Stats from '#lib/Stats.svelte';
 	import PhoneCommit from './PhoneCommit.svelte';
 	import { Commits } from './state.svelte.ts';
 
-	let { view }: { view: PrView } = $props();
+	let { view }: { view: Tabbed } = $props();
 
 	const tab = new Commits(() => ({ prRef: view.prRef, updatedAt: view.updatedAt, selected: view.commit, paged: true }));
 	const { list, stats, sha, detail } = $derived(tab);
@@ -45,7 +46,7 @@
 			{@const unread = tab.unread(c)}
 			<PhoneRow href={tab.href(c.sha)} title={c.subject} dot={unread ? 'info' : 'muted'} sub="{unread ? 'Not read yet' : 'Read'} · {c.author} · {short(c.sha)} · {ago(c.authoredAt)}" />
 		{:else}
-			{#if !tab.listError}<p class="p-4 text-muted-foreground" role="status">{list ? 'No commits in this pull request.' : 'Loading commits…'}</p>{/if}
+			{#if !tab.listError}<p class="p-4 text-muted-foreground" role="status">{list ? `No commits in this ${noun()}.` : 'Loading commits…'}</p>{/if}
 		{/each}
 	</div>
 {/if}

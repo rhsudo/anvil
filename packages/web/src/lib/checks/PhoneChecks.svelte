@@ -6,13 +6,14 @@
 	import { resolve } from '$app/paths';
 	import { untrack } from 'svelte';
 	import { PhoneRow, phone, toneText, type Tone } from '@anvil/design-system';
-	import type { PrView } from '#lib/pr/state.svelte.ts';
+	import { noun } from '#lib/comments.svelte.ts';
+	import type { Tabbed } from '#lib/pr/tabs.svelte.ts';
 	import TopBar from '#lib/shell/TopBar.svelte';
 	import { tail } from '#lib/tail.ts';
 	import type { PrCheck } from '../../client/anvil/v1/pr_pb.ts';
 	import { Checks, about } from './state.svelte.ts';
 
-	let { view }: { view: PrView } = $props();
+	let { view }: { view: Tabbed } = $props();
 
 	const tab = new Checks(() => ({
 		prRef: view.prRef,
@@ -75,7 +76,7 @@
 			<p role="alert" class={alert}>{tab.error}</p>
 			<button type="button" class={phone.btn()} onclick={tab.retry}>Retry</button>
 		{:else}
-			<p role="status" class="text-muted-foreground">{checks ? 'This check is no longer listed: the pull request has newer ones.' : 'Loading this check…'}</p>
+			<p role="status" class="text-muted-foreground">{checks ? `This check is no longer listed: the ${noun()} has newer ones.` : 'Loading this check…'}</p>
 		{/if}
 	</div>
 {:else if check && view.step}

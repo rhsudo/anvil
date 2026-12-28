@@ -200,6 +200,8 @@ export const strayDrafts = () => (comments.data?.drafts ?? []).filter((d) => !d.
 
 /** A local review's drafts are kept, never sent (G14b). A Local PR (a local ref with a number) sends them, as a PR. */
 export const isLocal = () => !!comments.ref?.local && !comments.ref.index;
+/** What the page shows, in words. */
+export const noun = () => (isLocal() ? 'review' : 'pull request');
 
 /** The lines the comments on several lines cover, an AI finding's and the open composer's too, as `a4 a5 b7`: tinted in the diff. */
 export function rangesIn(path: string): string {

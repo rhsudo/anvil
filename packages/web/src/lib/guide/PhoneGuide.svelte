@@ -9,12 +9,13 @@
 	import { fences } from '#lib/diagrams/fences.ts';
 	import SvgIllustration from '#lib/illustration/SvgIllustration.svelte';
 	import PiLog from '#lib/PiLog.svelte';
-	import type { PrView } from '#lib/pr/state.svelte.ts';
+	import { noun } from '#lib/comments.svelte.ts';
+	import type { Tabbed } from '#lib/pr/tabs.svelte.ts';
 	import TopBar from '#lib/shell/TopBar.svelte';
 	import type { Evidence } from '../../client/anvil/v1/guide_pb.ts';
 	import { head, STYLE_HELP, STYLES, tokens } from './state.svelte.ts';
 
-	let { view }: { view: PrView } = $props();
+	let { view }: { view: Tabbed } = $props();
 
 	const guide = $derived(view.guide);
 	const { now, current, writing, setup, options, chosen, levels, drawing, planned, stopped } = $derived(guide);
@@ -84,7 +85,7 @@
 								{#if file}
 									<PhoneRow href={view.fileHref(f.path, `guide-${view.section}`)} onclick={leave} title={f.path} sub={[`+${file.additions} −${file.deletions}`, f.summary].filter(Boolean).join(' · ')} />
 								{:else}
-									<PhoneRow title={f.path} sub="Not in the pull request's current changes" />
+									<PhoneRow title={f.path} sub="Not in the {noun()}'s current changes" />
 								{/if}
 							</li>
 						{/each}

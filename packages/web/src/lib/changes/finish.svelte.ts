@@ -1,6 +1,6 @@
 // Finishing a review, for both layouts (the donor's SubmitReviewDialog): the drafts waiting, and a review with them —
 // Approve, Request changes or Comment. Forgejo takes only comments on your own PR.
-import { comments, intoText, keepOverall, overall, submitReview } from '#lib/comments.svelte.ts';
+import { comments, intoText, isLocal, keepOverall, overall, submitReview } from '#lib/comments.svelte.ts';
 
 const VERDICTS = [
 	{ id: 'comment', label: 'Comment', hint: 'Feedback without a verdict.' },
@@ -24,8 +24,8 @@ export class Finish {
 	readonly drafts = $derived.by(() => comments.data?.drafts.length ?? 0);
 	/** Of those, the ones the review puts in its text. */
 	readonly intoText = $derived.by(() => comments.data?.drafts.filter(intoText).length ?? 0);
-	/** The PR takes a review: it is open. */
-	readonly can = $derived.by(() => !!comments.data?.open);
+	/** The PR takes a review: it is open. A local review's comments are never sent. */
+	readonly can = $derived.by(() => !!comments.data?.open && !isLocal());
 	readonly verdicts = $derived.by(() =>
 		VERDICTS.map((v) => {
 			const blocked = !!comments.data?.isAuthor && v.id !== 'comment';
