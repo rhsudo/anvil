@@ -48,6 +48,10 @@ export async function watchTerminals(signal: AbortSignal) {
 
 export const kindLabel = (kind: string) => ({ claude: 'Claude Code', pi: 'pi', shell: 'Shell' })[kind] ?? kind;
 
+const PURPOSE: Record<string, string> = { repo: 'repository', issue: 'new issue', work: 'goal work', council: 'plan council' };
+/** What a session is for; one without a purpose of its own is its CLI. */
+export const purposeOf = (s: { purpose: string; kind: string }) => PURPOSE[s.purpose] ?? kindLabel(s.kind);
+
 /** The last part of a folder path. */
 export const folderName = (path: string) => path.replace(/\/+$/, '').split('/').pop() || path;
 

@@ -41,7 +41,7 @@ void test('every non-Pair AI surface reads the mode store, so Pair and Quiet mod
 		'lib/shell/state.svelte.ts',
 		'lib/shell/Phone.svelte',
 		'routes/sessions/+page.svelte',
-		'lib/NewTerminal.svelte',
+		'lib/terminal/newSession.svelte.ts',
 		'lib/TerminalDock.svelte',
 		'lib/new-issue/state.svelte.ts',
 		'lib/new-issue/Desktop.svelte',
@@ -63,7 +63,7 @@ void test('every non-Pair AI surface reads the mode store, so Pair and Quiet mod
 	const missing = surfaces.filter((path) => {
 		const source = sources.find((s) => s.path.split('\\').join('/') === path);
 		assert.ok(source, `${path} exists`);
-		return !/import \{[^}]*\bassistant\b[^}]*\} from '(#lib|\.)\/mode\.svelte\.ts'/.test(source.text);
+		return !/import \{[^}]*\bassistant\b[^}]*\} from '(#lib|\.\.?)\/mode\.svelte\.ts'/.test(source.text);
 	});
 	assert.deepEqual(missing, []);
 });
@@ -98,7 +98,10 @@ void test('every page that offers pi offers its model', () => {
 	assert.deepEqual(offers.filter((s) => !/<PiModel\b/.test(s.text)).map((s) => s.path), []);
 	// The phone's list of agents is made beside the call that starts one.
 	const lists = all.filter((s) => s.path.endsWith('.svelte.ts') && /'pi'/.test(s.text) && /\.startTerminal\(/.test(s.text));
-	assert.deepEqual(lists.map((s) => [s.path, /\bpiModels\(/.test(s.text)]), [['lib/new-issue/state.svelte.ts', true]]);
+	assert.deepEqual(lists.map((s) => [s.path, /\bpiModels\(/.test(s.text)]), [
+		['lib/new-issue/state.svelte.ts', true],
+		['lib/terminal/newSession.svelte.ts', true]
+	]);
 	// The picker's value is sent: every call that starts a session names its model.
 	const starts = all.flatMap((s) =>
 		[...s.text.matchAll(/\.(?:startTerminal|startSetup|startLaneSetup|oneShot|continueGoal|startGroup)\(\{[^}]*\}/g)].map((m) => ({ path: s.path, call: m[0] }))

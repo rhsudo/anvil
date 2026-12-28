@@ -9,9 +9,8 @@
 -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { ConnectError } from '@connectrpc/connect';
 	import { btn, Checkbox, Icon, iconBtn, Menu, SelectField, tabItem, tabs, type MenuItemData } from '@anvil/design-system';
-	import { local, terminal } from './api.ts';
+	import { terminal } from './api.ts';
 	import CancelSession from './CancelSession.svelte';
 	import Terminal from './Terminal.svelte';
 	import StartGoal from './StartGoal.svelte';
@@ -21,10 +20,11 @@
 	import PairPane from './PairPane.svelte';
 	import PiModel from './PiModel.svelte';
 	import SidePanel from './SidePanel.svelte';
-	import { dismissable, dismissEnded, dock, folderName, joinPair, joinSearch, joinShown, joinTab, kindLabel, openPair, openSearch, saveConsole, separate, sessionName, sessions, setExpanded, showAllSessions, showInDock, unsplit } from './terminals.svelte.ts';
+	import { dismissable, dismissEnded, dock, folderName, joinPair, joinSearch, joinShown, joinTab, openPair, openSearch, purposeOf, saveConsole, separate, sessionName, sessions, setExpanded, showAllSessions, showInDock, unsplit } from './terminals.svelte.ts';
 	import { isLive, isPane, isPairPane, isSearchPane, paneId, paneIdsOf, panesOf, sessionsOf, stateLabel, type Node, type Pane, type Side, type Split, type Tab } from './consoleLayout.ts';
 	import { actionsOf, crashText } from './terminal/actions.ts';
 	import TerminalList from './TerminalList.svelte';
+	import { RepoSession } from './terminal/newSession.svelte.ts';
 	import { short } from './duration.ts';
 	import { assistant, pairAvailable } from './mode.svelte.ts';
 	import type { TerminalSession } from '../client/anvil/v1/terminal_pb.ts';
@@ -47,21 +47,8 @@
 		oncollapse: () => void;
 	} = $props();
 
-	const KINDS = [
-		{ kind: 'claude', label: 'Claude Code' },
-		{ kind: 'pi', label: 'pi' }
-	];
 	// Quiet mode leaves Claude Code and pi sessions out of the console (kept, and back with Assistant mode).
 	const visible = $derived(assistant() ? sessions.list : sessions.list.filter((s) => s.kind === 'shell'));
-	// The repository's sessions, newest first. Each CLI's: its live one, else its newest ended one (Resume reopens it).
-	const mine = $derived(visible.filter((s) => s.purpose === 'repo' && s.cwd === path));
-	const perKind = $derived(
-		KINDS.map((k) => {
-			const of = mine.filter((s) => s.kind === k.kind);
-			return { ...k, session: of.find(isLive) ?? of[0] };
-		})
-	);
-
 	const byId = $derived(new Map(visible.map((s) => [s.id, s])));
 	// A pane zoomed in its group, by tab: it fills the console at its width until restored. The other panes are only
 	// hidden, so their terminals keep running and need no reconnect.
@@ -123,8 +110,6 @@
 
 	// The switcher: this page's running sessions first, then the rest.
 	const here = (s: TerminalSession) => [path, folder].some((f) => f && (s.cwd === f || s.worktree === f));
-	const PURPOSE: Record<string, string> = { repo: 'repository', issue: 'new issue', work: 'goal work', council: 'plan council' };
-	const purposeOf = (s: TerminalSession) => PURPOSE[s.purpose] ?? kindLabel(s.kind);
 	const running = $derived(visible.filter((s) => s.running));
 	const row = (s: TerminalSession): MenuItemData => ({
 		label: `${s.id === focused?.id && showingTabs ? '✓ ' : ''}${sessionName(s)}`,
@@ -162,19 +147,6 @@
 		];
 	};
 
-	let error = $state('');
-	let busy = $state(false);
-	async function act(call: () => Promise<unknown>) {
-		error = '';
-		busy = true;
-		try {
-			await call();
-		} catch (e) {
-			error = ConnectError.from(e).rawMessage;
-		} finally {
-			busy = false;
-		}
-	}
 	/** A new session is shown where it was asked for: its own tab, or beside the shown one. */
 	function started(id: string) {
 		if (!id) return;
@@ -182,18 +154,14 @@
 		if (side && side !== 'tab') joinShown(id, side);
 		else showInDock(id);
 	}
-	/** The model the repository's pi session starts on. */
-	let repoModel = $state('');
-	const start = (kind: string) =>
-		act(async () => started((await terminal.startTerminal({ kind, cwd: path, purpose: 'repo', model: kind === 'pi' ? repoModel : '' })).session?.id ?? ''));
-	const resume = (id: string) =>
-		act(async () => {
-			await terminal.resumeSession({ id });
-			started(id);
-		});
+	const repository = new RepoSession(
+		() => path,
+		started,
+		(added) => onpick(added)
+	);
+	/** Every action of the console goes through it, so one runs at a time. */
+	const { act } = repository;
 	let addFolder = $state('');
-	const add = (path: string) => act(async () => path && onpick((await local.addRepo({ path })).path));
-	const choose = () => act(async () => add((await local.pickFolder({})).path));
 
 	// A tab dragged onto a terminal: the edge nearest the pointer is where it joins.
 	let dragging = $state('');
@@ -246,17 +214,17 @@
 	{@const does = actionsOf(s)}
 	{#if s.state}
 		<span class="mr-auto text-muted-foreground">{stateLabel(s)}</span>
-		{#if does.stop}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(does.stop!)}>Stop</button>{/if}
-		<StartGoal {s} {act} disabled={busy} />
-		{#if does.pause}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(does.pause!)}>Pause</button>{/if}
-		{#if does.restart}<button type="button" class={btn('ghost')} title="Ends the CLI and reopens the same conversation. A group it builds stays as it is." disabled={busy} onclick={() => act(does.restart!)}>Restart</button>{/if}
-		{#if does.resume}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(does.resume!)}>Resume</button>{/if}
-		{#if does.updates}<Checkbox class="gap-1.5" title="Anvil types one line into the session when its group's CI, AI review or PR changes" checked={s.notify} disabled={busy} onchange={(on: boolean) => act(() => does.updates!(on))}>PR updates</Checkbox>{/if}
-		{#if does.cancel}<CancelSession {s} {act} variant="ghost" disabled={busy} />{/if}
-		{#if does.close}<button type="button" class={btn('primary')} disabled={busy} onclick={() => act(does.close!)}>Close</button>{/if}
+		{#if does.stop}<button type="button" class={btn('ghost')} disabled={repository.busy} onclick={() => act(does.stop!)}>Stop</button>{/if}
+		<StartGoal {s} {act} disabled={repository.busy} />
+		{#if does.pause}<button type="button" class={btn('ghost')} disabled={repository.busy} onclick={() => act(does.pause!)}>Pause</button>{/if}
+		{#if does.restart}<button type="button" class={btn('ghost')} title="Ends the CLI and reopens the same conversation. A group it builds stays as it is." disabled={repository.busy} onclick={() => act(does.restart!)}>Restart</button>{/if}
+		{#if does.resume}<button type="button" class={btn('ghost')} disabled={repository.busy} onclick={() => act(does.resume!)}>Resume</button>{/if}
+		{#if does.updates}<Checkbox class="gap-1.5" title="Anvil types one line into the session when its group's CI, AI review or PR changes" checked={s.notify} disabled={repository.busy} onchange={(on: boolean) => act(() => does.updates!(on))}>PR updates</Checkbox>{/if}
+		{#if does.cancel}<CancelSession {s} {act} variant="ghost" disabled={repository.busy} />{/if}
+		{#if does.close}<button type="button" class={btn('primary')} disabled={repository.busy} onclick={() => act(does.close!)}>Close</button>{/if}
 	{:else}
 		<span class="mr-auto min-w-0 truncate font-mono text-[11px] text-muted-foreground">{s.cwd}</span>
-		{#if does.stop}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(does.stop!)}>Stop</button>{/if}
+		{#if does.stop}<button type="button" class={btn('ghost')} disabled={repository.busy} onclick={() => act(does.stop!)}>Stop</button>{/if}
 	{/if}
 	<a class={iconBtn} href="{resolve('/local/terminal')}?id={encodeURIComponent(s.id)}" aria-label="Session page" title="The session on its own page"><Icon name="external" size={14} /></a>
 {/snippet}
@@ -365,7 +333,7 @@
 {/snippet}
 
 <!-- The page's repository session, a row per CLI (Show, Resume or Start), its repository picker; Add repository. -->
-{#snippet repository()}
+{#snippet repositorySession()}
 	<section class="flex flex-col" aria-label="Repository session">
 		<div class="flex min-h-8 items-center gap-2 border-b border-[var(--ds-line)] pb-2">
 			{@render caption('Repository session', "It runs your own setup with Anvil's tools, and drives the repository's goals and groups itself.")}
@@ -389,13 +357,13 @@
 					<input class="rounded border bg-card px-1" bind:value={addFolder} placeholder="Its folder on this machine" />
 				</label>
 				<div class="flex gap-2">
-					<button type="button" class={btn('primary')} disabled={busy || !addFolder.trim()} onclick={() => add(addFolder.trim())}>Add repository</button>
-					<button type="button" class={btn()} disabled={busy} onclick={choose}>Choose…</button>
+					<button type="button" class={btn('primary')} disabled={repository.busy || !addFolder.trim()} onclick={() => repository.add(addFolder.trim())}>Add repository</button>
+					<button type="button" class={btn()} disabled={repository.busy} onclick={repository.choose}>Choose…</button>
 				</div>
 			</div>
 		{:else if path}
 			<ul class="m-0 list-none p-0">
-				{#each perKind as k (k.kind)}
+				{#each repository.perKind as k (k.kind)}
 					{@const s = k.session}
 					<li class="flex min-h-13 items-center gap-3 border-b border-[var(--ds-line)] text-[length:var(--type-control)] last:border-b-0">
 						<span class="size-[7px] flex-none rounded-full {s?.state === 'crashing' ? 'bg-[var(--ds-warning)]' : s && isLive(s) ? 'bg-[var(--ds-success)]' : s ? 'border border-[var(--ds-meta)]' : 'bg-[var(--ds-line)]'}"></span>
@@ -406,10 +374,10 @@
 						{#if s && isLive(s)}
 							<button type="button" class={btn('ghost')} aria-label="Show the {k.label} session" onclick={() => showInDock(s.id)}>Show</button>
 						{:else if s}
-							<button type="button" class={btn('primary')} disabled={busy} onclick={() => resume(s.id)}>Resume</button>
+							<button type="button" class={btn('primary')} disabled={repository.busy} onclick={() => repository.resume(s.id)}>Resume</button>
 						{:else}
-							{#if k.kind === 'pi'}<PiModel label="pi session's model" bind:value={repoModel} disabled={busy} />{/if}
-							<button type="button" class={btn('ghost')} aria-label="Start with {k.label}" disabled={busy} onclick={() => start(k.kind)}>Start</button>
+							{#if k.kind === 'pi'}<PiModel label="pi session's model" bind:value={repository.model} disabled={repository.busy} />{/if}
+							<button type="button" class={btn('ghost')} aria-label="Start with {k.label}" disabled={repository.busy} onclick={() => repository.start(k.kind)}>Start</button>
 						{/if}
 					</li>
 				{/each}
@@ -472,7 +440,7 @@
 	{/snippet}
 	{#snippet trailing()}
 		{#if dock.all && !dock.adding && visible.some(dismissable)}
-			<button type="button" class="{btn('ghost')}" disabled={busy} title="Remove every ended session from the list" onclick={() => act(() => dismissEnded(visible))}
+			<button type="button" class="{btn('ghost')}" disabled={repository.busy} title="Remove every ended session from the list" onclick={() => act(() => dismissEnded(visible))}
 				>Dismiss ended ({visible.filter(dismissable).length})</button
 			>
 		{/if}
@@ -520,7 +488,7 @@
 		{#if sessions.problem}
 			<div role="alert" class="flex flex-none items-center gap-2 border-b border-[var(--ds-line)] px-3 py-2 font-sans text-[12px] text-[var(--ds-warning)]">
 				<span class="mr-auto">{sessions.problem}</span>
-				<button type="button" class={btn()} disabled={busy} onclick={() => act(() => terminal.restartTerminalHelper({}))}>Restart helper</button>
+				<button type="button" class={btn()} disabled={repository.busy} onclick={() => act(() => terminal.restartTerminalHelper({}))}>Restart helper</button>
 			</div>
 		{/if}
 		{#if dock.all && !dock.adding}
@@ -529,7 +497,7 @@
 			<!-- Collapsed, the New session view keeps nothing worth drawing: its editor would load on every page. -->
 		{:else if dock.adding || !shownTabs.length}
 			<div class="flex flex-col gap-7 overflow-auto pt-4 pr-3 pb-4 pl-4">
-				{#if dock.adding !== 'right' && dock.adding !== 'bottom' && assistant()}{@render repository()}{/if}
+				{#if dock.adding !== 'right' && dock.adding !== 'bottom' && assistant()}{@render repositorySession()}{/if}
 				<section class="flex flex-col gap-2" aria-label="Another session">
 				<div class="flex min-h-8 items-center border-b border-[var(--ds-line)] pb-1">
 					{@render caption(dock.adding === 'right' || dock.adding === 'bottom' ? `New session, ${dock.adding === 'right' ? 'beside' : 'below'} the shown one` : 'New session')}
@@ -552,6 +520,6 @@
 				</div>
 			{/key}
 		{/if}
-		{#if error}<p role="alert" class="px-4 text-[var(--ds-danger)]">{error}</p>{/if}
+		{#if repository.error}<p role="alert" class="px-4 text-[var(--ds-danger)]">{repository.error}</p>{/if}
 	</div>
 </SidePanel>

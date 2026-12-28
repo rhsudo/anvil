@@ -1,17 +1,17 @@
-import { ConnectError } from '@connectrpc/connect';
 import { goal, issue as issues } from '../api.ts';
 import { waiting } from '#lib/issues.svelte.ts';
 import { assistant } from '#lib/mode.svelte.ts';
 import { Approved } from '#lib/proposals/approved.svelte.ts';
 import { sessions, startOf } from '../terminals.svelte.ts';
 import { actionsOf } from './actions.ts';
+import { Calls } from './calls.svelte.ts';
 
 /** The phone's text in a terminal, px: kept on the device. */
 const TEXT_SIZE = 'anvil.terminal.textSize';
 export const TEXT_SIZES = { least: 9, normal: 13, most: 22 };
 
 /** A session's page: the session, what it offers, and what a refused action said. Create it as the page starts. */
-export class SessionPage {
+export class SessionPage extends Calls {
 	readonly id = $derived.by(() => this.#id());
 	readonly #found = $derived.by(() => sessions.list.find((x) => x.id === this.id));
 	/** Pair and Quiet modes hide a Claude Code or pi session (kept, and back in Assistant mode); a shell shows as ever. */
@@ -21,7 +21,6 @@ export class SessionPage {
 	/** Its goal, for the link: a group session carries its own; a setup's is asked for. */
 	readonly goalId = $derived.by(() => this.s?.goalId || this.#setupGoal);
 	#setupGoal = $state('');
-	error = $state('');
 	/** The goal's next group waits its turn in the work queue. */
 	readonly queued = $derived.by(() => !!this.s && !!startOf(this.s)?.queued);
 	/** No group of its goal has run yet. */
@@ -36,6 +35,7 @@ export class SessionPage {
 	readonly #id: () => string;
 
 	constructor(id: () => string) {
+		super();
 		this.#id = id;
 		$effect(() => {
 			this.#setupGoal = '';
@@ -60,13 +60,4 @@ export class SessionPage {
 		this.textSize = Math.min(TEXT_SIZES.most, Math.max(TEXT_SIZES.least, this.textSize + by));
 		localStorage.setItem(TEXT_SIZE, String(this.textSize));
 	}
-
-	act = async (call: () => Promise<unknown>) => {
-		this.error = '';
-		try {
-			await call();
-		} catch (e) {
-			this.error = ConnectError.from(e).rawMessage;
-		}
-	};
 }

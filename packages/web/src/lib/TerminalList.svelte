@@ -6,38 +6,29 @@
 -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { ConnectError } from '@connectrpc/connect';
-	import { terminal } from './api.ts';
 	import { dismissable, sessionName, sessionPlace, showInDock } from './terminals.svelte.ts';
 	import { stateLabel } from './consoleLayout.ts';
 	import { waiting } from './issues.svelte.ts';
+	import { SessionList } from './terminal/list.svelte.ts';
 	import { btn, PaneTitle } from '@anvil/design-system';
 
 	import type { TerminalSession } from '../client/anvil/v1/terminal_pb.ts';
 
 	/** The sessions to list: what the console shows (Quiet mode: shells only). */
 	let { list }: { list: TerminalSession[] } = $props();
-	let error = $state('');
+	const does = new SessionList();
 	const running = $derived(list.filter((s) => s.running).length);
 
-	async function act(call: () => Promise<unknown>) {
-		error = '';
-		try {
-			await call();
-		} catch (e) {
-			error = ConnectError.from(e).rawMessage;
-		}
-	}
 	const when = (iso: string) => (iso ? new Date(iso).toLocaleString() : '');
 </script>
 
 <!-- A pane in the dock, in place of a terminal: its title row, then the sessions scroll. -->
 <section class="grid min-h-0 grid-rows-[auto_auto_minmax(0,1fr)]" aria-label="Terminal sessions">
 	<PaneTitle title="Terminal sessions" count={list.length}>
-		{#if running > 1}<button type="button" class={btn('ghost')} onclick={() => act(() => terminal.stopAllTerminals({}))}>Stop all</button>{/if}
+		{#if running > 1}<button type="button" class={btn('ghost')} onclick={does.stopAll}>Stop all</button>{/if}
 	</PaneTitle>
 	<div>
-		{#if error}<p role="alert" class="m-0 px-3 py-2 font-sans text-[12px] text-[var(--ds-danger)]">{error}</p>{/if}
+		{#if does.error}<p role="alert" class="m-0 px-3 py-2 font-sans text-[12px] text-[var(--ds-danger)]">{does.error}</p>{/if}
 	</div>
 	<div class="min-h-0 overflow-y-auto">
 		{#if !list.length}
@@ -56,10 +47,10 @@
 							>
 						{/if}
 						{#if s.running}
-							{#if !s.state}<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" onclick={() => act(() => terminal.stopTerminal({ id: s.id }))}>Stop</button>{/if}
+							{#if !s.state}<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" onclick={() => does.stop(s)}>Stop</button>{/if}
 						{:else}
-							{#if s.resumable}<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" onclick={() => act(() => s.state ? terminal.resumeSession({ id: s.id }) : terminal.resumeTerminal({ id: s.id }))}>Resume</button>{/if}
-							{#if dismissable(s)}<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" onclick={() => act(() => terminal.dismissTerminal({ id: s.id }))}>Dismiss</button>{/if}
+							{#if s.resumable}<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" onclick={() => does.resume(s)}>Resume</button>{/if}
+							{#if dismissable(s)}<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" onclick={() => does.dismiss(s)}>Dismiss</button>{/if}
 						{/if}
 					</div>
 					{#if waiting(s.id)}<span class="font-sans text-[12px] font-medium text-[var(--ds-warning)]">waiting for you</span>{/if}
