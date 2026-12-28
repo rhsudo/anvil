@@ -158,6 +158,14 @@ export class PrView {
 			.catch(() => {});
 	};
 
+	/** The PR changed since it was read, so its review was refused: the PR and its threads again. What was typed stays. */
+	readonly reread = async () => {
+		if (!(await loadThreads(this.prRef))) return;
+		this.reload();
+		this.changes.finish.open = false;
+		this.changes.finish.notice = 'Loaded again. Your comments and your review text are kept.';
+	};
+
 	/** What the tabs show beside their names, read once, for a layout that mounts one tab at a time. A tab whose state
 	 * can't be read keeps what it showed, and says why when it opens. */
 	readMarks() {

@@ -1,6 +1,6 @@
 // Finishing a review, for both layouts (the donor's SubmitReviewDialog): the drafts waiting, and a review with them —
 // Approve, Request changes or Comment. Forgejo takes only comments on your own PR.
-import { comments, submitReview } from '#lib/comments.svelte.ts';
+import { comments, intoText, submitReview } from '#lib/comments.svelte.ts';
 
 const VERDICTS = [
 	{ id: 'comment', label: 'Comment', hint: 'Feedback without a verdict.' },
@@ -14,6 +14,8 @@ export class Finish {
 	body = $state('');
 	notice = $state('');
 	readonly drafts = $derived.by(() => comments.data?.drafts.length ?? 0);
+	/** Of those, the ones the review puts in its text. */
+	readonly intoText = $derived.by(() => comments.data?.drafts.filter(intoText).length ?? 0);
 	/** The PR takes a review: it is open. */
 	readonly can = $derived.by(() => !!comments.data?.open);
 	readonly verdicts = $derived.by(() =>
@@ -28,7 +30,7 @@ export class Finish {
 	/** Opens the form, or closes it. */
 	readonly toggle = () => {
 		this.open = !this.open;
-		this.notice = '';
+		this.notice = comments.error = '';
 	};
 
 	/** Another PR: forget the last one's. */

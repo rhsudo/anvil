@@ -12,6 +12,7 @@
 	import TopBar from '#lib/shell/TopBar.svelte';
 	import Title from '#lib/Title.svelte';
 	import PhoneCommits from '#lib/commits/PhoneCommits.svelte';
+	import PhoneComposer from '#lib/PhoneComposer.svelte';
 	import PhoneChanges from '#lib/changes/PhoneChanges.svelte';
 	import Desktop from './Desktop.svelte';
 	import PhoneActions from './PhoneActions.svelte';
@@ -90,12 +91,13 @@
 				</EmptyState>
 			</div>
 		{:else if tab === 'changes'}
-			<PhoneChanges changes={view.changes} />
+			<PhoneChanges changes={view.changes} reread={view.reread} />
 		{:else if tab === 'commits'}
 			<PhoneCommits {view} />
 		{:else}
 			<PhoneSummary {view} />
 		{/if}
 		<PhoneActions {view} foot={tab === 'summary'} bind:menu />
+		<PhoneComposer />
 	</div>
 {/if}

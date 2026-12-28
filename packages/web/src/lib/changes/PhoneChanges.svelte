@@ -5,8 +5,9 @@
 <script lang="ts">
 	import { untrack, type Snippet } from 'svelte';
 	import { Icon, PhoneSheet, PhoneTextField, phone } from '@anvil/design-system';
-	import { comments, outdatedThreads } from '#lib/comments.svelte.ts';
+	import { comments, outdatedThreads, strayDrafts } from '#lib/comments.svelte.ts';
 	import { fileIcon } from '#lib/file-icons.ts';
+	import PhoneDraft from '#lib/PhoneDraft.svelte';
 	import PhoneThread from '#lib/PhoneThread.svelte';
 	import { treeIconMask } from '#lib/tree-icons.ts';
 	import type { PrFile, SymbolRow } from '../../client/anvil/v1/pr_pb.ts';
@@ -14,10 +15,11 @@
 	import type { Changes } from './state.svelte.ts';
 	import { filesUnder, folderTree, symbolIcon, symbolTint, type Folder } from './tree.svelte.ts';
 
-	let { changes, head }: { changes: Changes; head?: Snippet } = $props();
+	let { changes, head, reread }: { changes: Changes; head?: Snippet; /** After a refused review: the pull request as it is now. */ reread?: () => unknown } = $props();
 
 	const { files, shown, tree, finish, after, open, first, viewedCount: done } = $derived(changes);
 	const outdated = $derived(changes.commit ? [] : outdatedThreads());
+	const stray = $derived(changes.commit ? [] : strayDrafts());
 	const s = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 	const keepPlace = (el: HTMLElement) => untrack(() => void (el.scrollTop = changes.place));
 
@@ -120,12 +122,12 @@
 		</div>
 		<ul aria-label="Changed files" data-testid="file-list">{@render children(folderTree(shown), 0)}</ul>
 		{#if !shown.length}<p class="p-4 text-muted-foreground">{files.length ? 'No files match.' : 'No files changed.'}</p>{/if}
-		{#if outdated.length}
+		{#if outdated.length || stray.length}
 			<button type="button" class={phone.row(true)} aria-expanded={comments.showOutdated} onclick={() => (comments.showOutdated = !comments.showOutdated)}>
-				<span class="{phone.rowText} {phone.rowTitle}">Comments not on this diff ({outdated.length})</span>{@render chevron(!comments.showOutdated)}
+				<span class="{phone.rowText} {phone.rowTitle}">Comments not on this diff ({outdated.length + stray.length})</span>{@render chevron(!comments.showOutdated)}
 			</button>
 			{#if comments.showOutdated}
-				<ul data-testid="outdated-threads">{#each outdated as t (t.id)}<li class="flex flex-col gap-2 border-b border-border px-4 py-3"><PhoneThread thread={t} away /></li>{/each}</ul>
+				<ul data-testid="outdated-threads">{#each outdated as t (t.id)}<li class="flex flex-col gap-2 border-b border-border px-4 py-3"><PhoneThread thread={t} away /></li>{/each}{#each stray as d (d.id)}<li class="flex flex-col gap-2 border-b border-border px-4 py-3"><PhoneDraft draft={d} away /></li>{/each}</ul>
 			{/if}
 		{/if}
 	</div>
@@ -138,7 +140,7 @@
 {/if}
 
 <PhoneSheet title="Finish review" flush bind:open={finish.open}>
-	<p class="px-4 pb-3 text-muted-foreground">{done} of {s(files.length, 'file')} viewed. {finish.sends}</p>
+	<p class="px-4 pb-3 text-muted-foreground">{done} of {s(files.length, 'file')} viewed. {finish.sends}{finish.intoText ? ` ${finish.intoText === 1 ? 'One goes' : `${finish.intoText} go`} into the review’s text: written on an earlier commit, or not on a line of the diff.` : ''}</p>
 	<PhoneTextField label="Review summary" multiline placeholder="Leave a comment" bind:value={finish.body} />
 	<div role="radiogroup" aria-label="Review action">
 		{#each finish.verdicts as v (v.id)}
@@ -149,7 +151,7 @@
 		{/each}
 	</div>
 	<div class="px-4 pt-3">
-		{#if comments.error}<p role="alert" class="{alert} pb-2">{comments.error}</p>{/if}
+		{#if comments.error}<p role="alert" class="{alert} pb-2">{comments.error}</p>{#if reread}<button type="button" class="{phone.btn()} mb-2 w-full" disabled={comments.busy} onclick={reread}>Load the pull request again</button>{/if}{/if}
 		<button type="button" class="{phone.btn('primary')} w-full" disabled={!finish.ready} onclick={changes.submit}>Submit review</button>
 	</div>
 </PhoneSheet>

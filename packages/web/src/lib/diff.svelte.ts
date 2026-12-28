@@ -91,8 +91,9 @@ export interface SliceView {
 	/** Notes under a line (a move's "Moved from …"), as JSON `SliceNote[]`; `go` follows one's link. */
 	notes?: string;
 	go?: (note: SliceNote) => void;
-	/** The PR's diff takes comments (not a commit's): a "+" in the gutter opens the composer on a line that takes one. */
-	comments?: boolean;
+	/** The PR's diff takes comments (not a commit's). `gutter`: a "+" there opens the composer on a line that takes one;
+	 * `tap`: a tap on any line does, and the composer says when the line takes none. */
+	comments?: 'gutter' | 'tap';
 	/** Draws a line's comments; else LineComments.svelte does. */
 	under?: Component<{ spot: Spot }>;
 	/** Its lines with threads, drafts or the composer under them, as `after:12 before:3` (`comments.svelte.ts` `spotsIn`). */
@@ -270,7 +271,14 @@ function draw(view: SliceView, node: HTMLElement): (() => void) | undefined {
 			mounted.push(mount(view.under ?? LineComments, { target: el, props: { spot: { path: view.name, side, line: Number(line) } } }));
 			return el;
 		},
-		...(view.comments && {
+		...(view.comments === 'tap' && {
+			onLineClick: ({ lineNumber, annotationSide, lineElement }) => {
+				// A tap while text is selected drops the selection, and no more.
+				if (getSelection()?.type === 'Range') return;
+				openComposer({ path: view.name, side: annotationSide === 'deletions' ? 'before' : 'after', line: lineNumber, quote: lineElement.textContent.trimEnd(), body: '' });
+			}
+		}),
+		...(view.comments === 'gutter' && {
 			enableGutterUtility: true,
 			onGutterUtilityClick: (range) => {
 				const spot = { path: view.name, side: range.side === 'deletions' ? 'before' : 'after', line: range.end };

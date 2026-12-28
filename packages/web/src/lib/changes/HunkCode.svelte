@@ -21,7 +21,7 @@
 		view: Appearance;
 		/** A move note's link. */
 		go: (note: SliceNote) => void;
-		/** What shows a line's comments, in place of the desktop's threads: read only, so the gutter opens no composer. */
+		/** What shows a line's comments, in place of the desktop's threads. A tap on a line then opens the composer, in a sheet. */
 		under?: Component<{ spot: Spot }>;
 	} = $props();
 
@@ -40,7 +40,7 @@
 		{@const patch = s.patch}
 		{@const rows = sliceLines(patch)}
 		<!-- Also by value, and only this slice's own lines: a comment on another line of the file must not redraw it. -->
-		{@const spots = commit ? '' : spotsIn(file.path).split(' ').filter((k) => k && rows.includes(k)).join(' ')}
+		{@const spots = commit ? '' : spotsIn(file.path, !under).split(' ').filter((k) => k && rows.includes(k)).join(' ')}
 		{@const ranged = commit ? '' : rangesIn(file.path).split(' ').filter((k) => k && rows.includes(`after:${k.slice(1)}`)).join(' ')}
 		<!-- Strings, so the structure pass (a new hunk object, the same lines) keeps the drawn slice instead of redrawing it. -->
 		{@const quiet = hunk.quietLines.join(' ')}
@@ -64,7 +64,7 @@
 				moved,
 				notes,
 				go,
-				comments: !commit && !under,
+				comments: commit ? undefined : under ? 'tap' : 'gutter',
 				under,
 				spots,
 				ranged

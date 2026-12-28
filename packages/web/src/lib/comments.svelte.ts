@@ -15,6 +15,8 @@ export interface Spot {
 export interface Composer extends Spot {
 	replyTo?: string;
 	draft?: string;
+	/** The line's code, for a composer that covers it (a phone's sheet). */
+	quote?: string;
 	body: string;
 }
 
@@ -76,6 +78,12 @@ export const outdatedThreads = () => (comments.data?.threads ?? []).filter((t) =
 export const draftsAt = (s: Spot): ReviewDraft[] => (comments.data?.drafts ?? []).filter((d) => !d.replyTo && at(s)(d));
 export const repliesTo = (id: string) => (comments.data?.drafts ?? []).filter((d) => d.replyTo === id);
 
+/** The review puts this draft in its text and not under its line: it was written on an earlier commit, or its line isn't in
+ * the diff. A local review sends none. */
+export const intoText = (d: ReviewDraft) => !!comments.data && !isLocal() && (d.headSha !== comments.data.headSha || !commentable(d));
+/** Drafts with no line in the diff to sit under. */
+export const strayDrafts = () => (comments.data?.drafts ?? []).filter((d) => !d.replyTo && !commentable(d));
+
 /** A local review's drafts are kept, never sent (G14b). A Local PR (a local ref with a number) sends them, as a PR. */
 export const isLocal = () => !!comments.ref?.local && !comments.ref.index;
 
@@ -89,13 +97,14 @@ export function rangesIn(path: string): string {
 	return keys.filter((k, i) => keys.indexOf(k) === i).join(' ');
 }
 
-/** The lines of a file with something under them, as `after:12 before:3`: the slices re-render when it changes. */
-export function spotsIn(path: string): string {
+/** The lines of a file with something under them, as `after:12 before:3`: the slices re-render when it changes. `composer`:
+ * it opens under its line, as on the desktop. */
+export function spotsIn(path: string, composer: boolean): string {
 	const spots: string[] = [];
 	const add = (s: Spot) => s.path === path && spots.push(`${s.side}:${s.line}`);
 	for (const t of comments.data?.threads ?? []) if (!t.outdated) add(t);
 	for (const d of comments.data?.drafts ?? []) if (!d.replyTo) add(d);
-	if (comments.composer && !comments.composer.replyTo && !comments.composer.draft) add(comments.composer);
+	if (composer && comments.composer && !comments.composer.replyTo && !comments.composer.draft) add(comments.composer);
 	return spots
 		.filter((s, i) => spots.indexOf(s) === i)
 		.sort()
