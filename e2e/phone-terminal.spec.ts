@@ -2,12 +2,12 @@
 // typed in and controlled from both. Playwright has no phone keyboard: the text box is driven as one would, and the
 // keyboard's cover over the page is pretended.
 import { chromium, devices, type Page } from '@playwright/test';
-import { rmSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { expect, test } from './anvil.ts';
-import { api, repo, screen, setUpGoal } from './goal.ts';
-import { agents, fits, ok, onComputer, start } from './phone.ts';
+import { expect, restart, test } from './anvil.ts';
+import { api, buildApprovedPlan, repo, screen, setUpGoal, startGoal } from './goal.ts';
+import { agents, back, fits, ok, onComputer, start } from './phone.ts';
 
 test.use({ ...devices['iPhone 15'] });
 
@@ -383,7 +383,7 @@ test('every session action works from the phone', async ({ page }) => {
 	await line(page, 'propose Sort the notes');
 	const waits = page.getByRole('link', { name: 'It waits for your answer' });
 	await waits.tap();
-	await expect(page).toHaveURL(`/inbox?proposal=${encodeURIComponent(writer)}`);
+	await expect(page).toHaveURL(`/inbox?proposal=${encodeURIComponent(writer)}&from=session`);
 	await button(page, 'Approve').tap();
 	await expect(page.getByRole('region', { name: 'Approved issue' })).toBeVisible();
 	await page.goto(url(writer));
@@ -477,4 +477,243 @@ test("a session that isn't running says why and shows its last screen", async ({
 	await expect(page.getByText("Anvil's messages wait")).toHaveCount(0, { timeout: 20_000 });
 	await ok(page, 'TerminalService/StopTerminal', { id: held });
 	await ok(page, 'TerminalService/CancelSession', { id: own });
+});
+
+/** The phone shows another app, or this page again. */
+const show = (page: Page, shown: boolean) =>
+	page.evaluate((state) => {
+		Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+		document.dispatchEvent(new Event('visibilitychange'));
+	}, shown ? 'visible' : 'hidden');
+const reconnecting = (page: Page) => page.getByRole('status').filter({ hasText: 'Reconnecting…' });
+
+test('text is copied out of the terminal', async ({ page }) => {
+	// WebKit asks before a page reads the clipboard back, and a test can't answer it.
+	await page.addInitScript(() => {
+		const copies: string[] = [];
+		Object.assign(window, { copies });
+		// As an iPhone: only a tap may write.
+		Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (t: string) => void (navigator.userActivation?.isActive === false ? Promise.reject(new Error('no tap')) : copies.push(t)) } });
+	});
+	const copies = () => page.evaluate(() => (window as unknown as { copies: string[] }).copies);
+	const id = await shell(page);
+	await open(page, id);
+	await line(page, `seq 1 200; echo ${'w'.repeat(90)}`);
+	await expect(screen(page)).toContainText('www');
+	await (await menu(page)).getByRole('button', { name: 'Select text' }).tap();
+	const text = page.getByTestId('terminal-text');
+	// All of it, and a line the terminal broke is one again.
+	await expect(text).toContainText(/\n1\n2\n3\n/);
+	await expect(text).toContainText(new RegExp(`\\n200\\n${'w'.repeat(90)}\\n`));
+	await expect(text.getByText('200')).toBeInViewport();
+	const selected = await text.evaluate((e) => {
+		getSelection()!.selectAllChildren(e);
+		return getSelection()!.toString();
+	});
+	expect(selected).toContain('199\n200');
+	await fits(page, "the terminal's text");
+	const sheet = page.getByRole('dialog', { name: 'Text' });
+	await sheet.getByRole('button', { name: 'Copy all' }).tap();
+	await expect(sheet.getByRole('status')).toHaveText('Copied.');
+	expect((await copies())[0]).toBe(await text.textContent());
+	await sheet.getByRole('button', { name: 'Close' }).tap();
+
+	// The program copies something itself: nothing is written until the reader taps Copy.
+	await line(page, "printf '\\033]52;c;%s\\007' $(printf 'from the program' | base64)");
+	const offer = page.getByRole('group', { name: 'Copied by the program' });
+	await expect(offer).toContainText('It copied: from the program');
+	expect(await copies()).toHaveLength(1);
+	await fits(page, "a program's copy");
+	await tapTerminal(page);
+	await offer.getByRole('button', { name: 'Copy' }).tap();
+	await expect(offer).toHaveCount(0);
+	expect((await copies())[1]).toBe('from the program');
+	await expect(box(page), 'the keyboard stays up').toBeFocused();
+	await ok(page, 'TerminalService/StopTerminal', { id });
+});
+
+test('a lost connection comes back to the same session', async ({ page, context }) => {
+	test.setTimeout(120_000);
+	let sockets = 0;
+	page.on('websocket', () => sockets++);
+	const id = await shell(page);
+	await open(page, id);
+	await line(page, 'for i in $(seq 1 300); do echo "line $i."; done; sleep 4; echo printed-meanwhile');
+	await expect(screen(page)).toContainText('line 300.');
+	await swipe(page, 300, true);
+	await expect(button(page, 'Latest')).toBeVisible();
+	const first = async () => /line (\d+)\./.exec(await screen(page).innerText())?.[1];
+	const place = await first();
+
+	// Another app: it lets go, and says so until it is back, at the line it was at though more was printed.
+	await show(page, false);
+	await expect(reconnecting(page)).toBeVisible();
+	await page.waitForTimeout(5000);
+	expect(sockets, 'a hidden page stays away').toBe(1);
+	await show(page, true);
+	await expect(reconnecting(page)).toHaveCount(0);
+	expect(sockets).toBe(2);
+	expect(await first()).toBe(place);
+	await button(page, 'Latest').tap();
+	await expect(screen(page)).toContainText('printed-meanwhile');
+
+	// The network goes and comes back.
+	await context.setOffline(true);
+	await expect(reconnecting(page)).toBeVisible();
+	await context.setOffline(false);
+	await expect(reconnecting(page)).toHaveCount(0);
+	await line(page, 'echo back-$((1+1))');
+	await expect(screen(page)).toContainText('back-2');
+
+	// Gone without a word: typing gets no answer, and neither does Anvil.
+	const before = sockets;
+	await line(page, 'stty -echo; cat >/dev/null');
+	await page.waitForTimeout(500);
+	await page.route('**/anvil.v1.TerminalService/MarkTerminalSeen', (r) => r.abort());
+	await page.keyboard.type('unanswered');
+	await expect.poll(() => sockets, { timeout: 15_000 }).toBeGreaterThan(before);
+	await expect(reconnecting(page)).toHaveCount(0);
+	await page.unroute('**/anvil.v1.TerminalService/MarkTerminalSeen');
+	await expect(page, 'never the password').toHaveURL(url(id));
+
+	// It ended meanwhile.
+	await show(page, false);
+	await ok(page, 'TerminalService/StopTerminal', { id });
+	await show(page, true);
+	await expect(page.getByText(/^Ended /)).toBeVisible();
+	await expect(reconnecting(page)).toHaveCount(0);
+});
+
+test("after a restart the computer comes back first and still draws the phone's size", async ({ page }) => {
+	test.setTimeout(90_000);
+	const id = await shell(page);
+	await page.goto('/sessions');
+	await computer(page, async (window) => {
+		const rows = (p: Page) => screen(p).locator('> div').count();
+		const elsewhere = window.getByRole('button', { name: 'This session fits another screen. Click to fit it here.' });
+		await window.goto(url(id));
+		await expect(screen(window)).toHaveText(/\S/);
+		await open(page, id);
+		await line(page, `echo ${'x'.repeat(120)}`);
+		await expect(elsewhere).toBeVisible();
+		const tall = await rows(page);
+		await expect.poll(() => rows(window)).toBe(tall);
+		await restart(() => show(page, false));
+		// The phone is still away.
+		await window.getByTestId('terminal').hover();
+		await expect(window.getByText('Could not reach Anvil. Retrying…')).toHaveCount(0, { timeout: 20_000 });
+		await expect(elsewhere).toBeVisible();
+		expect(await rows(window)).toBe(tall);
+		await show(page, true);
+		await expect(reconnecting(page)).toHaveCount(0, { timeout: 20_000 });
+		await expect.poll(async () => (await screen(window).innerText()) === (await screen(page).innerText())).toBe(true);
+		await expect(elsewhere).toBeVisible();
+		await line(page, 'echo again-$((1+1))');
+		for (const p of [page, window]) await expect(screen(p)).toContainText('again-2');
+	});
+	await ok(page, 'TerminalService/StopTerminal', { id });
+});
+
+test('text typed while offline is kept, and Return waits', async ({ page, context }) => {
+	const typed = typedBy(page);
+	const id = await shell(page);
+	await open(page, id);
+	await tapTerminal(page);
+	await page.keyboard.type('echo ke');
+	await expect(screen(page)).toContainText('echo ke');
+	typed.clear();
+	await context.setOffline(true);
+	await expect(reconnecting(page)).toBeVisible();
+	await page.keyboard.type('pt-$((1+1))x');
+	await page.keyboard.press('Backspace');
+	await expect(reconnecting(page)).toContainText('pt-$((1+1))');
+	await fits(page, 'a session that reconnects');
+	await page.keyboard.press('Enter');
+	for (const name of ['Enter', 'Ctrl-C', 'Up']) {
+		await expect(key(page, name)).toHaveAttribute('aria-disabled', 'true');
+		await key(page, name).tap({ force: true });
+	}
+	await expect(box(page), 'the keyboard stays up').toBeFocused();
+
+	await context.setOffline(false);
+	await expect(reconnecting(page)).toHaveCount(0);
+	await expect(screen(page)).toContainText('echo kept-$((1+1))');
+	await page.waitForTimeout(500);
+	expect(typed.all(), 'the letters, and nothing else').toBe('pt-$((1+1))');
+	await key(page, 'Enter').tap();
+	await expect(screen(page)).toContainText('kept-2');
+	await ok(page, 'TerminalService/StopTerminal', { id });
+});
+
+test('what a session asks for opens from its page', async ({ page }) => {
+	test.setTimeout(180_000);
+	await agents(page);
+	const own = repo();
+	await ok(page, 'LocalService/AddRepo', { path: own });
+	const waits = page.getByRole('link', { name: 'It waits for your answer' });
+
+	// A setup's interview: its card, and back.
+	const { issue } = await ok(page, 'IssueService/CreateIssue', { cwd: own, type: 'work', title: 'Faster reviews', body: 'Big PRs are slow.' });
+	const { sessionId: setup } = await ok(page, 'GoalService/StartSetup', { issueId: issue.id, kind: 'claude' });
+	await open(page, setup);
+	await line(page, 'interview');
+	await waits.tap();
+	await expect(page).toHaveURL(`/inbox?proposal=${encodeURIComponent(setup)}&from=session`);
+	await expect(page.getByRole('region', { name: 'Interview' })).toBeVisible();
+	await back(page).tap();
+	await expect(page).toHaveURL(url(setup));
+	await expect(waits).toBeVisible();
+
+	// An issue: its card, then its Save here.
+	const writer = await start(page, own, { purpose: 'issue', issueType: 'work', prompt: 'an-issue' });
+	await open(page, writer);
+	await line(page, 'propose Sort the notes');
+	await waits.tap();
+	await button(page, 'Approve').tap();
+	await expect(page.getByRole('region', { name: 'Approved issue' })).toBeVisible();
+	await back(page).tap();
+	await expect(page).toHaveURL(url(writer));
+	const approved = page.getByRole('region', { name: 'Approved issue' });
+	await expect(approved).toContainText('Sort the notes');
+	await fits(page, 'an approved issue');
+	await approved.getByRole('button', { name: 'Save' }).tap();
+	await expect(approved.getByRole('status')).toHaveText('Saved in Anvil.');
+
+	// A group: its steps done, the list, a tick, and what its session runs, stopped.
+	const dir = repo();
+	mkdirSync(join(dir, 'scripts'));
+	writeFileSync(join(dir, 'scripts/in-container.sh'), '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
+	const sessions: string[] = [];
+	const builder = await onComputer(page, async () => {
+		await setUpGoal(page, dir, sessions);
+		await startGoal(page, sessions);
+		return buildApprovedPlan(page, 1, ['1'], ['- [ ] Try it — verify: `false`', '- [ ] Look at it — verify: evidence']);
+	});
+	await open(page, builder);
+	const bar = button(page, /^Steps \d\/2/);
+	await expect(bar).toHaveText('Steps 0/2');
+	await bar.tap();
+	const sheet = page.getByRole('dialog', { name: 'Steps' });
+	const step = sheet.getByTestId('step');
+	await expect(step).toHaveCount(2);
+	await expect(step.first()).toContainText('Check: false');
+	await fits(page, 'the steps');
+	await button(page, 'Tick with a reason…').tap();
+	await expect(sheet.getByRole('button', { name: 'Tick', exact: true })).toBeDisabled();
+	await sheet.getByLabel("Why its verify can't pass").fill('Wrong here');
+	await sheet.getByRole('button', { name: 'Tick', exact: true }).tap();
+	await expect(step.first().getByRole('img', { name: 'done' })).toBeVisible();
+	await sheet.getByRole('button', { name: 'Close' }).tap();
+	await expect(bar).toHaveText('Steps 1/2');
+
+	await line(page, 'tool run_tests {"command":"sleep 120"}');
+	await expect(bar).toContainText('run_tests: running tests in the container…');
+	await bar.tap();
+	await sheet.getByTestId('finishing').getByRole('button', { name: 'Stop' }).tap();
+	await expect(sheet.getByTestId('finishing')).toHaveCount(0);
+	await step.nth(1).getByRole('button', { name: 'Tick', exact: true }).tap();
+	await expect(step.getByRole('img', { name: 'done' })).toHaveCount(2);
+
+	for (const id of [setup, writer, ...sessions]) await api(page, 'TerminalService/CancelSession', { id });
+	for (const path of [own, dir]) await api(page, 'LocalService/RemoveRepo', { path });
 });

@@ -15,7 +15,7 @@ const pin = JSON.parse(readFileSync(join(root, 'packages/workbench/server.json')
 const binary = join(process.env.CARGO_TARGET_DIR ?? join(root, 'target'), 'debug/anvil');
 
 type Cookie = { name: string; value: string; domain: string; path: string; expires: number; httpOnly: boolean; secure: boolean; sameSite: 'Strict' | 'Lax' | 'None' };
-type Server = { file: string; url: string; data: string; process: ChildProcess; cookie: Cookie };
+type Server = { file: string; url: string; data: string; process: ChildProcess; cookie: Cookie; extra: Record<string, string> };
 let current: Server | undefined;
 
 export const PASSWORD = 'correct-horse-7c1f';
@@ -54,14 +54,15 @@ function freePort(): Promise<number> {
 	});
 }
 
-async function start(file: string, extra: Record<string, string>): Promise<Server> {
-	const data = mkdtempSync(join(tmpdir(), 'anvil-e2e-'));
+/** `before`: the server this one follows, on its address and data. */
+async function start(file: string, extra: Record<string, string>, before?: Server): Promise<Server> {
+	const data = before?.data ?? mkdtempSync(join(tmpdir(), 'anvil-e2e-'));
 	// Scratch repositories, the pty socket and the workbench's data live here, removed with the server.
 	process.env.ANVIL_E2E_DATA = data;
 	const pi = join(data, 'pi');
 	mkdirSync(pi, { recursive: true });
 	copyFileSync(join(root, 'tests/fake-pi/models.json'), join(pi, 'models.json'));
-	const addr = `127.0.0.1:${await freePort()}`;
+	const addr = before ? new URL(before.url).host : `127.0.0.1:${await freePort()}`;
 	const log = openSync(join(data, 'server.log'), 'a');
 	// Run from inside an Anvil session, the server would inherit that session's variables, and its sessions would reach
 	// the outer Anvil, which refuses their token. The same list as crates/server/src/local/goals/group.rs (bug 02960539).
@@ -91,11 +92,16 @@ async function start(file: string, extra: Record<string, string>): Promise<Serve
 		if (await fetch(`${url}/api/health`).then(() => true, () => false)) break;
 		await new Promise((r) => setTimeout(r, 50));
 	}
-	return { file, url, data, process: child, cookie: await turnOn(url, data) };
+	return { file, url, data, process: child, cookie: before?.cookie ?? (await turnOn(url, data)), extra };
 }
 
 /** SIGTERM, so Anvil stops its workbench server (its own process group) before it exits; SIGKILL after 10s. */
 async function stop(s: Server) {
+	await end(s);
+	rmSync(s.data, { recursive: true, force: true });
+}
+
+async function end(s: Server) {
 	if (s.process.exitCode === null) {
 		const exited = new Promise((r) => s.process.once('exit', r));
 		s.process.kill('SIGTERM');
@@ -103,7 +109,14 @@ async function stop(s: Server) {
 		await exited;
 		clearTimeout(killed);
 	}
-	rmSync(s.data, { recursive: true, force: true });
+}
+
+/** Restarts this file's Anvil, as the reader's own is: its sessions go on. `away` runs while it is down. */
+export async function restart(away: () => Promise<void>) {
+	const before = current!;
+	await end(before);
+	await away();
+	current = await start(before.file, before.extra, before);
 }
 
 // A worker killed outright still takes its server with it.

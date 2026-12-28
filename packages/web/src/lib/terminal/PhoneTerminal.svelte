@@ -21,28 +21,42 @@
 	let box: HTMLTextAreaElement;
 	/** What the program was sent of the text box. */
 	let sent = '';
+	let copyFailed = $state(false);
 	/** Ctrl goes with the next letter. */
 	let ctrl = $state(false);
 	let pasteFailed = $state(false);
+	/** Typed while the connection is away: it waits in the box, and goes in as it is back. */
+	let kept = $state('');
 
 	onMount(() => {
-		const end = view.mount(screen, { fontSize: session.textSize, focus: false });
+		const end = view.mount(screen, { fontSize: session.textSize, phone: true });
 		view.wake();
 		return end;
 	});
 	$effect(() => view.setFontSize(session.textSize));
+	$effect(() => {
+		if (view.live) untrack(follow);
+	});
+
+	/** All the terminal's text, for Select text. */
+	export const text = () => view.text();
 
 	function clear() {
 		box.value = sent = '';
 	}
 	/** A key: the program may move its cursor or its text by it, so the box starts anew. */
 	function press(bytes: string) {
+		if (!view.live) return;
 		view.type(bytes);
 		clear();
 	}
 	/** Sends what the keyboard changed in the box. */
 	function follow() {
+		// A dictated line's end is a Return, which waits for the reader.
+		if (kept && view.live && !view.bracketed()) box.value = box.value.replaceAll('\n', ' ');
 		const change = edit(sent, box.value, session.s?.kind === 'shell');
+		kept = view.live ? '' : change.text;
+		if (!view.live) return void (ctrl = false);
 		if (ctrl && change.text) {
 			ctrl = false;
 			return press('\x7f'.repeat(change.deletes) + withCtrl(change.text[0]));
@@ -54,6 +68,7 @@
 	function beforeinput(e: InputEvent) {
 		if (e.inputType !== 'insertLineBreak' && e.inputType !== 'insertParagraph') return;
 		e.preventDefault();
+		if (!view.live) return;
 		follow();
 		press('\r');
 	}
@@ -72,12 +87,20 @@
 	}
 	async function pasted() {
 		pasteFailed = false;
+		if (!view.live) return;
 		try {
 			const text = await navigator.clipboard.readText();
 			if (text) press(paste(text, view.bracketed()));
 		} catch {
 			pasteFailed = true;
 		}
+	}
+	async function copy() {
+		copyFailed = false;
+		await navigator.clipboard.writeText(view.copied).then(
+			() => (view.copied = ''),
+			() => (copyFailed = true)
+		);
 	}
 	const finger = (el: HTMLElement) =>
 		drag(el, {
@@ -90,7 +113,7 @@
 		});
 	/** A tapped key must not take the focus: the phone's keyboard would close. */
 	const keep = (e: MouseEvent) => e.preventDefault();
-	const key = `${phone.btn('default', true)} aria-pressed:border-primary aria-pressed:bg-primary aria-pressed:text-primary-foreground`;
+	const key = `${phone.btn('default', true)} aria-disabled:opacity-45 aria-pressed:border-primary aria-pressed:bg-primary aria-pressed:text-primary-foreground`;
 	const said = 'px-3 py-1.5 font-sans text-[13px] leading-[1.4]';
 </script>
 
@@ -115,6 +138,20 @@
 			onfocus={() => view.seen()}
 		></textarea>
 		<button type="button" class="absolute inset-0 touch-none [-webkit-tap-highlight-color:transparent]" aria-label="Open the keyboard" tabindex="-1" onmousedown={keep} {@attach finger}></button>
+		<!-- Over the terminal, not above it: taking its room would change the session's size, on every screen. -->
+		<div class="absolute inset-x-0 top-0">
+			{#if view.reconnecting}
+				<p role="status" class="{said} border-b border-border bg-background text-[var(--ds-warning)]">Reconnecting…{#if kept} Goes in once it is back: <span class="font-code text-foreground [overflow-wrap:anywhere]">{kept}</span>{/if}</p>
+			{/if}
+			{#if pasteFailed}<p role="alert" class="{said} border-b border-border bg-background text-[var(--ds-danger)]">Could not read the clipboard. Tap Paste again and allow it.</p>{/if}
+			{#if view.copied}
+				<div class="flex items-center gap-2 border-b border-border bg-background px-3 py-1.5 font-sans text-[14px]" role="group" aria-label="Copied by the program">
+					<p class="min-w-0 flex-1 truncate">{copyFailed ? 'Could not copy. Tap Copy again.' : `It copied: ${view.copied}`}</p>
+					<button type="button" class={phone.btn('primary', true)} onmousedown={keep} onclick={copy}>Copy</button>
+					<button type="button" class={phone.btn('default', true)} onmousedown={keep} onclick={() => (view.copied = '')}>Dismiss</button>
+				</div>
+			{/if}
+		</div>
 		{#if view.elsewhere}
 			<p class="{said} pointer-events-none absolute inset-x-0 bottom-0 border-t border-border bg-background text-muted-foreground">This session fits another screen. Tap to fit it here.</p>
 		{/if}
@@ -122,13 +159,12 @@
 			<button type="button" class="{phone.btn('primary', true)} absolute right-3 bottom-3" onmousedown={keep} onclick={() => view.toEnd()}>Latest</button>
 		{/if}
 	</div>
-	{#if view.closed}<p role="status" class="{said} text-muted-foreground">{view.closed}</p>{/if}
-	{#if pasteFailed}<p role="alert" class="{said} text-[var(--ds-danger)]">Could not read the clipboard. Tap Paste again and allow it.</p>{/if}
+	{#if view.closed && !view.reconnecting}<p role="status" class="{said} text-muted-foreground">{view.closed}</p>{/if}
 	<div class="flex flex-none gap-1.5 overflow-x-auto border-t border-border bg-sidebar px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="group" aria-label="Keys">
 		{#each KEYS as k (k.name)}
-			<button type="button" class={key} aria-label={k.name} onmousedown={keep} onclick={() => press(k.bytes)}>{k.label}</button>
-			{#if k.name === 'Escape'}<button type="button" class={key} aria-pressed={ctrl} onmousedown={keep} onclick={() => (ctrl = !ctrl)}>Ctrl</button>{/if}
+			<button type="button" class={key} aria-label={k.name} aria-disabled={!view.live} onmousedown={keep} onclick={() => press(k.bytes)}>{k.label}</button>
+			{#if k.name === 'Escape'}<button type="button" class={key} aria-pressed={ctrl} aria-disabled={!view.live} onmousedown={keep} onclick={() => (ctrl = view.live && !ctrl)}>Ctrl</button>{/if}
 		{/each}
-		<button type="button" class={key} onmousedown={keep} onclick={pasted}>Paste</button>
+		<button type="button" class={key} aria-disabled={!view.live} onmousedown={keep} onclick={pasted}>Paste</button>
 	</div>
 </div>

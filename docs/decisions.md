@@ -220,6 +220,12 @@ holds the line being typed, and each change becomes "delete back to where the tw
   many as the program needs.
 - **A drag is told to the program a row at a time** when it scrolls itself, as xterm.js slows a wheel in pixels. A glide
   slows by time (0.998 per ms, an iPhone's own), not by frame, or it would stop twice as soon on a 120 Hz screen.
+- **A hidden page lets go of the session at once**, so the computer gets its size back, and connects again as it shows. A
+  network can also go without a word: when typing has had no answer for 3 s, the page asks Anvil, and drops the
+  connection if it doesn't answer. Letters typed until then can be lost: they aren't sent again, since Anvil may have
+  had them, and a command typed twice is worse.
+- **While it reconnects, letters wait in the box and Return and the keys do nothing**, so nothing is sent unseen.
+- **Short notices lie over the terminal**: one that took its room would change the session's size on every screen.
 
 ## New issue: `/mcp` and Anvil's CLI directories (goals/new-issue)
 

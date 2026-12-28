@@ -4,6 +4,7 @@
 -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
 	import { Icon, PhoneCard, PhoneComposer, PhoneRow, PhoneSelect, PhoneSheet, PhoneTextField, phone, type IconName } from '@anvil/design-system';
 	import { clock, short } from '#lib/duration.ts';
 	import { assistant } from '#lib/mode.svelte.ts';
@@ -263,7 +264,8 @@
 	</div>
 {:else if proposalSession}
 	<Title page={inbox.proposalName ?? 'Proposal'} />
-	<TopBar sub="{folderName(proposalSession.repo)} · {sessionName(proposalSession)}">
+	<!-- Opened from the session's own page, it leads back there. -->
+	<TopBar sub="{folderName(proposalSession.repo)} · {sessionName(proposalSession)}" back={page.url.searchParams.get('from') === 'session' ? `${resolve('/local/terminal')}?id=${encodeURIComponent(proposalSession.id)}` : undefined}>
 		{#if proposalSession}<a class={phone.iconBtn} href="{resolve('/local/terminal')}?id={encodeURIComponent(proposalSession.id)}" aria-label="Open its session"><Icon name="terminal" size={22} /></a>{/if}
 	</TopBar>
 	{#key proposalSession.id}<PhoneProposal id={proposalSession.id} proposal={inbox.proposal?.p} />{/key}

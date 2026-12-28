@@ -5,25 +5,35 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { EmptyState, Icon, PhoneRow, PhoneSheet, PhoneSwitch, phone } from '@anvil/design-system';
-	import { stateLabel } from '#lib/consoleLayout.ts';
+	import { isLive, stateLabel } from '#lib/consoleLayout.ts';
+	import { finishingText } from '#lib/finishing.ts';
 	import { waiting } from '#lib/issues.svelte.ts';
 	import { mode } from '#lib/mode.svelte.ts';
 	import TopBar from '#lib/shell/TopBar.svelte';
 	import { stallLabel } from '#lib/stall.ts';
-	import { sessionPlace } from '#lib/terminals.svelte.ts';
+	import { reviewWaitsFor, sessionPlace } from '#lib/terminals.svelte.ts';
 	import { Mode } from '../../client/anvil/v1/settings_pb.ts';
 	import { cancelQuestion, crashText, restText } from './actions.ts';
+	import PhoneSteps from './PhoneSteps.svelte';
 	import PhoneTerminal from './PhoneTerminal.svelte';
 	import { TEXT_SIZES, type SessionPage } from './session.svelte.ts';
 
 	let { session }: { session: SessionPage } = $props();
 
-	const { s, hidden, does } = $derived(session);
+	const { s, hidden, does, approved } = $derived(session);
 
 	let menu = $state(false);
 	/** What Cancel asked, kept while its sheet is open. */
 	let asked = $state<ReturnType<typeof cancelQuestion>>();
 	let asking = $state(false);
+	let live = $state<{ text: () => string }>();
+	/** The terminal's text, while Select text shows it. */
+	let text = $state('');
+	let selecting = $state(false);
+	let copied = $state('');
+	let stepping = $state(false);
+	const steps = $derived(s?.purpose === 'work' ? s.steps : []);
+	const finishing = $derived(s?.finishing ? finishingText(s.finishing, reviewWaitsFor(s.goalId)) : '');
 
 	/** The menu's actions, in the computer's order. */
 	const rows = $derived.by(() => {
@@ -43,6 +53,17 @@
 		menu = false;
 		void session.act(call);
 	}
+	function select() {
+		menu = false;
+		copied = '';
+		text = live?.text() ?? '';
+		selecting = true;
+	}
+	/** The sheet opens at the text's end, as the terminal does. */
+	const atEnd = (el: HTMLElement) => {
+		const frame = requestAnimationFrame(() => el.scrollIntoView({ block: 'end' }));
+		return () => cancelAnimationFrame(frame);
+	};
 	const note = 'flex-none border-b border-border px-4 py-2 font-sans text-[14px] leading-[1.4]';
 	const warning = `${note} text-[var(--ds-warning)]`;
 </script>
@@ -56,14 +77,25 @@
 	<div class="flex h-full min-h-0 flex-col">
 		{#if session.error}<p role="alert" class="{note} text-[var(--ds-danger)]">{session.error}</p>{/if}
 		{#if s && waiting(s.id)}
-			<a class="{phone.row(true)} flex-none font-[550] text-[var(--ds-warning)]" href="{resolve('/inbox')}?proposal={encodeURIComponent(s.id)}"><span class={phone.rowText}>It waits for your answer</span><Icon name="chevron-right" size={18} /></a>
+			<a class="{phone.row(true)} flex-none font-[550] text-[var(--ds-warning)]" href="{resolve('/inbox')}?proposal={encodeURIComponent(s.id)}&from=session"><span class={phone.rowText}>It waits for your answer</span><Icon name="chevron-right" size={18} /></a>
+		{/if}
+		{#if s && !waiting(s.id) && steps.length}
+			<button type="button" class="{phone.row(true)} flex-none" aria-haspopup="dialog" onclick={() => (stepping = true)}>
+				<span class={phone.rowText}><span class="font-[550]">Steps {steps.filter((x) => x.doneMs).length}/{steps.length}</span>{#if finishing}<span class="block truncate text-[13px] text-muted-foreground">{finishing}</span>{/if}</span><Icon name="chevron-right" size={18} />
+			</button>
+		{:else if s && !waiting(s.id) && approved.issue}
+			<section class="{phone.row(true)} flex-none" aria-label="Approved issue">
+				<a class="{phone.rowText} flex min-h-11 flex-col justify-center" href="{resolve('/local/issue')}?id={encodeURIComponent(approved.issue.id)}"><span class="truncate font-[550]">{approved.issue.title}</span><span class="text-[13px] text-muted-foreground" role="status">{approved.waits ? 'Approved, not saved yet.' : 'Saved in Anvil.'}</span></a>
+				{#if approved.waits}<button type="button" class={phone.btn('primary', true)} disabled={approved.busy} onclick={approved.save}>Save</button>{/if}
+			</section>
+			{#if approved.error}<p role="alert" class="{note} text-[var(--ds-danger)]">{approved.error}</p>{/if}
 		{/if}
 		{#if s?.stallSinceMs}<p role="status" class={warning}>{stallLabel(s.purpose === 'review', s.stallSinceMs)}</p>{/if}
 		{#if s?.heldSinceMs}<p role="status" class={warning}>Anvil's messages wait: the prompt holds unsent text</p>{/if}
 		{#if s?.folderGone}<p role="status" class={warning}>Its folder is gone.</p>{/if}
 		{#if s?.state === 'crashing'}<p role="alert" class={warning}>{crashText(s)}</p>{/if}
 		{#if !s || s.running}
-			{#key session.id}<PhoneTerminal {session} />{/key}
+			{#key session.id}<PhoneTerminal bind:this={live} {session} />{/key}
 		{:else}
 			<p role="status" class="{note} text-muted-foreground">{s.state === 'waiting' ? `${stateLabel(s)}. ` : ''}{restText(s)}</p>
 			{#if s.state !== 'waiting'}<pre class="min-h-0 flex-1 overflow-auto bg-black p-2 pb-[max(env(safe-area-inset-bottom),8px)] font-code text-white" style:font-size="{session.textSize}px" data-testid="last-screen">{s.lastScreen}</pre>{/if}
@@ -77,6 +109,7 @@
 			<output class="w-7 text-center" aria-label="Text size">{session.textSize}</output>
 			<button type="button" class={phone.btn('default', true)} aria-label="Larger text" disabled={session.textSize >= TEXT_SIZES.most} onclick={() => session.resizeText(1)}>A+</button>
 		</div>
+		{#if !s || s.running}<PhoneRow one title="Select text" onclick={select} />{/if}
 		{#each rows as r (r.title)}<PhoneRow one title={r.title} sub={r.sub} onclick={() => run(r.call)} />{/each}
 		{#if does.updates}
 			<PhoneSwitch label="PR updates" help="Anvil types one line into the session when its group's CI, AI review or PR changes" checked={s?.notify} onchange={(on: boolean) => session.act(() => does.updates!(on))} />
@@ -97,6 +130,25 @@
 				}}
 			/>
 		{/if}
+	</PhoneSheet>
+	<PhoneSheet title="Text" bind:open={selecting}>
+		{#if selecting}
+			<div class="sticky top-0 flex items-center gap-3 bg-popover pb-2">
+				<p class="min-w-0 flex-1 text-[14px] text-muted-foreground" role="status">{copied || 'Hold on a word to select.'}</p>
+				<button type="button" class={phone.btn('default', true)} onclick={() => navigator.clipboard.writeText(text).then(() => (copied = 'Copied.'), () => (copied = 'Could not copy. Select the text instead.'))}>Copy all</button>
+			</div>
+			<pre class="font-code text-[13px] leading-[1.45] whitespace-pre-wrap select-text [overflow-wrap:anywhere]" data-testid="terminal-text" {@attach atEnd}>{text}</pre>
+		{/if}
+	</PhoneSheet>
+	<PhoneSheet title="Steps" bind:open={stepping}>
+		{#if session.error}<p role="alert" class="pb-2 text-[14px] text-[var(--ds-danger)]">{session.error}</p>{/if}
+		{#if finishing}
+			<div class="mb-3 flex items-center gap-3 border-b border-border pb-3" data-testid="finishing">
+				<p class="min-w-0 flex-1 text-[14px]" role="status">{finishing}</p>
+				<button type="button" class={phone.btn('danger', true)} onclick={session.stopFinish}>Stop</button>
+			</div>
+		{/if}
+		{#if s}<PhoneSteps goalId={s.goalId} {steps} running={isLive(s)} verifying={s.verifying} />{/if}
 	</PhoneSheet>
 	<PhoneSheet title={asked?.title ?? ''} bind:open={asking}>
 		<div class="flex flex-col gap-3">

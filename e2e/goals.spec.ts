@@ -1109,7 +1109,7 @@ test('a step ticked with evidence shows the run behind it', async ({ page }) => 
 	try {
 		await setUpGoal(page, dir, sessions);
 		await startGoal(page, sessions);
-		await buildApprovedPlan(page, 1, ['1'], ['- [ ] Try it — verify: evidence', '- [ ] Look at it — verify: evidence', '- [ ] Make made.txt — verify: `echo verified`']);
+		await buildApprovedPlan(page, 1, ['1'], ['- [ ] Try it — verify: evidence', '- [ ] Look at it — verify: evidence', '- [ ] Make made.txt — verify: `echo verified`', '- [ ] Pass it by — verify: `false`']);
 		await say(page, 'tool run_tests {"command":"echo it-$((1 + 1))-ran"}');
 		await expect(screen(page)).toContainText('it-2-ran');
 		await say(page, 'tool complete_step {"id":"1.1","evidence":"I tried it."}');
@@ -1118,10 +1118,19 @@ test('a step ticked with evidence shows the run behind it', async ({ page }) => 
 		await expect(screen(page)).toContainText('step 1.2 is ticked');
 		await say(page, 'step 1.3');
 		await expect(screen(page)).toContainText('step 1.3 is ticked');
+		// Its verify can't pass: the reader ticks it, with the reason.
+		const beside = page.getByRole('complementary', { name: 'Steps' });
+		await beside.getByRole('button', { name: 'Tick with a reason…' }).click();
+		const tick = beside.getByRole('button', { name: 'Tick', exact: true });
+		await expect(tick).toBeDisabled();
+		await beside.getByLabel("Why its verify can't pass").fill('Wrong here');
+		await tick.click();
+		await expect(beside.getByLabel('done')).toHaveCount(4);
 
 		await page.getByRole('link', { name: 'Open the goal' }).click();
 		const steps = (await pickGroup(page, 0)).getByTestId('step');
 		const [tried, looked, made] = [steps.nth(0), steps.nth(1), steps.nth(2)];
+		await expect(steps.nth(3)).toContainText('Ticked by you: Wrong here');
 		await expect(tried.locator('summary')).toHaveText(["The session's report", 'Output']);
 		await expect(tried).toContainText('echo it-$((1 + 1))-ran passed');
 		await expect(tried).not.toContainText('No test run recorded');

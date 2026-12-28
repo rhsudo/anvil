@@ -1,6 +1,8 @@
 import { ConnectError } from '@connectrpc/connect';
-import { goal } from '../api.ts';
+import { goal, issue as issues } from '../api.ts';
+import { waiting } from '#lib/issues.svelte.ts';
 import { assistant } from '#lib/mode.svelte.ts';
+import { Approved } from '#lib/proposals/approved.svelte.ts';
 import { sessions, startOf } from '../terminals.svelte.ts';
 import { actionsOf } from './actions.ts';
 
@@ -25,6 +27,12 @@ export class SessionPage {
 	/** No group of its goal has run yet. */
 	readonly fresh = $derived.by(() => !!this.s && startOf(this.s)?.state === 'not_started');
 	textSize = $state(Number(globalThis.localStorage?.getItem(TEXT_SIZE)) || TEXT_SIZES.normal);
+	/** The issue it was approved for, until it is saved. */
+	readonly approved = new Approved(
+		() => this.id,
+		() => waiting(this.id)
+	);
+	readonly #closes = $derived.by(() => this.s?.purpose === 'issue' && this.s.canClose);
 	readonly #id: () => string;
 
 	constructor(id: () => string) {
@@ -35,7 +43,18 @@ export class SessionPage {
 			const session = this.id;
 			void goal.listGoals({}).then((r) => (this.#setupGoal = r.goals.find((g) => g.sessionId === session)?.id ?? ''));
 		});
+		$effect(() => {
+			if (!this.#closes) return;
+			const session = this.id;
+			void issues.listIssues({}).then((r) => {
+				const found = r.issues.find((i) => i.sessionId === session && i.progress === 'approved');
+				if (found && session === this.id) this.approved.issue = found;
+			});
+		});
 	}
+
+	/** Stops what its finish_group, run_tests or final_gate runs. */
+	stopFinish = () => this.act(() => goal.stopFinish({ goalId: this.s!.goalId }));
 
 	resizeText(by: number) {
 		this.textSize = Math.min(TEXT_SIZES.most, Math.max(TEXT_SIZES.least, this.textSize + by));

@@ -7,10 +7,9 @@
 	On the goal page and beside a group session's terminal.
 -->
 <script lang="ts">
-	import { ConnectError } from '@connectrpc/connect';
 	import { btn, Button, Checkbox, Icon, input } from '@anvil/design-system';
-	import { goal } from './api.ts';
 	import LeadText from './LeadText.svelte';
+	import { StepTicks } from './steps.svelte.ts';
 	import { tickedLabel } from './ticked.ts';
 	import type { GoalStep } from '../client/anvil/v1/goal_pb.ts';
 
@@ -23,26 +22,7 @@
 	}: { goalId: string; steps: GoalStep[]; running: boolean; verifying?: string; ontick?: () => void } = $props();
 
 	const next = $derived(steps.find((s) => !s.doneMs)?.id);
-	let error = $state('');
-	let ticking = $state(false);
-	/** The step being ticked past its verify, and the reader's reason. */
-	let past = $state<string>();
-	let reason = $state('');
-
-	async function tick(stepId: string, why = '') {
-		ticking = true;
-		error = '';
-		try {
-			await goal.tickStep({ goalId, stepId, reason: why });
-			past = undefined;
-			reason = '';
-			ontick?.();
-		} catch (e) {
-			error = ConnectError.from(e).rawMessage;
-		} finally {
-			ticking = false;
-		}
-	}
+	const ticks = new StepTicks(() => goalId, () => ontick?.());
 </script>
 
 {#snippet box(label: string, text: string)}
@@ -58,7 +38,7 @@
 		<li class="flex flex-col gap-2 border-t border-[var(--ds-line)] py-3.5 first:border-t-0 first:pt-0 last:pb-0" data-testid="step">
 			<div class="flex items-start gap-2.5">
 				{#if running && st.manual && st.id === next}
-					<Checkbox full disabled={ticking} onchange={() => tick(st.id)}><LeadText id={st.id} text={st.text} quiet={!!st.doneMs} /></Checkbox>
+					<Checkbox full disabled={ticks.busy} onchange={() => ticks.tick(st.id)}><LeadText id={st.id} text={st.text} quiet={!!st.doneMs} /></Checkbox>
 				{:else}
 					<span
 						class="mt-[3px] grid size-4 flex-none place-items-center rounded-full border {st.doneMs ? 'border-[var(--ds-success)] bg-[var(--ds-success)] text-background' : st.id === next ? 'border-foreground' : 'border-muted-foreground/60'}"
@@ -75,11 +55,11 @@
 				</span>
 				{#if running && st.id === verifying}
 					<span role="status" class="text-[13px] text-muted-foreground">Checking… the agent is running its verify.</span>
-				{:else if running && !st.manual && st.id === next && past !== st.id}
-					<button type="button" class={btn('ghost')} onclick={() => (past = st.id)}>Tick with a reason…</button>
+				{:else if running && !st.manual && st.id === next && ticks.past !== st.id}
+					<button type="button" class={btn('ghost')} onclick={() => (ticks.past = st.id)}>Tick with a reason…</button>
 				{/if}
 			</div>
-			{#if past === st.id && st.id !== verifying}
+			{#if ticks.past === st.id && st.id !== verifying}
 				<p class="m-0 pl-[26px] text-[13px] text-muted-foreground">
 					Mark this step done without its verify. Use it only when the verify can't pass (wrong for this machine, say): your
 					reason goes in the pull request instead of "verify passed".
@@ -88,12 +68,12 @@
 					class="flex items-center gap-1.5 pl-[26px]"
 					onsubmit={(e) => {
 						e.preventDefault();
-						void tick(st.id, reason);
+						void ticks.tick(st.id, ticks.reason);
 					}}
 				>
-					<input class="{input} flex-1" aria-label="Why its verify can't pass" placeholder="Why its verify can't pass" bind:value={reason} />
-					<Button type="submit" disabled={ticking || !reason.trim()}>Tick</Button>
-					<Button type="button" variant="ghost" onclick={() => ((past = undefined), (reason = ''))}>Cancel</Button>
+					<input class="{input} flex-1" aria-label="Why its verify can't pass" placeholder="Why its verify can't pass" bind:value={ticks.reason} />
+					<Button type="submit" disabled={ticks.busy || !ticks.reason.trim()}>Tick</Button>
+					<Button type="button" variant="ghost" onclick={ticks.stop}>Cancel</Button>
 				</form>
 			{/if}
 			{#if tickedLabel(st)}<span class="pl-[26px] text-[13px] text-muted-foreground">{tickedLabel(st)}</span>{/if}
@@ -107,4 +87,4 @@
 		</li>
 	{/each}
 </ul>
-{#if error}<p role="alert" class="text-[var(--ds-danger)]">{error}</p>{/if}
+{#if ticks.error}<p role="alert" class="text-[var(--ds-danger)]">{ticks.error}</p>{/if}

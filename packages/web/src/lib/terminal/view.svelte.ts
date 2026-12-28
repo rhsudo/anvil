@@ -19,6 +19,12 @@ export class TerminalView {
 	closed = $state('');
 	/** The CLI's last copy didn't reach the clipboard. */
 	copyFailed = $state(false);
+	/** Connected, its screen drawn: what is typed arrives, and is seen to. */
+	live = $state(false);
+	/** It was live, or couldn't be reached, and is being connected again. */
+	reconnecting = $state(false);
+	/** What the program copied, where only the reader's tap may write the clipboard (`mount`'s `phone`). */
+	copied = $state('');
 	/** The session has the size of another view, which isn't this one's. */
 	elsewhere = $state(false);
 	/** Shows the view: connects the first time, else takes the session over, as any opening does. */
@@ -37,6 +43,8 @@ export class TerminalView {
 	setFontSize: (px: number) => void = () => {};
 	/** The program asked to be told what is a paste. */
 	bracketed: () => boolean = () => false;
+	/** All its text, earlier output first. */
+	text: () => string = () => '';
 	readonly #id: string;
 
 	constructor(id: string) {
@@ -46,8 +54,11 @@ export class TerminalView {
 	/** Tells Anvil that the reader looked (the attention badge). */
 	seen = () => void terminal.markTerminalSeen({ id: this.#id }).catch(() => {});
 
-	/** Draws the terminal in `box`; returns what ends the view. The session goes on. `focus`: showing it takes the keyboard. */
-	mount(box: HTMLElement, { fontSize = 13, focus = true } = {}): () => void {
+	/**
+	 * Draws the terminal in `box`; returns what ends the view. The session goes on. `phone`: showing it doesn't take the
+	 * keyboard, a hidden page lets go of the session, and a program's copy is offered (`copied`).
+	 */
+	mount(box: HTMLElement, { fontSize = 13, phone = false } = {}): () => void {
 		const id = this.#id;
 		const term = new Terminal({
 			cursorBlink: true,
@@ -63,10 +74,11 @@ export class TerminalView {
 		// and none may read it: a `?` asks for its contents, and is left unanswered.
 		term.parser.registerOscHandler(52, (data) => {
 			const text = data.slice(data.indexOf(';') + 1);
-			if (text === '?' || !box.contains(document.activeElement)) return true;
+			if (text === '?' || !(phone ? inCharge : box.contains(document.activeElement))) return true;
 			try {
-				const bytes = Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
-				navigator.clipboard.writeText(new TextDecoder().decode(bytes)).catch(() => (this.copyFailed = true));
+				const plain = new TextDecoder().decode(Uint8Array.from(atob(text), (c) => c.charCodeAt(0)));
+				if (phone) this.copied = plain;
+				else navigator.clipboard.writeText(plain).catch(() => (this.copyFailed = true));
 				this.copyFailed = false;
 			} catch {
 				this.copyFailed = true;
@@ -112,17 +124,44 @@ export class TerminalView {
 		};
 		for (const event of USES) box.addEventListener(event, used, true);
 
-		const connect = async (fresh: boolean) => {
+		/** The next try, and the number of the one that counts: a page that comes back doesn't wait for the last. */
+		let retry: ReturnType<typeof setTimeout> | undefined;
+		let tries = 0;
+		/** Asks whether Anvil still answers, once typing has had no answer for a while. */
+		let doubt: ReturnType<typeof setTimeout> | undefined;
+		const lost = () => {
+			this.live = false;
+			this.reconnecting = true;
+			clearTimeout(doubt);
+			doubt = undefined;
+		};
+		const again = (ms: number) => {
+			clearTimeout(retry);
+			retry = setTimeout(() => void connect(true), ms);
+		};
+		/** Lets go of the connection, which may be dead without having said so. */
+		const drop = () => {
+			tries++;
+			clearTimeout(retry);
+			const old = ws;
+			ws = undefined;
+			lost();
+			old?.close();
+		};
+		const connect = async (fresh: boolean): Promise<void> => {
+			const mine = ++tries;
+			clearTimeout(retry);
 			let token: string;
 			try {
 				token = await socketToken(fresh);
 			} catch {
+				if (stopped || mine !== tries) return;
 				// Anvil is restarting or unreachable: say so, and try again shortly.
 				this.closed = 'Could not reach Anvil. Retrying…';
-				if (!stopped) setTimeout(() => void connect(true), 2000);
-				return;
+				lost();
+				return again(2000);
 			}
-			if (stopped) return;
+			if (stopped || mine !== tries) return;
 			let opened = false;
 			const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
 			// In the app, the view goes over IPC (the page's origin is the app's own, not Anvil's address).
@@ -139,6 +178,9 @@ export class TerminalView {
 			};
 			let received = false;
 			ws.onmessage = (e: { data: unknown }) => {
+				if (mine !== tries) return;
+				clearTimeout(doubt);
+				doubt = undefined;
 				if (typeof e.data === 'string') {
 					const told = JSON.parse(e.data) as { size: Size; inCharge: boolean };
 					if (String(told.size) !== String(size)) resized = true;
@@ -157,7 +199,16 @@ export class TerminalView {
 				const bytes = new Uint8Array(e.data as ArrayBuffer);
 				if (!resized) return void term.write(bytes);
 				resized = false;
+				// The same screen drawn again (it came back): the reader stays at the line they were at.
+				const place = this.away && String(size) === String([term.cols, term.rows]) ? term.buffer.active.viewportY : undefined;
 				term.write(bytes, () => {
+					if (mine !== tries) return;
+					if (place !== undefined) {
+						term.scrollToLine(place);
+						look();
+					}
+					this.live = true;
+					this.reconnecting = false;
 					// At another size the screen is reflowed, and Claude Code then redraws its prompt area by its old row
 					// count, rows off. Ctrl+L makes it repaint whole; it keeps the conversation and what's typed. Once is
 					// enough: the view in charge asks.
@@ -165,13 +216,16 @@ export class TerminalView {
 				});
 			};
 			ws.onclose = () => {
-				if (stopped) return;
+				if (stopped || mine !== tries) return;
+				ws = undefined;
+				lost();
 				// Open until now: Anvil restarted (the session lives on in its helper) or the session ended. Ask again;
 				// a refusal then says which.
 				if (opened && !received) empty++;
-				if (opened && empty < 2) return void setTimeout(() => void connect(true), 1000);
+				if (opened && empty < 2) return again(1000);
 				// Refused before opening: the token is stale (Anvil restarted) or the session is gone. Try once anew.
 				if (!opened && !fresh) return void connect(true);
+				this.reconnecting = false;
 				this.closed = 'The session has ended.';
 			};
 		};
@@ -179,6 +233,29 @@ export class TerminalView {
 			used();
 			term.scrollToBottom();
 			send(encoder.encode(bytes));
+			// A network can go without a word, and the socket still looks open.
+			// shortcut: letters typed until it is noticed can be lost, since sending them again could type them twice; number
+			// what is sent when that is met in use.
+			doubt ??= setTimeout(() => {
+				const asked = tries;
+				terminal.markTerminalSeen({ id }, { timeoutMs: 5000 }).then(
+					() => (doubt = undefined),
+					() => {
+						if (stopped || asked !== tries) return;
+						drop();
+						again(0);
+					}
+				);
+			}, 3000);
+		};
+		this.text = () => {
+			const lines = term.buffer.active;
+			let all = '';
+			for (let i = 0; i < lines.length; i++) {
+				const goesOn = !!lines.getLine(i + 1)?.isWrapped;
+				all += lines.getLine(i)!.translateToString(!goesOn) + (goesOn ? '' : '\n');
+			}
+			return all.trimEnd();
 		};
 		const look = () => (this.away = term.buffer.active.viewportY < term.buffer.active.baseY);
 		const parsed = term.onWriteParsed(look);
@@ -223,8 +300,23 @@ export class TerminalView {
 			} else {
 				this.use();
 			}
-			if (focus) term.focus();
+			if (!phone) term.focus();
 		};
+		/** A phone that is locked or shows another app keeps no connection: it lets go now, and connects as it comes back. */
+		const shown = () => {
+			if (!connected) return;
+			if (document.visibilityState === 'hidden') drop();
+			else if (!ws) void connect(false);
+		};
+		const offline = () => {
+			drop();
+			if (document.visibilityState === 'visible') again(0);
+		};
+		if (phone) {
+			document.addEventListener('visibilitychange', shown);
+			window.addEventListener('offline', offline);
+			window.addEventListener('online', shown);
+		}
 
 		const typed = term.onData((d) => send(encoder.encode(d)));
 		// xterm sends \r for Shift+Enter as for Enter. ESC CR (Option+Enter's bytes) is what Claude Code and pi read as a
@@ -251,9 +343,15 @@ export class TerminalView {
 			this.wake = this.use = this.toEnd = () => {};
 			this.type = this.setFontSize = () => {};
 			this.scroll = () => false;
+			this.text = () => '';
 			parsed.dispose();
 			stopped = true;
 			clearTimeout(resting);
+			clearTimeout(retry);
+			clearTimeout(doubt);
+			document.removeEventListener('visibilitychange', shown);
+			window.removeEventListener('offline', offline);
+			window.removeEventListener('online', shown);
 			observer.disconnect();
 			typed.dispose();
 			binary.dispose();
