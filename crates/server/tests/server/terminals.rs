@@ -2587,6 +2587,39 @@ async fn keys_typed_across_a_resize_arrive_in_order() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), typed);
 }
 
+/// A paste bigger than a socket holds, into a CLI that prints all the time: Anvil reads what is printed while it hands
+/// the paste over, or it and the helper would each wait for the other to read, for good.
+#[tokio::test]
+async fn a_big_paste_into_a_busy_session_arrives() {
+    pty_or_skip!();
+    let (dir, base) = setup().await;
+    let typed = "0123456789".repeat(100_000);
+    let cli = format!(
+        "sh -c 'stty raw -echo; while printf \"busy\\n\"; do :; done & head -c {} > typed; exec cat' busy",
+        typed.len()
+    );
+    let (status, _) = call(
+        &base,
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "terminals": { "claudeCommand": cli } } }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let id = start(&base, dir.path(), "").await;
+    let mut s = view(&base, &id).await;
+    read_until(&mut s, "busy").await;
+    let (mut keys, mut output) = s.split();
+    tokio::spawn(async move { while let Some(Ok(_)) = output.next().await {} });
+    keys.send(Message::Binary(typed.clone().into_bytes().into()))
+        .await
+        .unwrap();
+    let file = dir.path().join("typed");
+    until("the whole paste", || {
+        std::fs::read_to_string(&file).is_ok_and(|l| l == typed)
+    })
+    .await;
+}
+
 /// Anvil refuses a helper of another version until the reader restarts it, which stops every session: so an update
 /// that changes these lines stops what runs. A change here must be worth that, and raises `PROTOCOL`.
 #[test]

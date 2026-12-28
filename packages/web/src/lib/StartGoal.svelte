@@ -5,8 +5,8 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { btn } from '@anvil/design-system';
-	import { goal, work } from './api.ts';
 	import { goalWords } from './board.ts';
+	import { actionsOf } from './terminal/actions.ts';
 	import { startOf } from './terminals.svelte.ts';
 	import type { TerminalSession } from '../client/anvil/v1/terminal_pb.ts';
 
@@ -22,6 +22,7 @@
 	} = $props();
 
 	const start = $derived(startOf(s));
+	const does = $derived(actionsOf(s));
 	/** No group has run yet. */
 	const fresh = $derived(start?.state === 'not_started');
 	const link = 'text-[length:var(--type-control)] whitespace-nowrap underline';
@@ -32,7 +33,7 @@
 	{#if start.queued}
 		<a class={link} href={resolve('/work')}>In the work queue</a>
 	{:else}
-		<button type="button" class={btn('ghost')} {disabled} title="The work queue starts it at its turn" onclick={() => act(() => work.addWork({ issueId: start.issueId, laneId: start.laneId }))}>Add to queue</button>
-		<button type="button" class={btn('primary')} {disabled} title="Goes on in this session" onclick={() => act(() => goal.startGroup({ goalId: start.goalId, n: start.n, kind: s.kind, model: undefined }))}>{fresh ? 'Start' : 'Resume'} goal</button>
+		<button type="button" class={btn('ghost')} {disabled} title="The work queue starts it at its turn" onclick={() => act(does.queue!)}>Add to queue</button>
+		<button type="button" class={btn('primary')} {disabled} title="Goes on in this session" onclick={() => act(does.start!)}>{fresh ? 'Start' : 'Resume'} goal</button>
 	{/if}
 {/if}

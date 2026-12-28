@@ -3710,12 +3710,20 @@ async fn view(
         };
         // Reset first, so the screen replaces what the page has.
         let mut start = b"\x1bc".to_vec();
+        // What the helper has yet to take. Output is read meanwhile: the helper doesn't read while it writes, so with
+        // both sockets full each would wait for the other. Nothing else is taken until it is gone, so `finish` loses none.
+        let mut unsent = Vec::new();
         loop {
             let bytes = if let Some(bytes) = pending.take() {
                 bytes
             } else {
                 tokio::select! {
-                    changed = told.changed() => {
+                    n = write.write(&unsent), if !unsent.is_empty() => {
+                        let Ok(n) = n else { return };
+                        unsent.drain(..n);
+                        continue;
+                    }
+                    changed = told.changed(), if unsent.is_empty() => {
                         // The server restarted without its views: the page connects again.
                         if changed.is_err() {
                             return;
@@ -3743,7 +3751,7 @@ async fn view(
                         // The session ended, or the helper went away.
                         _ => return,
                     },
-                    input = typed.recv() => match input {
+                    input = typed.recv(), if unsent.is_empty() => match input {
                         Some(Input::Bytes(bytes)) => bytes,
                         Some(Input::Control(said)) => {
                             server.cast(ViewSaid(id.clone(), n, said)).ok();
@@ -3758,9 +3766,7 @@ async fn view(
                 ..Default::default()
             };
             let Some(l) = line(&typed) else { return };
-            if write.write_all(&l).await.is_err() {
-                return;
-            }
+            unsent = l;
         }
         finish((lines, write)).await;
     }

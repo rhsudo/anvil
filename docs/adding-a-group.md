@@ -314,7 +314,8 @@ the example, `packages/web/src/lib/inbox/`:
   over a sign-in that ends with `keepTyped` / `takeTyped` (`packages/web/src/lib/signIn.ts`).
 - **The phone's controls** are the design system's mobile domain (`packages/design-system/README.md`): `PhoneRow`,
   `PhoneSheet`, `PhoneSelect` and the class strings under `phone.`. A phone page puts its buttons in the top bar with
-  `TopBar.svelte`. It loads no Monaco, terminal or VS Code: a text is a `PhoneTextField`.
+  `TopBar.svelte`. It loads no Monaco, terminal or VS Code: a text is a `PhoneTextField`. Only a
+  session's own page loads the terminal.
 - **The list of pages** is `packages/web/src/lib/shell/pages.ts`: each has its tab, its name and its `layout`: `ready`, or
   the issue that will draw it. A page with an issue there says that it has no phone layout yet, and offers its desktop
   version. **To take a page off the list**, draw its `Phone.svelte` and set its `layout` to `ready`. A new page goes on

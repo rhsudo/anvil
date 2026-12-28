@@ -502,7 +502,7 @@ test("targets are 44 px, nothing scrolls sideways and fields don't zoom, at thre
 		'/inbox?new': () => expect(page.getByLabel('Subject')).toBeVisible(),
 		'/new-issue': () => expect(page.getByLabel('Agent', { exact: true })).toBeVisible(),
 		'/issues': () => expect(page.getByTestId('no-phone-layout')).toBeVisible(),
-		'/sessions': () => expect(page.getByRole('main').getByRole('link').first()).toBeVisible(),
+		'/sessions': () => expect(page.locator('a[href^="/local/terminal"]').first()).toBeVisible(),
 		'/more': () => expect(page.getByText('Connected')).toBeVisible()
 	};
 	for (const [url, ready] of Object.entries(pages)) {
@@ -548,6 +548,8 @@ test("the phone's pages load no VS Code, editor or terminal code", async ({ page
 		const code = await r.text().catch(() => '');
 		for (const word of words) if (code.includes(word)) heavy.push(word);
 	});
+	// Not the first link: the tab bar's come before the sessions do.
+	const session = page.locator('a[href^="/local/terminal"]').first();
 	const shows: Record<string, Locator> = {
 		'/inbox': page.getByRole('link', { name: /^Read it: Plan/ }),
 		[`/inbox?thread=${threadId}`]: page.getByRole('textbox', { name: 'Write a reply' }),
@@ -555,7 +557,7 @@ test("the phone's pages load no VS Code, editor or terminal code", async ({ page
 		'/new-issue': page.getByRole('textbox', { name: 'The problem' }),
 		'/queue': page.getByTestId('review-list'),
 		[`/local/pr?${new URLSearchParams({ path: dir, n: '1' })}`]: page.getByTestId('description'),
-		'/sessions': page.getByRole('main').getByRole('link').first(),
+		'/sessions': session,
 		'/more': page.getByText('Connected')
 	};
 	for (const [url, content] of Object.entries(shows)) {
@@ -566,6 +568,13 @@ test("the phone's pages load no VS Code, editor or terminal code", async ({ page
 	}
 	expect(scripts).toBeGreaterThan(0);
 	expect(heavy).toEqual([]);
+
+	// Only a session's own page brings the terminal, and nothing else with it.
+	await page.goto('/sessions');
+	await session.tap();
+	await expect(screen(page)).toHaveText(/\S/);
+	await page.waitForTimeout(1000);
+	expect(new Set(heavy)).toEqual(new Set(['xterm-helper-textarea']));
 
 	// The same words are found when that code does come: the editor and the console, on a computer.
 	await onComputer(page, async () => {

@@ -209,6 +209,18 @@ flowchart TD
 
 **The terminal in the app (goals/tauri, group 4).** A terminal view is the same whichever way the page reaches it: `Terminals::attach(id, typed)` checks the session runs (asking the helper once just after a restart), takes keys, sizes and uses (`Input`) from `typed` and returns the output channel. The caller makes the `Input` channel, so `TerminalViews` registers a view (its sender and task) before the attach starts, and a `close` during the attach still ends it; an ended view removes its own entry. The browser's WebSocket handler keeps its Origin and token checks, then pumps the view through the socket. The app's `TerminalViews` (`anvil_server::ipc`) opens the same view for the `terminal_open` command and sends its output as the same frames as an RPC (`Head` when open, raw chunks, `Size` for the session's size, `End` when the session ends, `Error` when it isn't running); on the page `IpcSocket` has the part of `WebSocket`'s shape `TerminalView` (`packages/web/src/lib/terminal/view.svelte.ts`) uses, so its reconnect logic is unchanged. No token crosses IPC: the commands are reachable only from the app's own page, which is why the WebSocket needs its token and they don't. `terminal_send` is a sync command on purpose: sync commands run one after another on the main thread, so keystrokes reach the session in the order they were typed. Closing a view, or opening another under the same id (a reloaded page), ends the view and never the session.
 
+**A phone types into a terminal live, through a hidden text box.** A phone's keyboard needs a real text box: it changes words already typed, a dictated phrase most of all. So the box
+holds the line being typed, and each change becomes "delete back to where the two texts part, then type the rest"
+(`packages/web/src/lib/terminal/typing.ts`). It was tried on an iPhone first, and every edit matched.
+
+- **No message box, and never autocorrect, capitals or spelling marks**, an agent's terminal included.
+- **A key from the row above the keyboard empties the box**: the program may have moved its cursor or its text, so what
+  follows only adds. The row's buttons never take the focus, or the keyboard would close.
+- **One Backspace takes a whole character in Claude Code and pi, a code point in a shell**, so an emoji is deleted by as
+  many as the program needs.
+- **A drag is told to the program a row at a time** when it scrolls itself, as xterm.js slows a wheel in pixels. A glide
+  slows by time (0.998 per ms, an iPhone's own), not by frame, or it would stop twice as soon on a 120 Hz screen.
+
 ## New issue: `/mcp` and Anvil's CLI directories (goals/new-issue)
 
 *Since 2026-12-07 New issue has a type, chosen on its form: **bug** (drafted from the reader's words, the code checked,

@@ -23,6 +23,7 @@
 	import SidePanel from './SidePanel.svelte';
 	import { dismissable, dismissEnded, dock, folderName, joinPair, joinSearch, joinShown, joinTab, kindLabel, openPair, openSearch, saveConsole, separate, sessionName, sessions, setExpanded, showAllSessions, showInDock, unsplit } from './terminals.svelte.ts';
 	import { isLive, isPane, isPairPane, isSearchPane, paneId, paneIdsOf, panesOf, sessionsOf, stateLabel, type Node, type Pane, type Side, type Split, type Tab } from './consoleLayout.ts';
+	import { actionsOf, crashText } from './terminal/actions.ts';
 	import TerminalList from './TerminalList.svelte';
 	import { short } from './duration.ts';
 	import { assistant, pairAvailable } from './mode.svelte.ts';
@@ -242,22 +243,20 @@
 
 <!-- A session's own actions, in its pane's header. -->
 {#snippet actions(s: TerminalSession)}
+	{@const does = actionsOf(s)}
 	{#if s.state}
 		<span class="mr-auto text-muted-foreground">{stateLabel(s)}</span>
-		{#if s.purpose === 'review' || s.purpose === 'council'}
-			{#if isLive(s)}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.cancelSession({ id: s.id }))}>Stop</button>{/if}
-		{:else}
-			<StartGoal {s} {act} disabled={busy} />
-			{#if s.state === 'running'}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.pauseSession({ id: s.id }))}>Pause</button>
-				<button type="button" class={btn('ghost')} title="Ends the CLI and reopens the same conversation. A group it builds stays as it is." disabled={busy} onclick={() => act(() => terminal.restartSession({ id: s.id }))}>Restart</button>{/if}
-			{#if s.state === 'paused' || s.state === 'awaiting' || s.resumable}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.resumeSession({ id: s.id }))}>Resume</button>{/if}
-			{#if s.purpose === 'repo'}<Checkbox class="gap-1.5" title="Anvil types one line into the session when its group's CI, AI review or PR changes" checked={s.notify} disabled={busy} onchange={(on: boolean) => act(() => terminal.setSessionNotify({ id: s.id, on }))}>PR updates</Checkbox>{/if}
-			{#if isLive(s)}<CancelSession {s} {act} variant="ghost" disabled={busy} />{/if}
-		{/if}
-		{#if s.canClose}<button type="button" class={btn('primary')} disabled={busy} onclick={() => act(() => terminal.closeSession({ id: s.id }))}>Close</button>{/if}
+		{#if does.stop}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(does.stop!)}>Stop</button>{/if}
+		<StartGoal {s} {act} disabled={busy} />
+		{#if does.pause}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(does.pause!)}>Pause</button>{/if}
+		{#if does.restart}<button type="button" class={btn('ghost')} title="Ends the CLI and reopens the same conversation. A group it builds stays as it is." disabled={busy} onclick={() => act(does.restart!)}>Restart</button>{/if}
+		{#if does.resume}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(does.resume!)}>Resume</button>{/if}
+		{#if does.updates}<Checkbox class="gap-1.5" title="Anvil types one line into the session when its group's CI, AI review or PR changes" checked={s.notify} disabled={busy} onchange={(on: boolean) => act(() => does.updates!(on))}>PR updates</Checkbox>{/if}
+		{#if does.cancel}<CancelSession {s} {act} variant="ghost" disabled={busy} />{/if}
+		{#if does.close}<button type="button" class={btn('primary')} disabled={busy} onclick={() => act(does.close!)}>Close</button>{/if}
 	{:else}
 		<span class="mr-auto min-w-0 truncate font-mono text-[11px] text-muted-foreground">{s.cwd}</span>
-		{#if s.running}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.stopTerminal({ id: s.id }))}>Stop</button>{/if}
+		{#if does.stop}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(does.stop!)}>Stop</button>{/if}
 	{/if}
 	<a class={iconBtn} href="{resolve('/local/terminal')}?id={encodeURIComponent(s.id)}" aria-label="Session page" title="The session on its own page"><Icon name="external" size={14} /></a>
 {/snippet}
@@ -319,7 +318,7 @@
 					</div>
 					{#if s.state === 'crashing'}
 						<p role="alert" class="flex-none border-b border-[var(--ds-line)] bg-[color-mix(in_oklab,var(--ds-warning)_12%,transparent)] px-3 py-2 text-[length:var(--type-control)] text-[var(--ds-warning)]">
-							{kindLabel(s.kind)} keeps exiting{s.exitCode ? ` (exit ${s.exitCode})` : ''}; Anvil keeps restarting it. Check its command in Settings › Terminals, or Cancel it.
+							{crashText(s)}
 						</p>
 					{/if}
 					{#if s.running}

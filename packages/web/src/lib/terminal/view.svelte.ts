@@ -25,20 +25,35 @@ export class TerminalView {
 	wake: () => void = () => {};
 	/** The reader used this view: the session gets its size. */
 	use: () => void = () => {};
+	/** How much smaller the session must be drawn to fit this view, while it has another view's size. */
+	scale = $state(1);
+	/** Scrolled back: the newest lines are out of view. */
+	away = $state(false);
+	/** Sends what a phone's keyboard typed, and shows where it lands. */
+	type: (bytes: string) => void = () => {};
+	/** Scrolls by a finger's way, px: the earlier output, or the program when it handles scrolling itself. False: at its end. */
+	scroll: (up: number) => boolean = () => false;
+	toEnd: () => void = () => {};
+	setFontSize: (px: number) => void = () => {};
+	/** The program asked to be told what is a paste. */
+	bracketed: () => boolean = () => false;
 	readonly #id: string;
 
 	constructor(id: string) {
 		this.#id = id;
 	}
 
-	/** Draws the terminal in `box`; returns what ends the view. The session goes on. */
-	mount(box: HTMLElement): () => void {
+	/** Tells Anvil that the reader looked (the attention badge). */
+	seen = () => void terminal.markTerminalSeen({ id: this.#id }).catch(() => {});
+
+	/** Draws the terminal in `box`; returns what ends the view. The session goes on. `focus`: showing it takes the keyboard. */
+	mount(box: HTMLElement, { fontSize = 13, focus = true } = {}): () => void {
 		const id = this.#id;
 		const term = new Terminal({
 			cursorBlink: true,
 			// The theme's code font (xterm draws on a canvas, so it takes the family, not the CSS variable).
 			fontFamily: getComputedStyle(box).getPropertyValue('--font-code').trim(),
-			fontSize: 13,
+			fontSize,
 			scrollback: 10_000,
 			allowProposedApi: true,
 			// Claude Code takes the mouse, so a plain drag is its own: Option+drag selects here, as in other Mac terminals.
@@ -62,8 +77,7 @@ export class TerminalView {
 		term.loadAddon(fit);
 		term.open(box);
 		fit.fit();
-		const seen = () => void terminal.markTerminalSeen({ id }).catch(() => {});
-		box.addEventListener('focusin', seen);
+		box.addEventListener('focusin', this.seen);
 
 		let ws: WebSocket | IpcSocket | undefined;
 		let stopped = false;
@@ -84,7 +98,10 @@ export class TerminalView {
 			const d = fit.proposeDimensions();
 			if (d && !isNaN(d.cols) && !isNaN(d.rows)) room = [d.cols, d.rows];
 			this.elsewhere = !inCharge && !!size && String(size) !== String(room);
+			shrink();
 		};
+		const drawn = () => box.querySelector<HTMLElement>('.xterm-screen')!;
+		const shrink = () => (this.scale = this.elsewhere ? Math.min(1, box.clientWidth / drawn().offsetWidth, box.clientHeight / drawn().offsetHeight) : 1);
 		const say = (used: boolean) => send(JSON.stringify({ resize: room, used }));
 		this.use = () => {
 			measure();
@@ -129,7 +146,10 @@ export class TerminalView {
 					inCharge = told.inCharge;
 					measure();
 					// Behind what is still being written, which was drawn at the size before.
-					term.write('', () => term.resize(...told.size));
+					term.write('', () => {
+						term.resize(...told.size);
+						shrink();
+					});
 					return;
 				}
 				received = true;
@@ -155,16 +175,55 @@ export class TerminalView {
 				this.closed = 'The session has ended.';
 			};
 		};
+		this.type = (bytes) => {
+			used();
+			term.scrollToBottom();
+			send(encoder.encode(bytes));
+		};
+		const look = () => (this.away = term.buffer.active.viewportY < term.buffer.active.baseY);
+		const parsed = term.onWriteParsed(look);
+		/** What is left of a finger's way after whole rows, px. */
+		let rest = 0;
+		this.scroll = (up) => {
+			const screen = drawn();
+			const { left, top, width, height } = screen.getBoundingClientRect();
+			const row = height / term.rows;
+			rest += up;
+			const rows = Math.trunc(rest / row);
+			rest -= rows * row;
+			// The program's own scrolling: a wheel, which the terminal turns into what it asked for, one step a row (it
+			// slows a wheel in pixels down).
+			if (term.buffer.active.type === 'alternate' || term.modes.mouseTrackingMode !== 'none') {
+				const at = { clientX: left + width / 2, clientY: top + height / 2, bubbles: true, cancelable: true };
+				for (let n = Math.abs(rows); n > 0; n--) screen.dispatchEvent(new WheelEvent('wheel', { ...at, deltaY: Math.sign(rows), deltaMode: WheelEvent.DOM_DELTA_LINE }));
+				return true;
+			}
+			const before = term.buffer.active.viewportY;
+			term.scrollLines(rows);
+			look();
+			return !rows || term.buffer.active.viewportY !== before;
+		};
+		this.toEnd = () => {
+			term.scrollToBottom();
+			look();
+		};
+		this.setFontSize = (px) => {
+			if (term.options.fontSize === px) return;
+			term.options.fontSize = px;
+			measure();
+			say(false);
+		};
+		this.bracketed = () => term.modes.bracketedPasteMode;
 		let connected = false;
 		this.wake = () => {
-			seen();
+			this.seen();
 			if (!connected) {
 				connected = true;
 				void connect(false);
 			} else {
 				this.use();
 			}
-			term.focus();
+			if (focus) term.focus();
 		};
 
 		const typed = term.onData((d) => send(encoder.encode(d)));
@@ -189,13 +248,16 @@ export class TerminalView {
 		observer.observe(box);
 
 		return () => {
-			this.wake = this.use = () => {};
+			this.wake = this.use = this.toEnd = () => {};
+			this.type = this.setFontSize = () => {};
+			this.scroll = () => false;
+			parsed.dispose();
 			stopped = true;
 			clearTimeout(resting);
 			observer.disconnect();
 			typed.dispose();
 			binary.dispose();
-			box.removeEventListener('focusin', seen);
+			box.removeEventListener('focusin', this.seen);
 			for (const event of USES) box.removeEventListener(event, used, true);
 			ws?.close();
 			term.dispose();

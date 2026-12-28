@@ -56,7 +56,7 @@ void test('every non-Pair AI surface reads the mode store, so Pair and Quiet mod
 		'lib/inbox/state.svelte.ts',
 		'lib/inbox/Desktop.svelte',
 		'lib/inbox/Phone.svelte',
-		'routes/local/terminal/+page.svelte',
+		'lib/terminal/session.svelte.ts',
 		'routes/work/+page.svelte',
 		'routes/+page.svelte'
 	];
