@@ -6,7 +6,7 @@ import { resolve } from '$app/paths';
 import { page } from '$app/state';
 import { ConnectError } from '@connectrpc/connect';
 import type { Tone } from '@anvil/design-system';
-import { loadAi, piModels } from '#lib/ai.svelte.ts';
+import { agentChoices, loadAi } from '#lib/ai.svelte.ts';
 import { goal as goals, issue as issues, work } from '#lib/api.ts';
 import { prParams } from '#lib/links.ts';
 import { goalPrHref, issuePrHref } from '#lib/prLinks.ts';
@@ -63,7 +63,7 @@ export class LanePage {
 	/** pi's model; empty is its default. */
 	piModel = $state('');
 	/** Every agent the phone offers, pi once for each model. */
-	readonly agents = $derived([{ value: 'claude', label: 'Claude Code' }, ...piModels(this.piModel).map((m) => ({ value: `pi ${m.value}`, label: `pi · ${m.value || 'its default model'}` }))]);
+	readonly agents = $derived(agentChoices(this.piModel));
 	starting = $state(false);
 
 	/** The goal's text while it is edited. */

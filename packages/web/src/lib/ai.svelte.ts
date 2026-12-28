@@ -24,5 +24,8 @@ export const piModels = (kept: string) => [
 	...ai.models.map((m) => ({ value: m.id, label: m.id }))
 ];
 
+/** A phone's one list of agents, pi once for each model: `claude`, or `pi ` and the model. */
+export const agentChoices = (kept: string) => [{ value: 'claude', label: 'Claude Code' }, ...piModels(kept).map((m) => ({ value: `pi ${m.value}`, label: `pi · ${m.value || 'its default model'}` }))];
+
 /** AI is off: known, and pi can't run. */
 export const aiOff = () => ai.loaded && !!ai.unavailable;

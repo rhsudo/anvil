@@ -4,33 +4,16 @@
 -->
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { ConnectError } from '@connectrpc/connect';
 	import { btn, TextField } from '@anvil/design-system';
-	import { issue as issues } from './api.ts';
 	import Editor from './Editor.svelte';
+	import { IssueEditing } from './issue-page/edit.svelte.ts';
 	import type { Issue } from '../client/anvil/v1/issue_pb.ts';
 
 	let { issue, onclose }: { issue: Issue; onclose: () => void } = $props();
 
-	const was = untrack(() => ({ id: issue.id, title: issue.title, body: issue.body }));
-	let title = $state(was.title);
-	let body = $state(was.body);
-	let busy = $state(false);
-	let error = $state('');
-
+	const draft = new IssueEditing(untrack(() => issue));
 	async function save() {
-		if (busy || !title.trim()) return;
-		busy = true;
-		error = '';
-		try {
-			// Only what the reader changed: the rest may have changed elsewhere since.
-			await issues.editIssue({ id: was.id, title: title === was.title ? undefined : title, body: body === was.body ? undefined : body });
-			onclose();
-		} catch (e) {
-			error = ConnectError.from(e).rawMessage;
-		} finally {
-			busy = false;
-		}
+		if (await draft.save()) onclose();
 	}
 </script>
 
@@ -42,11 +25,11 @@
 		void save();
 	}}
 >
-	<TextField bind:value={title} label="Title" />
-	<Editor bind:value={body} label="Text" height={360} onsave={save} oncancel={onclose} />
-	{#if error}<p role="alert" class="m-0 text-[var(--ds-danger)]">{error}</p>{/if}
+	<TextField bind:value={draft.title} label="Title" />
+	<Editor bind:value={draft.body} label="Text" height={360} onsave={save} oncancel={onclose} />
+	{#if draft.error}<p role="alert" class="m-0 text-[var(--ds-danger)]">{draft.error}</p>{/if}
 	<div class="flex gap-2">
-		<button type="submit" class={btn('primary')} disabled={busy || !title.trim()}>Save</button>
+		<button type="submit" class={btn('primary')} disabled={!draft.ready}>Save</button>
 		<button type="button" class={btn('ghost')} onclick={onclose}>Cancel</button>
 	</div>
 </form>

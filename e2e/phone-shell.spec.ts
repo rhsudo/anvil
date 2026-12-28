@@ -498,12 +498,14 @@ test("targets are 44 px, nothing scrolls sideways and fields don't zoom, at thre
 	await ok(page, 'LocalService/AddRepo', { path: other });
 	const { threadId } = await ok(page, 'InboxService/StartThread', { repo: dir, subject: `A subject ${'as long as they get '.repeat(6)}`, body: `A path/${'without-a-break'.repeat(12)}`, tags: [agent] });
 
+	const { issues } = await ok(page, 'IssueService/ListIssues', {});
 	const pages: Record<string, () => Promise<unknown>> = {
 		'/inbox': () => expect(page.getByRole('link', { name: /^Read it: Plan/ })).toBeVisible(),
 		[`/inbox?thread=${threadId}`]: () => expect(page.getByRole('group', { name: 'Tag sessions' })).toBeVisible(),
 		'/inbox?new': () => expect(page.getByLabel('Subject')).toBeVisible(),
 		'/new-issue': () => expect(page.getByLabel('Agent', { exact: true })).toBeVisible(),
 		'/issues': () => expect(page.getByTestId('board-card').first()).toBeVisible(),
+		[`/local/issue?id=${issues[0].id}`]: () => expect(page.getByTestId('issue-body')).toBeVisible(),
 		'/sessions': () => expect(page.locator('a[href^="/local/terminal"]').first()).toBeVisible(),
 		'/more': () => expect(page.getByText('Connected')).toBeVisible()
 	};
@@ -541,6 +543,8 @@ test("the phone's pages load no VS Code, editor or terminal code", async ({ page
 	execFileSync('sh', ['-c', 'git checkout -q -b feature && git commit -q --allow-empty -m notes && git checkout -q main'], { cwd: dir });
 	await ok(page, 'LocalService/CreateLocalPr', { path: dir, head: 'feature', base: 'main', title: 'Notes', body: 'Why.' });
 
+	const { issues } = await ok(page, 'IssueService/ListIssues', {});
+
 	// Words only that code has: the terminal's, Monaco's, and VS Code's workbench.
 	const words = ['xterm-helper-textarea', 'monaco-editor', 'monaco-workbench'];
 	const heavy: string[] = [];
@@ -559,6 +563,7 @@ test("the phone's pages load no VS Code, editor or terminal code", async ({ page
 		[inbox(planner)]: page.getByTestId('proposal-body').getByRole('group', { name: 'Diagram' }),
 		'/new-issue': page.getByRole('textbox', { name: 'The problem' }),
 		'/issues': page.getByTestId('board-card').first(),
+		[`/local/issue?id=${issues[0].id}`]: page.getByTestId('issue-body'),
 		'/queue': page.getByTestId('review-list'),
 		[`/local/pr?${new URLSearchParams({ path: dir, n: '1' })}`]: page.getByTestId('description'),
 		'/sessions': session,
