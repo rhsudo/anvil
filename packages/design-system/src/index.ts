@@ -59,6 +59,7 @@ export { default as Toolbar } from './components/Toolbar.svelte';
 // The phone's controls, and their class strings as one group (`phone.btn('primary')`): the desktop has the same names.
 export { default as PhoneCard } from './mobile/PhoneCard.svelte';
 export { default as PhoneComposer } from './mobile/PhoneComposer.svelte';
+export { default as PhonePager } from './mobile/PhonePager.svelte';
 export { default as PhoneRow } from './mobile/PhoneRow.svelte';
 export { default as PhoneSections } from './mobile/PhoneSections.svelte';
 export { default as PhoneSelect } from './mobile/PhoneSelect.svelte';

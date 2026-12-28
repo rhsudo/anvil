@@ -314,6 +314,13 @@ export interface PhoneTabData {
 	count?: number;
 }
 
+/** One page of a PhonePager. */
+export interface PhonePageData {
+	id: string;
+	label: string;
+	count?: number;
+}
+
 /** One of a phone page's sections. */
 export interface PhoneSectionData {
 	id: string;

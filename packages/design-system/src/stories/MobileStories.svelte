@@ -5,6 +5,7 @@
 		Icon,
 		PhoneCard,
 		PhoneComposer,
+		PhonePager,
 		PhoneRow,
 		PhoneSections,
 		PhoneSelect,
@@ -16,6 +17,7 @@
 		PhoneTopBar,
 		link,
 		phone,
+		type PhonePageData,
 		type PhoneSectionData,
 		type PhoneTabData
 	} from '../index.ts';
@@ -46,6 +48,13 @@
 	];
 	const agents = ['Claude Code', 'pi'].map((name) => ({ value: name, label: name }));
 
+	const columns = [
+		{ id: 'inbox', label: 'Inbox', count: 24 },
+		{ id: 'shaping', label: 'Shaping', count: 1 },
+		{ id: 'building', label: 'Building', count: 2 },
+		{ id: 'review', label: 'In review', count: 0 }
+	];
+	let column = $state('shaping');
 	let sheetOpen = $state(false);
 	let rowsOpen = $state(false);
 	let agent = $state('Claude Code');
@@ -97,6 +106,16 @@
 	<div class="flex flex-col gap-4">
 		<div class={screen}><PhoneSections sections={few} current="issues" label="Work" /></div>
 		<div class={screen}><PhoneSections sections={many} current="findings" label="Pull request" /></div>
+	</div>
+</StorySection>
+
+<StorySection title="PhonePager" note="Pages side by side, each a screen wide and scrolling by itself. A swipe settles on the next one; a tap on a name goes to it.">
+	<div class="{screen} h-[420px]">
+		<PhonePager label="Columns" pages={columns} bind:current={column}>
+			{#snippet children(page: PhonePageData)}
+				{#each Array.from({ length: page.count ?? 0 }, (_, i) => i + 1) as n (n)}<PhoneRow title="{page.label}, issue {n}" sub="NOTE-{n} · Work" href="#issue" />{:else}<p class="p-4 text-[15px] text-muted-foreground">Nothing here.</p>{/each}
+			{/snippet}
+		</PhonePager>
 	</div>
 </StorySection>
 

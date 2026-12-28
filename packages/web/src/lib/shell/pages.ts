@@ -29,7 +29,7 @@ export interface PhonePage {
 
 const PAGES: Record<RouteId, PhonePage> = {
 	'/inbox': { tab: 'inbox', name: 'Inbox', root: true, layout: 'ready' },
-	'/issues': { tab: 'work', name: 'Work', root: true, layout: 'ANVIL-445' },
+	'/issues': { tab: 'work', name: 'Work', root: true, layout: 'ready' },
 	'/goals': { tab: 'work', name: 'Work', root: true, layout: 'ANVIL-445' },
 	'/work': { tab: 'work', name: 'Work', root: true, layout: 'ANVIL-445' },
 	'/new-issue': { tab: 'work', name: 'New issue', layout: 'ready' },

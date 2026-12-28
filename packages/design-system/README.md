@@ -50,7 +50,7 @@ tokens as the desktop's.
 - **The class strings** are in `src/mobile/classes.ts`, exported as one group since the desktop has the same names:
   `phone.btn('primary')`, `phone.tag('warn')`, `phone.iconBtn`. What the phone alone needs from the theme (its radii, a
   field's arrow) is in `theme.css` as `--ds-phone-*`.
-- **The components** start with `Phone`: `PhoneTopBar`, `PhoneTabBar`, `PhoneSections`, `PhoneRow`, `PhoneCard`,
+- **The components** start with `Phone`: `PhoneTopBar`, `PhoneTabBar`, `PhoneSections`, `PhonePager`, `PhoneRow`, `PhoneCard`,
   `PhoneSheet`, `PhoneSelect`, `PhoneTextField`, `PhoneSwitch`, `PhoneComposer` and `PhoneToast`. Each needs an export and a
   story; `src/phone.test.ts` fails without them.
 - **The prototype** the look comes from is in `mobile-prototype/`, outside `src`. It is drawn with the same class strings,

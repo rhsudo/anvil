@@ -73,10 +73,10 @@ export async function fits(page: Page, screen: string) {
 				const px = parseFloat(getComputedStyle(e).fontSize);
 				if (px < 16) broken.push(`${name(e)} has ${px}px text`);
 			}
-			// The page, and what scrolls it: a table, a diagram or a bar of chips may scroll by itself.
+			// The page, and what scrolls it: a table, a diagram, a bar of chips or a pager (PhonePager.svelte) may scroll by itself.
 			if (document.documentElement.scrollWidth > innerWidth) broken.push(`the page is ${document.documentElement.scrollWidth} wide`);
 			for (const e of shown) {
-				if (e.clientHeight < 150 || e.scrollWidth <= e.clientWidth + 1 || e.closest('pre, table, [data-diagram]')) continue;
+				if (e.clientHeight < 150 || e.scrollWidth <= e.clientWidth + 1 || e.closest('pre, table, [data-diagram]') || e.matches('[data-pager]')) continue;
 				if (/auto|scroll/.test(getComputedStyle(e).overflowX)) broken.push(`${name(e)} scrolls sideways: ${e.scrollWidth} in ${e.clientWidth}`);
 			}
 			return { broken, tapped: targets.length };

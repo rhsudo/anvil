@@ -270,14 +270,15 @@ test('a page without a phone layout says so and opens its desktop version; VS Co
 	const computer = { width: 1280, height: 720 };
 	const dir = repo();
 	await ok(page, 'LocalService/AddRepo', { path: dir });
-	const issue = (await ok(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Sort the notes', body: 'x' })).issue as { id: string };
+	await agents(page);
+	const session = await setUp(page, dir, 'Sort the notes');
 	const note = page.getByTestId('no-phone-layout');
 	const open = note.getByRole('button', { name: 'Open the desktop version' });
 
 	// A tab's own page: the note, with the tabs. Nothing of the page is asked of Anvil before its desktop version opens.
 	const asked: string[] = [];
-	page.on('request', (r) => r.url().includes('IssueService/') && asked.push(r.url()));
-	await page.goto('/issues');
+	page.on('request', (r) => r.url().includes('GoalService/') && asked.push(r.url()));
+	await page.goto('/goals');
 	await expect(note).toContainText('This page has no phone layout yet');
 	await expect(tabs(page)).toBeVisible();
 	await page.waitForTimeout(1000);
@@ -286,7 +287,7 @@ test('a page without a phone layout says so and opens its desktop version; VS Co
 	// Its desktop version, inside the phone's frame: as wide as the app's smallest window, and it scrolls sideways.
 	await open.click();
 	await expect(note).toHaveCount(0);
-	const card = page.getByRole('link', { name: 'Sort the notes' }).first();
+	const card = page.getByRole('link', { name: /Sort the notes/ }).first();
 	await expect(card).toBeVisible();
 	await expect(title(page)).toHaveText('Work');
 	await expect(tabs(page)).toHaveCount(0);
@@ -305,29 +306,29 @@ test('a page without a phone layout says so and opens its desktop version; VS Co
 	// Back: the note again, with the tabs.
 	await back(page).click();
 	await expect(open).toBeVisible();
-	await expect(page).toHaveURL('/issues');
+	await expect(page).toHaveURL('/goals');
 	await expect(tabs(page)).toBeVisible();
 
 	// A page opened from there is left by Back, and leaving a desktop version returns to the phone's layout.
 	await open.click();
 	await card.click();
-	await expect(page).toHaveURL(new RegExp(`/local/issue\\?id=${issue.id}`));
-	await expect(title(page)).toHaveText('Issue');
+	await expect(page).toHaveURL(/\/local\/goal\?id=/);
+	await expect(title(page)).toHaveText('Goal');
 	await open.click();
 	await expect(page.getByText('Sort the notes').first()).toBeVisible();
 	await back(page).click();
-	await expect(page).toHaveURL('/issues');
+	await expect(page).toHaveURL('/goals');
 	await expect(open).toBeVisible();
 
 	// No tab, and nothing under More, leads to a broken page.
-	for (const url of ['/goals', '/work', '/overview', '/local', '/']) {
+	for (const url of ['/work', '/overview', '/local', '/']) {
 		await page.goto(url);
 		await expect(open, url).toBeVisible();
 	}
 
 	// A computer's window made small keeps the page behind the note: what was typed in it stays, either way.
 	await page.setViewportSize(computer);
-	await page.goto('/issues');
+	await page.goto('/goals');
 	const find = page.getByRole('searchbox').or(page.getByPlaceholder(/find|search/i)).first();
 	await find.fill('notes to sort');
 	await page.setViewportSize(phone);
@@ -343,6 +344,7 @@ test('a page without a phone layout says so and opens its desktop version; VS Co
 	await page.goto(`/workbench?path=${encodeURIComponent(dir)}`);
 	await expect(page.getByTestId('open-on-computer')).toContainText('Open VS Code on a computer');
 	await expect(page.getByRole('button')).toHaveCount(0);
+	await ok(page, 'TerminalService/CancelSession', { id: session });
 	await api(page, 'LocalService/RemoveRepo', { path: dir });
 });
 
@@ -359,7 +361,7 @@ test('the frame downloads no terminal on a phone, and Sessions and More show in 
 		await page.goto(url);
 		await expect(content).toBeVisible();
 	}
-	await page.goto('/issues');
+	await page.goto('/goals');
 	await expect(page.getByTestId('no-phone-layout')).toBeVisible();
 	await page.waitForTimeout(1000);
 	expect(terminals).toEqual([]);
@@ -501,7 +503,7 @@ test("targets are 44 px, nothing scrolls sideways and fields don't zoom, at thre
 		[`/inbox?thread=${threadId}`]: () => expect(page.getByRole('group', { name: 'Tag sessions' })).toBeVisible(),
 		'/inbox?new': () => expect(page.getByLabel('Subject')).toBeVisible(),
 		'/new-issue': () => expect(page.getByLabel('Agent', { exact: true })).toBeVisible(),
-		'/issues': () => expect(page.getByTestId('no-phone-layout')).toBeVisible(),
+		'/issues': () => expect(page.getByTestId('board-card').first()).toBeVisible(),
 		'/sessions': () => expect(page.locator('a[href^="/local/terminal"]').first()).toBeVisible(),
 		'/more': () => expect(page.getByText('Connected')).toBeVisible()
 	};
@@ -556,6 +558,7 @@ test("the phone's pages load no VS Code, editor or terminal code", async ({ page
 		[`/inbox?thread=${threadId}`]: page.getByRole('textbox', { name: 'Write a reply' }),
 		[inbox(planner)]: page.getByTestId('proposal-body').getByRole('group', { name: 'Diagram' }),
 		'/new-issue': page.getByRole('textbox', { name: 'The problem' }),
+		'/issues': page.getByTestId('board-card').first(),
 		'/queue': page.getByTestId('review-list'),
 		[`/local/pr?${new URLSearchParams({ path: dir, n: '1' })}`]: page.getByTestId('description'),
 		'/sessions': session,

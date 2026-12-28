@@ -28,6 +28,11 @@ export const section = `flex h-11 min-w-11 flex-none items-center justify-center
 export const sectionCount = 'font-mono text-[12px] font-normal leading-none text-muted-foreground';
 export const sectionDot = (running = false) => `size-1.5 flex-none rounded-full ${running ? 'animate-pulse bg-[var(--ds-brand)]' : 'bg-[var(--ds-success)]'}`;
 
+/* Pages side by side: a swipe settles on one, never past the next. `relative`: the names' places are counted from their bar */
+export const pagerNames = `relative ${sections}`;
+export const pager = 'relative flex min-h-0 flex-1 snap-x snap-mandatory overflow-x-auto overflow-y-hidden overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden';
+export const pagerPage = 'relative h-full w-full flex-none snap-start snap-always overflow-y-auto overflow-x-hidden';
+
 /* Rows, and the caption above a run of them */
 export const caption = 'flex items-baseline justify-between px-4 pb-2 pt-5 font-sans';
 export const heading = 'font-sans text-[13px] font-[550] leading-[1.5] text-muted-foreground';

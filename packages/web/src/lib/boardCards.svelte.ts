@@ -54,8 +54,9 @@ export async function loadBoard() {
 }
 
 /** Reads the board again when something that moves a goal's phase does (a proposal, a session, an inbox thread), or what
- * `more` says changes. Called once, as the page is made; `more` is undefined until it is first read. */
-export function followBoard(more: () => string | undefined = () => '') {
+ * `more` says changes. Called once, as the page is made; `more` is undefined until it is first read. `read` is how: a page
+ * may hold it back. */
+export function followBoard(more: () => string | undefined = () => '', read: () => unknown = loadBoard) {
 	const moves = $derived.by(() => {
 		const own = more();
 		if (own === undefined) return undefined;
@@ -66,12 +67,12 @@ export function followBoard(more: () => string | undefined = () => '') {
 			...inboxList.threads.map((t) => `${t.id} ${t.waiting}`)
 		].join('\n');
 	});
-	let read: string | undefined;
+	let seen: string | undefined;
 	$effect(() => {
-		if (moves === undefined || moves === read) return;
-		const first = read === undefined;
-		read = moves;
-		if (!first) void loadBoard();
+		if (moves === undefined || moves === seen) return;
+		const first = seen === undefined;
+		seen = moves;
+		if (!first) read();
 	});
 }
 
