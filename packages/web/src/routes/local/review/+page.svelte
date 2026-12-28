@@ -13,6 +13,7 @@
 	import { ConnectError } from '@connectrpc/connect';
 	import { local, pr } from '#lib/api.ts';
 	import ChangesTab from '#lib/ChangesTab.svelte';
+	import { Changes } from '#lib/changes/state.svelte.ts';
 	import DiffSkeleton from '#lib/DiffSkeleton.svelte';
 	import CommitsTab from '#lib/CommitsTab.svelte';
 	import ChecksTab from '#lib/ChecksTab.svelte';
@@ -21,7 +22,7 @@
 	import { folderName } from '#lib/terminals.svelte.ts';
 	import ReviewTab from '#lib/ReviewTab.svelte';
 	import WorkbenchPane from '#lib/WorkbenchPane.svelte';
-	import { resetReview, type Place, type PrRef } from '#lib/review.svelte.ts';
+	import { resetReview, type PrRef } from '#lib/review.svelte.ts';
 	import type { GetPrResponse } from '../../../client/anvil/v1/pr_pb.ts';
 	import type { GetBasesResponse } from '../../../client/anvil/v1/local_pb.ts';
 	import { assistant } from '#lib/mode.svelte.ts';
@@ -43,7 +44,6 @@
 	let error = $state('');
 	let moved = $state(false);
 	let commitCount = $state(0);
-	let changes = $state<{ jump: (path: string, row?: Place) => Promise<void>; reset: () => void }>();
 	/** The state on disk the review was read at, and the latest one seen. */
 	let readAt = $state('');
 	let seen = $state('');
@@ -57,7 +57,7 @@
 		resetReview();
 		// This review's drafts (G14b); the last PR's threads and composer go with it.
 		untrack(() => void loadThreads(ref));
-		untrack(() => changes?.reset());
+		untrack(() => changes.reset());
 		local
 			.getFingerprint({ local: ref.local })
 			.then((f) => current && (readAt = seen = f.fingerprint))
@@ -124,12 +124,13 @@
 	/** A finding from the Review tab: Changes, at its lines. */
 	async function findingAt(path: string, start: number, end: number) {
 		await go({ tab: 'changes' });
-		await changes?.jump(path, { side: 'after', line: start, end });
+		await changes.jump(path, { side: 'after', line: start, end });
 	}
 
 	const mode = $derived(bases?.modes.find((m) => m.id === workspace.mode) ?? bases?.modes[0]);
 	const p = $derived(detail?.pr);
 	const files = $derived(detail?.files ?? []);
+	const changes = new Changes(() => ({ prRef, files, moved }));
 
 
 	// What the Guide and Review tabs show beside their names: a dot while writing or written, the findings' count.
@@ -219,7 +220,7 @@
 				{#if !p}
 					<DiffSkeleton label="Reading the checkout" />
 				{:else if files.length}
-					<ChangesTab bind:this={changes} {prRef} {files} additions={p.additions} deletions={p.deletions} {moved} active={tab === 'changes'} />
+					<ChangesTab {changes} additions={p.additions} deletions={p.deletions} active={tab === 'changes'} />
 				{:else}
 					<p class="px-6 pt-4 text-muted-foreground">Nothing to compare: {mode?.label ?? 'this mode'} has no changes.</p>
 				{/if}

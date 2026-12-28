@@ -54,7 +54,7 @@
 		<PhoneTopBar
 			title={here.root ? here.name : pageTitle.now || here.name}
 			sub={topBar.now.sub}
-			back={root ? undefined : back}
+			back={root ? undefined : (topBar.now.back ?? back)}
 			onback={(event: MouseEvent) => {
 				// A tab's own page: back to its note, which has the tabs.
 				if (!here.root) return;

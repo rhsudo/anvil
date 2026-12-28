@@ -6,9 +6,9 @@
 	import { untrack } from 'svelte';
 	import { Icon, PhoneRow, PhoneSheet, PhoneTextField, phone, toneText, type InspectorField } from '@anvil/design-system';
 	import { fences } from '../diagrams/fences.ts';
-	import { threadHunk, threadPlace, threadStatus } from '#lib/comments.svelte.ts';
+	import PhoneThread from '#lib/PhoneThread.svelte';
 	import Stats from '#lib/Stats.svelte';
-	import type { ReviewThread, TimelineCommit, TimelineEntry } from '../../client/anvil/v1/pr_pb.ts';
+	import type { TimelineCommit, TimelineEntry } from '../../client/anvil/v1/pr_pb.ts';
 	import type { PrView } from './state.svelte.ts';
 	import { BIG_GROUP } from './summary.svelte.ts';
 	import { ago, eventWords, full, short, statTones, verdicts } from './timeline.ts';
@@ -113,24 +113,6 @@
 	{/if}
 {/snippet}
 
-{#snippet thread(t: ReviewThread, key: string)}
-	{@const status = threadStatus(t)}
-	{@const hunk = threadHunk(t)}
-	{@render words(t.comments[0]?.author ?? '', 'commented on code', t.comments[0]?.createdAt ?? '')}
-	<p class="{quiet} [overflow-wrap:anywhere]"><code class="font-mono">{threadPlace(t)}</code>{[t.outdated && 'Not on this diff', status].filter(Boolean).map((x) => ` · ${x}`).join('')}</p>
-	{#if !status || open[key]}
-		{#if hunk}<pre class="overflow-x-auto rounded-[var(--ds-radius)] bg-muted px-3 py-2 font-code text-[12px]">{hunk}</pre>{/if}
-		{#each t.comments as c, i (c.id)}
-			{#if i}{@render words(c.author, 'answered', c.createdAt)}{/if}
-			{@render html(c.bodyHtml)}
-		{/each}
-	{/if}
-	<div class="flex flex-wrap gap-2">
-		{#if status}{@render more(key, open[key] ? 'Fold' : `Show ${t.comments.length} ${t.comments.length === 1 ? 'comment' : 'comments'}`)}{/if}
-		<button type="button" class={phone.btn('default', true)} onclick={() => view.openThread(t)}>Open in Changes</button>
-	</div>
-{/snippet}
-
 <div class="min-h-0 flex-1 overflow-y-auto pb-[max(env(safe-area-inset-bottom),24px)] font-sans text-[15px] leading-[1.5]" data-testid="summary" {@attach keepPlace} onscroll={(event) => (story.place = event.currentTarget.scrollTop)}>
 	{#if story.error}
 		<div class="flex flex-col gap-3 p-4">
@@ -185,7 +167,9 @@
 			<ol aria-label="Timeline">
 				{#each rows as r (r.key)}
 					<li class="border-b border-border px-4 {r.kind === 'day' ? 'py-1.5' : 'flex flex-col gap-2 py-3'}" data-entry={r.kind === 'entry' ? r.entry.entry.case : r.kind}>
-						{#if r.kind === 'day'}<p class={phone.heading}>{r.label}</p>{:else if r.kind === 'thread'}{@render thread(r.thread, r.key)}{:else}{@render entry(r.entry)}{/if}
+						{#if r.kind === 'day'}<p class={phone.heading}>{r.label}</p>{:else if r.kind === 'thread'}{@const t = r.thread}<PhoneThread thread={t} away bind:open={open[r.key]}>
+							<button type="button" class={phone.btn('default', true)} onclick={() => view.openThread(t)}>Open in Changes</button>
+						</PhoneThread>{:else}{@render entry(r.entry)}{/if}
 					</li>
 				{/each}
 			</ol>

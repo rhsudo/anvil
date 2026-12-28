@@ -8,10 +8,12 @@ import { ConnectError } from '@connectrpc/connect';
 import { goto } from '$app/navigation';
 import { page } from '$app/state';
 import { aiReview, guide, pr } from '#lib/api.ts';
+import { Changes } from '#lib/changes/state.svelte.ts';
 import { comments, loadThreads } from '#lib/comments.svelte.ts';
 import { assistant } from '#lib/mode.svelte.ts';
+import { phoneWindow } from '#lib/phone.svelte.ts';
 import { store, watchQueue } from '#lib/queue.svelte.ts';
-import { resetReview, type Place, type PrRef } from '#lib/review.svelte.ts';
+import { resetReview, type PrRef } from '#lib/review.svelte.ts';
 import type { GetPrResponse, ReviewThread } from '../../client/anvil/v1/pr_pb.ts';
 import { Actions } from './actions.svelte.ts';
 import { guideMark, reviewMark, type GuideMark, type ReviewMark } from './marks.ts';
@@ -39,8 +41,6 @@ export class PrView {
 	checksTally = $state('');
 	guideMark = $state<GuideMark>({});
 	reviewMark = $state<ReviewMark>({});
-	/** The Changes tab, for jumps from Summary's threads. */
-	changes = $state<{ jump: (path: string, row?: Place) => Promise<void>; reset: () => void }>();
 
 	readonly p = $derived.by(() => this.detail?.pr);
 	readonly loaded = $derived.by(() => !!this.p);
@@ -79,6 +79,7 @@ export class PrView {
 			: [])
 	]);
 
+	readonly changes: Changes;
 	readonly summary: Summary;
 	readonly people: People;
 	readonly actions: Actions;
@@ -99,6 +100,7 @@ export class PrView {
 			if (!this.local || !comments.data) return;
 			untrack(this.reload);
 		});
+		this.changes = new Changes(() => ({ prRef: this.prRef, files: this.files, moved: this.moved, paged: phoneWindow() }));
 		this.summary = new Summary(this);
 		this.people = new People(this);
 		this.actions = new Actions(this);
@@ -121,7 +123,7 @@ export class PrView {
 		// Untracked: it reads and writes the comments store, which would run this effect again.
 		untrack(() => {
 			void loadThreads(ref);
-			this.changes?.reset();
+			this.changes.reset();
 			this.summary.reset();
 			this.people.reset();
 			this.actions.reset();
@@ -178,13 +180,13 @@ export class PrView {
 	/** A finding from the Review tab: Changes, at its lines. */
 	readonly findingAt = async (path: string, start: number, end: number) => {
 		await this.show('changes');
-		await this.changes?.jump(path, { side: 'after', line: start, end });
+		await this.changes.jump(path, { side: 'after', line: start, end });
 	};
 	/** A thread from Summary or the outdated list: Changes, at its line; one whose line left the diff, in that list. */
 	readonly openThread = async (t: ReviewThread) => {
 		await this.show('changes');
 		if (t.outdated) comments.showOutdated = true;
-		else await this.changes?.jump(t.path, { side: t.side, line: t.line, end: t.line });
+		else await this.changes.jump(t.path, { side: t.side, line: t.line, end: t.line });
 	};
 }
 

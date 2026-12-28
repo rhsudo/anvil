@@ -96,7 +96,7 @@
 				{/if}
 
 				<div class={tab === 'changes' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-					<ChangesTab bind:this={view.changes} {prRef} {files} additions={p.additions} deletions={p.deletions} moved={view.moved} active={tab === 'changes'} onthread={view.openThread} />
+					<ChangesTab changes={view.changes} additions={p.additions} deletions={p.deletions} active={tab === 'changes'} onthread={view.openThread} />
 				</div>
 			</div>
 			<div class={inspector ? 'grid min-h-0' : 'hidden'}>

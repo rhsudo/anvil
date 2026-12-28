@@ -1,0 +1,155 @@
+<!--
+	Changes on a phone: the list of files (search, folders, each file's symbols, what is viewed), or the open file
+	(PhoneFile.svelte), and the sheet that finishes the review. Its behaviour is state.svelte.ts's.
+-->
+<script lang="ts">
+	import { untrack } from 'svelte';
+	import { Icon, PhoneSheet, PhoneTextField, phone } from '@anvil/design-system';
+	import { comments, outdatedThreads } from '#lib/comments.svelte.ts';
+	import { fileIcon } from '#lib/file-icons.ts';
+	import PhoneThread from '#lib/PhoneThread.svelte';
+	import { failedTicks, review } from '#lib/review.svelte.ts';
+	import { treeIconMask } from '#lib/tree-icons.ts';
+	import type { PrFile, SymbolRow } from '../../client/anvil/v1/pr_pb.ts';
+	import PhoneFile from './PhoneFile.svelte';
+	import type { Changes } from './state.svelte.ts';
+	import { filesUnder, folderTree, symbolIcon, symbolTint, viewedCount, type Folder } from './tree.svelte.ts';
+
+	let { changes }: { changes: Changes } = $props();
+
+	const { files, shown, tree, finish, open, first, viewedCount: done } = $derived(changes);
+	const outdated = $derived(outdatedThreads());
+	const s = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+	const keepPlace = (el: HTMLElement) => untrack(() => void (el.scrollTop = changes.place));
+
+	/** A row's room for the folders it is in; deep ones stop moving right. */
+	const indent = (depth: number) => `${16 + Math.min(depth, 6) * 14}px`;
+	const line = 'flex min-h-[52px] items-stretch border-b border-border';
+	const tap = 'flex min-h-11 min-w-0 flex-1 items-center gap-2.5 py-2 pr-2 text-left touch-manipulation active:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring';
+	const icon = 'inline-flex size-4 flex-none items-center justify-center';
+	const alert = 'text-[14px] text-[var(--ds-danger)] [overflow-wrap:anywhere]';
+	const quiet = 'text-[13px] text-muted-foreground';
+</script>
+
+{#snippet chevron(shut: boolean)}<Icon name="chevron-down" size={18} class="flex-none text-muted-foreground transition-transform {shut ? '-rotate-90' : ''}" />{/snippet}
+
+{#snippet symbol(file: PrFile, row: SymbolRow, depth: number)}
+	<li class="border-b border-border" data-testid="tree-symbol">
+		<button
+			type="button"
+			class="{tap} w-full"
+			style:padding-left={indent(depth + 1 + row.depth)}
+			onclick={() => (row.moveAway && row.movePath ? changes.jump(row.movePath, { side: row.moveSide, line: row.moveLine, end: row.moveLine }) : changes.jump(file.path, row))}
+		>
+			<span class="{icon} bg-current {symbolTint(row)}" style:mask={treeIconMask(symbolIcon(row))} aria-hidden="true"></span>
+			<span class="min-w-0 flex-1 truncate font-mono text-[13px] {row.item && !row.quiet && !row.moveAway ? '' : 'text-muted-foreground'}">{row.name}</span>
+			{#if row.moveAway || row.moveInto}<span class={quiet}>Moved</span>{:else if row.quiet}<span class={quiet}>Quiet</span>{/if}
+			<span class="sr-only">{[row.spoken, row.moved].filter(Boolean).join('. ')}</span>
+		</button>
+	</li>
+{/snippet}
+
+{#snippet children(f: Folder, depth: number)}
+	{#each f.folders as sub (sub.path)}
+		{@const under = filesUnder(sub)}
+		{@const count = viewedCount(sub)}
+		{@const all = count === under.length}
+		<li data-testid="tree-folder" data-path={sub.path}>
+			<div class={line}>
+				<button type="button" class={tap} style:padding-left={indent(depth)} aria-expanded={!tree.isClosed(sub.path)} onclick={() => tree.toggle(sub.path)}>
+					{@render chevron(tree.isClosed(sub.path))}
+					<span class="min-w-0 flex-1 font-[550] [overflow-wrap:anywhere]">{sub.name}</span>
+					<span class="{quiet} tabular-nums">{count}/{under.length}</span>
+				</button>
+				<button type="button" class="{phone.iconBtn} self-center {all ? '' : 'text-muted-foreground'}" aria-label="Mark folder {sub.name} as {all ? 'unviewed' : 'viewed'}" onclick={() => changes.mark(under.map((x) => x.path), !all)}>
+					<Icon name={all ? 'refresh' : 'check'} size={18} />
+				</button>
+			</div>
+			{#if !tree.isClosed(sub.path)}<ul>{@render children(sub, depth + 1)}</ul>{/if}
+		</li>
+	{/each}
+	{#each f.files as file (file.path)}
+		{@const viewed = changes.viewed(file.path)}
+		{@const noise = review.files[file.path]?.noise}
+		{@const look = fileIcon(file.path)}
+		{@const name = file.path.slice(file.path.lastIndexOf('/') + 1)}
+		{@const shut = tree.isClosed(`file:${file.path}`)}
+		<li data-testid="tree-file" data-path={file.path} data-viewed={viewed}>
+			<div class={line}>
+				<button type="button" class={tap} style:padding-left={indent(depth)} onclick={() => changes.jump(file.path)}>
+					<span class={icon} aria-hidden="true">
+						<img src={look.light} alt="" width="16" height="16" class="block dark:hidden" />
+						<img src={look.dark} alt="" width="16" height="16" class="hidden dark:block" />
+					</span>
+					<span class="min-w-0 flex-1">
+						<span class="block leading-[1.35] [overflow-wrap:anywhere] {viewed ? 'text-muted-foreground' : 'font-[550]'}">{name}</span>
+						<span class="block {quiet} tabular-nums">
+							{#if noise?.allHidden}{noise.word}{:else}<span class="text-[color:var(--color-success)]">+{file.additions}</span> <span class="text-[color:var(--color-danger)]">−{file.deletions}</span>{/if}
+							{viewed ? ' · Viewed' : ''}
+						</span>
+					</span>
+					{#if viewed}<Icon name="check" size={18} class="flex-none text-[var(--ds-success)]" />{/if}
+				</button>
+				<button type="button" class="{phone.iconBtn} self-center" aria-label="Symbols in {name}" aria-expanded={!shut} onclick={() => changes.toggleSymbols(file.path)}>{@render chevron(shut)}</button>
+			</div>
+			{#if !shut}
+				{@const rows = tree.visible(file.path, review.files[file.path]?.symbols ?? [])}
+				{@const read = changes.outline(file.path)}
+				<ul>
+					{#each rows as { s: row } (row.id)}{@render symbol(file, row, depth)}{:else}
+						<li class="border-b border-border py-3 pr-4 {read?.error ? alert : quiet}" style:padding-left={indent(depth + 1)} role={read?.error ? 'alert' : 'status'}>{read?.error ?? (read?.read ? 'No symbols to show.' : 'Loading…')}</li>
+					{/each}
+				</ul>
+			{/if}
+		</li>
+	{/each}
+{/snippet}
+
+{#if open}
+	<PhoneFile {changes} file={open} />
+{:else}
+	<div class="min-h-0 flex-1 overflow-y-auto pb-4 font-sans text-[15px] leading-[1.5]" data-testid="files" {@attach keepPlace} onscroll={(event) => (changes.place = event.currentTarget.scrollTop)}>
+		<div class="flex flex-col gap-2 border-b border-border p-4">
+			<label class={phone.search}>
+				<Icon name="search" size={18} />
+				<input class={phone.searchInput} type="search" placeholder="Find a file" aria-label="Find a file" autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={changes.filter} />
+			</label>
+			<p class={quiet} data-testid="viewed-count">{done} of {s(files.length, 'file')} viewed{finish.drafts ? ` · ${s(finish.drafts, 'unsent comment')}` : ''}</p>
+			{#if finish.notice}<p role="status">{finish.notice}</p>{/if}
+			{#each failedTicks() as t (t.id + t.path)}<p role="alert" class={alert}>Viewed not saved: {t.error}</p>{/each}
+		</div>
+		<ul aria-label="Changed files" data-testid="file-list">{@render children(folderTree(shown), 0)}</ul>
+		{#if !shown.length}<p class="p-4 text-muted-foreground">{files.length ? 'No files match.' : 'No files changed.'}</p>{/if}
+		{#if outdated.length}
+			<button type="button" class={phone.row(true)} aria-expanded={comments.showOutdated} onclick={() => (comments.showOutdated = !comments.showOutdated)}>
+				<span class="{phone.rowText} {phone.rowTitle}">Comments not on this diff ({outdated.length})</span>{@render chevron(!comments.showOutdated)}
+			</button>
+			{#if comments.showOutdated}
+				<ul data-testid="outdated-threads">{#each outdated as t (t.id)}<li class="flex flex-col gap-2 border-b border-border px-4 py-3"><PhoneThread thread={t} away /></li>{/each}</ul>
+			{/if}
+		{/if}
+	</div>
+	{#if first || finish.can}
+		<div class="{phone.foot} {phone.btns}">
+			{#if finish.can}<button type="button" class={phone.btn(first ? 'default' : 'primary')} onclick={finish.toggle}>Finish review…</button>{/if}
+			{#if first}<button type="button" class={phone.btn('primary')} onclick={() => changes.jump(first)}>{done ? 'Continue reading' : 'Start reading'}</button>{/if}
+		</div>
+	{/if}
+{/if}
+
+<PhoneSheet title="Finish review" flush bind:open={finish.open}>
+	<p class="px-4 pb-3 text-muted-foreground">{done} of {s(files.length, 'file')} viewed. {finish.sends}</p>
+	<PhoneTextField label="Review summary" multiline placeholder="Leave a comment" bind:value={finish.body} />
+	<div role="radiogroup" aria-label="Review action">
+		{#each finish.verdicts as v (v.id)}
+			<button type="button" role="radio" aria-checked={finish.event === v.id} class="{phone.row()} disabled:opacity-45" disabled={v.blocked} onclick={() => (finish.event = v.id)}>
+				<span class={phone.rowText}><span class={phone.rowTitle}>{v.label}</span><span class={phone.rowSub}>{v.hint}</span></span>
+				{#if finish.event === v.id}<Icon name="check" size={20} class="self-center" />{/if}
+			</button>
+		{/each}
+	</div>
+	<div class="px-4 pt-3">
+		{#if comments.error}<p role="alert" class="{alert} pb-2">{comments.error}</p>{/if}
+		<button type="button" class="{phone.btn('primary')} w-full" disabled={!finish.ready} onclick={changes.submit}>Submit review</button>
+	</div>
+</PhoneSheet>

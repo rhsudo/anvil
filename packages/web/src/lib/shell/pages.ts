@@ -52,9 +52,8 @@ const PAGES: Record<RouteId, PhonePage> = {
 export const PR_TABS = ['summary', 'changes', 'commits', 'checks', 'guide', 'review'] as const;
 export type PrTab = (typeof PR_TABS)[number];
 /** A pull request's tabs that wait for a phone layout, each with the issue that will draw it: the phone says so on the tab,
- * and offers its desktop version. The others are drawn by `Phone<Tab>.svelte` in lib/pr. */
+ * and offers its desktop version. The others are drawn by a `Phone<Tab>.svelte` that lib/pr/Phone.svelte shows. */
 export const WAITING_TABS: Partial<Record<PrTab, `ANVIL-${number}`>> = {
-	changes: 'ANVIL-444',
 	commits: 'ANVIL-444',
 	checks: 'ANVIL-444',
 	guide: 'ANVIL-444',

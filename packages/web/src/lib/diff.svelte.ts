@@ -8,41 +8,18 @@ import {
 	type DiffLineAnnotation,
 	type FileDiffOptions
 } from '@pierre/diffs';
-import { mount, unmount } from 'svelte';
+import { mount, unmount, type Component } from 'svelte';
 import type { Attachment } from 'svelte/attachments';
+import { KEYS, QUIET_DEFAULT, readAppearance, type Layout, type Quiet } from '#lib/appearance.ts';
 import { HERE_CSS } from '#lib/here.ts';
 import LineComments from '#lib/LineComments.svelte';
-import { commentable, open as openComposer } from '#lib/comments.svelte.ts';
+import { commentable, open as openComposer, type Spot } from '#lib/comments.svelte.ts';
 
-export type Layout = 'unified' | 'split';
+/** View preferences, not domain state: kept in the browser. The desktop's, and the phone's own. */
+export const appearance = $state(readAppearance(localStorage.getItem(KEYS.desktop), 'desktop'));
+export const phoneAppearance = $state(readAppearance(localStorage.getItem(KEYS.phone), 'phone'));
 
-const KEY = 'anvil-diff-appearance';
-
-/** The quiet changes a diff hides (the server classifies them). Formatting covers whitespace. */
-export interface Quiet {
-	whitespace: boolean;
-	formatting: boolean;
-	comments: boolean;
-	imports: boolean;
-}
-/** The donor's defaults: whitespace and formatting hidden; comments and imports shown, a reviewer may need them. */
-export const QUIET_DEFAULT: Quiet = { whitespace: true, formatting: true, comments: false, imports: false };
 const QUIET_OFF: Quiet = { whitespace: false, formatting: false, comments: false, imports: false };
-
-function load(): { layout: Layout; wrap: boolean; quiet: Quiet } {
-	try {
-		const saved = JSON.parse(localStorage.getItem(KEY) ?? '{}') as { layout?: unknown; wrap?: unknown; quiet?: Partial<Quiet> };
-		const quiet = { ...QUIET_DEFAULT };
-		for (const k of Object.keys(quiet) as (keyof Quiet)[]) if (typeof saved.quiet?.[k] === 'boolean') quiet[k] = saved.quiet[k];
-		return { layout: saved.layout === 'split' ? 'split' : 'unified', wrap: saved.wrap === true, quiet };
-	} catch {
-		return { layout: 'unified', wrap: false, quiet: { ...QUIET_DEFAULT } };
-	}
-}
-
-/** View preferences, not domain state: kept in the browser, as the donor's defaults (unified, no wrap). */
-export const appearance = $state(load());
-
 const hiding = (q: Quiet) => Object.values(q).some(Boolean);
 let lastQuiet: Quiet | undefined;
 /** The donor's `w`: with any quiet change hidden, show them all (remembering the choice); else restore it, or the
@@ -56,7 +33,10 @@ export function toggleQuiet() {
 }
 
 export function saveAppearance() {
-	localStorage.setItem(KEY, JSON.stringify(appearance));
+	localStorage.setItem(KEYS.desktop, JSON.stringify(appearance));
+}
+export function savePhoneAppearance() {
+	localStorage.setItem(KEYS.phone, JSON.stringify(phoneAppearance));
 }
 
 /**
@@ -113,9 +93,11 @@ export interface SliceView {
 	go?: (note: SliceNote) => void;
 	/** The PR's diff takes comments (not a commit's): a "+" in the gutter opens the composer on a line that takes one. */
 	comments?: boolean;
-	/** Lines with threads, drafts or the composer under them, as `after:12 before:3` (`comments.svelte.ts` `spotsIn`). */
+	/** Draws a line's comments; else LineComments.svelte does. */
+	under?: Component<{ spot: Spot }>;
+	/** Its lines with threads, drafts or the composer under them, as `after:12 before:3` (`comments.svelte.ts` `spotsIn`). */
 	spots?: string;
-	/** New lines a range draft covers, as `a4 a5` (`comments.svelte.ts` `rangesIn`). */
+	/** Its new lines a range draft covers, as `a4 a5` (`comments.svelte.ts` `rangesIn`). */
 	ranged?: string;
 }
 
@@ -123,7 +105,7 @@ export interface SliceView {
 type Annotation = SliceNote | { spot: string };
 
 /** The lines a slice's patch shows, as `after:12` and `before:3`. */
-function sliceLines(patch: string): string[] {
+export function sliceLines(patch: string): string[] {
 	const out: string[] = [];
 	let [before, after] = [0, 0];
 	for (const line of patch.split('\n')) {
@@ -191,8 +173,9 @@ interface Waiting {
 }
 /** Slice renders waiting their turn, in the order they attached. */
 const waiting: Waiting[] = [];
-/** How long one turn of renders may hold the main thread: a click waits at most about this, plus one slice. */
-const TURN_MS = 50;
+/** How long one turn of renders may hold the main thread. A click waits for it, one slice more, and the layout of what
+ * it drew, which in Safari's engine takes several times as long. */
+const TURN_MS = 25;
 let scheduled = false;
 
 function schedule() {
@@ -284,7 +267,7 @@ function draw(view: SliceView, node: HTMLElement): (() => void) | undefined {
 			if (!('spot' in m)) return noteElement(m, view.go);
 			const el = document.createElement('div');
 			const [side, line] = m.spot.split(':');
-			mounted.push(mount(LineComments, { target: el, props: { spot: { path: view.name, side, line: Number(line) } } }));
+			mounted.push(mount(view.under ?? LineComments, { target: el, props: { spot: { path: view.name, side, line: Number(line) } } }));
 			return el;
 		},
 		...(view.comments && {
@@ -313,10 +296,9 @@ function draw(view: SliceView, node: HTMLElement): (() => void) | undefined {
 		lineNumber: metadata.line,
 		metadata
 	}));
-	const shown = view.spots ? sliceLines(view.patch) : [];
-	for (const spot of view.spots?.split(' ') ?? []) {
+	for (const spot of view.spots ? view.spots.split(' ') : []) {
 		const [s, line] = spot.split(':');
-		if (shown.includes(spot)) lineAnnotations.push({ side: side(s), lineNumber: Number(line), metadata: { spot } });
+		lineAnnotations.push({ side: side(s), lineNumber: Number(line), metadata: { spot } });
 	}
 	rendered.render({ fileDiff: diff, containerWrapper: node, lineAnnotations });
 	return () => {
@@ -343,6 +325,8 @@ export const sharedScroll: Attachment<HTMLElement> = (node) => {
 		);
 	const align = () => {
 		const all = columns();
+		// One slice has none to line up with, only a position to keep: each align lays the page out, seconds over 600 files.
+		if (all.length < 2 && !left.length) return;
 		// Dropping the width clamps scrollLeft to 0: keep where each column is, even a scroll whose event hasn't come yet.
 		const at = all.map((codes) => codes.map((code, i) => left[i] ?? code.scrollLeft));
 		for (const codes of all) for (const code of codes) code.style.removeProperty('--hunk-width');
@@ -382,13 +366,15 @@ export const sharedScroll: Attachment<HTMLElement> = (node) => {
 		if (!node.querySelector('[data-pending]')) frame ||= requestAnimationFrame(() => ((frame = 0), bind()));
 	};
 	// Each slice says when Pierre has drawn it (`slice`); a slice off screen has no layout until it comes into view.
+	// Only one coming into view: each align lays the page out, and a tab with 600 files says of each that it is out of view.
+	const shown = (e: Event) => void ((e as ContentVisibilityAutoStateChangeEvent).skipped || align());
 	node.addEventListener('slicerender', soon);
-	node.addEventListener('contentvisibilityautostatechange', align, true);
+	node.addEventListener('contentvisibilityautostatechange', shown, true);
 	bind();
 	return () => {
 		cancelAnimationFrame(frame);
 		node.removeEventListener('slicerender', soon);
-		node.removeEventListener('contentvisibilityautostatechange', align, true);
+		node.removeEventListener('contentvisibilityautostatechange', shown, true);
 		for (const root of roots) root.removeEventListener('scroll', onScroll, true);
 	};
 };

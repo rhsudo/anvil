@@ -319,8 +319,10 @@ test('a large PR: open, tab switches, the large file, crumb jumps, comment typin
 		await line.evaluate((el) => el.scrollIntoView({ block: 'center' }));
 		await line.hover();
 		await bigFile.locator('[data-utility-button]').first().click({ timeout: 2000 });
-		await expect(box).toBeFocused({ timeout: 2000 });
-	}).toPass({ timeout: 20_000 });
+		// Not `expect`: when it fails it reads the whole page for its report, which on 600 files hangs the page. The first
+		// composer also loads its editor.
+		await box.and(page.locator(':focus')).waitFor({ timeout: 10_000 });
+	}).toPass({ timeout: 40_000 });
 	const cdp = await page.context().newCDPSession(page);
 	await cdp.send('Performance.enable');
 	const metric = async () => Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map((m) => [m.name, m.value]));
@@ -344,6 +346,56 @@ test('a large PR: open, tab switches, the large file, crumb jumps, comment typin
 	logPerf('leave PR while its diffs draw (input to paint)', leave.slowest, 200);
 	logPerf('leave PR while its diffs draw (to the queue)', leave.wall);
 	logPerf('leave PR while its diffs draw, longest task', leave.longest, 250);
+});
+
+test('a large PR on a phone: open the large file, a tap while it draws, scrolling, the next file', async ({ page }) => {
+	const desktop = page.viewportSize()!;
+	await page.setViewportSize({ width: 390, height: 844 });
+	const opened = await during(page, async () => {
+		await page.goto('/pr/team/big/1?tab=changes');
+		await expect(page.getByTestId('tree-file')).toHaveCount(SMALL + 2, { timeout: 60_000 });
+	});
+	logPerf('phone: open Changes (to its 600 files)', opened.wall);
+
+	const lines = page.locator('[data-testid="diff-scroller"] [data-line]');
+	const options = page.getByRole('dialog', { name: 'Diff options' });
+	const drawing = () => page.locator('[data-pending], [data-testid="changes-diff"]:not([data-structured])').count();
+	await page.getByRole('searchbox', { name: 'Find a file' }).fill('huge');
+	// One measure: the tap comes with the file's first lines, before the rest have had their turn.
+	let [toLines, waiting] = [0, 0];
+	const from = performance.now();
+	const open = await during(page, async () => {
+		await page.getByRole('button', { name: /^huge\.ts/ }).click();
+		await expect(lines.first()).toBeAttached();
+		toLines = performance.now() - from;
+		waiting = await drawing();
+		await page.getByRole('button', { name: 'Diff options' }).click();
+		await expect(options).toBeVisible();
+	});
+	logPerf('phone: open large file (to its lines)', toLines);
+	logPerf('phone: parts still to draw at the tap', waiting, undefined, 'parts');
+	logPerf('phone: open large file, and a tap while it draws (input to paint)', open.slowest, 200);
+	logPerf('phone: open large file, longest task', open.longest, 250);
+	await options.getByRole('button', { name: 'Close' }).click();
+	await expect.poll(drawing, { timeout: 60_000 }).toBe(0);
+	expect(await page.getByTestId('changes-diff').count(), 'only the open file is drawn').toBe(1);
+
+	await lines.first().hover();
+	const scroll = await during(page, async () => {
+		for (let i = 0; i < 30; i++) await page.mouse.wheel(0, 900);
+	});
+	logPerf('phone: scrolling the large file, longest task', scroll.longest, 100);
+	const next = await during(page, async () => {
+		await page.getByRole('button', { name: 'Viewed, next file' }).click();
+		await expect(page.getByTestId('changes-diff')).not.toHaveAttribute('data-path', 'zz/huge.ts');
+		await expect(lines.first()).toBeVisible();
+	});
+	logPerf('phone: next file (input to paint)', next.slowest, 200);
+	logPerf('phone: next file (to its lines)', next.wall);
+
+	// The queue first: the large PR's desktop page would draw every file.
+	await page.goto('/queue');
+	await page.setViewportSize(desktop);
 });
 
 test('a timeline of 500 comments: render and reach its end', async ({ page }) => {
@@ -378,7 +430,8 @@ test('the heap after five more visits to the large PR, and a resize sweep on its
 		await page.getByRole('navigation', { name: 'Pull request' }).getByRole('link', { name: /^Changes/ }).click();
 		await expect(page.getByTestId('tree-file')).toHaveCount(SMALL + 2, { timeout: 60_000 });
 		await page.getByRole('link', { name: 'Pull requests', exact: true }).click();
-		await expect(rows(page).first()).toBeVisible();
+		// Not `expect`, as above. How long leaving takes is the large PR's test's to measure.
+		await rows(page).first().waitFor({ timeout: 60_000 });
 	};
 	await visit();
 	const first = await heap();

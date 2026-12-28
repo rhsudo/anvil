@@ -11,6 +11,7 @@
 	import { WAITING_TABS } from '#lib/shell/pages.ts';
 	import TopBar from '#lib/shell/TopBar.svelte';
 	import Title from '#lib/Title.svelte';
+	import PhoneChanges from '#lib/changes/PhoneChanges.svelte';
 	import Desktop from './Desktop.svelte';
 	import PhoneActions from './PhoneActions.svelte';
 	import PhoneSummary from './PhoneSummary.svelte';
@@ -27,6 +28,8 @@
 	});
 
 	let menu = $state(false);
+	/** One file of Changes is open: it has the screen, and a top bar of its own. */
+	const reading = $derived(tab === 'changes' && !!view.changes.open);
 
 	// The tabs' marks, read again when a tab is left and when the page comes back to the front.
 	$effect(() => {
@@ -56,10 +59,11 @@
 	</div>
 {:else}
 	<Title page="{p.title} · #{p.number}" />
-	<TopBar sub="{view.state} · {p.repo} · +{p.additions} −{p.deletions} · {files.length} {files.length === 1 ? 'file' : 'files'}">
+	{#if !reading}<TopBar sub="{view.state} · {p.repo} · +{p.additions} −{p.deletions} · {files.length} {files.length === 1 ? 'file' : 'files'}">
 		<button type="button" class={phone.iconBtn} aria-label="More actions" aria-haspopup="dialog" onclick={() => (menu = true)}><Icon name="more" size={22} /></button>
-	</TopBar>
+	</TopBar>{/if}
 	<div class="flex h-full min-h-0 flex-col">
+		{#if !reading}
 		<!-- A tab switch keeps the focus (SvelteKit's `reset`, read from ancestors). -->
 		<div class="flex-none" data-sveltekit-reset="false"><PhoneSections label="Pull request" sections={view.tabs} current={tab} /></div>
 		{#if detail?.baseCi}
@@ -77,12 +81,15 @@
 			</p>
 		{/if}
 		{#if detail?.diffWarning}<p class="{banner} {bannerTone.warn}" role="status">{detail.diffWarning}</p>{/if}
+		{/if}
 		{#if waits}
 			<div class="min-h-0 flex-1 overflow-y-auto p-4" data-testid="no-phone-layout">
 				<EmptyState title="This tab has no phone layout yet" text="Its desktop version works here: scroll and zoom to get around.">
 					<button type="button" class={phone.btn('primary')} onclick={() => (opened = view.prRef)}>Open the desktop version</button>
 				</EmptyState>
 			</div>
+		{:else if tab === 'changes'}
+			<PhoneChanges changes={view.changes} />
 		{:else}
 			<PhoneSummary {view} />
 		{/if}

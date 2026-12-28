@@ -261,11 +261,15 @@ test('the tabs show their counts, and one without a phone layout opens its deskt
 	await tab(page, 'Summary').tap();
 	await expect.poll(() => summary.evaluate((el) => el.scrollTop)).toBe(300);
 
-	// A code thread leads to Changes; its desktop version opens here, and its Summary tab leads back to the phone's.
+	// A code thread whose line left the diff leads to the list of those, in Changes.
 	await page.getByRole('button', { name: 'Open in Changes' }).tap();
 	await expect(page).toHaveURL(/tab=changes/);
+	await expect(page.getByTestId('outdated-threads')).toContainText('Not on this diff');
+
+	// A tab that waits opens its desktop version here, and its Summary tab leads back to the phone's.
+	await tab(page, 'Commits').tap();
 	await page.getByRole('button', { name: 'Open the desktop version' }).tap();
-	await expect(page.getByTestId('changes-diff')).toBeVisible();
+	await expect(page.getByTestId('no-phone-layout')).toHaveCount(0);
 	await tab(page, 'Summary').click();
 	await expect(summary).toBeVisible();
 	await expect(page.getByTestId('pr-sidebar')).toHaveCount(0);

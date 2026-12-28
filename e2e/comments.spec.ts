@@ -78,6 +78,10 @@ const diff = [
 	'+const b = 3;',
 	'+const c = 4;',
 	' export { a };',
+	'@@ -40,2 +41,3 @@',
+	' const y = 1;',
+	'+const z = 2;',
+	' export { y };',
 	''
 ].join('\n');
 
@@ -178,6 +182,26 @@ test('a draft from the gutter survives a reload, and an approval sends it', asyn
 	// Posted: a thread of its own now, and no draft left.
 	await expect(page.getByTestId('changes-diff').getByTestId('draft')).toHaveCount(0);
 	await expect(page.getByTestId('changes-diff').getByTestId('thread')).toHaveCount(2);
+});
+
+// Redrawing every hunk of a long file for one comment held a large PR for seconds.
+test('opening a comment redraws the code it sits in, not the rest of the file', async ({ page }) => {
+	reset();
+	await signIn(page);
+	await changes(page);
+	const hunks = page.getByTestId('changes-diff').getByTestId('diff-hunk');
+	const line = (hunk: number, n: number) => hunks.nth(hunk).locator(`[data-line="${n}"]`).first();
+	await expect(line(0, 4)).toBeVisible();
+	await expect(line(1, 42)).toBeVisible();
+	await expect(hunks.first().getByTestId('thread')).toBeVisible();
+	for (const row of [line(0, 4), line(1, 42)]) await row.evaluate((el) => el.setAttribute('data-first-drawing', ''));
+
+	await line(0, 4).hover();
+	await hunks.first().locator('[data-utility-button]').first().click();
+	await expect(page.getByRole('textbox', { name: 'Comment' })).toBeFocused();
+	await expect(line(0, 4)).not.toHaveAttribute('data-first-drawing');
+	await expect(page.locator('[data-pending]')).toHaveCount(0);
+	await expect(line(1, 42)).toHaveAttribute('data-first-drawing');
 });
 
 test('a reply joins its thread, and a thread resolved in Anvil says so and stays resolved', async ({ page }) => {
