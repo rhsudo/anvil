@@ -1,21 +1,19 @@
 <!--
 	A pull request on a phone: its name and counts in the top bar, its tabs as a row that scrolls, and the tab that shows.
-	Only that one is mounted, so the others hold no stream. A tab without a phone layout (WAITING_TABS) says so, and opens
-	its desktop version here. Its behaviour is state.svelte.ts's.
+	Only that one is mounted, so the others hold no stream. Its behaviour is state.svelte.ts's.
 -->
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { EmptyState, Icon, PhoneSections, bannerTone, phone } from '@anvil/design-system';
+	import { Icon, PhoneSections, bannerTone, phone } from '@anvil/design-system';
 	import { assistant } from '#lib/mode.svelte.ts';
-	import type { PrRef } from '#lib/review.svelte.ts';
-	import { WAITING_TABS } from '#lib/shell/pages.ts';
 	import TopBar from '#lib/shell/TopBar.svelte';
 	import Title from '#lib/Title.svelte';
+	import PhoneReview from '#lib/ai-review/PhoneReview.svelte';
 	import PhoneChecks from '#lib/checks/PhoneChecks.svelte';
 	import PhoneCommits from '#lib/commits/PhoneCommits.svelte';
+	import PhoneGuide from '#lib/guide/PhoneGuide.svelte';
 	import PhoneComposer from '#lib/PhoneComposer.svelte';
 	import PhoneChanges from '#lib/changes/PhoneChanges.svelte';
-	import Desktop from './Desktop.svelte';
 	import PhoneActions from './PhoneActions.svelte';
 	import PhoneSummary from './PhoneSummary.svelte';
 	import type { PrView } from './state.svelte.ts';
@@ -23,16 +21,10 @@
 	let { view }: { view: PrView } = $props();
 
 	const { p, detail, files, tab, queued } = $derived(view);
-	const waits = $derived(!!WAITING_TABS[tab]);
-	/** The PR whose desktop version was opened, until a tab with a phone layout shows. */
-	let opened = $state.raw<PrRef>();
-	$effect.pre(() => {
-		if (!waits) opened = undefined;
-	});
 
 	let menu = $state(false);
-	/** One file of Changes is open, one commit or one check: it has the screen, and a top bar of its own. */
-	const reading = $derived(tab === 'changes' ? !!view.changes.open : tab === 'commits' ? !!view.commit : tab === 'checks' && !!view.job);
+	/** One file of Changes is open, one commit, one check or one section of the guide: it has the screen, and a top bar of its own. */
+	const reading = $derived(tab === 'changes' ? !!view.changes.open : tab === 'commits' ? !!view.commit : tab === 'checks' ? !!view.job : !!view.section);
 
 	// The tabs' marks, read again when a tab is left and when the page comes back to the front.
 	$effect(() => {
@@ -54,11 +46,6 @@
 			<p class="text-muted-foreground" role="status">{view.waiting}</p>
 		{/if}
 		{#if view.error || view.slow}<button type="button" class={phone.btn()} onclick={view.retry}>Retry</button>{/if}
-	</div>
-{:else if waits && opened === view.prRef}
-	<!-- The desktop version has its own header and tabs; the smallest window the app allows (crates/desktop/tauri.conf.json). -->
-	<div class="h-full min-h-0 overflow-auto pb-[env(safe-area-inset-bottom)]">
-		<div class="relative grid h-full min-h-[620px] min-w-[980px] grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)]"><Desktop {view} /></div>
 	</div>
 {:else}
 	<Title page="{p.title} · #{p.number}" />
@@ -85,18 +72,16 @@
 		{/if}
 		{#if detail?.diffWarning}<p class="{banner} {bannerTone.warn}" role="status">{detail.diffWarning}</p>{/if}
 		{/if}
-		{#if waits}
-			<div class="min-h-0 flex-1 overflow-y-auto p-4" data-testid="no-phone-layout">
-				<EmptyState title="This tab has no phone layout yet" text="Its desktop version works here: scroll and zoom to get around.">
-					<button type="button" class={phone.btn('primary')} onclick={() => (opened = view.prRef)}>Open the desktop version</button>
-				</EmptyState>
-			</div>
-		{:else if tab === 'changes'}
+		{#if tab === 'changes'}
 			<PhoneChanges changes={view.changes} reread={view.reread} />
 		{:else if tab === 'commits'}
 			<PhoneCommits {view} />
 		{:else if tab === 'checks'}
 			<PhoneChecks {view} />
+		{:else if tab === 'guide'}
+			<PhoneGuide {view} />
+		{:else if tab === 'review'}
+			<PhoneReview {view} />
 		{:else}
 			<PhoneSummary {view} />
 		{/if}

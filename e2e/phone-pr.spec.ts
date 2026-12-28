@@ -244,7 +244,7 @@ test('Summary shows the description, blockers, conversation and people, and says
 	await expect(field('milestone')).toContainText('v1.0');
 });
 
-test('the tabs show their counts, and one without a phone layout opens its desktop version', async ({ page }) => {
+test('the tabs show their counts, and only the one that shows is mounted', async ({ page }) => {
 	await signIn(page);
 	await page.goto('/pr/team/app/1');
 	await expect(tab(page, 'Changes')).toHaveText('Changes 1');
@@ -255,9 +255,8 @@ test('the tabs show their counts, and one without a phone layout opens its deskt
 	const summary = page.getByTestId('summary');
 	await summary.evaluate((el) => (el.scrollTop = 300));
 	await tab(page, 'Guide').tap();
-	await expect(page.getByTestId('no-phone-layout')).toBeVisible();
+	await expect(page.getByTestId('guide')).toBeVisible();
 	await expect(summary).toHaveCount(0);
-	await fits(page, 'a tab that waits');
 	await tab(page, 'Summary').tap();
 	await expect.poll(() => summary.evaluate((el) => el.scrollTop)).toBe(300);
 
@@ -265,14 +264,6 @@ test('the tabs show their counts, and one without a phone layout opens its deskt
 	await page.getByRole('button', { name: 'Open in Changes' }).tap();
 	await expect(page).toHaveURL(/tab=changes/);
 	await expect(page.getByTestId('outdated-threads')).toContainText('Not on this diff');
-
-	// A tab that waits opens its desktop version here, and its Summary tab leads back to the phone's.
-	await tab(page, 'Guide').tap();
-	await page.getByRole('button', { name: 'Open the desktop version' }).tap();
-	await expect(page.getByTestId('no-phone-layout')).toHaveCount(0);
-	await tab(page, 'Summary').click();
-	await expect(summary).toBeVisible();
-	await expect(page.getByTestId('pr-sidebar')).toHaveCount(0);
 });
 
 test('the Guide and Review tabs show what runs and what is written, and Quiet mode has neither', async ({ page }) => {

@@ -88,10 +88,10 @@
 
 				{#if assistant()}
 					<div class={tab === 'guide' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-						<GuideTab bind:mark={view.guideMark} {prRef} {files} />
+						<GuideTab guide={view.guide} />
 					</div>
 					<div class={tab === 'review' ? 'flex min-h-0 flex-1 flex-col px-3 pt-3' : 'hidden'}>
-						<ReviewTab bind:mark={view.reviewMark} {prRef} open={tab === 'review'} onjump={view.findingAt} />
+						<ReviewTab review={view.aiReview} onjump={view.findingAt} />
 					</div>
 				{/if}
 

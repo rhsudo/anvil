@@ -49,7 +49,7 @@ export const comments = $state<{
 }>({ unfinished: [], busy: false, sending: false, error: '', showOutdated: false });
 
 // Local reviews all have owner '', repo '' and index 0: their worktree and mode tell them apart.
-const same = (a?: PrRef, b?: PrRef) =>
+export const same = (a?: PrRef, b?: PrRef) =>
 	!!a && !!b && a.owner === b.owner && a.repo === b.repo && a.index === b.index && JSON.stringify(a.local) === JSON.stringify(b.local);
 export const at = (s: Spot) => (t: Spot) => t.path === s.path && t.side === s.side && t.line === s.line;
 

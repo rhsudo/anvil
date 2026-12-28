@@ -5,6 +5,7 @@ import { ConnectError } from '@connectrpc/connect';
 import { local, pr } from '#lib/api.ts';
 import { assistant } from '#lib/mode.svelte.ts';
 import type { PrRef } from '#lib/review.svelte.ts';
+import { follow } from '#lib/stream.ts';
 import { LocalRunState, type GetChecksResponse, type GetJobLogResponse, type PrCheck } from '../../client/anvil/v1/pr_pb.ts';
 
 export interface ChecksOf {
@@ -19,19 +20,6 @@ export interface ChecksOf {
 	paged?: boolean;
 	/** Told the tab's count ("5/6"), as the server words it. */
 	ontally: (tally: string) => void;
-}
-
-/** Reads a server stream into `onmessage` until it is stopped; an error lands in `onerror`. */
-function follow<T>(read: (signal: AbortSignal) => AsyncIterable<T>, onmessage: (m: T) => void, onerror: (e: string) => void) {
-	const abort = new AbortController();
-	void (async () => {
-		try {
-			for await (const m of read(abort.signal)) onmessage(m);
-		} catch (e) {
-			if (!abort.signal.aborted) onerror(ConnectError.from(e).rawMessage);
-		}
-	})();
-	return () => abort.abort();
 }
 
 /** Create it as the tab's component starts: it follows the checks, and the open one's log. */

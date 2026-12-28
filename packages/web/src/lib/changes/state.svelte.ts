@@ -25,6 +25,8 @@ export interface ChangesOf {
 	moved: boolean;
 	/** A phone: the list of files or one file, which the address names (`&file=`), so a reload and Back keep to it. */
 	paged?: boolean;
+	/** Where a phone's open file was opened from, when that isn't the list: Back leads there (`&from=`). */
+	back?: string;
 	/** One of the PR's commits, on a phone: the files are as it changed them, with marks of its own, and nothing of it goes
 	 * in the PR's review state. */
 	commit?: {
@@ -46,6 +48,7 @@ export class Changes {
 	readonly files = $derived.by(() => this.#of().files);
 	readonly moved = $derived.by(() => this.#of().moved);
 	readonly commit = $derived.by(() => this.#of().commit);
+	readonly back = $derived.by(() => this.#of().back);
 	readonly #paged = $derived.by(() => !!this.#of().paged);
 	readonly tree = new Tree();
 	readonly finish = new Finish();
@@ -171,7 +174,7 @@ export class Changes {
 		// eslint-disable-next-line svelte/prefer-svelte-reactivity -- a one-off copy to build a link, never reactive
 		const q = new URLSearchParams(page.url.search);
 		if (path) q.set('file', path);
-		else q.delete('file');
+		else for (const k of ['file', 'from']) q.delete(k);
 		return `${page.url.pathname}?${q}`;
 	};
 	/** `instead`: in the open file's place in the history, so Back leads to the list and not through every file read. */

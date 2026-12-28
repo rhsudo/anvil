@@ -7,9 +7,11 @@ import { untrack } from 'svelte';
 import { ConnectError } from '@connectrpc/connect';
 import { goto } from '$app/navigation';
 import { page } from '$app/state';
-import { aiReview, guide, pr } from '#lib/api.ts';
+import { AiReview } from '#lib/ai-review/state.svelte.ts';
+import { pr } from '#lib/api.ts';
 import { Changes } from '#lib/changes/state.svelte.ts';
 import { comments, loadThreads, rereadThreads } from '#lib/comments.svelte.ts';
+import { Guide } from '#lib/guide/state.svelte.ts';
 import { assistant } from '#lib/mode.svelte.ts';
 import { onReturn } from '#lib/onReturn.ts';
 import { phoneWindow } from '#lib/phone.svelte.ts';
@@ -17,7 +19,6 @@ import { store, watchQueue } from '#lib/queue.svelte.ts';
 import { resetReview, review, setMarks, type PrRef } from '#lib/review.svelte.ts';
 import type { GetPrResponse, ReviewThread } from '../../client/anvil/v1/pr_pb.ts';
 import { Actions } from './actions.svelte.ts';
-import { guideMark, reviewMark, type GuideMark, type ReviewMark } from './marks.ts';
 import { People } from './people.svelte.ts';
 import { Summary } from './summary.svelte.ts';
 
@@ -40,8 +41,6 @@ export class PrView {
 	commitCount = $state(0);
 	/** The Checks tab's count ("5/6"): read with the PR, then live while the desktop's tab is open. */
 	checksTally = $state('');
-	guideMark = $state<GuideMark>({});
-	reviewMark = $state<ReviewMark>({});
 
 	readonly p = $derived.by(() => this.detail?.pr);
 	readonly loaded = $derived.by(() => !!this.p);
@@ -68,6 +67,16 @@ export class PrView {
 	readonly job = $derived.by(() => page.url.searchParams.get('job') ?? '');
 	/** On a phone, the step of the open check whose log has the screen (`?step=`); `log` for a log that isn't split. */
 	readonly step = $derived.by(() => (this.job && page.url.searchParams.get('step')) || '');
+	/** On a phone, the open section of the guide (`?section=`), from 1; 0: their list shows. */
+	readonly section = $derived.by(() => (this.tab === 'guide' && Number(page.url.searchParams.get('section'))) || 0);
+	/** On a phone, what opened the open file (`?from=`): a section of the guide, or the AI review. */
+	readonly #from = $derived.by(() => {
+		const from = page.url.searchParams.get('from') ?? '';
+		if (!assistant()) return undefined;
+		if (from === 'review') return this.tabHref('review');
+		const n = /^guide-(\d+)$/.exec(from)?.[1];
+		return n && this.sectionHref(Number(n) - 1);
+	});
 	readonly tabs = $derived.by(() => [
 		{ id: 'summary' as const, label: 'Summary', href: this.tabHref('summary') },
 		{ id: 'changes' as const, label: 'Changes', count: this.files.length, href: this.tabHref('changes') },
@@ -76,13 +85,15 @@ export class PrView {
 		// Quiet mode: no AI tab; what they wrote stays on the server and shows again in Assistant mode.
 		...(assistant()
 			? [
-					{ id: 'guide' as const, label: 'Guide', href: this.tabHref('guide'), ...this.guideMark },
-					{ id: 'review' as const, label: 'Review', href: this.tabHref('review'), ...this.reviewMark }
+					{ id: 'guide' as const, label: 'Guide', href: this.tabHref('guide'), ...this.guide.mark },
+					{ id: 'review' as const, label: 'Review', href: this.tabHref('review'), ...this.aiReview.mark }
 				]
 			: [])
 	]);
 
 	readonly changes: Changes;
+	readonly guide: Guide;
+	readonly aiReview: AiReview;
 	readonly summary: Summary;
 	readonly people: People;
 	readonly actions: Actions;
@@ -105,7 +116,11 @@ export class PrView {
 			if (data) untrack(() => (this.local || (this.p && this.p.headSha !== data.headSha)) && this.reload());
 		});
 		$effect(() => onReturn(this.#back));
-		this.changes = new Changes(() => ({ prRef: this.prRef, files: this.files, moved: this.moved, paged: phoneWindow() }));
+		this.changes = new Changes(() => ({ prRef: this.prRef, files: this.files, moved: this.moved, paged: phoneWindow(), back: this.#from }));
+		// On the desktop both tabs are followed while the page is open; on a phone, the one that shows.
+		const follows = (tab: string) => this.loaded && assistant() && (!phoneWindow() || this.tab === tab);
+		this.guide = new Guide(() => ({ prRef: this.prRef, files: this.files, follow: follows('guide') }));
+		this.aiReview = new AiReview(() => ({ prRef: this.prRef, open: this.loaded && this.tab === 'review', follow: follows('review') }));
 		this.summary = new Summary(this);
 		this.people = new People(this);
 		this.actions = new Actions(this);
@@ -122,8 +137,6 @@ export class PrView {
 		this.moved = false;
 		this.checksTally = '';
 		this.commitCount = 0;
-		this.guideMark = {};
-		this.reviewMark = {};
 		resetReview();
 		// Untracked: it reads and writes the comments store, which would run this effect again.
 		untrack(() => {
@@ -173,6 +186,8 @@ export class PrView {
 		if (!this.loaded) return;
 		void rereadThreads();
 		this.reload();
+		this.guide.back();
+		this.aiReview.back();
 	};
 
 	/** The PR changed since it was read, so its review was refused: the PR and its threads again. What was typed stays. */
@@ -191,8 +206,8 @@ export class PrView {
 		keep(pr.getCommits({ pr: ref }), (r) => (this.commitCount = r.commits.length));
 		keep(pr.getChecks({ pr: ref }), (c) => (this.checksTally = c.tally));
 		if (!assistant()) return;
-		keep(first((o) => guide.watchGuide({ pr: ref }, o)), (s) => (this.guideMark = guideMark(s)));
-		keep(first((o) => aiReview.watchAiReview({ pr: ref }, o)), (s) => (this.reviewMark = reviewMark(s)));
+		this.guide.peek();
+		this.aiReview.peek();
 	}
 
 	/** The tab's link; `at` is its open commit (Commits) or check (Checks). */
@@ -202,9 +217,22 @@ export class PrView {
 	// eslint-disable-next-line svelte/no-navigation-without-resolve -- the route resolves `href`; only the query differs
 	readonly show = (t: string, at = '') => goto(this.tabHref(t, at), { reset: false });
 
-	/** A finding from the Review tab: Changes, at its lines. */
-	readonly findingAt = async (path: string, start: number, end: number) => {
-		await this.show('changes');
+	readonly sectionHref = (i: number) => `${this.tabHref('guide')}&section=${i + 1}`;
+	/** A phone's address of a file in Changes, opened from elsewhere: Back leads there. */
+	readonly fileHref = (path: string, from: string) => `${this.tabHref('changes')}&file=${encodeURIComponent(path)}&from=${from}`;
+	/** Marks a section of the guide reviewed, and opens the next one not reviewed, in its place in the history; after the last,
+	 * the list. */
+	readonly readSection = async (i: number) => {
+		const next = this.guide.unread(i);
+		if (!this.guide.reviewed(i)) this.guide.toggle(i);
+		// eslint-disable-next-line svelte/no-navigation-without-resolve -- the route resolves `href`; only the query differs
+		await goto(next === undefined ? this.tabHref('guide') : this.sectionHref(next), { reset: false, replaceState: true });
+	};
+
+	/** A finding from the Review tab, or the code behind the guide's picture: Changes, at its lines. */
+	readonly findingAt = async (path: string, start: number, end: number, from = 'review') => {
+		// eslint-disable-next-line svelte/no-navigation-without-resolve -- the route resolves `href`; only the query differs
+		await (phoneWindow() ? goto(this.fileHref(path, from), { reset: false }) : this.show('changes'));
 		await this.changes.jump(path, { side: 'after', line: start, end });
 	};
 	/** A thread from Summary or the outdated list: Changes, at its line; one whose line left the diff, in that list. */
@@ -213,15 +241,4 @@ export class PrView {
 		if (t.outdated) comments.showOutdated = true;
 		else await this.changes.jump(t.path, { side: t.side, line: t.line, end: t.line });
 	};
-}
-
-/** A stream's first message, which carries the whole state; then the stream is stopped. */
-async function first<T>(watch: (o: { signal: AbortSignal }) => AsyncIterable<T>): Promise<T> {
-	const abort = new AbortController();
-	try {
-		for await (const s of watch({ signal: abort.signal })) return s;
-		throw new Error('the stream ended without a message');
-	} finally {
-		abort.abort();
-	}
 }

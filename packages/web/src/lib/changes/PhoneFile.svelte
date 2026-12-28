@@ -29,7 +29,7 @@
 	}
 </script>
 
-<TopBar sub="File {changes.at + 1} of {changes.order.length}" back={changes.href()}>
+<TopBar sub="File {changes.at + 1} of {changes.order.length}" back={changes.back ?? changes.href()}>
 	<button type="button" class="{phone.iconBtn} px-2 font-sans text-[14px] font-[550] aria-pressed:bg-muted" aria-label="Wrap long lines" aria-pressed={phoneAppearance.wrap} onclick={wrap}>Wrap</button>
 	<button type="button" class={phone.iconBtn} aria-label="Diff options" aria-haspopup="dialog" onclick={() => (options = true)}><Icon name="filter" size={20} /></button>
 </TopBar>

@@ -14,6 +14,15 @@ export function spent(ms: number): string {
 	return parseInt(rest) ? `${short(ms)}${rest}` : short(ms);
 }
 
+/** How long a run has gone on, as its clock: 0:07, 12:40. */
+export function mmss(ms: number): string {
+	const s = Math.max(0, Math.floor(ms / 1000));
+	return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+/** A moment (epoch ms) as its date and time. */
+export const dateTime = (ms: bigint) => new Date(Number(ms)).toLocaleString();
+
 /** When something happened (ISO-8601): its clock time, with the date when it isn't today, and its age: 9:47 PM · 12m ago. */
 export function clock(at: string, now: number): string {
 	const then = new Date(at);

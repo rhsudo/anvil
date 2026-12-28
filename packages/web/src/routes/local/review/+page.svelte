@@ -11,12 +11,14 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
+	import { AiReview } from '#lib/ai-review/state.svelte.ts';
 	import { local, pr } from '#lib/api.ts';
 	import ChangesTab from '#lib/ChangesTab.svelte';
 	import { Changes } from '#lib/changes/state.svelte.ts';
 	import DiffSkeleton from '#lib/DiffSkeleton.svelte';
 	import CommitsTab from '#lib/CommitsTab.svelte';
 	import ChecksTab from '#lib/ChecksTab.svelte';
+	import { Guide } from '#lib/guide/state.svelte.ts';
 	import GuideTab from '#lib/GuideTab.svelte';
 	import { loadThreads } from '#lib/comments.svelte.ts';
 	import { folderName } from '#lib/terminals.svelte.ts';
@@ -132,10 +134,9 @@
 	const files = $derived(detail?.files ?? []);
 	const changes = new Changes(() => ({ prRef, files, moved }));
 
-
-	// What the Guide and Review tabs show beside their names: a dot while writing or written, the findings' count.
-	let guideMark = $state<{ dot?: 'ready' | 'running' }>({});
-	let reviewMark = $state<{ dot?: 'running'; count?: number }>({});
+	// Followed while the page is open, for their tabs' marks too.
+	const guide = new Guide(() => ({ prRef, files, follow: !!p && assistant() }));
+	const aiReview = new AiReview(() => ({ prRef, open: !!p && tab === 'review', follow: !!p && assistant() }));
 	/** The bases to compare against: the default branch, then branches and recent commits, and an unlisted one in the URL. */
 	const baseOptions = $derived([
 		{ value: '', label: `${bases?.defaultBranch || 'default branch'} (default)` },
@@ -199,8 +200,8 @@
 						// Quiet mode: no AI tab; what they wrote stays on the server and shows again in Assistant mode.
 						...(assistant()
 							? [
-									{ id: 'guide', label: 'Guide', href: href({ tab: 'guide' }), ...guideMark },
-									{ id: 'review', label: 'Review', href: href({ tab: 'review' }), ...reviewMark }
+									{ id: 'guide', label: 'Guide', href: href({ tab: 'guide' }), ...guide.mark },
+									{ id: 'review', label: 'Review', href: href({ tab: 'review' }), ...aiReview.mark }
 								]
 							: []),
 						// Checks run only when the reader presses Run: no AI, so not hidden in Quiet mode.
@@ -237,10 +238,10 @@
 				</div>
 				{#if assistant()}
 					<div class={tab === 'guide' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-						<GuideTab bind:mark={guideMark} {prRef} {files} />
+						<GuideTab {guide} />
 					</div>
 					<div class={tab === 'review' ? 'flex min-h-0 flex-1 flex-col px-3 pt-3' : 'hidden'}>
-						<ReviewTab bind:mark={reviewMark} {prRef} open={tab === 'review'} onjump={findingAt} />
+						<ReviewTab review={aiReview} onjump={findingAt} />
 					</div>
 				{/if}
 			{/if}

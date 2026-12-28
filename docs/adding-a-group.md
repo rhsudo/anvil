@@ -319,16 +319,16 @@ the example, `packages/web/src/lib/inbox/`:
   the issue that will draw it. A page with an issue there says that it has no phone layout yet, and offers its desktop
   version. **To take a page off the list**, draw its `Phone.svelte` and set its `layout` to `ready`. A new page goes on
   the list only when its phone layout has an issue of its own.
-- **A pull request's tabs** may wait one by one: `WAITING_TABS`, in the same file, names each tab that has no phone layout
-  yet and its issue. The page then says so on that tab only. **To take a tab off the list**, draw a
-  `Phone<Tab>.svelte`, show it in `packages/web/src/lib/pr/Phone.svelte`, and remove its line.
+- **A pull request's tabs** (`PR_TABS`, in the same file) each have a `Phone<Tab>.svelte`, which
+  `packages/web/src/lib/pr/Phone.svelte` shows. A phone mounts only the tab that shows: what must outlive a change of tab
+  (what is set up, how far a list was scrolled) lives in the tab's class, which the page makes.
 - **Its test** uses `test.use({ ...devices['iPhone 15'] })` and `.tap()`, as `e2e/phone-inbox.spec.ts` does, and calls
   `fits(page, '…')` (`e2e/phone.ts`) on each screen: at three sizes, everything tapped is at least 44 px, nothing scrolls
   sideways and a field's text is at least 16 px.
 
 Three checks in `packages/web/src/lib/source-guards.test.ts` fail otherwise: a file named `Desktop….svelte` or
 `Phone….svelte` that calls the server, a page with neither a phone layout nor a place on the list, and a pull request's tab
-with neither or both.
+with no phone layout.
 
 ## 6. Feature flags
 

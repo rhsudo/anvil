@@ -49,14 +49,8 @@ const PAGES: Record<RouteId, PhonePage> = {
 	'/workbench': { tab: 'review', name: 'VS Code', layout: 'never' }
 };
 
+/** A pull request's tabs: a phone draws each with a `Phone<Tab>.svelte`, which lib/pr/Phone.svelte shows. */
 export const PR_TABS = ['summary', 'changes', 'commits', 'checks', 'guide', 'review'] as const;
-export type PrTab = (typeof PR_TABS)[number];
-/** A pull request's tabs that wait for a phone layout, each with the issue that will draw it: the phone says so on the tab,
- * and offers its desktop version. The others are drawn by a `Phone<Tab>.svelte` that lib/pr/Phone.svelte shows. */
-export const WAITING_TABS: Partial<Record<PrTab, `ANVIL-${number}`>> = {
-	guide: 'ANVIL-444',
-	review: 'ANVIL-444'
-};
 
 /** The page at this address. What is open in the Inbox (its query) is a page of its own on the phone, opened from the list. */
 export function phonePage(route: RouteId, query: Parameters<typeof openOf>[0]): PhonePage {
