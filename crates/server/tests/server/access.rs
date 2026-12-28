@@ -1174,6 +1174,7 @@ async fn from_the_app(s: &Served, method: &str, body: Value) -> (u16, Value) {
             Frame::Chunk(bytes) => answer.extend_from_slice(&bytes),
             Frame::End => break,
             Frame::Error(e) => panic!("{method}: {e}"),
+            Frame::Size(_) => panic!("{method}: a terminal's frame"),
         }
     }
     (code, serde_json::from_slice(&answer).unwrap())

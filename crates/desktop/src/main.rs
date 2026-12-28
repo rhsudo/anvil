@@ -368,6 +368,7 @@ fn to(channel: Channel<InvokeResponseBody>) -> impl FnMut(Frame) -> bool + Send 
                 json!({"head": {"status": status, "headers": headers}}).to_string(),
             ),
             Frame::Chunk(bytes) => InvokeResponseBody::Raw(bytes.to_vec()),
+            Frame::Size(size) => InvokeResponseBody::Json(size.json()),
             Frame::End => InvokeResponseBody::Json(json!({"end": true}).to_string()),
             Frame::Error(message) => {
                 InvokeResponseBody::Json(json!({"error": message}).to_string())
@@ -397,7 +398,7 @@ async fn terminal_open(
     }
 }
 
-/// Keys (`bytes`) or the view's size (`text`, `{"resize":[cols,rows]}`). Not `async`: sync commands run one after
+/// Keys (`bytes`), or the view's size and that it was used (`text`, `terminals::control`). Not `async`: sync commands run one after
 /// another on the main thread, so keystrokes reach the session in the order they were typed.
 #[tauri::command]
 fn terminal_send(app: AppHandle, view: u64, bytes: Option<Vec<u8>>, text: Option<String>) {

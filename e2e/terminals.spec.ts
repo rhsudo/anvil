@@ -993,3 +993,101 @@ test("Revoke agents' access asks first, then says it is done", async ({
   await revoke.click();
   await expect(said).toContainText("Not revoked:");
 });
+
+// A session has one size, the size of the window used last (docs/decisions.md): the other window draws it at that size
+// and says so, until a click there or the first one's closing gives it its own.
+test("two windows on one session agree on its size: the one used last sets it", async ({
+  page,
+  context,
+}) => {
+  await setCommands(page, fake);
+  /** How many times each window asked the CLI to repaint (Ctrl+L). */
+  const repaints = new Map<Page, number>();
+  const watch = (p: Page) => {
+    repaints.set(p, 0);
+    p.on("websocket", (ws) =>
+      ws.on("framesent", ({ payload }) => {
+        if (payload.toString() === "\x0c") repaints.set(p, repaints.get(p)! + 1);
+      }),
+    );
+  };
+  const rows = (p: Page) => screen(p).locator("> div").count();
+  const notice = (p: Page) =>
+    p.getByRole("button", {
+      name: "This session fits another screen. Click to fit it here.",
+    });
+  try {
+    const dir = repo();
+    watch(page);
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await page.goto("/local");
+    await page.getByRole("button", { name: "+ Repository" }).click();
+    await page.getByLabel("Repository folder").fill(dir);
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    await page
+      .getByRole("region", { name: basename(dir), exact: true })
+      .getByRole("button", { name: "New session in main" })
+      .click();
+    await page.getByRole("button", { name: "Start" }).click();
+    await expect(screen(page)).toContainText("ready");
+    const href = (await page
+      .getByTestId("repo-side-panel")
+      .getByRole("link", { name: "Session page" })
+      .getAttribute("href"))!;
+    await page.goto(href);
+    await expect(screen(page)).toContainText("ready");
+    await expect(notice(page)).toHaveCount(0);
+    await expect.poll(() => repaints.get(page)).toBeGreaterThan(0);
+    const tall = await rows(page);
+
+    // Opened in a smaller window: both have its size, and only the first says so.
+    const second = await context.newPage();
+    watch(second);
+    await second.setViewportSize({ width: 900, height: 600 });
+    const asked = repaints.get(page);
+    await second.goto(href);
+    await expect(screen(second)).toContainText("ready");
+    await expect(notice(page)).toBeVisible();
+    await expect(notice(second)).toHaveCount(0);
+    const short = await rows(second);
+    expect(short).toBeLessThan(tall);
+    await expect.poll(() => rows(page)).toBe(short);
+    await expect.poll(() => repaints.get(second)).toBeGreaterThan(0);
+
+    // A line longer than the smaller window wraps at the same place in both.
+    await second.getByTestId("terminal").click();
+    await second.keyboard.type("x".repeat(200));
+    await second.keyboard.press("Enter");
+    await expect(screen(second)).toContainText("you said: x");
+    await expect
+      .poll(() => screen(page).innerText())
+      .toBe(await screen(second).innerText());
+
+    // The first window changes size: its session does not.
+    await page.setViewportSize({ width: 1500, height: 900 });
+    await page.waitForTimeout(1000);
+    await expect(notice(page)).toBeVisible();
+    expect(await rows(second)).toBe(short);
+    expect(repaints.get(page)).toBe(asked);
+
+    // A click there takes it over, at the size the window has now.
+    await notice(page).click();
+    await expect(notice(page)).toHaveCount(0);
+    await expect(notice(second)).toBeVisible();
+    await expect.poll(() => rows(page)).toBeGreaterThan(short);
+    const now = await rows(page);
+    await expect.poll(() => rows(second)).toBe(now);
+
+    // A key in the second takes it back; closing it gives the first its size again, with no click.
+    await second.getByTestId("terminal").locator("textarea").press("a");
+    await expect(notice(page)).toBeVisible();
+    await expect.poll(() => rows(page)).toBe(short);
+    await second.close();
+    await expect(notice(page)).toHaveCount(0);
+    await expect.poll(() => rows(page)).toBe(now);
+    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await dismissAll(page);
+  } finally {
+    await setCommands(page, "");
+  }
+});

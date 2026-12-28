@@ -13,7 +13,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::task::AbortHandle;
 use tower::ServiceExt;
 
-use crate::local::terminals::{Input, Terminals};
+use crate::local::terminals::{Input, Output, Terminals, ViewSize};
 
 /// One piece of a response.
 #[derive(Debug)]
@@ -23,6 +23,8 @@ pub enum Frame {
         headers: Vec<(String, String)>,
     },
     Chunk(Bytes),
+    /// A terminal view's session has this size; the `Chunk` with the screen drawn at it follows a change.
+    Size(ViewSize),
     End,
     /// The request never reached a handler, or the body failed midway.
     Error(String),
@@ -263,7 +265,7 @@ impl TerminalViews {
         });
     }
 
-    /// Keys or a resize for view `view`, in the order they're sent; false when the view has ended (the page hears so
+    /// Keys, or what the page says of view `view`, in the order they're sent; false when the view has ended (the page hears so
     /// from its `End`).
     pub fn send(&self, view: u64, input: Input) -> bool {
         self.views.send(view, input)
@@ -291,8 +293,12 @@ async fn watch(
     }) {
         return;
     }
-    while let Some(bytes) = output.recv().await {
-        if !sink(Frame::Chunk(bytes.into())) {
+    while let Some(output) = output.recv().await {
+        let frame = match output {
+            Output::Bytes(bytes) => Frame::Chunk(bytes.into()),
+            Output::Size(size) => Frame::Size(size),
+        };
+        if !sink(frame) {
             return;
         }
     }

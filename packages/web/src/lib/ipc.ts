@@ -8,6 +8,7 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 export type Message =
 	| ArrayBuffer
 	| { head: { status: number; headers: [string, string][] } }
+	| { size: [cols: number, rows: number]; inCharge: boolean }
 	| { end: true }
 	| { error: string };
 
@@ -65,7 +66,7 @@ export function makeIpcFetch(call: Invoke, ChannelOf: NewChannel): typeof fetch 
 				} else if ('end' in message) {
 					done = true;
 					stream?.close();
-				} else {
+				} else if ('error' in message) {
 					fail(new TypeError(message.error));
 				}
 			};
@@ -90,7 +91,7 @@ export const ipcFetch = makeIpcFetch(invoke, Channel);
 let nextView = firstId();
 
 /**
- * A terminal view in the app (goals/tauri, group 4): the part of `WebSocket` that `Terminal.svelte` uses, over the
+ * A terminal view in the app (goals/tauri, group 4): the part of `WebSocket` that `TerminalView` uses, over the
  * app's terminal commands instead of `/terminal/{id}`, so its reconnect logic stays the same. No token: only the app's
  * own page reaches these commands.
  */
@@ -98,7 +99,7 @@ export class IpcSocket {
 	readyState: number = WebSocket.CONNECTING;
 	binaryType = 'arraybuffer';
 	onopen: (() => void) | null = null;
-	onmessage: ((e: { data: ArrayBuffer }) => void) | null = null;
+	onmessage: ((e: { data: ArrayBuffer | string }) => void) | null = null;
 	onclose: (() => void) | null = null;
 	readonly #view = nextView++;
 	readonly #call: Invoke;
@@ -113,6 +114,8 @@ export class IpcSocket {
 			} else if ('head' in message) {
 				this.readyState = WebSocket.OPEN;
 				this.onopen?.();
+			} else if ('size' in message) {
+				this.onmessage?.({ data: JSON.stringify(message) });
 			} else {
 				// The session ended, or it isn't running.
 				this.readyState = WebSocket.CLOSED;
@@ -125,7 +128,7 @@ export class IpcSocket {
 		});
 	}
 
-	/** Keys as bytes; the view's size as its JSON text, as over the WebSocket. */
+	/** Keys as bytes; the view's size and use as their JSON text, as over the WebSocket. */
 	send(data: string | Uint8Array): void {
 		const input = typeof data === 'string' ? { text: data } : { bytes: [...data] };
 		this.#call('terminal_send', { view: this.#view, ...input }).catch(() => undefined);

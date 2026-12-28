@@ -114,7 +114,7 @@ function fakeView() {
 	);
 	const events: string[] = [];
 	socket.onopen = () => events.push('open');
-	socket.onmessage = (e) => events.push(`message:${new TextDecoder().decode(e.data)}`);
+	socket.onmessage = (e) => events.push(typeof e.data === 'string' ? `text:${e.data}` : `message:${new TextDecoder().decode(e.data)}`);
 	socket.onclose = () => events.push('close');
 	return { calls, socket, events, send: (m: Message) => channels[0].onmessage(m) };
 }
@@ -131,6 +131,16 @@ void test('a terminal view opens on the head, passes output on, and closes when 
 	assert.equal(socket.readyState, WebSocket.CLOSED);
 	send(new TextEncoder().encode('late').buffer);
 	assert.deepEqual(events, ['open', 'message:ready', 'close']);
+});
+
+void test("the app's terminal view hears the session's size", () => {
+	const { socket, events, send } = fakeView();
+	send(head);
+	send({ size: [53, 20], inCharge: false });
+	send(new TextEncoder().encode('drawn').buffer);
+	// The text a browser's WebSocket gets, in its place before the screen drawn at that size; the view stays open.
+	assert.deepEqual(events, ['open', 'text:{"size":[53,20],"inCharge":false}', 'message:drawn']);
+	assert.equal(socket.readyState, WebSocket.OPEN);
 });
 
 void test('a session that is not running closes the view without opening it', () => {

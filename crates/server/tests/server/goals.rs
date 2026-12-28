@@ -3,7 +3,7 @@
 //! plan's groups; End, Continue and corrections work on the stored goal. JSON-RPC through `anvil mcp`, as a CLI sends it.
 
 use crate::support;
-use anvil_server::local::terminals::StallState;
+use anvil_server::local::terminals::{Output, StallState};
 
 use std::path::Path;
 use std::time::Duration;
@@ -12851,8 +12851,11 @@ async fn screen_until(a: &Anvil, id: &str, until: &str, wait: Duration) -> Strin
     let deadline = tokio::time::Instant::now() + wait;
     let mut seen = String::new();
     while !seen.contains(until)
-        && let Ok(Some(bytes)) = tokio::time::timeout_at(deadline, out.recv()).await
+        && let Ok(Some(output)) = tokio::time::timeout_at(deadline, out.recv()).await
     {
+        let Output::Bytes(bytes) = output else {
+            continue;
+        };
         seen.push_str(&String::from_utf8_lossy(&bytes));
     }
     seen

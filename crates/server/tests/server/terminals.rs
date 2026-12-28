@@ -2330,3 +2330,327 @@ async fn anvil_pause_keeps_a_waiting_review_from_its_turn() {
         .unwrap();
     session_until(&a.base, &second, |s| s["state"] == "running").await;
 }
+
+/// An agent CLI stand-in that prints `size:<cols>x<rows>` whenever its terminal is resized.
+const SIZED: &str = concat!(
+    "node \"",
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/fake-cli/fake-cli.mjs\""
+);
+
+/// A session of `SIZED` started at 100×30, in a fresh Anvil.
+async fn sized() -> (tempfile::TempDir, String, String) {
+    let (dir, base) = setup().await;
+    let (status, _) = call(
+        &base,
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "terminals": { "claudeCommand": SIZED } } }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let id = start(&base, dir.path(), "").await;
+    let mut s = view(&base, &id).await;
+    read_until(&mut s, "ready").await;
+    (dir, base, id)
+}
+
+/// Says something of a view, as its page does.
+async fn say(s: &mut Socket, what: Value) {
+    s.send(Message::Text(what.to_string().into()))
+        .await
+        .unwrap();
+}
+
+/// Reads until the view is told this size and gets the screen drawn anew at it; returns all output on the way.
+async fn drawn_at(s: &mut Socket, size: (u16, u16), in_charge: bool) -> String {
+    let want = json!({ "size": [size.0, size.1], "inCharge": in_charge });
+    let mut seen = String::new();
+    let mut told = false;
+    let read = async {
+        while let Some(Ok(m)) = s.next().await {
+            match m {
+                Message::Text(t) => told = serde_json::from_str::<Value>(&t).unwrap() == want,
+                Message::Binary(b) => {
+                    seen.push_str(&String::from_utf8_lossy(&b));
+                    if told && b.starts_with(b"\x1bc") {
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("the view closed");
+    };
+    if tokio::time::timeout(Duration::from_secs(30), read)
+        .await
+        .is_err()
+    {
+        panic!("never drawn at {want}; saw {seen:?}");
+    }
+    seen
+}
+
+/// `drawn_at`, for a view in charge, and the CLI has said that its terminal has this size: in the screen, or after it.
+async fn resized_to(s: &mut Socket, cols: u16, rows: u16) {
+    let seen = drawn_at(s, (cols, rows), true).await;
+    let said = format!("size:{cols}x{rows}");
+    if !seen.contains(&said) {
+        read_until(s, &said).await;
+    }
+}
+
+/// What the view is told, and what its session prints, in the next second.
+async fn within_a_second(s: &mut Socket) -> (Vec<Value>, String) {
+    let (mut told, mut seen) = (vec![], String::new());
+    let until = tokio::time::Instant::now() + Duration::from_secs(1);
+    while let Ok(Some(Ok(m))) = tokio::time::timeout_at(until, s.next()).await {
+        match m {
+            Message::Text(t) => told.push(serde_json::from_str(&t).unwrap()),
+            Message::Binary(b) => seen.push_str(&String::from_utf8_lossy(&b)),
+            _ => {}
+        }
+    }
+    (told, seen)
+}
+
+#[tokio::test]
+async fn the_view_used_last_sets_the_sessions_size() {
+    pty_or_skip!();
+    let (_dir, base, id) = sized().await;
+    let mut mac = view(&base, &id).await;
+    say(&mut mac, json!({ "resize": [200, 50], "used": true })).await;
+    resized_to(&mut mac, 200, 50).await;
+
+    // Opened on the phone: both get its size.
+    let mut phone = view(&base, &id).await;
+    say(&mut phone, json!({ "resize": [53, 20], "used": true })).await;
+    resized_to(&mut phone, 53, 20).await;
+    drawn_at(&mut mac, (53, 20), false).await;
+    within_a_second(&mut mac).await;
+
+    // The Mac's window changes, and its terminal answers a program by itself: neither is the reader's act.
+    say(&mut mac, json!({ "resize": [180, 40] })).await;
+    mac.send(Message::Binary(b"\x1b[0n".to_vec().into()))
+        .await
+        .unwrap();
+    let (told, seen) = within_a_second(&mut phone).await;
+    assert!(
+        told.is_empty() && !seen.contains("size:"),
+        "{told:?} {seen:?}"
+    );
+
+    // A click there: the session gets the size its window has now.
+    say(&mut mac, json!({ "used": true })).await;
+    resized_to(&mut mac, 180, 40).await;
+    drawn_at(&mut phone, (180, 40), false).await;
+
+    // Its window changes while it is in charge: the session follows.
+    say(&mut mac, json!({ "resize": [170, 40] })).await;
+    drawn_at(&mut phone, (170, 40), false).await;
+
+    // A size no terminal has changes nothing.
+    say(&mut mac, json!({ "resize": [0, 0] })).await;
+    let (told, _) = within_a_second(&mut phone).await;
+    assert!(told.is_empty(), "{told:?}");
+}
+
+#[tokio::test]
+async fn a_view_that_leaves_gives_the_size_back_to_the_one_used_before() {
+    pty_or_skip!();
+    let (_dir, base, id) = sized().await;
+    let mut mac = view(&base, &id).await;
+    say(&mut mac, json!({ "resize": [200, 50], "used": true })).await;
+    drawn_at(&mut mac, (200, 50), true).await;
+    let mut tab = view(&base, &id).await;
+    say(&mut tab, json!({ "resize": [90, 25] })).await;
+    drawn_at(&mut tab, (200, 50), false).await;
+
+    let phone = async || {
+        let mut phone = view(&base, &id).await;
+        say(&mut phone, json!({ "resize": [53, 20], "used": true })).await;
+        drawn_at(&mut phone, (53, 20), true).await;
+        phone
+    };
+    // Closed as its page closes it.
+    let mut closed = phone().await;
+    drawn_at(&mut mac, (53, 20), false).await;
+    closed.close(None).await.unwrap();
+    drawn_at(&mut mac, (200, 50), true).await;
+
+    // Its connection drops with no goodbye.
+    let dropped = phone().await;
+    drawn_at(&mut mac, (53, 20), false).await;
+    drop(dropped);
+    drawn_at(&mut mac, (200, 50), true).await;
+
+    // A locked phone: its connection stays, and nothing answers on it.
+    let locked = phone().await;
+    drawn_at(&mut mac, (53, 20), false).await;
+    drawn_at(&mut mac, (200, 50), true).await;
+    drop(locked);
+
+    // One that isn't in charge leaves: nothing changes. The last one leaves: the session keeps its size.
+    drop(tab);
+    let (told, _) = within_a_second(&mut mac).await;
+    assert!(told.is_empty(), "{told:?}");
+    drop(mac);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let mut late = view(&base, &id).await;
+    say(&mut late, json!({ "resize": [90, 25] })).await;
+    drawn_at(&mut late, (200, 50), false).await;
+}
+
+#[tokio::test]
+async fn after_a_restart_a_view_not_in_charge_is_told_the_sessions_size() {
+    pty_or_skip!();
+    let (dir, base, id) = sized().await;
+    let mut phone = view(&base, &id).await;
+    say(&mut phone, json!({ "resize": [53, 20], "used": true })).await;
+    resized_to(&mut phone, 53, 20).await;
+    drop(phone);
+
+    // The Mac's page, not in charge before, connects first.
+    let again = serve(&dir.path().join("anvil.db")).await;
+    list_until(&again, |l| l.len() == 1 && l[0]["running"] == true).await;
+    let mut mac = view(&again, &id).await;
+    say(&mut mac, json!({ "resize": [200, 50] })).await;
+    drawn_at(&mut mac, (53, 20), false).await;
+    let (told, seen) = within_a_second(&mut mac).await;
+    assert!(
+        told.is_empty() && !seen.contains("size:"),
+        "{told:?} {seen:?}"
+    );
+
+    // The phone comes back, in charge as it was; then it leaves, and the Mac gets its size.
+    let mut phone = view(&again, &id).await;
+    say(&mut phone, json!({ "resize": [53, 20], "used": true })).await;
+    drawn_at(&mut phone, (53, 20), true).await;
+    drop(phone);
+    drawn_at(&mut mac, (200, 50), true).await;
+}
+
+/// A session whose row has no size (from before sizes were stored) takes the first view's, used or not.
+#[tokio::test]
+async fn a_session_with_no_stored_size_takes_the_first_views() {
+    pty_or_skip!();
+    let (dir, base, id) = sized().await;
+    let pool = anvil_server::open_db(&dir.path().join("anvil.db"))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE terminals SET cols = NULL, rows = NULL WHERE id = ?")
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let mut first = view(&base, &id).await;
+    say(&mut first, json!({ "resize": [120, 40] })).await;
+    resized_to(&mut first, 120, 40).await;
+}
+
+/// Keys that come in a burst (a paste, dictation) while the session changes size all arrive, in order. The CLI prints all
+/// the time: a helper's view that is left while it writes drops the keys it hasn't read, so the server must see them taken before it takes a new view.
+#[tokio::test]
+async fn keys_typed_across_a_resize_arrive_in_order() {
+    pty_or_skip!();
+    let (dir, base) = setup().await;
+    let (status, _) = call(
+        &base,
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "terminals": { "claudeCommand":
+            "sh -c 'stty raw -echo; while printf \"busy\\n\"; do :; done & head -c 20000 > typed; exec cat' busy" } } }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let id = start(&base, dir.path(), "").await;
+    let mut s = view(&base, &id).await;
+    read_until(&mut s, "busy").await;
+    let (mut keys, mut output) = s.split();
+    tokio::spawn(async move { while let Some(Ok(_)) = output.next().await {} });
+    let typed: String = (10000..14000).map(|i| i.to_string()).collect();
+    for (i, key) in typed.chars().enumerate() {
+        if i % 500 == 0 {
+            let resize = json!({ "resize": [80 + i / 500, 24], "used": true });
+            keys.send(Message::Text(resize.to_string().into()))
+                .await
+                .unwrap();
+        }
+        keys.send(Message::Binary(key.to_string().into_bytes().into()))
+            .await
+            .unwrap();
+    }
+    let file = dir.path().join("typed");
+    until("every key", || {
+        std::fs::read_to_string(&file).is_ok_and(|l| l.len() == typed.len())
+    })
+    .await;
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), typed);
+}
+
+/// Anvil refuses a helper of another version until the reader restarts it, which stops every session: so an update
+/// that changes these lines stops what runs. A change here must be worth that, and raises `PROTOCOL`.
+#[test]
+fn the_session_helpers_protocol_is_unchanged() {
+    use anvil_server::local::pty::{In, Out, PROTOCOL, Request};
+    assert_eq!(PROTOCOL, 3);
+    fn line(v: &impl serde::Serialize) -> String {
+        serde_json::to_string(v).unwrap()
+    }
+    let id = || "s".to_owned();
+    for (sent, want) in [
+        (line(&Request::Hello), r#"{"op":"hello"}"#),
+        (line(&Request::List), r#"{"op":"list"}"#),
+        (
+            line(&Request::Spawn {
+                id: id(),
+                argv: vec!["sh".into()],
+                cwd: "/".into(),
+                cols: 80,
+                rows: 24,
+                env: vec![("A".into(), "b".into())],
+            }),
+            r#"{"op":"spawn","id":"s","argv":["sh"],"cwd":"/","cols":80,"rows":24,"env":[["A","b"]]}"#,
+        ),
+        (
+            line(&Request::Kill { id: id() }),
+            r#"{"op":"kill","id":"s"}"#,
+        ),
+        (line(&Request::KillAll), r#"{"op":"killAll"}"#),
+        (
+            line(&Request::Seen { id: id() }),
+            r#"{"op":"seen","id":"s"}"#,
+        ),
+        (
+            line(&Request::TypeLine {
+                id: id(),
+                line: "hi".into(),
+            }),
+            r#"{"op":"typeLine","id":"s","line":"hi"}"#,
+        ),
+        (
+            line(&Request::Attach {
+                id: id(),
+                size: Some((53, 20)),
+            }),
+            r#"{"op":"attach","id":"s","size":[53,20]}"#,
+        ),
+        (line(&Request::Shutdown), r#"{"op":"shutdown"}"#),
+        (line(&Out { out: "eA==".into() }), r#"{"out":"eA=="}"#),
+        (
+            line(&In {
+                input: Some("eA==".into()),
+                resize: None,
+            }),
+            r#"{"input":"eA=="}"#,
+        ),
+        (
+            line(&In {
+                input: None,
+                resize: Some((53, 20)),
+            }),
+            r#"{"resize":[53,20]}"#,
+        ),
+    ] {
+        assert_eq!(sent, want);
+    }
+}

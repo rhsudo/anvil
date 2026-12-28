@@ -1070,6 +1070,8 @@ pub struct QueuePause(pub Vec<String>);
 pub struct QueueResume(pub Vec<String>);
 pub struct QuietPause;
 pub struct QuietResume;
+/// A view opened session `.0`; `.1` is the first thing it said of itself. Answers its number and what it is told.
+pub struct ViewOpened(pub String, pub Control);
 
 // Every call may wait on the helper, whose requests have their own timeouts (`request_at`), or on a call queued behind
 // one that does.
@@ -1101,6 +1103,7 @@ requests!(TerminalsServer, Call {
     StallCandidates => Result<Vec<StallCandidate>, AppError>, timeout = INFINITY;
     SetStall => Result<(), AppError>, timeout = INFINITY;
     RestartCli => Result<(), AppError>, timeout = INFINITY;
+    ViewOpened => (u64, watch::Receiver<Told>), timeout = INFINITY;
 });
 
 /// A supervised session's worker asks for its CLI: adopted if it runs, else its conversation is resumed.
@@ -1110,6 +1113,10 @@ pub struct MarkSeen(pub String);
 pub struct Relist;
 /// What became of a line typed into a session.
 pub struct Tried(pub String, pub TypeOutcome);
+/// View `.1` of session `.0` was used, or wants another size.
+pub struct ViewSaid(pub String, pub u64, pub Control);
+/// View `.1` of session `.0` is gone.
+pub struct ViewLeft(pub String, pub u64);
 
 casts!(
     TerminalsServer,
@@ -1117,7 +1124,9 @@ casts!(
         Ensure,
         MarkSeen,
         Relist,
-        Tried
+        Tried,
+        ViewSaid,
+        ViewLeft
     }
 );
 
@@ -1137,6 +1146,85 @@ struct Supervised {
     spawned: bool,
 }
 
+/// What a view is told of its session.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Told {
+    /// `None` until a view has set it (a session from before sizes were stored).
+    size: Option<(u16, u16)>,
+    in_charge: bool,
+    /// Counts the size's changes: a view that missed one still has to draw anew.
+    change: u64,
+}
+
+struct OpenView {
+    n: u64,
+    /// The size its window has room for.
+    wants: Option<(u16, u16)>,
+    used: bool,
+    told: watch::Sender<Told>,
+}
+
+/// A session's open views. The session has the size of the one in charge: the one used last.
+#[derive(Default)]
+struct Views {
+    /// Those never used first (the newest last), then the others in the order they were used.
+    open: Vec<OpenView>,
+    /// Whether the last of `open` is in charge. Not so after a restart, until a view is used: the size stays.
+    taken: bool,
+    size: Option<(u16, u16)>,
+    change: u64,
+}
+
+impl Views {
+    fn add(&mut self, view: OpenView) {
+        let at = self.open.iter().position(|v| v.used);
+        self.open.insert(at.unwrap_or(self.open.len()), view);
+    }
+
+    fn said(&mut self, n: u64, said: Control) {
+        let Some(at) = self.open.iter().position(|v| v.n == n) else {
+            return;
+        };
+        let wants = said.resize.filter(|&(cols, rows)| cols > 0 && rows > 0);
+        if wants.is_some() {
+            self.open[at].wants = wants;
+        }
+        // A session with no size yet takes the first view's.
+        if said.used || (self.size.is_none() && wants.is_some()) {
+            let mut view = self.open.remove(at);
+            view.used = true;
+            self.open.push(view);
+            self.taken = true;
+        }
+    }
+
+    /// The one used before a view in charge takes over from it.
+    fn left(&mut self, n: u64) {
+        self.open.retain(|v| v.n != n);
+        if let Some(view) = self.open.last_mut().filter(|_| self.taken) {
+            view.used = true;
+        }
+    }
+
+    /// The size the session should get, when it hasn't.
+    fn wanted(&self) -> Option<(u16, u16)> {
+        let view = self.open.last().filter(|_| self.taken)?;
+        view.wants.filter(|&w| Some(w) != self.size)
+    }
+
+    fn tell(&self) {
+        for (i, view) in self.open.iter().enumerate() {
+            let now = Told {
+                size: self.size,
+                in_charge: self.taken && i + 1 == self.open.len(),
+                change: self.change,
+            };
+            view.told
+                .send_if_modified(|t| std::mem::replace(t, now) != now);
+        }
+    }
+}
+
 /// The `terminals` server: the one conversation with the helper about what runs, so a session is never spawned twice.
 pub struct TerminalsServer {
     shared: Arc<Shared>,
@@ -1150,6 +1238,9 @@ pub struct TerminalsServer {
     supervised: HashMap<String, Supervised>,
     /// The last supervisor's number.
     started: u64,
+    views: HashMap<String, Views>,
+    /// The last view's number.
+    opened: u64,
 }
 
 impl GenServer for TerminalsServer {
@@ -1169,6 +1260,8 @@ impl GenServer for TerminalsServer {
             problem: None,
             supervised: HashMap::new(),
             started: 0,
+            views: HashMap::new(),
+            opened: 0,
         };
         // Another version is recorded as the problem; a helper that does not answer is started on the first session.
         if s.shared.socket.exists() {
@@ -1509,7 +1602,118 @@ impl HandleCast<MarkSeen> for TerminalsServer {
     }
 }
 
+impl HandleCall<ViewOpened> for TerminalsServer {
+    async fn handle_call(
+        &mut self,
+        ViewOpened(id, said): ViewOpened,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, ViewOpened> {
+        if !self.views.contains_key(&id) {
+            let size = self.stored_size(&id).await;
+            self.views.insert(
+                id.clone(),
+                Views {
+                    size,
+                    ..Default::default()
+                },
+            );
+        }
+        self.opened += 1;
+        let n = self.opened;
+        let (told, hears) = watch::channel(Told::default());
+        let views = self.views.get_mut(&id).expect("inserted above");
+        views.add(OpenView {
+            n,
+            wants: None,
+            used: false,
+            told,
+        });
+        views.said(n, said);
+        self.settle(&id).await;
+        Reply::now((n, hears))
+    }
+}
+
+impl HandleCast<ViewSaid> for TerminalsServer {
+    async fn handle_cast(&mut self, ViewSaid(id, n, said): ViewSaid, _: &Ctx<Self>) -> Flow {
+        if let Some(views) = self.views.get_mut(&id) {
+            views.said(n, said);
+            self.settle(&id).await;
+        }
+        Flow::Continue
+    }
+}
+
+impl HandleCast<ViewLeft> for TerminalsServer {
+    async fn handle_cast(&mut self, ViewLeft(id, n): ViewLeft, _: &Ctx<Self>) -> Flow {
+        if let Some(views) = self.views.get_mut(&id) {
+            views.left(n);
+            if views.open.is_empty() {
+                self.views.remove(&id);
+            } else {
+                self.settle(&id).await;
+            }
+        }
+        Flow::Continue
+    }
+}
+
 impl TerminalsServer {
+    /// The size its row has, for a session some view has sized.
+    async fn stored_size(&self, id: &str) -> Option<(u16, u16)> {
+        let row: Result<Option<(Option<u16>, Option<u16>)>, _> =
+            sqlx::query_as("SELECT cols, rows FROM terminals WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&self.shared.pool)
+                .await;
+        match row {
+            Ok(row) => row.and_then(|(cols, rows)| cols.zip(rows)),
+            Err(e) => {
+                eprintln!("anvil: reading session {id}'s size failed: {e}");
+                None
+            }
+        }
+    }
+
+    /// Gives session `id` the size of the view in charge when it has another, then tells every view. Only here is a
+    /// session resized while it runs: were views to do it, a slow one could put an old size back.
+    async fn settle(&mut self, id: &str) {
+        let Some(size) = self.views.get(id).map(Views::wanted) else {
+            return;
+        };
+        if let Some((cols, rows)) = size {
+            // The helper resizes as it attaches; this view then closes, unread.
+            let attach = Request::Attach {
+                id: id.to_owned(),
+                size,
+            };
+            match self.request(&attach).await {
+                Ok(pty::Reply { error: None, .. }) => {
+                    if let Some(views) = self.views.get_mut(id) {
+                        views.size = size;
+                        views.change += 1;
+                    }
+                    let stored =
+                        sqlx::query("UPDATE terminals SET cols = ?, rows = ? WHERE id = ?")
+                            .bind(cols)
+                            .bind(rows)
+                            .bind(id)
+                            .execute(&self.shared.pool)
+                            .await;
+                    if let Err(e) = stored {
+                        eprintln!("anvil: storing session {id}'s size failed: {e}");
+                    }
+                }
+                // It just ended: its views end too.
+                Ok(_) => {}
+                Err(e) => eprintln!("anvil: resizing session {id} failed: {e}"),
+            }
+        }
+        if let Some(views) = self.views.get(id) {
+            views.tell();
+        }
+    }
+
     async fn request(&self, request: &Request) -> std::io::Result<pty::Reply> {
         request_at(&self.shared.socket, request).await
     }
@@ -2014,7 +2218,8 @@ impl TerminalsServer {
         let driver = Driver::parse(&row.driver)
             .ok_or_else(|| AppError::Invalid(format!("Unknown driver: {}", row.driver)))?;
         let env = self.env(kind, purpose, driver, cwd, &row.id)?;
-        self.spawn(&row.id, &argv, &row.cwd, (0, 0), env).await?;
+        let size = self.stored_size(&row.id).await.unwrap_or_default();
+        self.spawn(&row.id, &argv, &row.cwd, size, env).await?;
         sqlx::query(
             "UPDATE terminals SET state = 'running', ended_ms = NULL, started_ms = ?, turn_ms = ?, \
              agent_session_id = COALESCE(NULLIF(agent_session_id, ''), id) WHERE id = ?",
@@ -2716,6 +2921,7 @@ impl TerminalsServer {
             if !waits {
                 self.spawn(&id, &argv, cwd, size, env).await?;
             }
+            let sized = Some(size).filter(|&(cols, rows)| cols > 0 && rows > 0);
             let agent_session = match (kind, resume) {
                 (Kind::Shell, _) => "",
                 // No conversation until its CLI starts: stopped before, there is none to resume.
@@ -2725,7 +2931,7 @@ impl TerminalsServer {
             };
             sqlx::query(
                 "INSERT INTO terminals (id, kind, cwd, argv, prompt, agent_session_id, started_ms, purpose, state, \
-                 issue_type, model, driver, ended_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 issue_type, model, driver, ended_ms, cols, rows) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&id)
             .bind(kind.as_str())
@@ -2741,6 +2947,8 @@ impl TerminalsServer {
             .bind(driver.as_str())
             // No process yet: `sync_rows` would end an open row the helper doesn't run.
             .bind(waits.then(now_ms))
+            .bind(sized.map(|(cols, _)| cols))
+            .bind(sized.map(|(_, rows)| rows))
             .execute(&self.shared.pool)
             .await?;
         }
@@ -2832,7 +3040,8 @@ impl TerminalsServer {
                 .map_err(AppError::Precondition)?,
         );
         let env = self.env(kind, purpose, driver, Path::new(&cwd), id)?;
-        self.spawn(id, &argv, &cwd, (0, 0), env).await?;
+        let size = self.stored_size(id).await.unwrap_or_default();
+        self.spawn(id, &argv, &cwd, size, env).await?;
         sqlx::query(
             "UPDATE terminals SET ended_ms = NULL, exit_code = 0, argv = ?, started_ms = ? WHERE id = ?",
         )
@@ -3014,7 +3223,8 @@ impl TerminalsServer {
                 .map_err(AppError::Precondition)?,
         );
         let env = self.env(kind, purpose, driver, Path::new(&cwd), id)?;
-        self.spawn(id, &argv, &cwd, (0, 0), env).await?;
+        let size = self.stored_size(id).await.unwrap_or_default();
+        self.spawn(id, &argv, &cwd, size, env).await?;
         sqlx::query(
             "UPDATE terminals SET argv = ?, started_ms = ?, ended_ms = NULL, exit_code = 0 WHERE id = ?",
         )
@@ -3270,25 +3480,54 @@ pub async fn socket(
     })
 }
 
-/// What a view sends a session: keys and paste, or its new size.
+/// What a view sends a session: keys and paste, or what it says of itself.
 pub enum Input {
     Bytes(Vec<u8>),
-    Resize(u16, u16),
+    Control(Control),
 }
 
-/// A view's control message, sent as text (`{"resize":[cols,rows]}`); anything else is ignored.
+/// What a view says of itself: the size it has room for, and that the reader used it (opened, tapped, clicked or typed
+/// in it). Its keys don't say so: a terminal also answers programs by itself.
+#[derive(serde::Deserialize, Default, Clone, Copy)]
+#[serde(default)]
+pub struct Control {
+    pub resize: Option<(u16, u16)>,
+    pub used: bool,
+}
+
+/// A view's control message, sent as text (`{"resize":[cols,rows],"used":true}`, either alone too); anything else is
+/// ignored.
 pub fn control(text: &str) -> Option<Input> {
-    #[derive(serde::Deserialize)]
-    struct Control {
-        resize: Option<(u16, u16)>,
+    serde_json::from_str(text).ok().map(Input::Control)
+}
+
+/// What a view gets of its session, in order: a `Size`, then the screen drawn at it, then output.
+#[derive(Debug)]
+pub enum Output {
+    Bytes(Vec<u8>),
+    Size(ViewSize),
+}
+
+/// The session's size, which a view draws at whatever its own.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewSize {
+    pub cols: u16,
+    pub rows: u16,
+    /// This view was used last, so the size is its own.
+    pub in_charge: bool,
+}
+
+impl ViewSize {
+    /// As the page reads it, over the WebSocket and the app's IPC alike.
+    pub fn json(&self) -> String {
+        serde_json::json!({ "size": [self.cols, self.rows], "inCharge": self.in_charge })
+            .to_string()
     }
-    let (cols, rows) = serde_json::from_str::<Control>(text).ok()?.resize?;
-    Some(Input::Resize(cols, rows))
 }
 
 /// The WebSocket's view of a session: its output, and the way to type.
 struct View {
-    output: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    output: tokio::sync::mpsc::Receiver<Output>,
     input: tokio::sync::mpsc::UnboundedSender<Input>,
 }
 
@@ -3300,7 +3539,7 @@ impl Terminals {
         &self,
         id: &str,
         typed: tokio::sync::mpsc::UnboundedReceiver<Input>,
-    ) -> Option<tokio::sync::mpsc::Receiver<Vec<u8>>> {
+    ) -> Option<tokio::sync::mpsc::Receiver<Output>> {
         // Just after a restart the list may not have asked the helper yet: ask once before refusing.
         if !self.running(id).await {
             self.sync().await;
@@ -3309,26 +3548,43 @@ impl Terminals {
             return None;
         }
         let (out, output) = tokio::sync::mpsc::channel(64);
-        tokio::spawn(view(self.shared.socket.clone(), id.to_owned(), out, typed));
+        tokio::spawn(view(
+            self.shared.socket.clone(),
+            self.server.clone(),
+            id.to_owned(),
+            out,
+            typed,
+        ));
         Some(output)
     }
 }
 
-/// The browser's side of a view: output as binary frames, keys as binary, the size as text.
+/// How often a browser's view is asked for a sign of life, and how long it may give none: a phone that is locked or out
+/// of reach closes nothing, and would keep the session at its size.
+const PING_EVERY: Duration = Duration::from_secs(5);
+const SILENT_FOR: Duration = Duration::from_secs(15);
+
+/// The browser's side of a view: output as binary frames, keys as binary, sizes as text.
 async fn over_socket(mut view: View, mut socket: WebSocket) {
+    let mut ping = tokio::time::interval(PING_EVERY);
+    let mut heard = tokio::time::Instant::now();
     loop {
-        tokio::select! {
-            bytes = view.output.recv() => match bytes {
-                Some(bytes) => {
-                    if socket.send(Message::Binary(bytes.into())).await.is_err() {
-                        return;
-                    }
-                }
+        let message = tokio::select! {
+            output = view.output.recv() => match output {
+                Some(Output::Bytes(bytes)) => Message::Binary(bytes.into()),
+                Some(Output::Size(size)) => Message::Text(size.json().into()),
                 // The session ended, or the helper went away.
                 // The page learns it ended from the close; a socket already gone has nobody to tell.
                 None => return socket.send(Message::Close(None)).await.unwrap_or_default(),
             },
+            _ = ping.tick() => {
+                if heard.elapsed() > SILENT_FOR {
+                    return;
+                }
+                Message::Ping(Default::default())
+            }
             msg = socket.recv() => {
+                heard = tokio::time::Instant::now();
                 let input = match msg {
                     Some(Ok(Message::Binary(bytes))) => Some(Input::Bytes(bytes.to_vec())),
                     Some(Ok(Message::Text(t))) => control(&t),
@@ -3340,7 +3596,13 @@ async fn over_socket(mut view: View, mut socket: WebSocket) {
                 {
                     return;
                 }
+                continue;
             }
+        };
+        // A browser that is gone stops taking output, which would hold this loop before its next ping.
+        match tokio::time::timeout(SILENT_FOR, socket.send(message)).await {
+            Ok(Ok(())) => {}
+            _ => return,
         }
     }
 }
@@ -3352,77 +3614,155 @@ fn line(w: &impl serde::Serialize) -> Option<Vec<u8>> {
     Some(line)
 }
 
-/// Joins a view to the helper's view of the session until either side ends.
+/// Tells the server that a view is gone, however its task ends (the app aborts it).
+struct Leaving {
+    server: Handle<TerminalsServer>,
+    id: String,
+    n: u64,
+}
+
+impl Drop for Leaving {
+    fn drop(&mut self) {
+        // A server that is down has forgotten its views already.
+        self.server
+            .cast(ViewLeft(std::mem::take(&mut self.id), self.n))
+            .ok();
+    }
+}
+
+type HelperView = (
+    tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
+    tokio::net::unix::OwnedWriteHalf,
+);
+
+/// The helper's own view of a session: the screen drawn at the session's size, then output.
+async fn helper_view(helper: &Path, id: &str) -> Option<HelperView> {
+    let (read, mut write) = UnixStream::connect(helper).await.ok()?.into_split();
+    let mut lines = BufReader::new(read).lines();
+    // No size: only the server resizes a session (`settle`).
+    let attach = Request::Attach {
+        id: id.to_owned(),
+        size: None,
+    };
+    write.write_all(&line(&attach)?).await.ok()?;
+    let accepted = lines.next_line().await.ok()??;
+    let reply: pty::Reply = serde_json::from_str(&accepted).ok()?;
+    reply.error.is_none().then_some((lines, write))
+}
+
+/// Ends a helper's view once it has taken every key sent to it, so none is lost or passed by a later one. What it
+/// still prints is in the next view's screen.
+async fn finish((mut lines, mut write): HelperView) {
+    if write.shutdown().await.is_ok() {
+        let rest = async { while let Ok(Some(_)) = lines.next_line().await {} };
+        tokio::time::timeout(Duration::from_secs(5), rest)
+            .await
+            .ok();
+    }
+}
+
+/// Joins a view to the helper's view of the session until either side ends. At each change of the session's size it
+/// takes a new view from the helper, so its page gets the size and then the whole screen at it, never one at the
+/// size of the other.
 async fn view(
     helper: PathBuf,
+    server: Handle<TerminalsServer>,
     id: String,
-    out: tokio::sync::mpsc::Sender<Vec<u8>>,
+    out: tokio::sync::mpsc::Sender<Output>,
     mut typed: tokio::sync::mpsc::UnboundedReceiver<Input>,
 ) {
-    let Ok(stream) = UnixStream::connect(&helper).await else {
-        return;
-    };
-    let (read, mut write) = stream.into_split();
-    let mut lines = BufReader::new(read).lines();
-    // A view sends its size first: it goes with the attach, so the redraw is drawn at the view's width.
+    // A page says its size first, and whether the reader opened it: the session has it before the screen is drawn.
     let first = tokio::time::timeout(Duration::from_millis(500), typed.recv())
         .await
         .ok()
         .flatten();
-    let (size, pending) = match first {
-        Some(Input::Resize(cols, rows)) => (Some((cols, rows)), None),
-        other => (None, other),
+    let (said, mut pending) = match first {
+        Some(Input::Control(said)) => (said, None),
+        Some(Input::Bytes(bytes)) => (Control::default(), Some(bytes)),
+        None => (Control::default(), None),
     };
-    let Some(attach) = line(&Request::Attach { id, size }) else {
+    let Ok((n, mut told)) = server.send(ViewOpened(id.clone(), said)).await else {
         return;
     };
-    let accepted = match write.write_all(&attach).await {
-        Ok(()) => lines.next_line().await.ok().flatten(),
-        Err(_) => None,
+    let _leaving = Leaving {
+        server: server.clone(),
+        id: id.clone(),
+        n,
     };
-    if accepted
-        .and_then(|l| serde_json::from_str::<pty::Reply>(&l).ok())
-        .is_none_or(|r| r.error.is_some())
-    {
-        return;
-    }
-    // Keystrokes that came before any size go on after the attach.
-    if let Some(Input::Bytes(bytes)) = pending {
-        let typed = In {
-            input: Some(B64.encode(&bytes)),
-            ..Default::default()
-        };
-        let Some(l) = line(&typed) else { return };
-        if write.write_all(&l).await.is_err() {
+    let tell = async |now: Told| match now.size {
+        Some((cols, rows)) => {
+            let size = ViewSize {
+                cols,
+                rows,
+                in_charge: now.in_charge,
+            };
+            out.send(Output::Size(size)).await.is_ok()
+        }
+        None => true,
+    };
+    loop {
+        let drawn = *told.borrow_and_update();
+        if !tell(drawn).await {
             return;
         }
-    }
-    loop {
-        tokio::select! {
-            l = lines.next_line() => match l {
-                Ok(Some(l)) => {
-                    let Some(bytes) = serde_json::from_str::<Out>(&l).ok().and_then(|o| B64.decode(o.out).ok()) else {
+        let Some((mut lines, mut write)) = helper_view(&helper, &id).await else {
+            return;
+        };
+        // Reset first, so the screen replaces what the page has.
+        let mut start = b"\x1bc".to_vec();
+        loop {
+            let bytes = if let Some(bytes) = pending.take() {
+                bytes
+            } else {
+                tokio::select! {
+                    changed = told.changed() => {
+                        // The server restarted without its views: the page connects again.
+                        if changed.is_err() {
+                            return;
+                        }
+                        let now = *told.borrow();
+                        if now.change != drawn.change {
+                            break;
+                        }
+                        if !tell(now).await {
+                            return;
+                        }
                         continue;
-                    };
-                    if out.send(bytes).await.is_err() {
-                        return;
+                    }
+                    l = lines.next_line() => match l {
+                        Ok(Some(l)) => {
+                            let Some(bytes) = serde_json::from_str::<Out>(&l).ok().and_then(|o| B64.decode(o.out).ok()) else {
+                                continue;
+                            };
+                            start.extend(bytes);
+                            if out.send(Output::Bytes(std::mem::take(&mut start))).await.is_err() {
+                                return;
+                            }
+                            continue;
+                        }
+                        // The session ended, or the helper went away.
+                        _ => return,
+                    },
+                    input = typed.recv() => match input {
+                        Some(Input::Bytes(bytes)) => bytes,
+                        Some(Input::Control(said)) => {
+                            server.cast(ViewSaid(id.clone(), n, said)).ok();
+                            continue;
+                        }
+                        None => return,
                     }
                 }
-                // The session ended, or the helper went away.
-                _ => return,
-            },
-            input = typed.recv() => {
-                let w = match input {
-                    Some(Input::Bytes(bytes)) => In { input: Some(B64.encode(&bytes)), ..Default::default() },
-                    Some(Input::Resize(cols, rows)) => In { resize: Some((cols, rows)), ..Default::default() },
-                    None => return,
-                };
-                let Some(l) = line(&w) else { return };
-                if write.write_all(&l).await.is_err() {
-                    return;
-                }
+            };
+            let typed = In {
+                input: Some(B64.encode(&bytes)),
+                ..Default::default()
+            };
+            let Some(l) = line(&typed) else { return };
+            if write.write_all(&l).await.is_err() {
+                return;
             }
         }
+        finish((lines, write)).await;
     }
 }
 

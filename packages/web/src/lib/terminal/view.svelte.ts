@@ -1,0 +1,204 @@
+import { Terminal } from '@xterm/xterm';
+import { FitAddon } from '@xterm/addon-fit';
+import { terminal } from '../api.ts';
+import { sessions, socketToken } from '../terminals.svelte.ts';
+import { inTauri, IpcSocket } from '../ipc.ts';
+
+type Size = [cols: number, rows: number];
+
+/** What the reader does to a terminal; the bytes it sends don't tell, since it answers programs by itself. */
+const USES = ['pointerdown', 'keydown', 'paste'] as const;
+
+/**
+ * One view of a session: xterm.js over the session's WebSocket (the app's IPC). A session has one size, that of the view
+ * used last (docs/decisions.md): this view says which size it has room for and when the reader uses it, and draws at
+ * the size it is told, its own or not.
+ */
+export class TerminalView {
+	/** Why the view has no live session. */
+	closed = $state('');
+	/** The CLI's last copy didn't reach the clipboard. */
+	copyFailed = $state(false);
+	/** The session has the size of another view, which isn't this one's. */
+	elsewhere = $state(false);
+	/** Shows the view: connects the first time, else takes the session over, as any opening does. */
+	wake: () => void = () => {};
+	/** The reader used this view: the session gets its size. */
+	use: () => void = () => {};
+	readonly #id: string;
+
+	constructor(id: string) {
+		this.#id = id;
+	}
+
+	/** Draws the terminal in `box`; returns what ends the view. The session goes on. */
+	mount(box: HTMLElement): () => void {
+		const id = this.#id;
+		const term = new Terminal({
+			cursorBlink: true,
+			// The theme's code font (xterm draws on a canvas, so it takes the family, not the CSS variable).
+			fontFamily: getComputedStyle(box).getPropertyValue('--font-code').trim(),
+			fontSize: 13,
+			scrollback: 10_000,
+			allowProposedApi: true,
+			// Claude Code takes the mouse, so a plain drag is its own: Option+drag selects here, as in other Mac terminals.
+			macOptionClickForcesSelection: true
+		});
+		// Claude Code copies by asking its terminal to (OSC 52). Only the view the reader is in may write the clipboard,
+		// and none may read it: a `?` asks for its contents, and is left unanswered.
+		term.parser.registerOscHandler(52, (data) => {
+			const text = data.slice(data.indexOf(';') + 1);
+			if (text === '?' || !box.contains(document.activeElement)) return true;
+			try {
+				const bytes = Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+				navigator.clipboard.writeText(new TextDecoder().decode(bytes)).catch(() => (this.copyFailed = true));
+				this.copyFailed = false;
+			} catch {
+				this.copyFailed = true;
+			}
+			return true;
+		});
+		const fit = new FitAddon();
+		term.loadAddon(fit);
+		term.open(box);
+		fit.fit();
+		const seen = () => void terminal.markTerminalSeen({ id }).catch(() => {});
+		box.addEventListener('focusin', seen);
+
+		let ws: WebSocket | IpcSocket | undefined;
+		let stopped = false;
+		/** Connections in a row that opened and closed without a byte: the helper cannot attach the session. */
+		let empty = 0;
+		const encoder = new TextEncoder();
+		const send = (data: string | Uint8Array<ArrayBuffer>) => {
+			if (ws?.readyState === WebSocket.OPEN) ws.send(data);
+		};
+
+		/** The size this view has room for: the last one it had while its box isn't drawn. */
+		let room: Size = [term.cols, term.rows];
+		/** The session's size, as last told. */
+		let size: Size | undefined;
+		/** This view is in charge. The first connection takes the session over: the reader opened the view. */
+		let inCharge = true;
+		const measure = () => {
+			const d = fit.proposeDimensions();
+			if (d && !isNaN(d.cols) && !isNaN(d.rows)) room = [d.cols, d.rows];
+			this.elsewhere = !inCharge && !!size && String(size) !== String(room);
+		};
+		const say = (used: boolean) => send(JSON.stringify({ resize: room, used }));
+		this.use = () => {
+			measure();
+			say(true);
+		};
+		const used = () => {
+			if (!inCharge) this.use();
+		};
+		for (const event of USES) box.addEventListener(event, used, true);
+
+		const connect = async (fresh: boolean) => {
+			let token: string;
+			try {
+				token = await socketToken(fresh);
+			} catch {
+				// Anvil is restarting or unreachable: say so, and try again shortly.
+				this.closed = 'Could not reach Anvil. Retrying…';
+				if (!stopped) setTimeout(() => void connect(true), 2000);
+				return;
+			}
+			if (stopped) return;
+			let opened = false;
+			const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
+			// In the app, the view goes over IPC (the page's origin is the app's own, not Anvil's address).
+			ws = inTauri() ? new IpcSocket(id) : new WebSocket(`${scheme}://${location.host}/terminal/${encodeURIComponent(id)}`, [token]);
+			ws.binaryType = 'arraybuffer';
+			// What comes next is the screen drawn anew at another size.
+			let resized = true;
+			ws.onopen = () => {
+				opened = true;
+				this.closed = '';
+				measure();
+				// One that comes back takes the session over only if it had it.
+				say(inCharge);
+			};
+			let received = false;
+			ws.onmessage = (e: { data: unknown }) => {
+				if (typeof e.data === 'string') {
+					const told = JSON.parse(e.data) as { size: Size; inCharge: boolean };
+					if (String(told.size) !== String(size)) resized = true;
+					size = told.size;
+					inCharge = told.inCharge;
+					measure();
+					// Behind what is still being written, which was drawn at the size before.
+					term.write('', () => term.resize(...told.size));
+					return;
+				}
+				received = true;
+				empty = 0;
+				const bytes = new Uint8Array(e.data as ArrayBuffer);
+				if (!resized) return void term.write(bytes);
+				resized = false;
+				term.write(bytes, () => {
+					// At another size the screen is reflowed, and Claude Code then redraws its prompt area by its old row
+					// count, rows off. Ctrl+L makes it repaint whole; it keeps the conversation and what's typed. Once is
+					// enough: the view in charge asks.
+					if (inCharge && sessions.list.find((s) => s.id === id)?.kind === 'claude') send(encoder.encode('\x0c'));
+				});
+			};
+			ws.onclose = () => {
+				if (stopped) return;
+				// Open until now: Anvil restarted (the session lives on in its helper) or the session ended. Ask again;
+				// a refusal then says which.
+				if (opened && !received) empty++;
+				if (opened && empty < 2) return void setTimeout(() => void connect(true), 1000);
+				// Refused before opening: the token is stale (Anvil restarted) or the session is gone. Try once anew.
+				if (!opened && !fresh) return void connect(true);
+				this.closed = 'The session has ended.';
+			};
+		};
+		let connected = false;
+		this.wake = () => {
+			seen();
+			if (!connected) {
+				connected = true;
+				void connect(false);
+			} else {
+				this.use();
+			}
+			term.focus();
+		};
+
+		const typed = term.onData((d) => send(encoder.encode(d)));
+		// xterm sends \r for Shift+Enter as for Enter. ESC CR (Option+Enter's bytes) is what Claude Code and pi read as a
+		// new line in the prompt; false stops xterm's own \r, on keypress and keyup too.
+		term.attachCustomKeyEventHandler((e) => {
+			if (e.key !== 'Enter' || !e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return true;
+			if (e.type === 'keydown') send(encoder.encode('\x1b\r'));
+			return false;
+		});
+		const binary = term.onBinary((d) => send(Uint8Array.from(d, (c) => c.charCodeAt(0))));
+		// Each size draws the whole screen again in every view, so a box being dragged is measured once it rests.
+		let resting: ReturnType<typeof setTimeout> | undefined;
+		const observer = new ResizeObserver(() => {
+			clearTimeout(resting);
+			resting = setTimeout(() => {
+				const before = String(room);
+				measure();
+				if (String(room) !== before) say(false);
+			}, 100);
+		});
+		observer.observe(box);
+
+		return () => {
+			this.wake = this.use = () => {};
+			stopped = true;
+			clearTimeout(resting);
+			observer.disconnect();
+			typed.dispose();
+			binary.dispose();
+			box.removeEventListener('focusin', seen);
+			for (const event of USES) box.removeEventListener(event, used, true);
+			ws?.close();
+			term.dispose();
+		};
+	}
+}

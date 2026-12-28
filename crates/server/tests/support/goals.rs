@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use anvil_server::local::terminals::Output;
 use serde_json::{Value, json};
 
 use super::{call, serve_with_clock, stream};
@@ -688,7 +689,10 @@ pub async fn shows(a: &Anvil, id: &str, want: &str) {
         if let Some(mut out) = a.terminals.attach(id, keys).await {
             seen.clear();
             let until = deadline.min(tokio::time::Instant::now() + Duration::from_secs(5));
-            while let Ok(Some(bytes)) = tokio::time::timeout_at(until, out.recv()).await {
+            while let Ok(Some(output)) = tokio::time::timeout_at(until, out.recv()).await {
+                let Output::Bytes(bytes) = output else {
+                    continue;
+                };
                 seen.push_str(&String::from_utf8_lossy(&bytes));
                 if seen.replace("\r\n", "").contains(want) {
                     return;

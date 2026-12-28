@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anvil_server::ipc::{Frame, Ipc, Request, TerminalViews};
-use anvil_server::local::terminals::Input;
+use anvil_server::local::terminals::{Control, Input};
 use axum::body::{Body, Bytes};
 use serde_json::{Value, json};
 use support::*;
@@ -310,7 +310,13 @@ async fn terminal_views_type_resize_close_and_redraw_without_a_token() {
     screen_until(&mut first, "ready").await;
     assert!(views.send(1, Input::Bytes(b"typed over ipc".to_vec())));
     screen_until(&mut first, "typed over ipc").await;
-    assert!(views.send(1, Input::Resize(120, 40)));
+    assert!(views.send(
+        1,
+        Input::Control(Control {
+            resize: Some((120, 40)),
+            used: true
+        })
+    ));
     screen_until(&mut first, "size:120x40").await;
 
     // Closing the view ends it, and only it: the session runs on, and a new view redraws the screen.
