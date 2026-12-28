@@ -32,7 +32,7 @@
 	} = $props();
 
 	const tab = new Commits(() => ({ prRef, updatedAt, selected }));
-	const { list: commits, stats, listError, sha, detail, error, allViewed, failed, viewed, unread } = $derived(tab);
+	const { list: commits, stats, listError, sha, detail, error, allViewed, failed, folded, viewed, unread } = $derived(tab);
 	$effect(() => {
 		if (commits) count = commits.length;
 	});
@@ -141,7 +141,7 @@
 				{#each detail.files as f (f.path)}
 					<section id={anchor(f.path)} class="scroll-mt-4 overflow-clip rounded-md border border-black/40" aria-label={f.path}>
 						<DiffFileHeader {prRef} file={f} commit={{ viewed: viewed(f.path), toggle: () => tab.mark([f.path], !viewed(f.path)) }} />
-						{#if opened && !viewed(f.path)}
+						{#if opened && !folded(f.path)}
 							<ChangesDiff {prRef} file={f} commit={c.sha} onjump={jump} />
 						{/if}
 					</section>

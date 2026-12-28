@@ -9,11 +9,12 @@ import { goto } from '$app/navigation';
 import { page } from '$app/state';
 import { aiReview, guide, pr } from '#lib/api.ts';
 import { Changes } from '#lib/changes/state.svelte.ts';
-import { comments, loadThreads } from '#lib/comments.svelte.ts';
+import { comments, loadThreads, rereadThreads } from '#lib/comments.svelte.ts';
 import { assistant } from '#lib/mode.svelte.ts';
+import { onReturn } from '#lib/onReturn.ts';
 import { phoneWindow } from '#lib/phone.svelte.ts';
 import { store, watchQueue } from '#lib/queue.svelte.ts';
-import { resetReview, type PrRef } from '#lib/review.svelte.ts';
+import { resetReview, review, setMarks, type PrRef } from '#lib/review.svelte.ts';
 import type { GetPrResponse, ReviewThread } from '../../client/anvil/v1/pr_pb.ts';
 import { Actions } from './actions.svelte.ts';
 import { guideMark, reviewMark, type GuideMark, type ReviewMark } from './marks.ts';
@@ -95,11 +96,13 @@ export class PrView {
 			return () => abort.abort();
 		});
 		// A Local PR's gates read the reader's own reviews: re-read it (and so its readiness) when its threads change, as a
-		// posted review does. A Forgejo PR's approvals are other people's, and arrive with the queue.
+		// posted review does. A Forgejo PR's approvals are other people's, and arrive with the queue. Either is read again
+		// when its threads are on a newer commit than its files: a comment's line must be one of the lines that show.
 		$effect(() => {
-			if (!this.local || !comments.data) return;
-			untrack(this.reload);
+			const { data } = comments;
+			if (data) untrack(() => (this.local || (this.p && this.p.headSha !== data.headSha)) && this.reload());
 		});
+		$effect(() => onReturn(this.#back));
 		this.changes = new Changes(() => ({ prRef: this.prRef, files: this.files, moved: this.moved, paged: phoneWindow() }));
 		this.summary = new Summary(this);
 		this.people = new People(this);
@@ -150,12 +153,24 @@ export class PrView {
 
 	readonly retry = () => void this.#tries++;
 
-	/** After an action: the PR again (state, title, update time), keeping what the page shows. */
+	/** After an action: the PR again (state, title, update time, marks), keeping what the page shows. The files stay as they
+	 * are while their code does, so no diff is asked for or drawn again. */
 	readonly reload = () => {
-		const ref = this.prRef;
+		const [ref, asked] = [this.prRef, { ...review.answers }];
+		const code = (r?: GetPrResponse) => [r?.pr?.headSha, ...(r?.files ?? []).map((f) => `${f.path} ${f.additions} ${f.deletions}`)].join('\n');
 		pr.getPr({ pr: ref })
-			.then((r) => ref === this.prRef && (this.detail = r))
+			.then((r) => {
+				if (ref !== this.prRef) return;
+				setMarks(this.files, r.files, asked);
+				this.detail = code(r) === code(this.detail) ? { ...r, files: this.files } : r;
+			})
 			.catch(() => {});
+	};
+	/** The reader is back: what was written, marked and done on another device meanwhile. */
+	readonly #back = () => {
+		if (!this.loaded) return;
+		void rereadThreads();
+		this.reload();
 	};
 
 	/** The PR changed since it was read, so its review was refused: the PR and its threads again. What was typed stays. */

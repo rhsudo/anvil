@@ -1,6 +1,6 @@
 // Finishing a review, for both layouts (the donor's SubmitReviewDialog): the drafts waiting, and a review with them —
 // Approve, Request changes or Comment. Forgejo takes only comments on your own PR.
-import { comments, intoText, submitReview } from '#lib/comments.svelte.ts';
+import { comments, intoText, keepOverall, overall, submitReview } from '#lib/comments.svelte.ts';
 
 const VERDICTS = [
 	{ id: 'comment', label: 'Comment', hint: 'Feedback without a verdict.' },
@@ -11,8 +11,16 @@ const VERDICTS = [
 export class Finish {
 	open = $state(false);
 	event = $state('comment');
-	body = $state('');
+	#body = $state('');
 	notice = $state('');
+	/** The review's text, kept on this device as it is typed. */
+	get body() {
+		return this.#body;
+	}
+	set body(text) {
+		this.#body = text;
+		keepOverall(text);
+	}
 	readonly drafts = $derived.by(() => comments.data?.drafts.length ?? 0);
 	/** Of those, the ones the review puts in its text. */
 	readonly intoText = $derived.by(() => comments.data?.drafts.filter(intoText).length ?? 0);
@@ -33,18 +41,21 @@ export class Finish {
 		this.notice = comments.error = '';
 	};
 
-	/** Another PR: forget the last one's. */
+	/** Another PR: forget the last one's, and take back the text left on this one. */
 	reset() {
 		this.open = false;
 		this.event = 'comment';
-		this.body = this.notice = '';
+		this.#body = overall();
+		this.notice = '';
 	}
 
 	/** Whether it was posted; a refusal is `comments.error`. */
 	readonly submit = async () => {
 		if (!this.ready) return false;
+		const ref = comments.ref;
 		const r = await submitReview(this.event, this.body);
-		if (!r) return false;
+		// Another PR may be open by now: its text stays.
+		if (!r || comments.ref !== ref) return false;
 		this.notice = r.folded ? `Review posted. ${r.folded} ${r.folded === 1 ? 'comment' : 'comments'} not on the diff went into its text.` : 'Review posted.';
 		this.body = '';
 		this.open = false;

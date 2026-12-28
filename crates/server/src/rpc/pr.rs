@@ -279,6 +279,7 @@ impl PrService for PrSvc {
         let op = Op::Post {
             path: r.path,
             side: r.side,
+            start_line: r.start_line,
             line: r.line,
             body: r.body,
             head_sha: r.head_sha,

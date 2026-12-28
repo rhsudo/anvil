@@ -11,7 +11,7 @@ import {
 import { mount, unmount, type Component } from 'svelte';
 import type { Attachment } from 'svelte/attachments';
 import { KEYS, QUIET_DEFAULT, readAppearance, type Layout, type Quiet } from '#lib/appearance.ts';
-import { HERE_CSS } from '#lib/here.ts';
+import { HERE_CSS, rowKeys } from '#lib/here.ts';
 import LineComments from '#lib/LineComments.svelte';
 import { commentable, open as openComposer, type Spot } from '#lib/comments.svelte.ts';
 
@@ -63,7 +63,7 @@ const CHANGES_CSS = `[data-code] {
   background-image: linear-gradient(color-mix(in srgb, var(--diffs-bg) 70%, transparent), color-mix(in srgb, var(--diffs-bg) 70%, transparent));
 }
 [data-moved-line] [data-diff-span] { background-color: transparent; }
-/* The lines a range draft covers (an AI finding on lines 4–9, G14b): a steady amber band and gutter bar. */
+/* The lines a comment on several covers (an AI finding on lines 4–9, one being written): a steady amber band and gutter bar. */
 [data-line][data-draft-range], [data-column-number][data-draft-range] {
   background-image: linear-gradient(rgb(245 158 11 / 12%), rgb(245 158 11 / 12%));
 }
@@ -98,7 +98,7 @@ export interface SliceView {
 	under?: Component<{ spot: Spot }>;
 	/** Its lines with threads, drafts or the composer under them, as `after:12 before:3` (`comments.svelte.ts` `spotsIn`). */
 	spots?: string;
-	/** Its new lines a range draft covers, as `a4 a5` (`comments.svelte.ts` `rangesIn`). */
+	/** Its lines that comments on several lines cover, as `a4 a5 b7` (`comments.svelte.ts` `rangesIn`). */
 	ranged?: string;
 }
 
@@ -137,8 +137,7 @@ function markRows(root: ShadowRoot, keys: string | undefined, attribute: string)
 	if (!keys) return;
 	const wanted = new Set(keys.split(' '));
 	for (const row of root.querySelectorAll('[data-line]')) {
-		const deleted = !!row.closest('[data-deletions]') || /deletion/.test(row.getAttribute('data-line-type') ?? '');
-		if (!wanted.has(`${deleted ? 'b' : 'a'}${row.getAttribute('data-line')}`)) continue;
+		if (!rowKeys(row).some((k) => wanted.has(k))) continue;
 		row.setAttribute(attribute, '');
 		const index = row.getAttribute('data-line-index');
 		const column = row.closest('[data-code]') ?? root;

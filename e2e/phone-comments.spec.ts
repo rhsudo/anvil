@@ -1,9 +1,11 @@
 // Commenting on a phone, in WebKit, against a Forgejo that keeps what is posted: a tap on a line, threads, and a review
-// that is sent, or refused because the pull request moved on.
+// that is sent, or refused because the pull request moved on. What is typed stays on the phone, and what is added shows on a
+// computer too.
 import { devices, type Locator, type Page } from '@playwright/test';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { expect, test } from './anvil.ts';
+import { PASSWORD, expect, test } from './anvil.ts';
+import { typeIn } from './editor.ts';
 import { fits, ok } from './phone.ts';
 
 test.use({ ...devices['iPhone 15'] });
@@ -80,17 +82,19 @@ test.beforeAll(async () => {
 });
 test.afterAll(() => forgejo.close());
 
+const REF = { owner: 'team', repo: 'note', index: 1 };
 /** The pull request's page, on `at` of it. */
 async function open(page: Page, at: string) {
 	await ok(page, 'SettingsService/UpdateSettings', { settings: { forgejoBaseUrl: base } });
 	await ok(page, 'AuthService/SetToken', { token: TOKEN });
-	// The drafts the test before left.
-	const ref = { owner: 'team', repo: 'note', index: 1 };
+	// The drafts, the marks and the resolved threads the test before left.
 	await page.goto('/queue');
 	// Refused until the queue has been read once after signing in.
 	await expect(async () => {
-		const { threads } = await ok(page, 'PrService/GetThreads', { pr: ref });
-		for (const d of threads.drafts ?? []) await ok(page, 'PrService/DeleteDraft', { pr: ref, id: d.id });
+		const { threads } = await ok(page, 'PrService/GetThreads', { pr: REF });
+		for (const d of threads.drafts ?? []) await ok(page, 'PrService/DeleteDraft', { pr: REF, id: d.id });
+		for (const t of threads.threads ?? []) if (t.localResolved) await ok(page, 'PrService/SetThreadResolved', { pr: REF, threadId: t.id, resolved: false });
+		await ok(page, 'PrService/SetViewed', { pr: REF, paths: ['src/app.ts'], viewed: false });
 	}).toPass();
 	await page.goto(`/pr/team/note/1${at}`);
 }
@@ -273,4 +277,215 @@ test('threads are answered and resolved, and those off the diff are listed', asy
 	expect(posts[1].comments[0]).toMatchObject({ path: 'src/app.ts', new_position: 90 });
 	await button(away, 'Resolve (local)').tap();
 	await expect(away).toContainText('Resolved (local)');
+});
+
+/** The reader comes back to the page: it shows again. */
+const comeBack = (page: Page) => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+/** Closes a sheet, and waits until it is gone. */
+async function shut(on: Locator) {
+	await button(on, 'Close').tap();
+	await expect(on).toBeHidden();
+}
+const text = (on: Locator) => on.getByRole('textbox');
+
+test('a mark and a comment made on the desktop show when the phone comes back', async ({ page, browser, baseURL }) => {
+	reset();
+	await open(page, FILE);
+	await line(page, 'const c = 4;').tap();
+	const mine = sheet(page, 'Comment on line 3');
+	await text(mine).fill('Half a tho');
+
+	const computer = await browser.newContext({ baseURL, viewport: { width: 1280, height: 720 }, isMobile: false, hasTouch: false });
+	const desk = await computer.newPage();
+	await desk.goto('/pr/team/note/1?tab=changes');
+	const code = desk.getByTestId('changes-diff');
+	const viewed = desk.getByRole('checkbox', { name: 'Viewed src/app.ts' });
+	await code.locator('[data-line="4"]').first().hover();
+	await code.locator('[data-utility-button]').first().click();
+	await typeIn(desk, desk, 'Comment', 'Is a exported?');
+	await desk.getByRole('button', { name: 'Add to review' }).click();
+	await expect(code.getByTestId('draft')).toContainText('Is a exported?');
+	await viewed.click();
+	await expect(code).toHaveCount(0);
+
+	// Until the reader comes back, the phone's page is as it was. Then it has both, and the text being typed is as it was.
+	await expect(unsent(page)).toHaveCount(0);
+	await comeBack(page);
+	await expect(under(page, 'after:4')).toContainText('Is a exported?');
+	await expect(text(mine)).toHaveValue('Half a tho');
+	await button(mine, 'Discard').tap();
+	await expect(line(page, 'const c = 4;')).toBeVisible();
+	await page.getByTestId('open-file').tap();
+	const row = page.getByTestId('tree-file');
+	await expect(row).toHaveAttribute('data-viewed', 'true');
+
+	// And the other way. A file being read there takes its mark, and stays open.
+	await button(page, 'Mark folder src as unviewed').tap();
+	await expect(row).toHaveAttribute('data-viewed', 'false');
+	await desk.reload();
+	await expect(viewed).not.toBeChecked();
+	await expect(code.locator('[data-line="4"]').first()).toBeVisible();
+	await button(page, 'Mark folder src as viewed').tap();
+	await expect(row).toHaveAttribute('data-viewed', 'true');
+	await expect.poll(async () => (await ok(page, 'PrService/GetPr', { pr: REF })).files[0].viewed).toBe(true);
+	await desk.evaluate(() => window.dispatchEvent(new Event('focus')));
+	await expect(viewed).toBeChecked();
+	await expect(code.locator('[data-line="4"]').first()).toBeVisible();
+	await computer.close();
+});
+
+test('typed text survives leaving, a reload, a lost connection and signing in', async ({ page, context }) => {
+	test.setTimeout(90_000);
+	reset();
+	await open(page, FILE);
+	// A comment on two lines, closed; the review's own text; and an answer, open.
+	await line(page, 'const c = 4;').tap();
+	await button(sheet(page, 'Comment on line 3'), '+ line above').tap();
+	const comment = sheet(page, 'Comment on lines 2–3');
+	await expect(comment.getByTestId('quoted')).toHaveText('const b = 3;\nconst c = 4;');
+	await expect(page.locator('[data-line][data-draft-range]')).toHaveCount(2);
+	await text(comment).fill('Both of the');
+	await fits(page, 'a comment on two lines');
+	await shut(comment);
+	await page.getByTestId('open-file').tap();
+	const finish = sheet(page, 'Finish review');
+	await button(page, 'Finish review…').tap();
+	await text(finish).fill('All in all,');
+	await shut(finish);
+	await button(page, 'Comments not on this diff (1)').tap();
+	await button(page.getByTestId('outdated-threads'), 'Reply').tap();
+	const reply = sheet(page, 'Reply');
+	await text(reply).fill('Odd, but');
+
+	const left = page.getByTestId('unfinished');
+	/** The answer is open as it was left, and the other two are where they were. */
+	async function there() {
+		await expect(text(reply)).toHaveValue('Odd, but');
+		await shut(reply);
+		await expect(left).toHaveCount(2);
+		await left.filter({ hasText: 'Comment on app.ts, lines 2–3' }).tap();
+		await expect(text(comment)).toHaveValue('Both of the');
+		await shut(comment);
+		await button(page, 'Finish review…').tap();
+		await expect(text(finish)).toHaveValue('All in all,');
+		await shut(finish);
+		await left.filter({ hasText: 'Reply on app.ts, line 90' }).tap();
+		await expect(text(reply)).toHaveValue('Odd, but');
+	}
+	await page.goto('/queue');
+	await page.goto('/pr/team/note/1?tab=changes');
+	await there();
+	await page.reload();
+	await there();
+	await context.setOffline(true);
+	await button(reply, 'Add to review').tap();
+	await expect(reply.getByRole('alert')).toBeVisible();
+	await context.setOffline(false);
+	await there();
+	await page.reload();
+	await there();
+	await ok(page, 'AccessService/SignOutEverywhere', {});
+	await comeBack(page);
+	await expect(page).toHaveURL(/\/sign-in\?to=/, { timeout: 30_000 });
+	await page.getByLabel('Password').fill(PASSWORD);
+	await button(page, 'Sign in').tap();
+	await there();
+
+	// Discarded, added and sent, each is gone for good.
+	await fits(page, 'an answer being written');
+	await button(reply, 'Discard').tap();
+	await expect(left).toHaveCount(1);
+	await fits(page, 'an unfinished comment in the list');
+	await left.tap();
+	await text(comment).fill('Both of these.');
+	await button(comment, 'Add to review').tap();
+	await expect(left).toHaveCount(0);
+	await button(page, 'Finish review…').tap();
+	await button(finish, 'Submit review').tap();
+	await expect.poll(() => posts.length).toBe(1);
+	expect(posts[0]).toMatchObject({ body: 'All in all,', comments: [{ body: 'Lines 2–3: Both of these.', new_position: 3 }] });
+	await expect(finish).toBeHidden();
+	expect(await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('anvil.unsent.')))).toEqual([]);
+	await page.reload();
+	await expect(page.getByTestId('file-list')).toBeVisible();
+	await expect(left).toHaveCount(0);
+	await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('a comment changed or deleted elsewhere while it is edited keeps the text typed here', async ({ page }) => {
+	reset();
+	await open(page, FILE);
+	await line(page, 'const c = 4;').tap();
+	await write(sheet(page, 'Comment on line 3'), 'Comment', 'First', 'Add to review');
+	const { id } = (await ok(page, 'PrService/GetThreads', { pr: REF })).threads.drafts[0];
+	const editing = sheet(page, 'Edit comment');
+	await button(unsent(page), 'Edit').tap();
+	await text(editing).fill('Mine');
+	await ok(page, 'PrService/SaveDraft', { pr: REF, draft: { id, path: 'src/app.ts', side: 'after', line: 3, body: 'Theirs' } });
+	await comeBack(page);
+	await expect(editing.getByTestId('elsewhere')).toContainText('Theirs');
+	await expect(text(editing)).toHaveValue('Mine');
+	await fits(page, 'a comment changed elsewhere');
+	await button(editing, 'Save').tap();
+	await expect(unsent(page)).toContainText('Mine');
+
+	await button(unsent(page), 'Edit').tap();
+	await text(editing).fill('Mine again');
+	await ok(page, 'PrService/DeleteDraft', { pr: REF, id });
+	await comeBack(page);
+	const again = sheet(page, 'Comment on line 3');
+	await expect(again.getByRole('status')).toContainText('sent or deleted');
+	await expect(text(again)).toHaveValue('Mine again');
+	await button(again, 'Add to review').tap();
+	await expect(unsent(page)).toContainText('Mine again');
+});
+
+test('a push while a comment is typed: the page shows the new code, and the comment keeps its text and its own commit', async ({ page }) => {
+	reset();
+	await open(page, FILE);
+	await line(page, 'const c = 4;').tap();
+	const on3 = sheet(page, 'Comment on line 3');
+	await text(on3).fill('Is c needed?');
+	head = 'headq2';
+	await comeBack(page);
+	await expect(line(page, 'const c = 4;')).toHaveCount(0);
+	await expect(text(on3)).toHaveValue('Is c needed?');
+	// Line 3 is other code now: it takes no more lines there, and goes in the review's text.
+	await expect(button(on3, '+ line above')).toBeDisabled();
+	await button(on3, 'Add to review').tap();
+	await expect(unsent(page)).toContainText('Goes into the review’s text');
+	await expect(unsent(page)).toContainText('Is c needed?');
+});
+
+test('a text on its way takes no more typing, and one that is refused does again', async ({ page }) => {
+	reset();
+	await open(page, FILE);
+	let answer = () => {};
+	const held = (method: string, end: 'continue' | 'abort') =>
+		page.route(`**/*PrService/${method}`, async (route) => {
+			await new Promise<void>((go) => (answer = go));
+			await route[end]();
+		}, { times: 1 });
+	await line(page, 'const c = 4;').tap();
+	const on3 = sheet(page, 'Comment on line 3');
+	await text(on3).fill('Is c needed?');
+	await held('SaveDraft', 'abort');
+	await button(on3, 'Add to review').tap();
+	await expect(text(on3)).toBeDisabled();
+	await expect(button(on3, '+ line above')).toBeDisabled();
+	answer();
+	await expect(on3.getByRole('alert')).toBeVisible();
+	await expect(text(on3)).toBeEnabled();
+	await write(on3, 'Comment', 'Is c needed here?', 'Add to review');
+	await expect(unsent(page)).toContainText('Is c needed here?');
+
+	await button(page, 'Viewed, finish review…').tap();
+	const finish = sheet(page, 'Finish review');
+	await text(finish).fill('All in all, fine.');
+	await held('SubmitReview', 'continue');
+	await button(finish, 'Submit review').tap();
+	await expect(text(finish)).toBeDisabled();
+	answer();
+	await expect(finish).toBeHidden();
+	expect(posts[0].body).toBe('All in all, fine.');
 });

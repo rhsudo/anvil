@@ -8,7 +8,7 @@ import { goto } from '$app/navigation';
 import { page } from '$app/state';
 import { pr } from '#lib/api.ts';
 import { phoneAppearance } from '#lib/diff.svelte.ts';
-import { markJump } from '#lib/here.ts';
+import { anchor, markJump } from '#lib/here.ts';
 import { answersFor, failedTicks, fileViewed, folded, review, setNoise, setSymbols, tick, unfold, type Place, type PrRef } from '#lib/review.svelte.ts';
 import { queued } from '#lib/structureQueue.ts';
 import type { PrFile, SymbolRow } from '../../client/anvil/v1/pr_pb.ts';
@@ -38,7 +38,7 @@ export interface ChangesOf {
 	};
 }
 
-export const anchor = (path: string) => `file-${encodeURIComponent(path)}`;
+export { anchor };
 
 export class Changes {
 	readonly #of: () => ChangesOf;

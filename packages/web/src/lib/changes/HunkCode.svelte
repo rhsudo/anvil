@@ -41,7 +41,7 @@
 		{@const rows = sliceLines(patch)}
 		<!-- Also by value, and only this slice's own lines: a comment on another line of the file must not redraw it. -->
 		{@const spots = commit ? '' : spotsIn(file.path, !under).split(' ').filter((k) => k && rows.includes(k)).join(' ')}
-		{@const ranged = commit ? '' : rangesIn(file.path).split(' ').filter((k) => k && rows.includes(`after:${k.slice(1)}`)).join(' ')}
+		{@const ranged = commit ? '' : rangesIn(file.path).split(' ').filter((k) => k && rows.includes(`${k[0] === 'b' ? 'before' : 'after'}:${k.slice(1)}`)).join(' ')}
 		<!-- Strings, so the structure pass (a new hunk object, the same lines) keeps the drawn slice instead of redrawing it. -->
 		{@const quiet = hunk.quietLines.join(' ')}
 		{@const moved = hunk.movedLines.join(' ')}

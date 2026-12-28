@@ -8,9 +8,11 @@
 	import DiffLayoutBar from '#lib/DiffLayoutBar.svelte';
 	import FileTree from '#lib/FileTree.svelte';
 	import ReviewBar from '#lib/ReviewBar.svelte';
+	import CommentComposer from '#lib/CommentComposer.svelte';
 	import ThreadView from '#lib/ThreadView.svelte';
+	import { placeOf } from '#lib/typed.ts';
 	import { anchor, type Changes } from '#lib/changes/state.svelte.ts';
-	import { comments, outdatedThreads } from '#lib/comments.svelte.ts';
+	import { comments, open, outdatedThreads, strayed, unfinishedOn } from '#lib/comments.svelte.ts';
 	import { failedTicks, folded } from '#lib/review.svelte.ts';
 	import { Button, PaneTitle, SearchField, btn } from '@anvil/design-system';
 	import type { ReviewThread } from '../client/anvil/v1/pr_pb.ts';
@@ -125,6 +127,21 @@
 			</div>
 		</PaneTitle>
 		</div>
+		{#if comments.unfinished.length}
+			<div class="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-3 py-1.5 text-[length:var(--type-caption)] text-muted-foreground" data-testid="unfinished">
+				Not finished:
+				{#each comments.unfinished as c (placeOf(c))}<button
+						type="button"
+						class={btn('ghost')}
+						title={c.body}
+						onclick={() => {
+							open(c);
+							void jump(c.path, { side: c.side, line: c.startLine || c.line, end: c.line });
+						}}>{unfinishedOn(c)}</button
+					>{/each}
+			</div>
+		{/if}
+		{#if strayed()}<div class="shrink-0 border-b border-border p-3"><CommentComposer /></div>{/if}
 		{#if comments.showOutdated && outdatedThreads().length}
 			<div class="flex max-h-[40vh] shrink-0 flex-col gap-2 overflow-y-auto border-b border-border p-3" data-testid="outdated-threads">
 				{#each outdatedThreads() as t (t.id)}<ThreadView thread={t} onopen={() => onthread?.({ ...t, outdated: false })} />{/each}

@@ -12,7 +12,7 @@ use anvil_core::host_actors::same_login;
 use anvil_core::markdown::{Links, render};
 use anvil_core::pr::review_threads::{DiffLines, Thread, group_threads};
 use anvil_core::pr::review_write::{
-    DraftComment, PrNow, ReviewEvent, plan_comment, plan_review, quoted_reply, ranged,
+    DraftComment, PrNow, ReviewEvent, check_range, plan_comment, plan_review, quoted_reply, ranged,
 };
 use anvil_core::workbench::PrState;
 
@@ -30,6 +30,8 @@ pub enum Op {
     Post {
         path: String,
         side: String,
+        /// The first line of a range that ends at `line`; 0 for one line.
+        start_line: u32,
         line: u32,
         body: String,
         head_sha: String,
@@ -312,7 +314,7 @@ impl HandleCall<Comments> for PrActor {
             match op {
                 Op::Get => {}
                 Op::Save(d) => {
-                    side_of(&d.side)?;
+                    let side = side_of(&d.side)?;
                     if d.body.trim().is_empty() {
                         return Err(AppError::Invalid("Write the comment first.".into()));
                     }
@@ -327,11 +329,33 @@ impl HandleCall<Comments> for PrActor {
                     } else {
                         d.head_sha
                     };
+                    let saved: Option<(i64, i64, String)> = sqlx::query_as(
+                        "SELECT start_line, line, head_sha FROM review_drafts WHERE id = ? AND account = ?",
+                    )
+                    .bind(&id)
+                    .bind(&account)
+                    .fetch_optional(&pool)
+                    .await?;
+                    // A reply is on its thread's line. An edit that leaves a draft's lines alone is not refused for them, and
+                    // lines of an earlier head can't be looked up: that draft goes in the review's text.
+                    let start = if d.reply_to.is_empty() {
+                        d.start_line
+                    } else {
+                        0
+                    };
+                    let (same, written_on) = match &saved {
+                        Some((s, l, h)) => ((*s, *l) == (start as i64, d.line as i64), h),
+                        None => (false, &head),
+                    };
+                    if !same && *written_on == m.head_sha {
+                        check_range(&lines, &d.path, side, start, d.line)
+                            .map_err(AppError::Precondition)?;
+                    }
                     // An edited AI finding becomes the reader's own: the next AI run leaves it.
                     sqlx::query(
                         "INSERT INTO review_drafts (id, account, pr, path, side, line, body, head_sha, reply_to, \
-                         created_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET \
-                         body = excluded.body, ai_run = '' WHERE review_drafts.account = excluded.account",
+                         created_ms, start_line) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET \
+                         body = excluded.body, line = excluded.line, start_line = excluded.start_line, ai_run = '' WHERE review_drafts.account = excluded.account",
                     )
                     .bind(id)
                     .bind(&account)
@@ -343,6 +367,7 @@ impl HandleCall<Comments> for PrActor {
                     .bind(head)
                     .bind(d.reply_to)
                     .bind(now_ms())
+                    .bind(start as i64)
                     .execute(&pool)
                     .await?;
                 }
@@ -374,21 +399,23 @@ impl HandleCall<Comments> for PrActor {
                 Op::Post {
                     path,
                     side,
+                    start_line,
                     line,
                     body,
                     head_sha,
                     reply_to,
                 } => {
                     let f = forge(&f)?;
+                    let side = side_of(&side)?;
                     let body = if reply_to.is_empty() {
                         body
                     } else {
                         let threads = read_threads(f, &repo, number, &lines).await?;
                         quote(&threads, &m.url, &reply_to, &body)
                     };
-                    let c = plan_comment(
+                    let mut c = plan_comment(
                         &path,
-                        side_of(&side)?,
+                        side,
                         line,
                         &body,
                         !reply_to.is_empty(),
@@ -397,6 +424,11 @@ impl HandleCall<Comments> for PrActor {
                         &lines,
                     )
                     .map_err(AppError::Precondition)?;
+                    if reply_to.is_empty() {
+                        check_range(&lines, &path, side, start_line, line)
+                            .map_err(AppError::Precondition)?;
+                        c.body = ranged(start_line, line, &c.body);
+                    }
                     let plan = anvil_core::pr::review_write::ReviewPlan {
                         event: ReviewEvent::Comment.forgejo(),
                         body: String::new(),

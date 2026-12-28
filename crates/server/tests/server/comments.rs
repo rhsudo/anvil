@@ -1,6 +1,6 @@
 //! Comments and reviews (G10) through Anvil's API against the mock Forgejo: drafts kept in SQLite across a restart,
 //! a review sending every draft in one write, the refusals that keep drafts, a comment posted now and a reply on its
-//! thread's line, threads resolved in Anvil only, and threads placed on the current diff.
+//! thread's line, comments on several lines, threads resolved in Anvil only, and threads placed on the current diff.
 
 use crate::support;
 
@@ -47,6 +47,16 @@ async fn draft(a: &Anvil, line: u32, body: &str) -> Value {
     )
     .await["threads"]
         .clone()
+}
+
+/// The answer to a new comment on lines `start`–`line` of one side, saved as a draft.
+async fn draft_range(a: &Anvil, side: &str, start: u32, line: u32) -> (u16, Value) {
+    call(
+        &a.base,
+        "PrService/SaveDraft",
+        json!({"pr": pr_ref(), "draft": {"path": "queue.ts", "side": side, "startLine": start, "line": line, "body": "Together"}}),
+    )
+    .await
 }
 
 fn posts(forge: &Shared) -> Vec<(String, Value)> {
@@ -268,4 +278,99 @@ async fn a_thread_resolved_in_anvil_stays_resolved_and_forgejo_never_hears_of_it
         )
         .await;
     assert_eq!(r["threads"]["threads"][0]["localResolved"], json!(null));
+}
+
+/// Two hunks: new lines 1–4 and 21–23, old lines 1–3 and 20–21.
+const TWO_HUNKS: &str = "diff --git a/queue.ts b/queue.ts\nindex 1111111..2222222 100644\n--- a/queue.ts\n+++ b/queue.ts\n\
+                         @@ -1,3 +1,4 @@\n a\n-b\n+B\n+C\n d\n@@ -20,2 +21,3 @@\n x\n+Y\n z\n";
+
+#[tokio::test]
+async fn a_comment_on_several_lines_keeps_them_and_is_sent_with_them() {
+    let (base, forge) = forge_with("ana").await;
+    let dir = tempfile::tempdir().unwrap();
+    let a = ready(&base, &dir.path().join("a.db")).await;
+    let (status, r) = draft_range(&a, "after", 2, 3).await;
+    assert_eq!(status, 200, "{r}");
+    let d = threads(&a).await["drafts"][0].clone();
+    assert_eq!((&d["startLine"], &d["line"]), (&json!(2), &json!(3)));
+
+    // An edit changes its lines too.
+    let edit = json!({"id": d["id"], "path": "queue.ts", "side": "after", "startLine": 1, "line": 4, "body": "All of it"});
+    a.call(
+        "PrService/SaveDraft",
+        json!({"pr": pr_ref(), "draft": edit}),
+    )
+    .await;
+    let t = threads(&a).await;
+    assert_eq!(len(&t["drafts"]), 1);
+    let d = &t["drafts"][0];
+    assert_eq!((&d["startLine"], &d["line"]), (&json!(1), &json!(4)));
+
+    a.call(
+        "PrService/SubmitReview",
+        json!({"pr": pr_ref(), "event": "comment", "headSha": "h1"}),
+    )
+    .await;
+    // One alone, on the old side.
+    let post = json!({"pr": pr_ref(), "path": "queue.ts", "side": "before", "startLine": 1, "line": 2, "body": "Was fine", "headSha": "h1"});
+    a.call("PrService/PostComment", post).await;
+    // Its lines are not words: an empty one is refused still.
+    let blank = json!({"pr": pr_ref(), "path": "queue.ts", "side": "after", "startLine": 1, "line": 2, "body": " ", "headSha": "h1"});
+    assert_ne!(call(&a.base, "PrService/PostComment", blank).await.0, 200);
+    let sent: Vec<Value> = posts(&forge)
+        .iter()
+        .map(|(_, p)| p["comments"][0].clone())
+        .collect();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0]["body"], "Lines 1–4: All of it");
+    assert_eq!(sent[0]["new_position"], 4);
+    assert_eq!(sent[1]["body"], "Lines 1–2: Was fine");
+    assert_eq!(sent[1]["old_position"], 2);
+}
+
+#[tokio::test]
+async fn lines_that_do_not_follow_each_other_in_the_diff_are_refused() {
+    let (base, forge) = forge_with("ana").await;
+    forge
+        .lock()
+        .unwrap()
+        .diffs
+        .insert(key("o/r", 1), TWO_HUNKS.into());
+    let dir = tempfile::tempdir().unwrap();
+    let a = ready(&base, &dir.path().join("a.db")).await;
+    for (what, side, start, line) in [
+        ("outside the diff", "after", 22, 30),
+        ("across the gap between two hunks", "after", 4, 21),
+        ("onto a line only the other side has", "before", 3, 4),
+        ("backwards", "after", 4, 2),
+    ] {
+        let (status, e) = draft_range(&a, side, start, line).await;
+        assert_ne!(status, 200, "{what}");
+        assert!(
+            e["message"].as_str().unwrap().contains("follow each other"),
+            "{what}: {e}"
+        );
+        let post = json!({"pr": pr_ref(), "path": "queue.ts", "side": side, "startLine": start, "line": line, "body": "x", "headSha": "h1"});
+        let (status, _) = call(&a.base, "PrService/PostComment", post).await;
+        assert_ne!(status, 200, "{what}, posted now");
+    }
+    assert_eq!(len(&threads(&a).await["drafts"]), 0);
+    assert!(posts(&forge).is_empty());
+
+    // Lines the diff no longer has don't stand in the way of an edit's text; new ones are looked up.
+    let (status, _) = draft_range(&a, "after", 21, 23).await;
+    assert_eq!(status, 200);
+    let id = threads(&a).await["drafts"][0]["id"].clone();
+    forge
+        .lock()
+        .unwrap()
+        .diffs
+        .insert(key("o/r", 1), DIFF.into());
+    let a = ready(&base, &dir.path().join("a.db")).await;
+    let edit = |line: u32| json!({"pr": pr_ref(), "draft": {"id": id, "path": "queue.ts", "side": "after", "startLine": 21, "line": line, "body": "Still"}});
+    assert_eq!(
+        a.call("PrService/SaveDraft", edit(23)).await["threads"]["drafts"][0]["body"],
+        "Still"
+    );
+    assert_ne!(call(&a.base, "PrService/SaveDraft", edit(24)).await.0, 200);
 }

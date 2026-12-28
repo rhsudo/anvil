@@ -28,6 +28,7 @@
 		oncancel,
 		autofocus = true,
 		enterSends = false,
+		readonly = false,
 		onkey
 	}: {
 		value?: string;
@@ -43,6 +44,8 @@
 		autofocus?: boolean;
 		/** A chat's box: Enter is onsave too, Shift+Enter a new line. */
 		enterSends?: boolean;
+		/** Its text is on its way: it shows, and takes no typing. */
+		readonly?: boolean;
 		/** A key before the editor takes it: true when the caller handled it (an open @ list's arrows, Enter, Escape). */
 		onkey?: (e: KeyboardEvent) => boolean;
 	} = $props();
@@ -54,6 +57,11 @@
 	$effect(() => {
 		const text = placeholder;
 		editor?.updateOptions({ placeholder: text });
+	});
+
+	$effect(() => {
+		const readOnly = readonly;
+		editor?.updateOptions({ readOnly });
 	});
 
 	// A value set from outside (a composer cleared after Send) reaches the editor; its own edits already match.
@@ -88,6 +96,7 @@
 					automaticLayout: true,
 					fontSize: 13,
 					placeholder,
+					readOnly: readonly,
 					ariaLabel: label
 				});
 				editor.onDidChangeModelContent(() => (value = editor?.getValue() ?? ''));

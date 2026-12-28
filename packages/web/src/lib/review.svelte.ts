@@ -3,7 +3,7 @@
 // tick runs, the file shows as expected.
 import { pr } from './api.ts';
 import { startRequest } from './optimistic.ts';
-import type { FileNoise, SymbolRow, ViewedState } from '../client/anvil/v1/pr_pb.ts';
+import type { FileNoise, PrFile, SymbolRow, ViewedState } from '../client/anvil/v1/pr_pb.ts';
 
 /** Where a jump lands: a symbol row, or the other end of a move. */
 export type Place = Pick<SymbolRow, 'side' | 'line' | 'end'>;
@@ -86,6 +86,18 @@ export function setViewedStates(states: ViewedState[]) {
 	for (const s of states) {
 		review.files[s.path] = { ...(review.files[s.path] ?? { symbols: [], summary: '' }), state: s };
 		review.answers[s.path] = answersFor(s.path) + 1;
+	}
+}
+
+/** The files read again, with marks made on another device since (`shown`: as the page has them; `asked`: the answers there
+ * were when they were asked for). A file changes its mark and never its fold: it may be the one being read. */
+export function setMarks(shown: PrFile[], read: PrFile[], asked: Record<string, number>) {
+	const initial = Object.fromEntries(shown.map((f) => [f.path, f.viewed]));
+	for (const { path, viewed } of read) {
+		const was = fileViewed(path, initial[path]);
+		if (viewed === was || inFlight(path).length || answersFor(path) !== (asked[path] ?? 0)) continue;
+		review.folded[path] ??= was;
+		setViewedStates([{ ...(review.files[path]?.state ?? { path, ids: [], done: 0, total: 0 }), viewed } as ViewedState]);
 	}
 }
 

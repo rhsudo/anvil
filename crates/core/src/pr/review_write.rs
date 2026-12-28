@@ -187,7 +187,30 @@ pub fn plan_review(
     })
 }
 
-/// A comment on lines `start`–`line` as Forgejo takes it: on the last line, naming its range (G14b's AI findings).
+/// Whether a comment may cover lines `start`–`line`: all of them in the diff, on its side. A gap between two hunks is
+/// not in it. `start` 0, or the same line, is a one-line comment, which any line may have.
+pub fn check_range(
+    lines: &DiffLines,
+    path: &str,
+    side: Side,
+    start: u32,
+    line: u32,
+) -> Result<(), String> {
+    if start == 0 || start == line {
+        return Ok(());
+    }
+    let whole = start < line
+        && lines.get(path).is_some_and(|l| {
+            l.range((side, start)..=(side, line)).count() == (line - start) as usize + 1
+        });
+    if whole {
+        Ok(())
+    } else {
+        Err("A comment's lines must follow each other in the diff, on one side of it.".into())
+    }
+}
+
+/// A comment on lines `start`–`line` as Forgejo takes it: on the last line, naming its range.
 /// `start` 0, or the same line, is a one-line comment.
 pub fn ranged(start: u32, line: u32, body: &str) -> String {
     if start > 0 && start < line {

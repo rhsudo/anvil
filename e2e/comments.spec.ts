@@ -184,6 +184,103 @@ test('a draft from the gutter survives a reload, and an approval sends it', asyn
 	await expect(page.getByTestId('changes-diff').getByTestId('thread')).toHaveCount(2);
 });
 
+test('a comment widened to several lines marks them and is sent with its range', async ({ page }) => {
+	reset();
+	await signIn(page);
+	await changes(page);
+	const diffBox = page.getByTestId('changes-diff');
+	const marked = diffBox.locator('[data-line][data-draft-range]');
+	const box = page.getByTestId('comment-composer');
+	const on = box.getByTestId('composer-lines');
+	const [above, below] = ['+ line above', '+ line below'].map((name) => box.getByRole('button', { name }));
+
+	// On the old side: a removed line, and the one above it, which both sides have.
+	await diffBox.locator('[data-line-type*="deletion"][data-line="2"]').first().hover();
+	await diffBox.locator('[data-utility-button]').first().click();
+	await expect(on).toHaveText('On line 2 (old)');
+	await expect(marked).toHaveCount(0);
+	await above.click();
+	await expect(on).toHaveText('On lines 1–2 (old)');
+	await expect(marked).toHaveCount(2);
+	await expect(above).toBeDisabled();
+	await typeIn(page, page, 'Comment', 'Was fine.');
+	// On its way, the editor takes no more typing.
+	let answer = () => {};
+	await page.route('**/*PrService/PostComment', async (route) => {
+		await new Promise<void>((go) => (answer = go));
+		await route.continue();
+	});
+	await page.getByRole('button', { name: 'Comment now' }).click();
+	await expect(page.getByRole('button', { name: 'Comment now' })).toBeDisabled();
+	await editor(page, 'Comment').locator('.monaco-editor').click();
+	await page.keyboard.insertText(' And more');
+	await page.waitForTimeout(300);
+	await expect(editor(page, 'Comment')).not.toContainText('more');
+	answer();
+	await expect.poll(() => posts.length).toBe(1);
+	expect(posts[0].comments).toMatchObject([{ body: 'Lines 1–2: Was fine.', new_position: 0, old_position: 2 }]);
+	await expect(marked).toHaveCount(0);
+
+	await diffBox.locator('[data-line-type*="addition"][data-line="3"]').first().hover();
+	await diffBox.locator('[data-utility-button]').first().click();
+	await expect(on).toHaveText('On line 3');
+	await typeIn(page, page, 'Comment', 'These belong together.');
+	await below.click();
+	await expect(on).toHaveText('On lines 3–4');
+	await expect(marked).toHaveCount(2);
+	// Line 5 is in the gap between the two hunks.
+	await expect(below).toBeDisabled();
+	await above.click();
+	await expect(marked).toHaveCount(3);
+	await expect(editor(page, 'Comment')).toContainText('These belong together.');
+	await page.getByRole('button', { name: 'Add to review' }).click();
+	await expect(diffBox.locator('[data-spot="after:4"]').getByTestId('draft-range')).toHaveText('Lines 2–4');
+	await expect(marked).toHaveCount(3);
+	// Edited, it covers one more.
+	await diffBox.getByTestId('draft').getByRole('button', { name: 'Edit' }).click();
+	await above.click();
+	await expect(on).toHaveText('On lines 1–4');
+	await page.getByRole('button', { name: 'Save draft' }).click();
+	await expect(diffBox.getByTestId('draft-range')).toHaveText('Lines 1–4');
+
+	await page.getByTestId('review-button').click();
+	await page.getByRole('button', { name: 'Submit review' }).click();
+	await expect(page.getByRole('status').filter({ hasText: 'Review posted' })).toBeVisible();
+	expect(posts[1].comments).toMatchObject([{ path: 'src/app.ts', body: 'Lines 1–4: These belong together.', new_position: 4, old_position: 0 }]);
+});
+
+test('text closed with Escape is listed and comes back after a reload; Cancel drops it', async ({ page }) => {
+	reset();
+	await signIn(page);
+	await changes(page);
+	const diffBox = page.getByTestId('changes-diff');
+	await diffBox.locator('[data-line="42"]').first().hover();
+	await diffBox.locator('[data-utility-button]').last().click();
+	await typeIn(page, page, 'Comment', 'Half a tho');
+	// Open, it comes back open, in a file that opens folded too.
+	const viewed = page.getByRole('checkbox', { name: 'Viewed src/app.ts' });
+	await viewed.click();
+	await expect(diffBox).toHaveCount(0);
+	await page.reload();
+	await expect(editor(page, 'Comment')).toContainText('Half a tho');
+	await page.keyboard.press('Escape');
+	const left = page.getByTestId('unfinished').getByRole('button', { name: 'Comment on app.ts, line 42' });
+	await expect(left).toBeVisible();
+	await expect(editor(page, 'Comment')).toHaveCount(0);
+	await page.reload();
+	await left.click();
+	await expect(editor(page, 'Comment')).toContainText('Half a tho');
+	await expect(left).toHaveCount(0);
+	await page.getByRole('button', { name: 'Cancel' }).click();
+	await expect(editor(page, 'Comment')).toHaveCount(0);
+	await expect(page.getByTestId('unfinished')).toHaveCount(0);
+	expect(await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('anvil.unsent.')))).toEqual([]);
+	// The tests after it read this file too.
+	await viewed.click();
+	await expect(viewed).not.toBeChecked();
+	await expect.poll(async () => (await (await page.request.post('/api/anvil.v1.PrService/GetPr', { data: { pr: { owner: 'team', repo: 'talk', index: 1 } } })).json()).files[0].viewed ?? false).toBe(false);
+});
+
 // Redrawing every hunk of a long file for one comment held a large PR for seconds.
 test('opening a comment redraws the code it sits in, not the rest of the file', async ({ page }) => {
 	reset();

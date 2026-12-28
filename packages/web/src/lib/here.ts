@@ -90,6 +90,23 @@ function rows(host: Element): { line: number; row: Element; gutter?: Element }[]
 	return found;
 }
 
+/** A file's place in the Changes tab. */
+export const anchor = (path: string) => `file-${encodeURIComponent(path)}`;
+
+/** The code of one line of a file, as its diff shows it; none when it isn't drawn. In a unified diff, a line both sides have
+ * carries its old number beside the new one. */
+export function lineText(path: string, side: string, line: number): string | undefined {
+	for (const container of document.getElementById(anchor(path))?.querySelectorAll('diffs-container') ?? [])
+		for (const row of container.shadowRoot?.querySelectorAll('[data-line]') ?? []) if (rowKeys(row).includes(`${side === 'before' ? 'b' : 'a'}${line}`)) return row.textContent.trimEnd();
+}
+
+/** The lines a row shows, as `a12` (new line 12) and `b7` (old line 7). */
+export function rowKeys(row: Element): string[] {
+	const [line, other] = [row.getAttribute('data-line'), row.getAttribute('data-alt-line')];
+	if (row.closest('[data-deletions]') || /deletion/.test(row.getAttribute('data-line-type') ?? '')) return [`b${line}`];
+	return other && !row.closest('[data-additions]') ? [`a${line}`, `b${other}`] : [`a${line}`];
+}
+
 /** Marks rows with the current copy of the band; a row already marked keeps its place in the animation. */
 function paint(hits: { line: number; row: Element; gutter?: Element }[], signatureEnd: number) {
 	for (const { line, row, gutter } of hits) {

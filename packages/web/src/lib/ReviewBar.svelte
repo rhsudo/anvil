@@ -30,7 +30,7 @@
 				void finish.submit();
 			}}
 		>
-			<Editor bind:value={finish.body} label="Review summary" placeholder="Leave a comment" height={110} />
+			<Editor bind:value={finish.body} label="Review summary" placeholder="Leave a comment" height={110} readonly={comments.sending} />
 			<fieldset class="flex flex-col gap-1 text-[length:var(--type-control)]">
 				<legend class="sr-only">Review action</legend>
 				{#each finish.verdicts as e (e.id)}

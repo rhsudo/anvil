@@ -2,7 +2,7 @@
 	// One draft (the donor's ChangesDraftComment): kept in Anvil until the review is submitted. An AI review's finding
 	// (G14b) shows its severity, its lines when it spans several, and how pi confirmed it.
 	import CommentComposer from '#lib/CommentComposer.svelte';
-	import { comments, deleteDraft, isLocal, open } from '#lib/comments.svelte.ts';
+	import { comments, deleteDraft, edit, isLocal } from '#lib/comments.svelte.ts';
 	import { btn } from '@anvil/design-system';
 	import { assistant } from '#lib/mode.svelte.ts';
 	import type { ReviewDraft } from '../client/anvil/v1/pr_pb.ts';
@@ -31,7 +31,7 @@
 			<button
 				type="button"
 				class="{btn('ghost')} ml-auto"
-				onclick={() => open({ path: draft.path, side: draft.side, line: draft.line, replyTo: draft.replyTo || undefined, draft: draft.id, body: draft.body })}
+				onclick={() => edit(draft)}
 				>Edit</button
 			>
 			<button type="button" class={btn('ghost')} disabled={comments.busy} onclick={() => deleteDraft(draft.id)}>Delete</button>

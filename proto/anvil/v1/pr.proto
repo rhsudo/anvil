@@ -613,6 +613,7 @@ message PostCommentRequest {
   string body = 5;
   string head_sha = 6; // the head the page shows
   string reply_to = 7; // a thread id: post on its line
+  uint32 start_line = 8; // a range `start_line`..`line`, on one side of one hunk; 0 for one line
 }
 
 message PostCommentResponse {

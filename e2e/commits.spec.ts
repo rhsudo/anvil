@@ -150,3 +150,31 @@ test('the Commits tab shows one commit at a time, with its own Viewed marks', as
 	await rows.nth(2).click();
 	await expect(page.getByTestId('commit-baseline')).toHaveText('Initial commit');
 });
+
+test("a commit's mark made on another device shows when the reader comes back, and folds nothing being read", async ({ page }) => {
+	await signIn(page);
+	const pr = { owner: 'team', repo: 'com', index: 1 };
+	const elsewhere = async (viewed: boolean) => expect((await page.request.post('/api/anvil.v1.PrService/SetViewed', { data: { pr, paths: ['src/a.ts'], viewed, commit: sha(2) } })).ok()).toBe(true);
+	const comeBack = () => page.evaluate(() => window.dispatchEvent(new Event('focus')));
+	await page.goto(`/pr/team/com/1?tab=commits&commit=${sha(2)}`);
+	await expect(page.getByRole('heading', { name: 'Bump b' })).toBeVisible();
+	await elsewhere(false);
+	await page.reload();
+	const code = page.getByTestId('commit-scroller');
+	const viewed = code.getByRole('checkbox', { name: 'Viewed src/a.ts' });
+	const unread = page.getByTestId('commit-row').nth(1).getByTestId('commit-unread');
+	await expect(code.getByTestId('diff-hunk')).toHaveCount(1);
+	await expect(unread).toBeVisible();
+
+	await elsewhere(true);
+	await comeBack();
+	await expect(viewed).toBeChecked();
+	await expect(unread).toHaveCount(0);
+	await expect(code.getByTestId('diff-hunk')).toHaveCount(1);
+	// Marked here, it folds as it always does.
+	await viewed.click();
+	await expect(viewed).not.toBeChecked();
+	await viewed.click();
+	await expect(code.getByTestId('diff-hunk')).toHaveCount(0);
+	await expect(page.getByTestId('commit-all-viewed')).toBeVisible();
+});

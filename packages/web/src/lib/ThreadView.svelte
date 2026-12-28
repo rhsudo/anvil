@@ -29,7 +29,7 @@
 			<pre class="overflow-x-auto border-b bg-muted px-3 py-1 font-code text-[length:var(--type-code)]">{hunk}</pre>
 		{/if}
 	{/if}
-	{#if resolved && !expanded}
+	{#if resolved && !expanded && !replying}
 		<div class="flex items-center gap-2 px-3 py-1.5 text-[length:var(--type-caption)] text-muted-foreground">
 			<span data-testid="thread-status">{status}</span>
 			<span>· {thread.comments.length} {thread.comments.length === 1 ? 'comment' : 'comments'}</span>

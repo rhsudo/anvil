@@ -5,11 +5,12 @@
 <script lang="ts">
 	import { untrack, type Snippet } from 'svelte';
 	import { Icon, PhoneSheet, PhoneTextField, phone } from '@anvil/design-system';
-	import { comments, outdatedThreads, strayDrafts } from '#lib/comments.svelte.ts';
+	import { comments, open as compose, outdatedThreads, strayDrafts, unfinishedOn } from '#lib/comments.svelte.ts';
 	import { fileIcon } from '#lib/file-icons.ts';
 	import PhoneDraft from '#lib/PhoneDraft.svelte';
 	import PhoneThread from '#lib/PhoneThread.svelte';
 	import { treeIconMask } from '#lib/tree-icons.ts';
+	import { placeOf } from '#lib/typed.ts';
 	import type { PrFile, SymbolRow } from '../../client/anvil/v1/pr_pb.ts';
 	import PhoneFile from './PhoneFile.svelte';
 	import type { Changes } from './state.svelte.ts';
@@ -120,6 +121,13 @@
 			{#if finish.notice}<p role="status">{finish.notice}</p>{/if}
 			{#each changes.failed as t, i (i)}<p role="alert" class={alert}>Viewed not saved: {t.error}</p>{/each}
 		</div>
+		{#if !changes.commit}
+			{#each comments.unfinished as c (placeOf(c))}
+				<button type="button" class={phone.row(true)} data-testid="unfinished" onclick={() => compose(c)}>
+					<span class={phone.rowText}><span class={phone.rowTitle}>Not finished: {unfinishedOn(c)}</span><span class={phone.rowSub}>{c.body}</span></span>
+				</button>
+			{/each}
+		{/if}
 		<ul aria-label="Changed files" data-testid="file-list">{@render children(folderTree(shown), 0)}</ul>
 		{#if !shown.length}<p class="p-4 text-muted-foreground">{files.length ? 'No files match.' : 'No files changed.'}</p>{/if}
 		{#if outdated.length || stray.length}
@@ -141,7 +149,7 @@
 
 <PhoneSheet title="Finish review" flush bind:open={finish.open}>
 	<p class="px-4 pb-3 text-muted-foreground">{done} of {s(files.length, 'file')} viewed. {finish.sends}{finish.intoText ? ` ${finish.intoText === 1 ? 'One goes' : `${finish.intoText} go`} into the review’s text: written on an earlier commit, or not on a line of the diff.` : ''}</p>
-	<PhoneTextField label="Review summary" multiline placeholder="Leave a comment" bind:value={finish.body} />
+	<PhoneTextField label="Review summary" multiline placeholder="Leave a comment" bind:value={finish.body} disabled={comments.sending} />
 	<div role="radiogroup" aria-label="Review action">
 		{#each finish.verdicts as v (v.id)}
 			<button type="button" role="radio" aria-checked={finish.event === v.id} class="{phone.row()} disabled:opacity-45" disabled={v.blocked} onclick={() => (finish.event = v.id)}>

@@ -4,7 +4,7 @@
 -->
 <script lang="ts">
 	import { phone } from '@anvil/design-system';
-	import { comments, deleteDraft, intoText, open } from '#lib/comments.svelte.ts';
+	import { comments, deleteDraft, edit, intoText } from '#lib/comments.svelte.ts';
 	import { assistant } from '#lib/mode.svelte.ts';
 	import type { ReviewDraft } from '../client/anvil/v1/pr_pb.ts';
 
@@ -41,7 +41,7 @@
 	{/if}
 	{#if error}<p role="alert" class="text-[14px] text-[var(--ds-danger)] [overflow-wrap:anywhere]">{error}</p>{/if}
 	<div class="flex flex-wrap gap-2">
-		<button type="button" class={phone.btn('default', true)} onclick={() => open({ path: draft.path, side: draft.side, line: draft.line, replyTo: draft.replyTo || undefined, draft: draft.id, body: draft.body })}>Edit</button>
+		<button type="button" class={phone.btn('default', true)} onclick={() => edit(draft)}>Edit</button>
 		<button type="button" class={phone.btn('default', true)} disabled={comments.busy} onclick={remove}>Delete</button>
 	</div>
 </div>

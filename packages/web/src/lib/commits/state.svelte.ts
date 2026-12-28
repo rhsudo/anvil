@@ -6,6 +6,7 @@ import { goto } from '$app/navigation';
 import { page } from '$app/state';
 import { pr } from '#lib/api.ts';
 import type { ChangesOf } from '#lib/changes/state.svelte.ts';
+import { onReturn } from '#lib/onReturn.ts';
 import { startRequest } from '#lib/optimistic.ts';
 import type { PrRef } from '#lib/review.svelte.ts';
 import type { Stats } from '../../client/anvil/v1/issue_pb.ts';
@@ -44,6 +45,10 @@ export class Commits {
 	#ticks = $state<Record<string, { sha: string; path: string; viewed: boolean; error: string }>>({});
 	readonly #tick = (path: string) => this.#ticks[`${this.sha} ${path}`];
 	readonly viewed = (path: string) => this.#tick(path)?.viewed ?? !!this.detail?.files.find((f) => f.path === path)?.viewed;
+	/** Files that keep their fold though their mark changed on another device: one may be being read. */
+	readonly #folds = $state<Record<string, boolean>>({});
+	/** Whether a file is folded to its header: once Viewed, unless that was marked elsewhere. */
+	readonly folded = (path: string) => this.#folds[`${this.sha} ${path}`] ?? this.viewed(path);
 	readonly allViewed = $derived.by(() => !!this.detail?.files.length && this.detail.files.every((f) => this.viewed(f.path)));
 	readonly unread = (c: PrCommit) => (c.sha === this.detail?.commit?.sha ? !this.allViewed : !c.viewed);
 	/** The open commit's marks that were not saved. */
@@ -53,6 +58,7 @@ export class Commits {
 		this.#of = of;
 		$effect(() => this.#read());
 		$effect(() => this.#open());
+		$effect(() => onReturn(this.#back));
 	}
 
 	#read() {
@@ -82,6 +88,27 @@ export class Commits {
 			.catch((e) => current && (this.error = ConnectError.from(e).rawMessage));
 		return () => (current = false);
 	}
+
+	/** The reader is back: the marks made on another device meanwhile. The desktop keeps this tab while another shows. */
+	readonly #back = () => {
+		if (page.url.searchParams.get('tab') !== 'commits') return;
+		const [ref, sha] = [this.prRef, this.sha];
+		pr.getCommits({ pr: ref })
+			.then((r) => ref === this.prRef && (this.list = r.commits))
+			.catch(() => {});
+		if (!this.detail) return;
+		pr.getCommit({ pr: ref, sha })
+			.then((r) => {
+				if (ref !== this.prRef) return;
+				for (const f of this.#answer?.sha === sha ? this.#answer.detail.files : []) {
+					const now = r.files.find((x) => x.path === f.path);
+					if (!now || now.viewed === f.viewed) continue;
+					this.#folds[`${sha} ${f.path}`] ??= f.viewed;
+					f.viewed = now.viewed;
+				}
+			})
+			.catch(() => {});
+	};
 
 	readonly at = $derived.by(() => this.list?.findIndex((c) => c.sha === this.sha) ?? -1);
 	/** The commit under the open one in the list. */
@@ -117,6 +144,7 @@ export class Commits {
 			const key = `${sha} ${path}`;
 			const was = this.viewed(path);
 			this.#ticks[key] = { sha, path, viewed, error: '' };
+			delete this.#folds[key];
 			// As the state holds it: a later tick of the same file is another one, and keeps its own word.
 			return { key, was, tick: this.#ticks[key] };
 		});
