@@ -1120,6 +1120,8 @@ test('a step ticked with evidence shows the run behind it', async ({ page }) => 
 		await expect(screen(page)).toContainText('step 1.3 is ticked');
 		// Its verify can't pass: the reader ticks it, with the reason.
 		const beside = page.getByRole('complementary', { name: 'Steps' });
+		// The panel follows the terminal by up to 2 s: until it shows 1.3 done, its button is 1.3's, and that tick is refused.
+		await expect(beside.getByLabel('done')).toHaveCount(3);
 		await beside.getByRole('button', { name: 'Tick with a reason…' }).click();
 		const tick = beside.getByRole('button', { name: 'Tick', exact: true });
 		await expect(tick).toBeDisabled();
