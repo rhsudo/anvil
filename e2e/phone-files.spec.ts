@@ -2,7 +2,7 @@
 // own changes never overwritten.
 import { devices, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { expect, PASSWORD, test } from './anvil.ts';
 import { api, repo } from './goal.ts';
@@ -50,6 +50,9 @@ test('files are browsed in a repository and a worktree, never outside', async ({
 	writeFileSync(join(root, 'new.md'), 'new\n');
 	writeFileSync(join(root, 'src/b.ts'), 'three\n');
 	writeFileSync(join(side, 'only-here.txt'), 'side\n');
+	// The worktree is the newest, and the page still opens on the repository's own checkout.
+	const later = Date.now() / 1000 + 60;
+	utimesSync(join(side, 'only-here.txt'), later, later);
 
 	await page.goto('/more');
 	await page.getByRole('main').getByRole('link', { name: /^Files/ }).tap();
@@ -93,10 +96,12 @@ test('files are browsed in a repository and a worktree, never outside', async ({
 	await page.goto('/files');
 	await expect(entry(page, 'only-here.txt')).toBeVisible();
 
-	// The computer has the page too, beside VS Code.
+	// The computer has the page too, by its address alone: VS Code is its way to files, so the sidebar has no Files.
 	await onComputer(page, async () => {
-		await page.goto('/overview');
-		await page.getByRole('navigation', { name: 'Anvil' }).getByRole('link', { name: 'Files', exact: true }).click();
+		await page.goto('/files');
+		const rail = page.getByRole('navigation', { name: 'Anvil' });
+		await expect(rail.getByRole('link', { name: 'Local', exact: true })).toBeVisible();
+		await expect(rail.getByRole('link', { name: 'Files', exact: true })).toHaveCount(0);
 		await entry(page, 'src').click();
 		await entry(page, 'b.ts').click();
 		await expect(line(page, 1)).toHaveText('two');

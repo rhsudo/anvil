@@ -30,7 +30,8 @@ export class FilesPage {
 		(this.repos ?? []).flatMap((r) => [...r.worktrees, ...r.more].map((w) => ({ path: w.path, repo: r.name, branch: w.branch || w.label, main: w.main })))
 	);
 	#last = $state(lastRoot());
-	readonly root = $derived.by(() => page.url.searchParams.get('root') || (this.places.find((p) => p.path === this.#last) ?? this.places[0])?.path || '');
+	// Not the first place: the newest is, often an agent's worktree.
+	readonly root = $derived.by(() => page.url.searchParams.get('root') || (this.places.find((p) => p.path === this.#last) ?? this.places.find((p) => p.main))?.path || '');
 	readonly place = $derived(this.places.find((p) => p.path === this.root));
 	readonly file = $derived(page.url.searchParams.get('file') ?? '');
 	/** The open folder, or the open file's. */
