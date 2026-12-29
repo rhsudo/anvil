@@ -19,12 +19,12 @@
 	import { inTauri, openExternal } from '#lib/ipc.ts';
 	import { listen } from '@tauri-apps/api/event';
 	import { goal, issue, local, pr } from '#lib/api.ts';
-	import { applyScale, savedScale } from '#lib/appScale.ts';
+	import { applyScale, drawPhoneScale, savedScale } from '#lib/appScale.ts';
 	import { SCREEN_KEY, checkFor, parseSaved, reopenTo, shouldSave } from '#lib/screen.ts';
 	import { MODES, chooseMode, inboxWaiting, modeSwitch, modelRunsShow, runningSessions, serverWord, stopSession } from '#lib/shell/state.svelte.ts';
 	import Phone from '#lib/shell/Phone.svelte';
 	import ModeQuestion from '#lib/shell/ModeQuestion.svelte';
-	import { aboveKeyboard, phoneWindow } from '#lib/phone.svelte.ts';
+	import { aboveKeyboard, phoneScale, phoneWindow } from '#lib/phone.svelte.ts';
 	import { assistant, mode, pairAvailable } from '#lib/mode.svelte.ts';
 	import { Mode } from '../client/anvil/v1/settings_pb.ts';
 	import type { LayoutProps } from './$types';
@@ -45,6 +45,8 @@
 
 	/** The workbench's own page, in the Workbench sub-tab's iframe: no shell, no streams, no menu. */
 	const bare = page.route.id === '/workbench';
+	// The size of a phone's text: before the first paint, and as it is changed.
+	$effect.pre(() => drawPhoneScale(phone && !bare ? phoneScale.now : 100));
 
 	// The app reopens on the last screen (screen.ts): kept on every navigation; when the window opens on its start page
 	// (`/`, Settings) it goes there instead, or to its nearest parent when it no longer loads. A browser tab keeps its own
@@ -465,7 +467,7 @@
 	{@render children()}
 {:else}
 	<!-- Clear of a phone's notch, on either side when it is turned. The phone's own bars leave room above and below themselves. -->
-	<div class="relative h-dvh pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] {phone ? '' : 'pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]'}" style={phone ? aboveKeyboard() : undefined}>
+	<div class="relative h-[calc(100dvh/var(--phone-scale,1))] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] {phone ? '' : 'pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]'}" style={phone ? aboveKeyboard() : undefined}>
 		<AppShell bars={!phone}>
 			{#snippet corner()}
 				<!-- In the app the traffic lights sit first in the corner (main.rs places them at x 14). The bar stays as it is

@@ -27,6 +27,11 @@
   }
 }
 
+/* Text made smaller on a phone (Settings › Appearance): a field's stays 16 px on the screen, or an iPhone zooms the page. */
+:root[data-phone-scale='small'] :is(input, select, textarea) {
+  font-size: calc(16px / var(--phone-scale));
+}
+
 /* A proposed issue's commented text (lib/proposals/quote.ts), marked with the CSS Custom Highlight API. */
 ::highlight(anvil-annotation) {
   background-color: color-mix(in oklab, var(--color-amber-400) 40%, transparent);

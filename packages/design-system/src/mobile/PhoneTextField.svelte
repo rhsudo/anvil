@@ -10,8 +10,10 @@
 		inputmode,
 		autocomplete,
 		multiline = false,
+		literal = false,
 		help,
 		error,
+		note,
 		disabled = false,
 		name,
 		id,
@@ -27,6 +29,10 @@
 		multiline?: boolean;
 		help?: string;
 		error?: string;
+		/** What its save does now ("Saving…", "Saved"), under the field. */
+		note?: string;
+		/** Taken as typed: the keyboard corrects and capitalises nothing (a command, an address, a name). */
+		literal?: boolean;
 		disabled?: boolean;
 		name?: string;
 		id?: string;
@@ -36,7 +42,8 @@
 
 	const fallbackId = $props.id();
 	const inputId = $derived(id ?? fallbackId);
-	const words = $derived(error ? `${inputId}-error` : help ? `${inputId}-help` : undefined);
+	const words = $derived([help && `${inputId}-help`, (error || note) && `${inputId}-said`].filter(Boolean).join(' ') || undefined);
+	const typing = $derived(literal ? ({ autocapitalize: 'off', autocorrect: 'off', spellcheck: false } as const) : {});
 </script>
 
 <div class={field(true)}>
@@ -45,9 +52,9 @@
 		{#if help}<p id="{inputId}-help" class={fieldHelp}>{help}</p>{/if}
 	</div>
 	{#if multiline}
-		<textarea id={inputId} {name} class={textarea} bind:value {placeholder} {disabled} aria-invalid={error ? 'true' : undefined} aria-describedby={words} onchange={() => onchange?.(value)}></textarea>
+		<textarea id={inputId} {name} {...typing} class={textarea} bind:value {placeholder} {disabled} aria-invalid={error ? 'true' : undefined} aria-describedby={words} onchange={() => onchange?.(value)}></textarea>
 	{:else}
-		<input id={inputId} {name} {type} {inputmode} {autocomplete} class={input()} bind:value {placeholder} {disabled} aria-invalid={error ? 'true' : undefined} aria-describedby={words} onchange={() => onchange?.(value)} />
+		<input id={inputId} {name} {...typing} {type} {inputmode} {autocomplete} class={input()} bind:value {placeholder} {disabled} aria-invalid={error ? 'true' : undefined} aria-describedby={words} onchange={() => onchange?.(value)} />
 	{/if}
-	{#if error}<p id="{inputId}-error" class={fieldError}>{error}</p>{/if}
+	{#if error}<p id="{inputId}-said" class={fieldError} role="alert">{error}</p>{:else if note}<p id="{inputId}-said" class={fieldHelp}>{note}</p>{/if}
 </div>

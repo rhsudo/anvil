@@ -14,7 +14,8 @@
 		if (!nav || !on) return;
 		// Only the bar scrolls: scrollIntoView would move the page too.
 		const box = nav.getBoundingClientRect();
-		nav.scrollLeft += on.left + on.width / 2 - (box.left + box.width / 2);
+		// A page drawn larger or smaller (CSS zoom) scrolls in its own px, not the window's.
+		nav.scrollLeft += (on.left + on.width / 2 - (box.left + box.width / 2)) * (nav.offsetWidth / box.width);
 	});
 </script>
 

@@ -99,7 +99,7 @@ void test('every page that offers pi offers its model', () => {
 	const all = sources.map((s) => ({ ...s, path: s.path.split('\\').join('/') }));
 	const svelte = all.filter((s) => s.path.endsWith('.svelte'));
 	// Settings lists agents, each with its own model field: it starts nothing.
-	const offers = svelte.filter((s) => /'pi'/.test(s.text) && s.path !== 'lib/settings-page/Desktop.svelte');
+	const offers = svelte.filter((s) => /'pi'/.test(s.text) && !['lib/settings-page/Desktop.svelte', 'lib/settings-page/Phone.svelte'].includes(s.path));
 	assert.ok(offers.some((s) => s.path === 'lib/NewTerminal.svelte'), 'the scan sees the pi choice');
 	assert.deepEqual(offers.filter((s) => !/<PiModel\b/.test(s.text)).map((s) => s.path), []);
 	// The phone's list of agents is made beside the call that starts one.

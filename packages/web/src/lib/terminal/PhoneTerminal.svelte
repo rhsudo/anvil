@@ -121,7 +121,8 @@
 
 <div class="flex min-h-0 flex-1 flex-col {aboveKeyboard() ? '' : 'pb-[env(safe-area-inset-bottom)]'}">
 	<div class="relative min-h-0 flex-1 overflow-hidden bg-black">
-		<div bind:this={screen} class="h-full origin-top-left p-1" style:transform={view.scale < 1 ? `scale(${view.scale})` : undefined} data-testid="terminal"></div>
+		<!-- Its text has a size of its own, and xterm measures in the window's px: the page's size is undone here. -->
+		<div bind:this={screen} style:zoom="calc(1 / var(--phone-scale, 1))" class="h-full origin-top-left p-1" style:transform={view.scale < 1 ? `scale(${view.scale})` : undefined} data-testid="terminal"></div>
 		<!-- One line's height at the end, where the keyboard would look for it; never seen. -->
 		<textarea
 			bind:this={box}

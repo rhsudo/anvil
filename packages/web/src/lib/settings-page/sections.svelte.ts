@@ -2,14 +2,22 @@
 // Features.
 import { ConnectError } from '@connectrpc/connect';
 import { issue, local, settings } from '#lib/api.ts';
-import { savedScale, setScale } from '#lib/appScale.ts';
+import { PHONE_SCALES, savedScale, setScale } from '#lib/appScale.ts';
 import { applyFlags, flags } from '#lib/flags.svelte.ts';
+import { phoneScale, setPhoneScale } from '#lib/phone.svelte.ts';
 import type { Project } from '../../client/anvil/v1/issue_pb.ts';
 import type { LocalRepo } from '../../client/anvil/v1/local_pb.ts';
 import type { FlagState, WatchSessionToolsResponse } from '../../client/anvil/v1/settings_pb.ts';
 import { Setting, whole, type Saves } from './setting.svelte.ts';
 
 export class Appearance {
+	/** On a phone: the size of its text and controls, in percent, for a select. */
+	readonly phoneSizes = PHONE_SCALES.map((n) => ({ value: String(n), label: `${n}%` }));
+	get phoneSize() {
+		return String(phoneScale.now);
+	}
+	setPhoneSize = (to: string) => setPhoneScale(Number(to));
+
 	scale = $state(savedScale());
 	error = $state('');
 

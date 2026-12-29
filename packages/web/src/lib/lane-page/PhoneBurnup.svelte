@@ -13,7 +13,9 @@
 	const says = $derived(view.shownDay && `${utcDay(view.shownDay.dayMs)}: scope ${view.shownDay.scope}, done ${view.shownDay.done}`);
 
 	function pick(event: PointerEvent & { currentTarget: SVGSVGElement }) {
-		const day = nearestDay(chart?.slots ?? [], event.clientX - event.currentTarget.getBoundingClientRect().left);
+		const box = event.currentTarget.getBoundingClientRect();
+		// In the chart's own px: the phone's text size (CSS zoom) makes the window's differ.
+		const day = nearestDay(chart?.slots ?? [], ((event.clientX - box.left) * width) / box.width);
 		if (day) view.shownMs = day.d.dayMs;
 	}
 	function step(event: KeyboardEvent) {

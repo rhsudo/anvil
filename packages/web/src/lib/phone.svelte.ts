@@ -1,4 +1,5 @@
 import { createSubscriber } from 'svelte/reactivity';
+import { keepPhoneScale, savedPhoneScale } from './appScale.ts';
 import { PHONE_WINDOW, isPhoneWindow } from './phone.ts';
 
 const resized = createSubscriber((update) => {
@@ -11,6 +12,13 @@ const resized = createSubscriber((update) => {
 export function phoneWindow(): boolean {
 	resized();
 	return isPhoneWindow();
+}
+
+/** The size of text and controls on this phone, in percent (Settings › Appearance). */
+export const phoneScale = $state({ now: savedPhoneScale() });
+export function setPhoneScale(percent: number) {
+	phoneScale.now = percent;
+	keepPhoneScale(percent);
 }
 
 const moved = createSubscriber((update) => {
@@ -31,5 +39,7 @@ export function aboveKeyboard(): string | undefined {
 	const seen = window.visualViewport;
 	if (!seen || Math.abs(seen.scale - 1) > 0.01 || window.innerHeight - seen.height < 1) return undefined;
 	const below = Math.max(0, window.innerHeight - seen.height - seen.offsetTop);
-	return `height: ${seen.height}px; top: ${seen.offsetTop}px; --phone-hidden-above: ${seen.offsetTop}px; --phone-hidden-below: ${below}px`;
+	// In the page's own px: its text size (CSS zoom) makes the window's differ.
+	const px = (n: number) => `${(n * 100) / phoneScale.now}px`;
+	return `height: ${px(seen.height)}; top: ${px(seen.offsetTop)}; --phone-hidden-above: ${px(seen.offsetTop)}; --phone-hidden-below: ${px(below)}`;
 }

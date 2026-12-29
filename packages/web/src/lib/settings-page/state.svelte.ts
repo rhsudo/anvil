@@ -10,8 +10,10 @@ import { flagOn } from '#lib/flags.svelte.ts';
 import { watchHealth } from '#lib/health.svelte.ts';
 import { inTauri } from '#lib/ipc.ts';
 import { assistant, pairAvailable } from '#lib/mode.svelte.ts';
+import { phoneWindow } from '#lib/phone.svelte.ts';
 import { Flag } from '../../client/anvil/v1/settings_pb.ts';
 import { Ai, Briefings, Pair } from './ai.svelte.ts';
+import { BrowserAccess } from './browserAccess.svelte.ts';
 import { Forgejo } from './forgejo.svelte.ts';
 import { Appearance, Code, Features, JobLogs, Projects, SessionTools } from './sections.svelte.ts';
 import { Saves } from './setting.svelte.ts';
@@ -19,7 +21,7 @@ import { Terminals } from './terminals.svelte.ts';
 
 const SECTIONS = [
 	{ title: 'Adapters', description: 'Each adds a service to Anvil. Anvil works with none of them: issues, Local PRs, checks, goals and the editor live on this machine.' },
-	{ title: 'Appearance', description: 'Saved as you change it, on this Mac.' },
+	{ title: 'Appearance', description: 'Saved as you change it, on this device only.' },
 	{ title: 'Browser access', description: 'Use this Anvil from a browser, behind one password. The desktop app never asks for it.' },
 	{ title: 'Projects', description: "Anvil's own: each issue in a linked repository gets a key, PREFIX-N. No forge needed." },
 	{ title: 'Forgejo', description: 'Optional. Your pull requests and their reviews on a Forgejo server, beside Local PRs.' },
@@ -70,6 +72,7 @@ export class SettingsPage {
 	readonly terminals = new Terminals(this.saves);
 	readonly code = new Code(this.saves);
 	readonly appearance = new Appearance();
+	readonly access = new BrowserAccess();
 	readonly projects = new Projects();
 	readonly sessionTools = new SessionTools();
 	readonly features = new Features();
@@ -84,13 +87,15 @@ export class SettingsPage {
 	readonly sections = $derived(
 		SECTIONS.filter(({ title }) => {
 			if (title === 'Pair') return pairAvailable();
-			// A browser tab has its browser's own zoom.
-			if (title === 'Appearance') return inTauri();
+			// The app's window has a scale and a phone its text size; a computer's browser has its own zoom.
+			if (title === 'Appearance') return inTauri() || phoneWindow();
 			return !AI_SECTIONS.includes(title) || assistant();
 		})
 	);
-	/** One at a time, named in the URL (`?section=ai`). */
-	readonly current = $derived(this.sections.find((x) => slug(x.title) === page.url.searchParams.get('section')) ?? this.sections[0]);
+	/** The section the URL names (`?section=ai`), when it shows in this mode: on a phone, else the list does. */
+	readonly named = $derived(this.sections.find((x) => slug(x.title) === page.url.searchParams.get('section')));
+	/** One at a time. */
+	readonly current = $derived(this.named ?? this.sections[0]);
 	readonly unread = $derived(STORED.includes(this.current.title) ? this.#unread : '');
 
 	/** Each service, what it adds and its state; the section slug sets it up (none: not available). */
@@ -115,7 +120,7 @@ export class SettingsPage {
 
 	constructor() {
 		$effect(() => {
-			const watch = { 'Session tools': (s: AbortSignal) => this.sessionTools.watch(s), Diagnostics: watchHealth }[this.current.title as string];
+			const watch = { 'Session tools': (s: AbortSignal) => this.sessionTools.watch(s), 'Browser access': (s: AbortSignal) => this.access.watch(s), Diagnostics: watchHealth }[this.current.title as string];
 			if (!watch) return;
 			const stop = new AbortController();
 			untrack(() => void watch(stop.signal));

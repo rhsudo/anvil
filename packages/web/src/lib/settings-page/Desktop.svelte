@@ -1,7 +1,6 @@
 <script lang="ts">
 	// Settings on a computer: the sections in an inner sidebar, one open at a time. All behaviour is the page's class.
 	import Title from '#lib/Title.svelte';
-	import BrowserAccess from '#lib/BrowserAccess.svelte';
 	import { resolve } from '$app/paths';
 	import { ai as models } from '#lib/ai.svelte.ts';
 	import { nextScale } from '#lib/appScale.ts';
@@ -12,6 +11,7 @@
 	import { AgentKind } from '../../client/anvil/v1/settings_pb.ts';
 	import { levelOptions, levelsOf, modelOptions } from './ai.svelte.ts';
 	import type { Setting } from './setting.svelte.ts';
+	import DesktopAccess from './DesktopAccess.svelte';
 	import { slug, type SettingsPage } from './state.svelte.ts';
 	import { cliOptions, contactOptions, LOSES_ACCESS } from './terminals.svelte.ts';
 
@@ -80,7 +80,7 @@
 					<button type="button" class={btn('ghost')} disabled={appearance.scale === 100} onclick={() => appearance.rescale(100)}>Reset</button>
 				</div>
 			{:else if section.title === 'Browser access'}
-				<BrowserAccess />
+				<DesktopAccess access={page.access} />
 			{:else if section.title === 'Projects'}
 				<div role="group" aria-label="New project" class="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-3 border-b border-[var(--ds-line)] py-3.5">
 					<TextField id="project-name" label="Project name" bind:value={projects.name} />

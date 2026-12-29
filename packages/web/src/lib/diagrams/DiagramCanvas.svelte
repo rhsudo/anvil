@@ -146,7 +146,9 @@
 		}}
 		onpointermove={(event) => {
 			if (!drag || drag.id !== event.pointerId) return;
-			moved = panBy(drag.view, event.clientX - drag.x, event.clientY - drag.y, art, box);
+			// In the canvas's own px: the phone's text size (CSS zoom) makes the window's differ.
+			const by = event.currentTarget.offsetWidth / event.currentTarget.getBoundingClientRect().width;
+			moved = panBy(drag.view, (event.clientX - drag.x) * by, (event.clientY - drag.y) * by, art, box);
 		}}
 		onpointerup={(event) => stop(event.pointerId, event.currentTarget)}
 		onpointercancel={(event) => stop(event.pointerId, event.currentTarget)}

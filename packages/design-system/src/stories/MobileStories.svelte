@@ -183,6 +183,8 @@
 	<div class="{screen} {phone.fields}">
 		<PhoneSelect label="Agent" bind:value={agent} options={agents} />
 		<PhoneSelect label="Lane" help="Where it shows on the board." value="a" options={[{ value: 'a', label: 'A lane with a long name' }, { value: 'b', label: 'Export' }]} />
+		<PhoneSelect label="Thinking" note="Saved" value="low" options={[{ value: 'low', label: 'low' }]} />
+		<PhoneSelect label="Reviewer" error="Not saved: try again." value="pi" options={[{ value: 'pi', label: 'pi' }]} />
 		<PhoneSelect label="Model" disabled value="x" options={[{ value: 'x', label: 'Same as AI' }]} />
 	</div>
 </StorySection>
@@ -192,6 +194,7 @@
 		<PhoneTextField label="Title" bind:value={title} />
 		<PhoneTextField label="Note" help="Goes with your answer." placeholder="Say what you saw" multiline bind:value={note} />
 		<PhoneTextField label="Port" inputmode="numeric" value="80800" error="A port is at most 65535." />
+		<PhoneTextField label="Command" literal note="Saved" value="claude --verbose" />
 		<PhoneTextField label="Branch" value="main" disabled />
 	</div>
 </StorySection>
@@ -200,6 +203,8 @@
 	<div class="{screen} {phone.fields}">
 		<PhoneSwitch label="Ready for work" help="It can be queued." bind:checked={ready} />
 		<PhoneSwitch label="Merge when ready" bind:checked={merge} />
+		<PhoneSwitch label="Rust" note="Saving…" checked />
+		<PhoneSwitch label="Python" error="Not saved: try again." />
 		<PhoneSwitch label="Always sync" help="Needs a remote." disabled />
 	</div>
 </StorySection>

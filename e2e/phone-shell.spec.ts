@@ -90,7 +90,7 @@ const tab = (page: Page, name: string) => tabs(page).getByRole('link', { name: n
 const title = (page: Page) => page.locator('header').getByRole('heading', { level: 1 });
 const back = (page: Page) => page.getByRole('link', { name: 'Back', exact: true });
 
-/** Settings as a computer has them: a phone has no page for them yet. */
+/** Typed into Settings on a computer. */
 async function useFakeAgents(page: Page) {
 	const phone = page.viewportSize()!;
 	await page.setViewportSize({ width: 1280, height: 720 });
@@ -177,6 +177,17 @@ test("five tabs, the inbox's live count, and Back", async ({ page, browser, base
 	await expect(page.getByText('Connected')).toBeVisible();
 	await page.getByRole('link', { name: /^Overview/ }).click();
 	await expect(title(page)).toHaveText('Overview');
+	await back(page).click();
+	await expect(page).toHaveURL('/more');
+	// Settings: a list, whose sections go back to it, and it to More, in this order however often one was opened.
+	await page.getByRole('link', { name: /^Settings/ }).click();
+	await expect(title(page)).toHaveText('Settings');
+	for (const name of ['Diagnostics', 'Features']) {
+		await page.getByRole('link', { name, exact: true }).click();
+		await expect(title(page)).toHaveText(name);
+		await back(page).click();
+		await expect(page).toHaveURL('/');
+	}
 	await back(page).click();
 	await expect(page).toHaveURL('/more');
 	await page.getByRole('button', { name: /Assistant mode/ }).click();
@@ -314,7 +325,7 @@ test('a page without a phone layout says so and opens its desktop version; VS Co
 	await expect(open).toBeVisible();
 
 	// Nothing under More leads to a broken page.
-	for (const url of ['/overview', '/local', '/']) {
+	for (const url of ['/overview', '/local']) {
 		await page.goto(url);
 		await expect(open, url).toBeVisible();
 	}
@@ -502,6 +513,8 @@ test("targets are 44 px, nothing scrolls sideways and fields don't zoom, at thre
 		[`/local/issue?id=${issues[0].id}`]: () => expect(page.getByTestId('issue-body')).toBeVisible(),
 		[`/local/goal?id=${goals[0].id}`]: () => expect(page.getByTestId('goal-waits')).toBeVisible(),
 		'/sessions': () => expect(page.locator('a[href^="/local/terminal"]').first()).toBeVisible(),
+		'/': () => expect(page.getByRole('link', { name: 'Terminals', exact: true })).toBeVisible(),
+		// Last: the sheets below open from it.
 		'/more': () => expect(page.getByText('Connected')).toBeVisible()
 	};
 	for (const [url, ready] of Object.entries(pages)) {
@@ -682,7 +695,9 @@ test("the phone's pages load no VS Code, editor or terminal code", async ({ page
 		'/sessions': session,
 		[`/sessions?${new URLSearchParams({ pair: dir })}`]: page.getByRole('textbox', { name: 'Ask about your code' }),
 		'/sessions?search': page.getByRole('textbox', { name: 'Search the web' }),
-		'/more': page.getByText('Connected')
+		'/more': page.getByText('Connected'),
+		'/': page.getByRole('link', { name: 'Terminals', exact: true }),
+		'/?section=terminals': page.getByLabel('Claude Code command')
 	};
 	for (const [url, content] of Object.entries(shows)) {
 		await page.goto(url);

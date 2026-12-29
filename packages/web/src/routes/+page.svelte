@@ -1,9 +1,11 @@
-<!-- Settings. Every setting saves as it is changed. The phone's layout is ANVIL-447's (lib/shell/pages.ts). -->
+<!-- Settings, on a computer and on a phone (lib/settings-page). Every setting saves as it is changed. -->
 <script lang="ts">
+	import { phoneWindow } from '#lib/phone.svelte.ts';
 	import Desktop from '#lib/settings-page/Desktop.svelte';
+	import Phone from '#lib/settings-page/Phone.svelte';
 	import { SettingsPage } from '#lib/settings-page/state.svelte.ts';
 
 	const page = new SettingsPage();
 </script>
 
-<Desktop {page} />
+{#if phoneWindow()}<Phone {page} />{:else}<Desktop {page} />{/if}
