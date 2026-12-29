@@ -42,8 +42,8 @@ export type CheckResponse = Message<"anvil.v1.CheckResponse"> & {
   version: string;
 
   /**
-   * Why the supervision tree gave up; empty while it runs. The app-wide banner polls this rather than holding Watch
-   * open: a browser allows six connections per host, and every open stream holds one.
+   * Why the supervision tree gave up; empty while it runs. The app-wide banner polls this rather than holding a
+   * stream open on every page.
    *
    * @generated from field: string failed = 3;
    */

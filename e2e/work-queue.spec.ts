@@ -1,7 +1,7 @@
 // The work queue (goal "A work queue…", group 2): an issue's page queues it (as a one-shot with no approved goal; Queue
 // and Queue next once its goal's plan is approved); the Work queue page shows each repository's queue in order, live,
 // and moves and removes items.
-import { expect, test } from './anvil.ts';
+import { expect, streamsOverHttp, test } from './anvil.ts';
 import { choose, combobox } from './combobox.ts';
 import { toSessionPage } from './dock.ts';
 import { api, fake, repo, say, screen, setCommands, setUpGoal, settingsSaved } from './goal.ts';
@@ -55,6 +55,7 @@ test('Queue as one-shot on the issue page; the Work queue page keeps the order, 
 
 test('a dropped queue stream shows its error only until it reconnects', async ({ page }) => {
 	let dropped = false;
+	await streamsOverHttp(page);
 	await page.route('**/anvil.v1.WorkService/WatchWork', (route) => {
 		if (dropped) return route.fallback();
 		dropped = true;
@@ -209,6 +210,13 @@ test('Orchestrate on the Work queue page: refused with no point of contact, then
 	const section = page.getByRole('region', { name: basename(dir), exact: true });
 	await section.getByRole('button', { name: 'Orchestrate', exact: true }).click();
 	await expect(page.getByRole('alert')).toContainText('point of contact');
+	// The queue's next update leaves the refusal there.
+	const update = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'bug', title: 'Queued meanwhile', body: 'x' })).json()).issue.id as string;
+	await ready(page, update);
+	await api(page, 'WorkService/AddWork', { issueId: update, oneShot: true });
+	await expect(section.getByRole('link', { name: 'Queued meanwhile' })).toBeVisible();
+	await expect(page.getByRole('alert')).toContainText('point of contact');
+	await api(page, 'WorkService/RemoveWork', { issueId: update });
 
 	// Through the Settings page, which keeps the fake CLI commands (no real CLI starts).
 	await page.goto('/?section=terminals');
@@ -300,7 +308,7 @@ test('"merges PRs" in Settings, and the queue\'s "I merge this one" mark when ad
 	await api(page, 'WorkService/RemoveWork', { issueId: id });
 });
 
-test('"Since you left" on the Work page: an item that runs, then the same item done, with its PR', async ({ page, browser, baseURL }) => {
+test('"Since you left" on the Work page: an item that runs, then the same item done, with its PR', async ({ page }) => {
 	test.setTimeout(120_000);
 	await setCommands(page, fake);
 	const dir = repo();
@@ -320,10 +328,9 @@ test('"Since you left" on the Work page: an item that runs, then the same item d
 	// Its PR opened when the goal's plan was approved.
 	await expect(item).toContainText('#1 open');
 
-	// Its mark cleared while it runs: it goes on, and its page says where to stop it. In a browser of its own, so the
-	// Work page stays open: two tabs' streams would use up one browser's connections to the server.
-	const other = await browser.newContext({ baseURL });
-	const own = await other.newPage();
+	// Its mark cleared while it runs: it goes on, and its page says where to stop it. In a second tab of the same browser,
+	// the Work page still open: the streams of both leave its calls a connection (ANVIL-381).
+	const own = await page.context().newPage();
 	await own.goto(`/local/issue?id=${id}`);
 	await own.getByRole('button', { name: 'Not ready', exact: true }).click();
 	await expect(own.getByRole('button', { name: 'Mark ready for work' })).toBeVisible();
@@ -331,7 +338,7 @@ test('"Since you left" on the Work page: an item that runs, then the same item d
 	await own.getByRole('link', { name: 'Still running: end its goal to stop it' }).click();
 	await expect(own).toHaveURL(new RegExp(`/local/goal\\?id=${goal}$`));
 	await expect(own.getByRole('button', { name: 'End goal here…' })).toBeVisible();
-	await other.close();
+	await own.close();
 	await expect(item).toContainText('running');
 
 	// Its goal ends: the item leaves the queue, and the report says why in plain words, live. End waits out the
@@ -614,6 +621,7 @@ test("the open-PR limit holding a started queue shows the server's status on the
 			}
 		]
 	};
+	await streamsOverHttp(page);
 	await page.route('**/anvil.v1.WorkService/WatchWork', (route) =>
 		route.fulfill({ status: 200, contentType: 'application/connect+json', body: Buffer.concat([envelope(0, message), envelope(2, {})]) })
 	);

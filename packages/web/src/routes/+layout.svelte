@@ -96,7 +96,7 @@
 	});
 
 	// Terminal sessions, the model queue (the status bar's streams) and the server's health (the failed banner,
-	// polled: a stream here would hold one of the browser's six connections on every page).
+	// polled: a stream here would be one more on every page).
 	onMount(() => {
 		if (bare) return;
 		if (inTauri() && savedScale() !== 100) void applyScale(savedScale()).catch((e: unknown) => console.error('The saved scale was not applied:', e));

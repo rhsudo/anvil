@@ -93,7 +93,7 @@ export class SessionTools {
 	now = $state<WatchSessionToolsResponse>();
 	error = $state('');
 
-	/** The tools' states, live until `signal`: each open stream holds one of the browser's six connections. */
+	/** The tools' states, live until `signal`. */
 	async watch(signal: AbortSignal) {
 		while (!signal.aborted) {
 			try {

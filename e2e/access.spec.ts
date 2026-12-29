@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { devices, type Page } from '@playwright/test';
-import { access, cookieFrom, expect, PASSWORD, test } from './anvil.ts';
+import { access, cookieFrom, expect, PASSWORD, streamsOverHttp, test } from './anvil.ts';
 import { command, installTheme, openWorkbench, repo, review, THEME, uninstallExtension } from './workbench.ts';
 
 /** Tailscale's stand-in keeps its state beside itself, so it runs from here. */
@@ -26,6 +26,7 @@ test('turning browser access on gives an address that takes the password', async
 	// is kept, then done as the app's window would.
 	const asked: { method: string; body: Record<string, unknown> }[] = [];
 	let real: Record<string, unknown> = {};
+	await streamsOverHttp(page);
 	await page.route('**/anvil.v1.AccessService/*', async (route) => {
 		const method = route.request().url().split('/').at(-1) ?? '';
 		if (method === 'WatchAccess') return route.abort();

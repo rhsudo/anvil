@@ -61,7 +61,7 @@ export function errorMessage(e: unknown): string {
 /**
  * Reads one repository's Pair snapshot once: its turns/running/error replace the projection, it is marked loaded and
  * streamError clears. The WatchPair stream is held only for its first message: the pane's live view is the pi chat's
- * stream, and a browser allows 6 connections to Anvil. Returns whether an answer runs; a failure sets streamError.
+ * stream. Returns whether an answer runs; a failure sets streamError.
  */
 export async function readPair(repo: string, client: PairClient): Promise<boolean> {
 	const state = ensurePair(repo);

@@ -1,4 +1,4 @@
-import { expect, test } from './anvil.ts';
+import { expect, streamsOverHttp, test } from './anvil.ts';
 import type { Page } from '@playwright/test';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -257,6 +257,7 @@ test('a failing main after the user merged a PR is a Fix row, and the merged PR 
 
 // pr-checks (donor browser check): switching job while a log is on its way never shows the first job's log.
 test('a log that arrives after switching job is not shown', async ({ page }) => {
+	await streamsOverHttp(page);
 	await signIn(page);
 	await page.goto('/pr/team/app/1?tab=checks');
 	const failed = page.getByTestId('check-detail').locator('li[data-state=attention]');

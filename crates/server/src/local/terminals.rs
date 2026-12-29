@@ -3573,8 +3573,8 @@ impl Terminals {
 
 /// How often a browser's view is asked for a sign of life, and how long it may give none: a phone that is locked or out
 /// of reach closes nothing, and would keep the session at its size.
-const PING_EVERY: Duration = Duration::from_secs(5);
-const SILENT_FOR: Duration = Duration::from_secs(15);
+pub(crate) const PING_EVERY: Duration = Duration::from_secs(5);
+pub(crate) const SILENT_FOR: Duration = Duration::from_secs(15);
 
 /// The browser's side of a view: output as binary frames, keys as binary, sizes as text.
 async fn over_socket(mut view: View, mut socket: WebSocket) {

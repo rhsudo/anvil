@@ -1,4 +1,4 @@
-// The Overview dashboard's numbers: one stream (a browser allows 6 connections to Anvil), counted by the server for
+// The Overview dashboard's numbers: one stream, counted by the server for
 // the chosen repository and pushed as they change.
 import { overview } from './api.ts';
 import type { WatchStatsResponse } from '../client/anvil/v1/overview_pb.ts';

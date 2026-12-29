@@ -267,7 +267,7 @@ export type WatchTerminalsResponse = Message<"anvil.v1.WatchTerminalsResponse"> 
 
   /**
    * New issue proposals waiting for the reader (the same list as IssueService.WatchProposals). Carried here so a page
-   * holds one stream fewer: a browser allows 6 connections to Anvil, and every stream keeps one.
+   * holds one stream fewer.
    *
    * @generated from field: repeated anvil.v1.Proposal proposals = 3;
    */

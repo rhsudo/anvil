@@ -34,8 +34,8 @@ export class Checks {
 	/** The checks, live: the server reads them again every 2 s while one runs, every 15 s otherwise. */
 	now = $state<GetChecksResponse>();
 	error = $state('');
-	/** Run, Run again and Stop close the tab's streams while they are on their way: a browser allows six connections to Anvil,
-	 * each stream holds one, and a page with Guide, Review and a live log would leave Stop waiting for a free one. */
+	/** Run, Run again and Stop close the tab's streams while they are on their way, and follow
+	 * them afresh after. */
 	acting = $state(false);
 	/** Why the last of them failed, and the check it was for; none for a local run. */
 	failed = $state<{ id?: string; why: string }>();

@@ -20,12 +20,14 @@ test('page talks to the service: unary call, event stream, saved setting', async
 	await expect(page.getByLabel('Forgejo base URL')).toHaveValue('https://forge.example');
 });
 
-// A browser allows six connections per host and each open stream holds one, so the app-wide failed banner polls Check
-// instead of holding the health stream; only the tick in Settings › Diagnostics reads it (Guide and review together choked the UI).
+// The app-wide failed banner polls Check instead of holding a stream open on every page; only the tick in Settings › Diagnostics reads it (Guide and review together choked the UI).
 test('the failed banner polls Check, and only Settings › Diagnostics holds the health stream', async ({ page }) => {
 	let watches = 0;
 	page.on('request', (r) => {
 		if (r.url().includes('HealthService/Watch')) watches++;
+	});
+	page.on('websocket', (ws) => {
+		if (ws.url().includes('HealthService/Watch')) watches++;
 	});
 	await page.route('**/api/anvil.v1.HealthService/Check', (route) =>
 		route.fulfill({ json: { status: 'failed', version: '0', failed: 'reached max restart intensity' } })

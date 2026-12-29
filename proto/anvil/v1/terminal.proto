@@ -118,7 +118,7 @@ message WatchTerminalsResponse {
   // Why new sessions cannot start (the helper is from another Anvil version); empty when they can.
   string helper_problem = 2;
   // New issue proposals waiting for the reader (the same list as IssueService.WatchProposals). Carried here so a page
-  // holds one stream fewer: a browser allows 6 connections to Anvil, and every stream keeps one.
+  // holds one stream fewer.
   repeated Proposal proposals = 3;
   // The inbox (the same as InboxService.WatchInbox), carried here for the same reason.
   WatchInboxResponse inbox = 4;

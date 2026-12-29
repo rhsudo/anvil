@@ -83,7 +83,7 @@ Anvil is for one person, on that person's machine. It listens on this machine on
 |---|---|---|
 | Password | Every way in from a browser | You. Anvil keeps a hash |
 | Sign-in cookie | One browser's access | That browser; its pages' scripts can't read it |
-| Terminal token | The terminals' WebSocket, on top of the sign-in | Anvil's own page. New at each start |
+| Terminal token | The terminals' WebSocket (not the live updates' at `/stream/…`, which give only what `/api` does), on top of the sign-in | Anvil's own page. New at each start |
 | Each agent session's MCP token | Anvil's tools, as that session | That agent only |
 | Notification signing key | The right to send to your browsers' push addresses | Nobody. It stays in Anvil's database |
 | A browser's push address and keys | Writing notifications to that browser | Anvil, from that browser; never shown or logged |

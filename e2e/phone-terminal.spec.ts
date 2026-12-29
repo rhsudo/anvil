@@ -24,7 +24,7 @@ const menu = async (page: Page) => {
 /** What the page's terminal sends its program, joined. Call it before the page opens the session. */
 function typedBy(page: Page) {
 	const sent: string[] = [];
-	page.on('websocket', (ws) => ws.on('framesent', ({ payload }) => void (typeof payload !== 'string' && sent.push(payload.toString()))));
+	page.on('websocket', (ws) => ws.url().includes('/terminal/') && ws.on('framesent', ({ payload }) => void (typeof payload !== 'string' && sent.push(payload.toString()))));
 	return { all: () => sent.join(''), clear: () => void (sent.length = 0) };
 }
 
@@ -389,7 +389,8 @@ test('every session action works from the phone', async ({ page }) => {
 	await page.goto(url(writer));
 	await expect(waits).toHaveCount(0);
 	const sheet = await menu(page);
-	await sheet.getByRole('button', { name: 'Close', exact: true }).first().waitFor();
+	// The sheet's own Close, and the session's once the list has come.
+	await expect(sheet.getByRole('button', { name: 'Close', exact: true })).toHaveCount(2);
 	await sheet.getByRole('button', { name: 'Close', exact: true }).last().tap();
 	await expect(page.getByText(/^Closed /)).toBeVisible();
 
@@ -535,7 +536,7 @@ test('text is copied out of the terminal', async ({ page }) => {
 test('a lost connection comes back to the same session', async ({ page, context }) => {
 	test.setTimeout(120_000);
 	let sockets = 0;
-	page.on('websocket', () => sockets++);
+	page.on('websocket', (ws) => ws.url().includes('/terminal/') && sockets++);
 	const id = await shell(page);
 	await open(page, id);
 	await line(page, 'for i in $(seq 1 300); do echo "line $i."; done; sleep 4; echo printed-meanwhile');

@@ -105,7 +105,7 @@ test('the toggle reads the mode in its colour, switches at once with nothing run
 	await page.goto('/overview');
 	await expect(toggle(page)).toHaveText('ASSISTANT MODE');
 	await expect(toggle(page)).toHaveClass(/text-primary/);
-	// Another window, in a browser of its own: a browser allows 6 connections to Anvil, and each page's streams hold some.
+	// Another window, in a browser of its own.
 	const other = await browser.newPage({ baseURL });
 	await other.goto('/overview');
 	await expect(toggle(other)).toHaveText('ASSISTANT MODE');
@@ -185,7 +185,7 @@ test('a guide written in Assistant mode hides in Quiet mode and shows again afte
 	const heading = page.getByTestId('guide').getByRole('heading', { name: 'Retry uploads three times' });
 	await expect(heading).toBeVisible({ timeout: 15_000 });
 
-	// The PR page's streams hold the browser's connections, so the switch goes through the API (the toggle has its tests).
+	// The switch goes through the API: the toggle has its tests.
 	expect((await api(page, 'SettingsService/SetMode', { mode: 'MODE_QUIET' })).ok()).toBe(true);
 	await expect(toggle(page)).toHaveText('QUIET MODE');
 	await expect(page.getByRole('link', { name: /^Guide\b/ })).toHaveCount(0);

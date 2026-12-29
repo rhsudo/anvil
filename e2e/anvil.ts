@@ -3,7 +3,7 @@
 // failure; the new worker starts a fresh server too, so a timed-out test can't leak into the rest of its file either.
 // Specs import `test` and `expect` from here, not from '@playwright/test'.
 import './in-container.ts';
-import { test as base, expect } from '@playwright/test';
+import { test as base, expect, type Page } from '@playwright/test';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -38,6 +38,9 @@ export function cookieFrom(response: Response): Cookie {
 	if (!name || !value) throw new Error(`Anvil gave no cookie (${response.status})`);
 	return { name, value, domain: new URL(response.url).hostname, path: '/', expires: -1, httpOnly: true, secure: false, sameSite: 'Lax' };
 }
+
+/** The page's live streams go over HTTP, where `page.route` sees them: a refused WebSocket falls back to it. Before `goto`. */
+export const streamsOverHttp = (page: Page) => page.routeWebSocket(/\/stream\//, (ws) => ws.close());
 
 /** The sign-in as a `Cookie` header, for a request a test sends outside Playwright's browsers and request clients. */
 export const cookieHeader = () => `${current?.cookie.name}=${current?.cookie.value}`;

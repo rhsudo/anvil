@@ -119,6 +119,7 @@ export class WorkPage {
 	}
 
 	async #watch(signal: AbortSignal) {
+		let lost = '';
 		while (!signal.aborted) {
 			try {
 				for await (const r of work.watchWork({}, { signal })) {
@@ -126,11 +127,12 @@ export class WorkPage {
 					this.#orchestrations = r.orchestrations;
 					this.#idle = r.idle;
 					this.loaded = true;
-					this.error = '';
+					// Only the stream's own error: a refused action's stays until the next action.
+					if (this.error === lost) this.error = '';
 				}
 			} catch (e) {
 				if (signal.aborted) return;
-				this.error = ConnectError.from(e).rawMessage;
+				this.error = lost = ConnectError.from(e).rawMessage;
 				await new Promise((r) => setTimeout(r, 2000));
 			}
 		}

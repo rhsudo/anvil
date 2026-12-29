@@ -62,7 +62,7 @@ async function visitStreams(page: Page) {
 
 test('The github flag shows the GitHub adapter', async ({ page, context }) => {
 	// A second tab, open on the adapters all along: it follows each switch without a reload. In the same browser context,
-	// so both share the browser's six connections.
+	// as a reader's tabs are.
 	const other = await context.newPage();
 	await visitStreams(other);
 	const row = other.getByTestId('adapter-github');

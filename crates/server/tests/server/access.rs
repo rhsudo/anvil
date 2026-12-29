@@ -158,14 +158,26 @@ impl Served {
         for (name, value) in [
             ("origin", self.base.as_str()),
             ("cookie", cookie),
-            ("sec-websocket-protocol", token.as_str().unwrap()),
+            ("sec-websocket-protocol", token.as_str().unwrap_or_default()),
         ] {
+            if value.is_empty() {
+                continue;
+            }
             req.headers_mut().insert(name, value.parse().unwrap());
         }
         tokio_tungstenite::connect_async(req).await.unwrap().0
     }
 
-    /// Everything a page keeps open: live updates, a terminal on `session`, and VS Code.
+    /// A live stream as a page follows it, its request sent.
+    async fn stream(&self, cookie: &str, rpc: &str) -> terminals::Socket {
+        let path = format!("/stream/anvil.v1.{rpc}");
+        let mut socket = self.socket(cookie, &path, &Value::Null).await;
+        let request = Message::Binary(b"\0\0\0\0\x02{}".to_vec().into());
+        socket.send(request).await.unwrap();
+        socket
+    }
+
+    /// Everything a page keeps open: live updates (over HTTP and a WebSocket), a terminal on `session`, and VS Code.
     async fn open(&self, cookie: &str, session: &str) -> Open {
         let updates = http()
             .post(format!("{}/api/anvil.v1.HealthService/Watch", self.base))
@@ -185,6 +197,7 @@ impl Served {
         let mut open = Open {
             bus: self.actors.bus.clone(),
             updates,
+            stream: self.stream(cookie, "HealthService/Watch").await,
             terminal: self
                 .socket(cookie, &format!("/terminal/{session}"), &terminal["token"])
                 .await,
@@ -201,21 +214,31 @@ impl Served {
     }
 }
 
+/// A socket's next message; `None` once it is closed or cut.
+async fn next(socket: &mut terminals::Socket) -> Option<Message> {
+    let message = socket.next().await?.ok()?;
+    (!message.is_close()).then_some(message)
+}
+
 struct Open {
     bus: Handle<EventBus>,
     updates: Response,
+    stream: terminals::Socket,
     terminal: terminals::Socket,
     vscode: terminals::Socket,
 }
 
 impl Open {
-    /// Each of the three still answers.
+    /// Each of them still answers.
     async fn works(&mut self, say: &str) {
         let wait = Duration::from_secs(10);
         // As the clock's next tick, which every open page gets.
         self.bus.cast(Publish(Event::Tick(1))).unwrap();
         let tick = tokio::time::timeout(wait, self.updates.chunk()).await;
         assert!(tick.unwrap().unwrap().is_some(), "{say}: updates");
+        let tick = async { while !next(&mut self.stream).await.unwrap().is_binary() {} };
+        let done = tokio::time::timeout(wait, tick).await;
+        assert!(done.is_ok(), "{say}: the stream's socket");
         for (what, socket) in [
             ("terminal", &mut self.terminal),
             ("VS Code", &mut self.vscode),
@@ -234,12 +257,15 @@ impl Open {
         }
     }
 
-    /// Each of the three ends by itself, at once.
+    /// Each of them ends by itself, at once.
     async fn ends(mut self, why: &str) {
         let wait = Duration::from_secs(2);
         let updates = async { while let Ok(Some(_)) = self.updates.chunk().await {} };
         let done = tokio::time::timeout(wait, updates).await;
         assert!(done.is_ok(), "{why}: updates stayed open");
+        let rest = async { while next(&mut self.stream).await.is_some() {} };
+        let done = tokio::time::timeout(wait, rest).await;
+        assert!(done.is_ok(), "{why}: the stream's socket stayed open");
         for (what, mut socket) in [("terminal", self.terminal), ("VS Code", self.vscode)] {
             let rest = async { while let Some(Ok(Message::Binary(_))) = socket.next().await {} };
             let done = tokio::time::timeout(wait, rest).await;
@@ -694,7 +720,11 @@ async fn another_origin_is_refused_even_when_signed_in() {
                 ("sec-websocket-version", "13"),
                 ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
             ];
-            for path in ["/terminal/x", "/workbench/socket"] {
+            for path in [
+                "/terminal/x",
+                "/workbench/socket",
+                "/stream/anvil.v1.HealthService/Watch",
+            ] {
                 assert_eq!(
                     ask(Method::GET, path, &socket).await,
                     403,
@@ -975,6 +1005,60 @@ async fn the_password_is_replaced_from_the_desktop_or_with_sudo() {
     assert_eq!(s.type_password("from-a-browser").await.status(), 401);
     change("from-the-app").await.unwrap();
     assert_eq!(s.type_password("from-a-browser").await.status(), 303);
+}
+
+#[tokio::test]
+async fn a_live_stream_comes_over_a_websocket() {
+    let s = on().await;
+    let cookie = s.browser().await;
+    let said = async |socket: &mut terminals::Socket| loop {
+        let message = next(socket).await.expect("open");
+        if let Message::Text(text) = &message {
+            let frame: Value = serde_json::from_str(text).unwrap();
+            if frame.get("alive").is_none() {
+                return Ok(frame);
+            }
+        } else if let Message::Binary(bytes) = message {
+            return Err(bytes);
+        }
+    };
+    let mut stream = s.stream(&cookie, "TerminalService/WatchTerminals").await;
+    let head = said(&mut stream).await.unwrap();
+    assert_eq!(head["head"]["status"], 200, "{head}");
+    // Connect's own bytes: a flag, the length, the message.
+    let bytes = said(&mut stream).await.unwrap_err();
+    assert_eq!(bytes[0], 0);
+    let length = u32::from_be_bytes(bytes[1..5].try_into().unwrap()) as usize;
+    assert_eq!(bytes.len(), 5 + length);
+    let message: Value = serde_json::from_slice(&bytes[5..]).unwrap();
+    assert!(message.is_object(), "{message}");
+
+    // Only streams: a call is refused, as Connect refuses one in a stream (a last message with the error).
+    for path in ["SettingsService/GetSettings", "SettingsService/None"] {
+        let mut call = s.stream(&cookie, path).await;
+        said(&mut call).await.unwrap();
+        let bytes = said(&mut call).await.unwrap_err();
+        assert_eq!(bytes[0], 2, "{path}: {bytes:?}");
+        let last: Value = serde_json::from_slice(&bytes[5..]).unwrap();
+        assert!(last["error"]["code"].is_string(), "{path}: {last}");
+    }
+}
+
+/// A locked phone closes nothing: its connection stays, and nothing answers on it.
+#[tokio::test]
+async fn a_stream_whose_page_went_silent_is_ended() {
+    let s = on().await;
+    let cookie = s.browser().await;
+    let mut awake = s.stream(&cookie, "HealthService/Watch").await;
+    let mut locked = s.stream(&cookie, "HealthService/Watch").await;
+    // Reading is what answers a ping: only the one awake reads.
+    let until = tokio::time::Instant::now() + Duration::from_secs(23);
+    while let Ok(message) = tokio::time::timeout_at(until, next(&mut awake)).await {
+        assert!(message.is_some(), "the page that answers was cut");
+    }
+    let rest = async { while next(&mut locked).await.is_some() {} };
+    let done = tokio::time::timeout(Duration::from_secs(1), rest).await;
+    assert!(done.is_ok(), "the silent page's stream goes on");
 }
 
 #[tokio::test]

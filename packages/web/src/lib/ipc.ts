@@ -42,8 +42,8 @@ export function makeIpcFetch(call: Invoke, ChannelOf: NewChannel): typeof fetch 
 		const id = next++;
 		const url = new URL(input instanceof Request ? input.url : String(input), 'http://app');
 		const signal = init?.signal ?? undefined;
-		signal?.throwIfAborted();
 		const body = init?.body == null ? [] : [...new Uint8Array(await new Response(init.body).arrayBuffer())];
+		signal?.throwIfAborted();
 		return new Promise<Response>((resolve, reject) => {
 			let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
 			let done = false;

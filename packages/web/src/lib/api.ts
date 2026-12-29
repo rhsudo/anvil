@@ -23,9 +23,14 @@ import { WorkService } from '../client/anvil/v1/work_pb.ts';
 import { WorkbenchService } from '../client/anvil/v1/workbench_pb.ts';
 import { inTauri, ipcFetch } from './ipc.ts';
 import { toSignIn, watchSignIn } from './signIn.ts';
+import { makeStreamFetch, watchAgain } from './streams.ts';
 
-// In the Tauri app over IPC, in a browser tab over HTTP: nobody chooses (goals/tauri, fact 2).
-const transport = createConnectTransport({ baseUrl: '/api', fetch: inTauri() ? ipcFetch : watchSignIn((...args) => fetch(...args), toSignIn) });
+// In the Tauri app over IPC, in a browser tab over HTTP, its streams over WebSockets: nobody chooses (goals/tauri, fact 2).
+const transport = createConnectTransport({
+	baseUrl: '/api',
+	fetch: inTauri() ? ipcFetch : makeStreamFetch(watchSignIn((...args) => fetch(...args), toSignIn)),
+	interceptors: [watchAgain]
+});
 
 export const access = createClient(AccessService, transport);
 export const health = createClient(HealthService, transport);

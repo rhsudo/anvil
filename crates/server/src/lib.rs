@@ -16,6 +16,7 @@ pub mod rpc;
 pub mod search;
 pub mod startup;
 pub mod state_file;
+pub mod stream;
 pub mod workbench;
 
 pub mod proto {
@@ -631,11 +632,17 @@ fn api(actors: &Actors) -> connectrpc::Router {
     .register(connect)
 }
 
+/// The RPCs, under `/api`.
+fn rpcs(actors: &Actors) -> Router {
+    Router::new().nest_service("/api", api(actors).into_axum_service())
+}
+
 /// Every route beside the RPCs and the UI's files. `app` serves this list, and `ways_in` names it.
 fn routes(actors: &Actors) -> Vec<(&'static str, MethodRouter)> {
     let sessions = actors.terminals.clone();
     let workbench = actors.workbench.clone();
     let resources = actors.workbench.clone();
+    let rpcs = rpcs(actors);
     let (access, signing_in, named) = (
         actors.access.clone(),
         actors.access.clone(),
@@ -648,6 +655,23 @@ fn routes(actors: &Actors) -> Vec<(&'static str, MethodRouter)> {
             get(
                 move |UrlPath(id): UrlPath<String>, headers: HeaderMap, signed_in, ws| {
                     local::terminals::socket(sessions.clone(), id, headers, signed_in, ws)
+                },
+            ),
+        ),
+        (
+            "/stream/{service}/{method}",
+            get(
+                move |UrlPath((service, method)): UrlPath<(String, String)>,
+                      headers: HeaderMap,
+                      signed_in,
+                      ws| {
+                    stream::socket(
+                        rpcs.clone(),
+                        format!("{service}/{method}"),
+                        headers,
+                        signed_in,
+                        ws,
+                    )
                 },
             ),
         ),
@@ -708,7 +732,7 @@ fn all(actors: &Actors) -> Router {
         .fold(Router::new(), |router, (path, route)| {
             router.route(path, route)
         })
-        .nest_service("/api", api(actors).into_axum_service())
+        .merge(rpcs(actors))
         .fallback(ui)
 }
 

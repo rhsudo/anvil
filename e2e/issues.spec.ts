@@ -364,8 +364,7 @@ test('a New issue session comes back after exit; Close saves its issue, Cancel d
 
 // The issue ledger (goals/workflow-in-app, group 1): a saved issue has a type and a state, Close needs evidence and
 // Park a reason, comments and every change show in one timeline with who made them, and the page follows changes made
-// elsewhere live. (Elsewhere is the API, not a second tab: two tabs' streams use up the browser's six connections to
-// one host, the stream limit accepted until the Tauri app.)
+// elsewhere live. (Elsewhere is the API; e2e/work-queue.spec.ts has two tabs.)
 test('a saved issue is typed, parked, reopened, commented on and closed with evidence; its page follows live', async ({ page }) => {
 	test.setTimeout(90_000);
 	await setCommands(page, fake);

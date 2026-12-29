@@ -4,7 +4,7 @@ import { type Health, onHealthCheck, onHealthEvent, onHealthMissed } from './hea
 
 export const server: Health = $state({ tick: 0, failed: '', streamError: '', missed: 0 });
 
-/** How often the banner asks. A poll, not a stream: each open stream holds one of the browser's six connections. */
+/** How often the banner asks. A poll, not a stream: every page would hold one open. */
 const POLL_MS = 5000;
 
 /** Asks Check until `signal` aborts. An unanswered check (Anvil restarting, or gone) is counted: two in a row and

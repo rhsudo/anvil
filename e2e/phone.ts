@@ -1,6 +1,7 @@
 // What the specs at phone size share (phone-inbox.spec.ts, phone-proposals.spec.ts): calls to Anvil, the frame's parts, and
 // a computer's window to type to a session in.
 import { expect, type Locator, type Page } from '@playwright/test';
+import { streamsOverHttp } from './anvil.ts';
 import { api, fake } from './goal.ts';
 
 /** Calls Anvil; its answer. */
@@ -17,7 +18,7 @@ export const title = (page: Page) => page.locator('header').getByRole('heading',
 export const back = (page: Page) => page.getByRole('link', { name: 'Back', exact: true });
 
 /** Pair's stream answers with these turns, whichever the repository. */
-export function stubPair(page: Page, turns: object[]) {
+export async function stubPair(page: Page, turns: object[]) {
 	// As Connect frames a server stream: a flag, the length, the message.
 	const frame = (flag: number, body: object) => {
 		const json = Buffer.from(JSON.stringify(body));
@@ -26,7 +27,8 @@ export function stubPair(page: Page, turns: object[]) {
 		head.writeUInt32BE(json.length, 1);
 		return Buffer.concat([head, json]);
 	};
-	return page.route('**/anvil.v1.PairService/WatchPair', (r) =>
+	await streamsOverHttp(page);
+	await page.route('**/anvil.v1.PairService/WatchPair', (r) =>
 		r.fulfill({ contentType: 'application/connect+json', body: Buffer.concat([frame(0, { turns, running: false, error: '' }), frame(2, {})]) })
 	);
 }

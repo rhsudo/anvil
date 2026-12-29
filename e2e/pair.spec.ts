@@ -2,7 +2,7 @@
 // calls, rendered Markdown) through the fake pi, the model picker, Clear, Stop, the last answer's sources and Unsourced
 // flag, reload, and Quiet mode. Only the sources test stubs PairService's WatchPair; the rest runs on the server and
 // the fake pi (tests/fake-pi), so no model, search or fetch is reached.
-import { expect, test } from './anvil.ts';
+import { expect, streamsOverHttp, test } from './anvil.ts';
 import { choose, combobox } from './combobox.ts';
 import { editorText, typeIn } from './editor.ts';
 import { api, repo } from './goal.ts';
@@ -29,6 +29,7 @@ function streamPath(route: Route): string {
 
 /** WatchPair answers with `turns` for `path`; every other Pair call reaches the server. */
 async function stubWatch(page: Page, path: string, turns: object[]) {
+	await streamsOverHttp(page);
 	await page.route('**/api/anvil.v1.PairService/WatchPair', async (route) => {
 		if (streamPath(route) !== path) return route.fallback();
 		return route.fulfill({
