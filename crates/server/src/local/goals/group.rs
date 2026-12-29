@@ -1734,7 +1734,7 @@ impl GoalsServer {
         .await?)
     }
 
-    async fn next_step(
+    pub(super) async fn next_step(
         &self,
         goal: &str,
         n: i64,
@@ -2250,6 +2250,10 @@ impl GoalsServer {
         .fetch_all(self.pool())
         .await?;
         let next = steps.iter().find(|s| s.3.is_none()).map(|s| s.0.clone());
+        let waits = match &next {
+            Some(step) => self.step_wait(&r.goal, step).await?.map(|w| w.what()),
+            None => None,
+        };
         Ok(json!({
             "goal": r.goal,
             "group": r.n,
@@ -2265,6 +2269,8 @@ impl GoalsServer {
                 "condition": *condition != 0,
             })).collect::<Vec<_>>(),
             "next": next,
+            // What the next step waits for (wait_for).
+            "waits_for": waits,
             // The plan-mode plan's decision in Anvil, with the reader's feedback to work in.
             "draft": draft.map(|(decision, feedback)| json!({ "decision": decision, "feedback": feedback })),
         }))
@@ -4130,7 +4136,8 @@ impl GoalsServer {
 impl GoalsServer {
     /// What a running group session owes: its next live open step (`complete_step <id>`), `finish_group` when every
     /// step is done, and nothing while the next step waits on the reader (`asked_ms` set by `complete_step` with
-    /// `ask`), while a `finish_group` is in flight (`finishing` set), or when the group isn't running.
+    /// `ask`) or on an event (`wait_for`), while a `finish_group` is in flight (`finishing` set), or when the group isn't
+    /// running.
     pub(super) async fn group_owed(&self, session: &str) -> Result<Option<OwedItem>, AppError> {
         let row: Option<(String, i64)> = sqlx::query_as(
             "SELECT goal_id, n FROM goal_groups WHERE session_id = ? AND state = 'running' \
@@ -4171,6 +4178,7 @@ impl GoalsServer {
         let owed = match next {
             None => Owed::FinishGroup,
             Some((_, Some(_))) => return Ok(None),
+            Some((id, None)) if self.step_wait(&goal, &id).await?.is_some() => return Ok(None),
             Some((id, None)) => Owed::CompleteStep(id),
         };
         Ok(Some(OwedItem {

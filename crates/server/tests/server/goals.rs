@@ -3020,6 +3020,20 @@ async fn the_stop_hook_sends_a_group_session_with_open_steps_back_once() {
     );
 }
 
+/// ANVIL-296: a session sent back for a step is told how to wait for an event and where a question goes.
+#[tokio::test]
+async fn the_nudge_for_a_step_names_wait_for_and_the_inbox() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let r = stop_now(&a, &session, false).await;
+    let reason = r["reason"].as_str().unwrap_or_default();
+    assert!(
+        reason.contains("call wait_for") && reason.contains("ask with inbox_send"),
+        "{r}"
+    );
+}
+
 /// Before its first proposal a setup session grills the reader in its terminal: it ends its turn with each question, and
 /// is never sent on to a proposal for it.
 #[tokio::test]

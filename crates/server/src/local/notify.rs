@@ -4,6 +4,7 @@
 //! (`Terminals::wake`) by what it has to act on: red CI, a review's findings, a comment, a conflict. A repository session
 //! with its toggle on gets each as a line typed only while it is idle; a burst becomes one line. Every line is Anvil's own
 //! fixed text: nothing from the event (a log, a review, a comment, a check's name) is ever typed.
+//! It also looks at what a group's open step waits for (`wait_for`, `goals/wait.rs`), and wakes that session itself.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -1142,6 +1143,10 @@ impl Pass {
                     "anvil: having goal {goal}'s session look at a pull request failed: {e:?}"
                 );
             }
+        }
+        let (forges, pr, issues) = (&self.forges, &self.pr, &self.issues);
+        if let Err(e) = self.goals.look_at_waits(forges, pr, issues).await {
+            eprintln!("anvil: looking at what the groups' steps wait for failed: {e:?}");
         }
         // A linked PR merged on a forge closes its issue here, without its page open.
         if let Err(e) = self.issues.check_open_links().await {

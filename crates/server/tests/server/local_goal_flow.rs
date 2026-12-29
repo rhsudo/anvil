@@ -466,6 +466,30 @@ async fn the_readers_merge_of_a_local_goal_pr_finishes_the_group() {
     );
 }
 
+/// ANVIL-296 on Local: a step waits on a Local PR's merge, and is refused CI at a branch no local check runs for.
+#[tokio::test]
+async fn wait_for_works_on_a_local_pull_request() {
+    let a = setup().await;
+    bare_repository(&a);
+    let (goal, _, url) = local_group_one(&a).await;
+    let session = crate::goals::approve_planned(&a, &goal, 2).await;
+    let n: u64 = url.rsplit_once('#').unwrap().1.parse().unwrap();
+    let r = call_tool(&a, &session, "wait_for", json!({ "pr": n, "ref": "main" })).await;
+    assert!(r.contains("No checks run at main here"), "{r}");
+    let r = call_tool(&a, &session, "wait_for", json!({ "pr": n })).await;
+    assert!(r.starts_with("waiting: step 2.1 waits for"), "{r}");
+    reader_merges(&a, &url).await;
+    a.notify.check().await.unwrap();
+    // Recorded only once the session's wake is stored.
+    let got = get_goal(&a, &goal).await;
+    assert!(
+        got["history"]
+            .to_string()
+            .contains(&format!("step 2.1's wait is over: #{n} merged")),
+        "{got}"
+    );
+}
+
 #[tokio::test]
 async fn a_sign_in_never_turns_a_local_goal_pr_into_a_forgejo_one() {
     let a = setup().await;

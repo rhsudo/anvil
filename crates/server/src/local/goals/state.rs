@@ -450,7 +450,8 @@ impl GoalsServer {
         .await?;
         sqlx::query(
             "UPDATE goal_steps SET done_ms = NULL, output = '', ticked_reason = '', ticked_by = '', \
-             ticked_command = '', run_command = '', run_passed = 0, run_output = '' \
+             ticked_command = '', run_command = '', run_passed = 0, run_output = '', waits_pr = NULL, waits_ref = '', \
+             waits_red = '' \
              WHERE goal_id = ? AND group_n = ? AND replaced_ms IS NULL",
         )
         .bind(&r.goal)

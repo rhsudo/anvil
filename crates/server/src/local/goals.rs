@@ -10,6 +10,7 @@ mod phases;
 mod review;
 mod state;
 mod timings;
+mod wait;
 mod work;
 
 pub use council::Resolution;
@@ -18,6 +19,8 @@ pub(crate) use group::add_worktree;
 pub use group::finish::finish_group;
 pub use group::sync::{Landed, Stop, sync};
 pub use group::trusted;
+pub use wait::{Wait, Waiting};
+pub(crate) use wait::{ref_head, repo_key};
 pub(crate) use work::{OPEN_PR_LIMIT, pool_pick, ready_agent};
 
 use std::collections::{HashMap, HashSet};
@@ -364,7 +367,10 @@ impl Owed {
             Owed::RecordCouncil => {
                 "Call record_council with your challenges to the plan, an empty list if none holds up.".into()
             }
-            Owed::CompleteStep(id) => format!("Call complete_step with id {id}."),
+            Owed::CompleteStep(id) => format!(
+                "Call complete_step with id {id}. If it waits on a pull request's merge or on CI, call wait_for: Anvil \
+                 wakes you when it happens. If it needs an answer, ask with inbox_send: nobody reads a question here."
+            ),
             Owed::FinishGroup => "Call finish_group.".into(),
             Owed::FinalGate => {
                 "Call final_gate (record_verdicts first, when it left you findings).".into()
@@ -2215,6 +2221,19 @@ pub mod goal {
         pub number: u64,
         pub comment: OwnComment,
     }
+    /// The next step of the session's group waits on this: the step's id.
+    pub struct Wait {
+        pub session: String,
+        pub wait: super::Wait,
+    }
+    /// The next step of this session's group waits on nothing any more.
+    pub struct DropWait(pub String);
+    pub struct Waits;
+    /// A look found this wait over.
+    pub struct WaitOver {
+        pub waiting: super::Waiting,
+        pub said: String,
+    }
     pub struct RecordDeviation {
         pub session: String,
         pub text: String,
@@ -2493,6 +2512,10 @@ pub mod goal {
         MergeMain => Result<String, AppError>, timeout = INFINITY;
         PrCommented => Result<(), AppError>, timeout = INFINITY;
         RecordDeviation => Result<(), AppError>, timeout = INFINITY;
+        Wait => Result<String, AppError>, timeout = INFINITY;
+        DropWait => Result<(), AppError>, timeout = INFINITY;
+        Waits => Result<Vec<super::Waiting>, AppError>, timeout = INFINITY;
+        WaitOver => Result<(), AppError>, timeout = INFINITY;
         AddSteps => Result<Vec<String>, AppError>, timeout = INFINITY;
         FinishBegin => Result<super::group::finish::Job, AppError>, timeout = INFINITY;
         FinishStep => Result<(), AppError>, timeout = INFINITY;
@@ -5589,7 +5612,7 @@ impl GoalsServer {
         // The watcher's events (local/notify.rs), one sentence each.
         let events: Vec<(i64, String, String)> = sqlx::query_as(
             "SELECT at_ms, action, to_json FROM events WHERE subject = 'goal' AND subject_id = ? \
-             AND action IN ('pr_event', 'nudge') ORDER BY id",
+             AND action IN ('pr_event', 'nudge', 'wait', 'wait_over') ORDER BY id",
         )
         .bind(id)
         .fetch_all(self.pool())
@@ -5601,10 +5624,10 @@ impl GoalsServer {
                 Some(GoalHistoryLine {
                     at_ms,
                     group_n: e["group"].as_i64().unwrap_or_default() as i32,
-                    text: if action == "nudge" {
-                        nudge_line(&e)
-                    } else {
-                        history_line(&e)
+                    text: match action.as_str() {
+                        "nudge" => nudge_line(&e),
+                        "wait" | "wait_over" => wait::history_line(&action, &e),
+                        _ => history_line(&e),
                     },
                     ..Default::default()
                 })

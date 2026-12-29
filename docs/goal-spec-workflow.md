@@ -253,6 +253,11 @@ Merge · Done, a card each across the top of the goal page (a one-shot has only 
   an inbox message (one that tags it, a reply in a thread it started, an answer to its question). Anvil resumes its
   conversation and types one fixed line naming the event and the tool that reads it, never the comment or the check's
   own text. CI that passed, a review with no findings and its own comments don't wake it.
+- **A step can wait on an outside event:** `wait_for` names a pull request to merge, a branch or commit whose CI is to
+  pass, or both, in a Local repository too. The wait is kept on the step and ends with it; the session ends its turn and
+  the Stop hook lets it. The watcher looks every minute and wakes the session itself, never through the contact, when it
+  holds or no longer can: closed without merging, CI failed at a new head, the branch gone, a commit's run cancelled. A
+  cancelled run on a branch ends nothing: its next head decides. `group_status` and the goal's history show the wait.
 - **The limit:** two work sessions of a CLI work at once. One at rest doesn't count. A wake over the limit waits until
   one of them rests or ends, the longest at rest first, and the dock says "waiting to wake". Resume starts it at once.
 - **What it does then:** reads the cause, fixes (a conflict: `merge_main`), commits, calls `final_gate` again (a new commit owes it) and stops.

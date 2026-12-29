@@ -1446,3 +1446,398 @@ async fn the_contact_reads_a_pull_requests_comments_by_number() {
     let got = read(json!({})).await;
     assert!(got.contains("works on no goal"), "{got}");
 }
+
+/// `T` with group 2 built by a work session, its next step 2.1 open, and Anvil's tools on their socket.
+struct Building {
+    t: T,
+    work: String,
+    socket: PathBuf,
+}
+
+async fn building() -> Building {
+    let t = setup(false).await;
+    let socket = t._dir.path().join("anvil.sock");
+    anvil_server::local::mcp::serve(&socket, &t.a.actors).unwrap();
+    let work = work_session(&t).await;
+    let pool = &t.a.actors.pool;
+    sqlx::query(
+        "UPDATE goal_groups SET state = 'running', planned_ms = 1, session_id = ? WHERE goal_id = ? AND n = 2",
+    )
+    .bind(&work)
+    .bind(GOAL)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO goal_steps (goal_id, group_n, id, text) VALUES (?, 2, '2.1', 'Wait')")
+        .bind(GOAL)
+        .execute(pool)
+        .await
+        .unwrap();
+    t.main_at("red1", "failure");
+    Building { t, work, socket }
+}
+
+impl T {
+    /// main's head is `sha`, and its one check there has `status`.
+    fn main_at(&self, sha: &str, status: &str) {
+        let mut f = self.forge.lock().unwrap();
+        f.branches.insert(
+            "o/r:main".into(),
+            json!({ "name": "main", "commit": { "id": sha } }),
+        );
+        self.check_at(&mut f, sha, status);
+    }
+
+    fn check_at(&self, f: &mut Forge, sha: &str, status: &str) {
+        let run = 100 + sha.bytes().map(i64::from).sum::<i64>();
+        f.runs.insert(
+            sha.into(),
+            vec![
+                json!({"id": run, "index_in_repo": run, "workflow_id": "full.yml", "event": "push",
+                        "title": "Main", "commit_sha": sha}),
+            ],
+        );
+        f.jobs.insert(
+            run,
+            vec![json!({"id": run * 10, "run_id": run, "name": "<b>secret</b>", "status": status, "attempt": 1,
+                        "steps": []})],
+        );
+    }
+
+    fn pull(&self, state: &str, merged: bool) {
+        let mut f = self.forge.lock().unwrap();
+        f.prs[0]["state"] = json!(state);
+        f.prs[0]["merged"] = json!(merged);
+    }
+}
+
+impl Building {
+    async fn tool(&self, name: &str, args: serde_json::Value) -> String {
+        let token = std::fs::read_to_string(self.t._dir.path().join("cli/mcp-key")).unwrap();
+        support::goals::mcp(&self.socket, &token, &self.work, name, args).await
+    }
+
+    async fn wait_for(&self, args: serde_json::Value) {
+        let r = self.tool("wait_for", args).await;
+        assert!(r.starts_with("waiting: step 2.1 waits for "), "{r}");
+    }
+
+    async fn stops(&self) -> serde_json::Value {
+        let token = std::fs::read_to_string(self.t._dir.path().join("cli/mcp-key")).unwrap();
+        support::stop_hook(&self.socket, Some(&token), &self.work, &json!({})).await
+    }
+
+    /// What step 2.1 waits for.
+    async fn waits(&self) -> Option<String> {
+        let got = self.tool("group_status", json!({})).await;
+        let got: serde_json::Value = serde_json::from_str(&got).unwrap();
+        got["waits_for"].as_str().map(str::to_owned)
+    }
+
+    /// The work session's screen, once its CLI is up.
+    async fn view(&self) -> Socket {
+        let mut s = self.t.view_of(&self.work).await;
+        read_until(&mut s, "ready").await;
+        s
+    }
+}
+
+/// A look at a wait that goes on: nothing is typed, for longer than a wake takes.
+async fn still_waits(b: &Building, s: &mut Socket) {
+    b.t.check().await;
+    let out = read_for(s, Duration::from_secs(5)).await;
+    assert!(!out.contains("[Anvil]"), "{out:?}");
+    assert!(b.waits().await.is_some());
+}
+
+/// ANVIL-296: a step's wait is kept on the step and the session may stop. It goes with the step: a failed verify keeps
+/// it, a passed one, and a cancel of the group, end it.
+#[tokio::test(flavor = "multi_thread")]
+async fn wait_for_keeps_the_event_on_the_step() {
+    use support::goals::mcp;
+    let a = support::goals::setup().await;
+    let (goal, _, _) = crate::goals::ready_groups_on_forgejo(&a).await;
+    let session = crate::goals::start_group(&a, &goal, 1).await;
+    let tool = |name: &'static str, args: serde_json::Value| {
+        let (socket, token, session) = (a.socket(), a.token(), session.clone());
+        async move { mcp(&socket, &token, &session, name, args).await }
+    };
+    let stop =
+        async || support::stop_hook(&a.socket(), Some(&a.token()), &session, &json!({})).await;
+    let pool = a.pool().await;
+    let stored = async || {
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM goal_steps WHERE waits_pr IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let r = tool("wait_for", json!({ "pr": 1 })).await;
+    assert!(
+        r.starts_with("waiting: step 1.1 waits for #1 to merge. End your turn"),
+        "{r}"
+    );
+    for _ in 0..4 {
+        assert_eq!(stop().await, json!({}), "it owes nothing while it waits");
+    }
+    let got = a.ok("GoalService/GetGoal", json!({ "id": goal })).await;
+    assert!(
+        got["history"]
+            .to_string()
+            .contains("step 1.1 waits for #1 to merge"),
+        "{got}"
+    );
+
+    let r = tool("complete_step", json!({ "id": "1.1" })).await;
+    assert!(r.starts_with("failed"), "{r}");
+    assert_eq!(stored().await, 1, "a failed verify leaves the step open");
+    let wt = crate::goals::worktree(&a, &goal, 1);
+    std::fs::write(wt.join("a.txt"), "a\n").unwrap();
+    let r = tool("complete_step", json!({ "id": "1.1" })).await;
+    assert!(r.starts_with("passed"), "{r}");
+    assert_eq!(stored().await, 0, "the wait ends with its step");
+    assert_ne!(stop().await, json!({}), "the next step waits on nothing");
+
+    tool("wait_for", json!({ "pr": 1 })).await;
+    assert_eq!(stored().await, 1);
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+    for _ in 0..200 {
+        if stored().await == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the cancelled group's step still waits");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wait_for_answers_at_once_when_it_is_over() {
+    let b = building().await;
+    b.t.main_at("green1", "success");
+    let r = b.tool("wait_for", json!({ "ref": "main" })).await;
+    assert!(r.starts_with("over already: CI passed at main"), "{r}");
+    b.t.pull("closed", true);
+    let r = b.tool("wait_for", json!({ "pr": 1, "ref": "main" })).await;
+    assert!(
+        r.starts_with("over already: #1 merged and CI passed at main"),
+        "{r}"
+    );
+    // A commit's failure is final.
+    let sha = "a".repeat(40);
+    b.t.main_at(&sha, "failure");
+    let r = b.tool("wait_for", json!({ "ref": sha })).await;
+    assert!(r.starts_with("over already: CI failed at"), "{r}");
+    assert_eq!(b.waits().await, None);
+    assert_ne!(b.stops().await, json!({}), "it owes the step");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wait_for_refuses_what_never_comes() {
+    let b = building().await;
+    for (args, why) in [
+        (json!({}), "Name what to wait for"),
+        (json!({ "pr": 99 }), "Reading #99"),
+        (json!({ "pr": "1" }), "whole number"),
+        (json!({ "ref": "nowhere" }), "No branch nowhere here"),
+    ] {
+        let r = b.tool("wait_for", args.clone()).await;
+        assert!(r.contains(why), "{args}: {r}");
+    }
+    assert_eq!(b.waits().await, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wait_on_a_merge_wakes_the_session() {
+    let b = building().await;
+    let mut s = b.view().await;
+    b.wait_for(json!({ "pr": 1 })).await;
+    still_waits(&b, &mut s).await;
+    b.t.pull("closed", true);
+    b.t.check().await;
+    told(
+        &mut s,
+        "[Anvil] What step 2.1 waited for is over: #1 merged. Go on with the step.",
+    )
+    .await;
+    assert_eq!(b.waits().await, None);
+    let history =
+        b.t.a
+            .call("GoalService/GetGoal", json!({ "id": GOAL }))
+            .await["history"]
+            .to_string();
+    assert!(
+        history.contains("step 2.1's wait is over: #1 merged"),
+        "{history}"
+    );
+    assert_ne!(b.stops().await, json!({}), "it owes the step again");
+}
+
+/// The issue's own case: main is red, the pull request that fixes it merges, and main's new head passes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wait_on_a_merge_and_mains_ci_wakes_once_both_hold() {
+    let b = building().await;
+    let mut s = b.view().await;
+    b.wait_for(json!({ "pr": 1, "ref": "main" })).await;
+    assert_eq!(
+        b.waits().await.as_deref(),
+        Some("#1 to merge and CI to pass at main")
+    );
+    b.t.pull("closed", true);
+    still_waits(&b, &mut s).await;
+    b.t.main_at("fixed", "running");
+    still_waits(&b, &mut s).await;
+    b.t.main_at("fixed", "success");
+    b.t.check().await;
+    let out = told(&mut s, "is over: #1 merged and CI passed at main.").await;
+    assert!(!out.contains("secret"), "{out:?}");
+    b.t.check().await;
+    let again = read_for(&mut s, Duration::from_secs(5)).await;
+    assert!(!again.contains("[Anvil]"), "said once: {again:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wait_ends_when_it_can_no_longer_hold() {
+    let b = building().await;
+    let mut s = b.view().await;
+    // Red already: only a new head's failure is news.
+    b.wait_for(json!({ "ref": "main" })).await;
+    still_waits(&b, &mut s).await;
+    b.t.main_at("red2", "failure");
+    b.t.check().await;
+    let out = told(&mut s, "is over: CI failed at main").await;
+    assert!(!out.contains("secret"), "{out:?}");
+
+    b.wait_for(json!({ "pr": 1 })).await;
+    b.t.pull("closed", false);
+    b.t.check().await;
+    told(&mut s, "is over: #1 was closed without merging").await;
+
+    b.wait_for(json!({ "ref": "main" })).await;
+    b.t.forge.lock().unwrap().branches.clear();
+    b.t.check().await;
+    told(&mut s, "is over: the branch main is gone").await;
+}
+
+/// The pull request merges while Anvil is stopped: a new Anvil on the same database looks at its start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wait_outlives_a_restart() {
+    let b = building().await;
+    let mut s = b.view().await;
+    b.wait_for(json!({ "pr": 1 })).await;
+    b.t.pull("closed", true);
+    let (now, _) = clock(NOW);
+    let again = anvil(&b.t._dir.path().join("a.db"), now).await;
+    again
+        .call("AuthService/SetToken", json!({ "token": TOKEN }))
+        .await;
+    again.actors.notify.check().await.unwrap();
+    told(&mut s, "is over: #1 merged").await;
+}
+
+/// Condition 1.6: a push to main cancels the run of the commit before it. That ends no wait on main, which goes on at the
+/// new head; a wait on that one commit ends, saying so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_run_ends_no_wait_on_a_branch() {
+    let b = building().await;
+    let mut s = b.view().await;
+    b.t.main_at("older", "running");
+    b.wait_for(json!({ "ref": "main" })).await;
+    b.t.main_at("older", "cancelled");
+    still_waits(&b, &mut s).await;
+    b.t.main_at("newer", "running");
+    still_waits(&b, &mut s).await;
+    b.t.main_at("newer", "success");
+    b.t.check().await;
+    told(&mut s, "is over: CI passed at main").await;
+    b.t.check().await;
+    let again = read_for(&mut s, Duration::from_secs(5)).await;
+    assert!(!again.contains("[Anvil]"), "woken once: {again:?}");
+
+    let sha = "b".repeat(40);
+    b.t.main_at(&sha, "running");
+    b.wait_for(json!({ "ref": sha })).await;
+    b.t.main_at(&sha, "cancelled");
+    b.t.check().await;
+    told(&mut s, &format!("is over: CI was cancelled at {sha}")).await;
+}
+
+/// Condition 1.7: a step done or replaced while it waits wakes no one later.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_or_replaced_steps_wait_wakes_no_one() {
+    let b = building().await;
+    let mut s = b.view().await;
+    let pool = &b.t.a.actors.pool;
+    let stored = async || {
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM goal_steps WHERE waits_pr IS NOT NULL")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    };
+    b.wait_for(json!({ "pr": 1 })).await;
+    let r = b
+        .tool(
+            "complete_step",
+            json!({ "id": "2.1", "evidence": "Done without it." }),
+        )
+        .await;
+    assert!(r.starts_with("passed"), "{r}");
+    assert_eq!(stored().await, 0);
+    sqlx::query("UPDATE goal_steps SET done_ms = NULL WHERE goal_id = ?")
+        .bind(GOAL)
+        .execute(pool)
+        .await
+        .unwrap();
+    b.wait_for(json!({ "pr": 1 })).await;
+    // As an approved plan replaces a group's steps.
+    sqlx::query("UPDATE goal_steps SET replaced_ms = 1 WHERE goal_id = ?")
+        .bind(GOAL)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(stored().await, 0);
+    b.t.pull("closed", true);
+    b.t.check().await;
+    let out = read_for(&mut s, Duration::from_secs(5)).await;
+    assert!(!out.contains("[Anvil]"), "{out:?}");
+}
+
+/// A new call replaces the wait also when what it names is over already; a refused one replaces nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_call_replaces_the_wait_even_when_it_is_over_already() {
+    let b = building().await;
+    let mut s = b.view().await;
+    b.wait_for(json!({ "pr": 1 })).await;
+    let r = b.tool("wait_for", json!({ "pr": 99 })).await;
+    assert!(r.contains("Reading #99"), "{r}");
+    assert_eq!(b.waits().await.as_deref(), Some("#1 to merge"));
+    b.t.main_at("green1", "success");
+    let r = b.tool("wait_for", json!({ "ref": "main" })).await;
+    assert!(r.starts_with("over already"), "{r}");
+    assert_eq!(b.waits().await, None);
+    assert_ne!(b.stops().await, json!({}), "it owes the step");
+    b.t.pull("closed", true);
+    b.t.check().await;
+    let out = read_for(&mut s, Duration::from_secs(5)).await;
+    assert!(!out.contains("[Anvil]"), "{out:?}");
+}
+
+/// A session whose folder is gone can't be woken: its wait ends rather than being tried at every look.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_whose_folder_is_gone_ends_its_wait() {
+    let b = building().await;
+    b.wait_for(json!({ "pr": 1 })).await;
+    let pool = &b.t.a.actors.pool;
+    sqlx::query("UPDATE terminals SET cwd = '/nowhere/gone' WHERE id = ?")
+        .bind(&b.work)
+        .execute(pool)
+        .await
+        .unwrap();
+    b.t.pull("closed", true);
+    b.t.check().await;
+    let waits: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM goal_steps WHERE waits_pr IS NOT NULL")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(waits, 0);
+}

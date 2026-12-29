@@ -59,6 +59,7 @@ Plan first, against the code as it is: change no file and commit nothing until t
 - **Steps:** in the order they are built, the failing test first. Each step is one bounded change with a verify command that runs on its own in the worktree and passes only when the step is done (a test, not `true` or `ls`). They become the group's steps, 1.1, 1.2… in order, and replace the outline's: a correction's steps for this group (in the brief) are yours to plan in.
 - **Verifies that run:** Run each verify command once before proposing. It may fail (the work isn't done yet), but it must start: an argument error means it doesn't run. Several test filters go after `--` (`cargo test -p x --test server -- a b`). No step may need the PR or its CI: the PR stays `WIP:` until the goal is done, and CI runs only then.
 - Name only files that exist, or that a step creates.
+- A step that waits on an outside event (a merge, CI at a branch) says so and names **wait_for** with its `pr` or `ref`.
 
 4. **Propose it** with **propose_steps** and the whole plan: it is the only way (leaving plan mode proposes nothing). Anvil checks the template at once and refuses with every issue: fix them all and propose again.
    - **The goal plan's own group:** when the code still matches the outline, copy its steps and the brief's facts word for word. Anvil approves that plan at once, as its own decision.
@@ -83,6 +84,9 @@ A blocker (a question only the reader can answer) goes to the inbox with **inbox
 - After each step, call **complete_step** with its id. Anvil runs its verify command in this worktree and ticks the step only when it passes.
   - **failed:** read the output, fix the cause (not the check), commit, and call complete_step again.
   - **evidence** (a step with no command): check it yourself and call **complete_step** with `evidence`: what you checked and saw. When a test shows it, run it with **run_tests** first, once the step before is ticked: Anvil keeps the last such run with the step, and a step without one tells the reader "No test run recorded". Hand the reader no checks: a command your sandbox can't run, write as a verify command (Anvil runs it outside the sandbox); a check nothing here can make, pass with `evidence` saying so, and list it in finish_group's notes as a known limit. Use `ask` only for what a person must fix (a credential, a host down), never to pick an option: it is a blocker in their inbox; call **group_status** until it shows done. When a point of contact answers in the reader's place, complete_step refuses `ask` and names it: ask it with **inbox_send**, do what it says, then pass `evidence`.
+- **A step that waits on an outside event** (another pull request's merge, CI at a branch or commit): call **wait_for**
+  with `pr`, `ref` or both, then end your turn. Anvil types a line here when it is over. Never poll, and never ask
+  anyone to merge or to tell you. A question goes to **inbox_send**, never to this terminal: nobody reads it here.
 - Tests: where the repository has `scripts/in-container.sh`, run them with **run_tests** (Anvil runs the command in that
   container, outside your sandbox, and returns its output), never on this machine, so no test reaches the reader's
   Claude Code; verifies already run there. A step that passes with `not tested locally (macOS only): <check>` lines is

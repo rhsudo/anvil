@@ -213,6 +213,7 @@ mod tests {
             ("goals/review.rs", include_str!("goals/review.rs")),
             ("goals/gate.rs", include_str!("goals/gate.rs")),
             ("goals/state.rs", include_str!("goals/state.rs")),
+            ("goals/wait.rs", include_str!("goals/wait.rs")),
         ] {
             let code = without_tests(source);
             let mut functions: Vec<String> = vec![];

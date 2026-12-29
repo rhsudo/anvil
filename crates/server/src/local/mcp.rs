@@ -841,6 +841,20 @@ fn group_tools() -> Vec<Tool> {
             json!({ "type": "object", "properties": {} }),
         ),
         tool(
+            "wait_for",
+            "Your next step waits on something outside your goal: another pull request's merge (`pr`), CI passing at a \
+             branch or commit (`ref`), or both, when both must hold. Answers at once when it is over already. Else \
+             end your turn: Anvil keeps the wait on the step and types a line here when it is over, also when it can \
+             no longer hold (closed without merging, CI failed). A new call replaces the wait.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "pr": { "type": "integer", "description": "A pull request number in this repository, to merge." },
+                    "ref": { "type": "string", "description": "A branch (main) or full commit sha whose CI is to pass. A branch is read at its newest head; one that is red now waits for its next result." }
+                }
+            }),
+        ),
+        tool(
             "record_deviation",
             "Record where the work departs from the plan, and why. Kept with the goal and shown to later groups. To \
              resolve an approval condition (a step with `condition: true` in group_status, or under `## Approval \
@@ -1431,6 +1445,7 @@ impl Mcp {
                 | "run_tests"
                 | "commit"
                 | "merge_main"
+                | "wait_for"
                 | "record_deviation"
                 | "finish_group"
                 | "final_gate"
@@ -2036,6 +2051,7 @@ impl Mcp {
                 )),
             },
             "merge_main" => self.goals.merge_main(&session).await,
+            "wait_for" => self.wait_for(&session, &args).await,
             "record_deviation" => {
                 let condition = field("condition");
                 let condition = condition.trim();
@@ -2946,6 +2962,19 @@ impl Mcp {
         }
     }
 
+    async fn wait_for(&self, session: &str, args: &serde_json::Value) -> Result<String, AppError> {
+        let Some((_, _, cwd)) = self.terminals.agent_session(session).await else {
+            return Err(AppError::Precondition(NOT_RUNNING.into()));
+        };
+        let wait = crate::local::goals::Wait {
+            pr: pr_arg(args)?,
+            at: args["ref"].as_str().unwrap_or_default().trim().to_owned(),
+            ..Default::default()
+        };
+        let from = (&self.forges, &self.pr, &self.issues);
+        self.goals.wait_for(from, session, &cwd, wait).await
+    }
+
     /// The review the review tools read: `pr` in the folder's Forgejo repository, or the folder's local review.
     async fn review_ref(
         &self,
@@ -2977,43 +3006,15 @@ impl Mcp {
         cwd: &str,
         args: &serde_json::Value,
     ) -> Result<(String, u64, String), AppError> {
-        let repo = self.issues.repo(cwd).await?;
-        if repo.is_empty() {
-            let main = crate::local::prs::main_checkout(cwd).await?;
-            let repo = crate::forge::local::repo_key(&main);
-            if let Some(n) = pr_arg(args)? {
-                return Ok((repo, n, String::new()));
-            }
-            let head = match args["ref"].as_str().map(str::trim).unwrap_or_default() {
-                "" => crate::local::git_text(cwd, &["rev-parse", "HEAD"]).await?,
-                sha if sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit()) => {
-                    sha.to_owned()
-                }
-                branch => crate::local::prs::branch_sha(&main, branch).await?,
-            };
-            return Ok((repo, 0, head));
-        }
+        let repo = crate::local::goals::repo_key(&self.issues, cwd).await?;
         if let Some(n) = pr_arg(args)? {
             return Ok((repo, n, String::new()));
         }
-        match args["ref"].as_str().map(str::trim).unwrap_or_default() {
-            "" => {}
-            sha if sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit()) => {
-                return Ok((repo, 0, sha.to_owned()));
-            }
-            branch => {
-                let head = forge_for(&self.forges, &repo)
-                    .await?
-                    .branch_head(&repo, branch)
-                    .await
-                    .map_err(|e| {
-                        AppError::Precondition(format!("Reading {branch} on Forgejo: {e:?}"))
-                    })?;
-                return Ok((repo, 0, head));
-            }
-        }
-        let head = crate::local::git(cwd, &["rev-parse", "HEAD"]).await?;
-        Ok((repo, 0, String::from_utf8_lossy(&head).trim().to_owned()))
+        let head = match args["ref"].as_str().map(str::trim).unwrap_or_default() {
+            "" => crate::local::git_text(cwd, &["rev-parse", "HEAD"]).await?,
+            at => crate::local::goals::ref_head(&self.forges, &repo, at).await?,
+        };
+        Ok((repo, 0, head))
     }
 }
 
