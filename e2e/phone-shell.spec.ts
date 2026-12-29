@@ -826,7 +826,7 @@ test("the phone's pages load no VS Code, editor or terminal code", async ({ page
 		'/local': page.getByTestId('repository').first(),
 		[`/local?${new URLSearchParams({ repo: dir })}`]: page.getByTestId('worktree').first(),
 		'/files': page.getByTestId('entry').first(),
-		[`/files?${new URLSearchParams({ root: dir, file: 'plan.md' })}`]: page.getByTestId('file').locator('[data-line]').first(),
+		[`/files?${new URLSearchParams({ root: dir, file: 'plan.md' })}`]: page.getByTestId('formatted'),
 		'/?section=terminals': page.getByLabel('Claude Code command')
 	};
 	for (const [url, content] of Object.entries(shows)) {

@@ -10,6 +10,7 @@
 	import Title from '#lib/Title.svelte';
 	import { FileGitState } from '../../client/anvil/v1/files_pb.ts';
 	import EditBox from './EditBox.svelte';
+	import Formatted from './Formatted.svelte';
 	import type { FilesPage } from './state.svelte.ts';
 	import { at, leadsTo, nameOf, parent, STATES, whatIs } from './words.ts';
 
@@ -77,7 +78,8 @@
 			<button type="button" class={word} onclick={page.cancel}>Cancel</button>
 			<button type="button" class={word} disabled={page.saving || !page.dirty} onclick={page.save}>{page.saving ? 'Saving…' : 'Save'}</button>
 		{:else if page.editable}
-			{@render wrapButton()}
+			{#if page.markdown}<button type="button" class="{word} aria-pressed:bg-muted" aria-label="Raw text" aria-pressed={page.raw} onclick={page.toggleRaw}>Raw</button>{/if}
+			{#if !page.markdown || page.raw}{@render wrapButton()}{/if}
 			<button type="button" class={word} onclick={page.edit}>Edit</button>
 		{/if}
 	</TopBar>
@@ -92,6 +94,8 @@
 		{#if page.saved}<p role="status" class="flex-none px-4 py-2 font-sans text-[14px] text-[var(--ds-success)]">Saved on your Mac, not committed</p>{/if}
 		{#if page.editing}
 			<div class="min-h-0 flex-1"><EditBox {page} wrap={phoneAppearance.wrap} size="text-[16px]" /></div>
+		{:else if page.markdown && !page.raw}
+			<Formatted {page} />
 		{:else if page.contents && page.editable}
 			<div class={code} data-testid="file" {@attach wholeFile({ name: page.file, text: page.contents.text, wrap: phoneAppearance.wrap, line: page.line })}></div>
 		{:else if page.contents}

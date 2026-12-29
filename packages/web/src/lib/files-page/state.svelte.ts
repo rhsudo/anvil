@@ -21,6 +21,15 @@ function lastRoot() {
 		return '';
 	}
 }
+/** The reader chose Markdown's own text over its formatted view, in this browser. */
+const RAW = 'anvil.files.raw';
+function lastRaw() {
+	try {
+		return !!localStorage.getItem(RAW);
+	} catch {
+		return false;
+	}
+}
 const said = (e: unknown) => ConnectError.from(e).rawMessage;
 
 export class FilesPage {
@@ -178,6 +187,19 @@ export class FilesPage {
 			if (current()) this.error = said(e);
 		}
 	}
+	/** A Markdown file, which shows formatted unless `raw`. */
+	readonly markdown = $derived(!!this.contents?.html);
+	/** A line asked for, as from a search, is one of the text. */
+	raw = $derived(!!this.file && (!!this.line || lastRaw()));
+	toggleRaw = () => {
+		this.raw = !this.raw;
+		try {
+			if (this.raw) localStorage.setItem(RAW, '1');
+			else localStorage.removeItem(RAW);
+		} catch {
+			// The next file shows formatted.
+		}
+	};
 	again = () => void this.#read(this.root, this.file);
 
 	readonly editable = $derived(this.contents?.kind === FileKind.TEXT);

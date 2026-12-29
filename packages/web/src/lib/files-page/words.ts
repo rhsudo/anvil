@@ -11,6 +11,22 @@ export function at(root: string, to: { folder?: string; file?: string; line?: nu
 	return `${resolve('/files')}?${query}`;
 }
 
+/** Where a link in a Markdown file of the repository leads: another file of it, or a folder when it ends in "/". Nothing
+ * for a place in the same text, or an address of its own. */
+export function linked(root: string, file: string, href: string) {
+	if (!href || href.startsWith('#') || /^[a-z][a-z\d+.-]*:/i.test(href)) return;
+	try {
+		const here = new URL('http://files.invalid');
+		here.pathname = file.split('/').map(encodeURIComponent).join('/');
+		const to = new URL(href, here);
+		if (to.host !== here.host) return;
+		const path = decodeURIComponent(to.pathname.slice(1));
+		return at(root, !path || path.endsWith('/') ? { folder: path.slice(0, -1) } : { file: path });
+	} catch {
+		// Not an address: it stays as written.
+	}
+}
+
 /** The folder something is in; empty: the root. */
 export const parent = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')));
 export const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1);

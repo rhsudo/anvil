@@ -175,6 +175,64 @@ test('a file is read in colour, and a picture or huge file says so', async ({ pa
 	expect(await page.getByTestId('file').locator('[data-line]').count()).toBeLessThan(2000);
 });
 
+test('Markdown shows formatted, or raw when the reader says so', async ({ page }) => {
+	const wide = Array.from({ length: 12 }, (_, n) => `column${n}`).join(' | ');
+	const { root } = await added(page, {
+		'docs/guide.md': `# The guide\n\nSee [the notes](../notes.md), [this folder](./) and [the web](https://example.com/x).\n\n![A plan](plan.png)\n\n| ${wide} |\n|${'---|'.repeat(12)}\n| ${wide} |\n\n\`\`\`\nconst long = '${'x'.repeat(200)}';\n\`\`\`\n`,
+		'docs/plan.png': 'x',
+		'notes.md': 'Some **bold** words\n',
+		'a.ts': 'one\n'
+	});
+	const formatted = page.getByTestId('formatted');
+	const raw = button(page, 'Raw text');
+	const guide = at(root, { file: 'docs/guide.md' });
+	await page.goto(guide);
+	await expect(formatted.getByRole('heading', { name: 'The guide' })).toBeVisible();
+	await expect(button(page, 'Wrap long lines')).toHaveCount(0);
+	await fits(page, 'Markdown, formatted');
+	await expect(formatted.getByRole('link', { name: 'the web' })).toHaveAttribute('target', '_blank');
+	await expect(formatted.getByRole('link', { name: 'Image: A plan' })).toHaveAttribute('href', at(root, { file: 'docs/plan.png' }));
+	await expect(formatted.getByRole('link', { name: 'this folder' })).toHaveAttribute('href', at(root, { folder: 'docs' }));
+
+	// Raw, kept for the next file and visit; a file that isn't Markdown has no such choice.
+	await raw.tap();
+	await expect(line(page, 1)).toHaveText('# The guide');
+	await expect(formatted).toHaveCount(0);
+	await fits(page, 'Markdown, raw');
+	await page.goto(at(root, { file: 'notes.md' }));
+	await expect(line(page, 1)).toHaveText('Some **bold** words');
+	await page.goto(at(root, { file: 'a.ts' }));
+	await expect(line(page, 1)).toHaveText('one');
+	await expect(raw).toHaveCount(0);
+	await page.goto(guide);
+	await raw.tap();
+
+	// A link of the repository opens here.
+	await formatted.getByRole('link', { name: 'the notes' }).tap();
+	await expect(title(page)).toHaveText('notes.md');
+	await expect(formatted.locator('strong')).toHaveText('bold');
+	// An edit is of the text, and formatted again once saved.
+	await button(page, 'Edit').tap();
+	await box(page).fill('Some *other* words\n');
+	await button(page, 'Save').tap();
+	await expect(formatted.locator('em')).toHaveText('other');
+	// A line that was asked for is one of the text; the choice stays.
+	await page.goto(at(root, { file: 'notes.md', line: '1' }));
+	await expect(line(page, 1)).toHaveText('Some *other* words');
+	await page.goto(at(root, { file: 'notes.md' }));
+	await expect(formatted).toBeVisible();
+
+	await onComputer(page, async () => {
+		await page.goto(guide);
+		await expect(formatted.getByRole('heading', { name: 'The guide' })).toBeVisible();
+		await raw.click();
+		await expect(line(page, 1)).toHaveText('# The guide');
+		await raw.click();
+		await formatted.getByRole('link', { name: 'the notes' }).click();
+		await expect(formatted.locator('em')).toHaveText('other');
+	});
+});
+
 test("an edit is saved and keeps the file's line endings and mode", async ({ page }) => {
 	const { root } = await added(page, { 'run.sh': 'one\r\ntwo\nthree\r\n' });
 	const file = join(root, 'run.sh');
@@ -200,12 +258,12 @@ test("an edit is saved and keeps the file's line endings and mode", async ({ pag
 });
 
 test('a file changed on the Mac is not overwritten', async ({ page }) => {
-	const { root } = await added(page, { 'notes.md': 'first\nsecond\n' });
-	const file = join(root, 'notes.md');
+	const { root } = await added(page, { 'notes.txt': 'first\nsecond\n' });
+	const file = join(root, 'notes.txt');
 	const disk = () => readFileSync(file, 'utf8');
 	const both = page.getByRole('region', { name: 'Two versions' });
 	const change = async (mine: string, theirs: string) => {
-		await page.goto(at(root, { file: 'notes.md' }));
+		await page.goto(at(root, { file: 'notes.txt' }));
 		await button(page, 'Edit').tap();
 		await box(page).fill(mine);
 		writeFileSync(file, theirs);
@@ -258,9 +316,9 @@ test('a file changed on the Mac is not overwritten', async ({ page }) => {
 });
 
 test('an unsaved edit outlives a reload and a sign-in', async ({ page }) => {
-	const { root } = await added(page, { 'notes.md': 'first\n', 'other.md': 'other\n' });
-	const file = join(root, 'notes.md');
-	const address = at(root, { file: 'notes.md' });
+	const { root } = await added(page, { 'notes.txt': 'first\n', 'other.md': 'other\n' });
+	const file = join(root, 'notes.txt');
+	const address = at(root, { file: 'notes.txt' });
 	await page.goto(address);
 	await button(page, 'Edit').tap();
 	await box(page).fill('typed\n');
@@ -317,8 +375,8 @@ test('an unsaved edit outlives a reload and a sign-in', async ({ page }) => {
 	await box(page).fill('not this\n');
 	await back(page).tap();
 	await leaving(page).getByRole('button', { name: 'Throw my edit away' }).tap();
-	await expect(entry(page, 'notes.md')).toBeVisible();
-	await entry(page, 'notes.md').tap();
+	await expect(entry(page, 'notes.txt')).toBeVisible();
+	await entry(page, 'notes.txt').tap();
 	await expect(line(page, 1)).toHaveText('lost');
 	await onComputer(page, async () => {
 		await page.goto(address);
@@ -327,7 +385,7 @@ test('an unsaved edit outlives a reload and a sign-in', async ({ page }) => {
 		const tabs = page.getByRole('tablist', { name: 'Open tabs' });
 		await page.getByRole('navigation', { name: 'Anvil' }).getByRole('link', { name: 'Local', exact: true }).click();
 		await leaving(page).getByRole('button', { name: 'Go on editing' }).click();
-		await expect(tabs.getByRole('tab', { selected: true })).toContainText('notes.md');
+		await expect(tabs.getByRole('tab', { selected: true })).toContainText('notes.txt');
 		await expect(box(page)).toHaveValue('on the computer\n');
 		await page.getByRole('navigation', { name: 'Anvil' }).getByRole('link', { name: 'Local', exact: true }).click();
 		await leaving(page).getByRole('button', { name: 'Throw my edit away' }).click();

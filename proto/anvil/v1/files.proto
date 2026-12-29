@@ -62,6 +62,8 @@ message FileContents {
   string text = 3;
   // Text only: the hash of the file's bytes, which SaveFile takes.
   string hash = 4;
+  // A Markdown file's text as sanitized HTML, its links as written; empty for any other.
+  string html = 5;
 }
 
 message ReadFileRequest {

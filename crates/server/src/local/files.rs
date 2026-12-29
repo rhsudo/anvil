@@ -12,6 +12,7 @@ use sqlx::SqlitePool;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use anvil_core::local::line_ends::{plain, restore};
+use anvil_core::markdown::{Links, render};
 
 use super::{GIT_TIMEOUT, git, git_command, git_failed, resolve_repo, worktree_entries};
 use crate::actors::AppError;
@@ -87,6 +88,16 @@ fn is_picture(path: &Path) -> bool {
     })
 }
 
+/// A Markdown file's text as HTML; empty for any other.
+fn formatted(path: &str, text: &str) -> String {
+    let is =
+        |e: &std::ffi::OsStr| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown");
+    match Path::new(path).extension() {
+        Some(e) if is(e) => render(text, &Links::default(), 2),
+        _ => String::new(),
+    }
+}
+
 /// The file at `full`, and its text as it is on disk when it is one.
 async fn read(full: &Path, path: &str) -> Result<(pb::FileContents, Option<String>)> {
     let meta = tokio::fs::metadata(full)
@@ -118,10 +129,12 @@ async fn read(full: &Path, path: &str) -> Result<(pb::FileContents, Option<Strin
         None if whole => Kind::Binary,
         None => Kind::TooLarge,
     };
+    let text = raw.as_deref().map(plain).unwrap_or_default();
     let file = pb::FileContents {
         kind: kind.into(),
         size,
-        text: raw.as_deref().map(plain).unwrap_or_default(),
+        html: formatted(path, &text),
+        text,
         hash: raw.as_deref().map(hash).unwrap_or_default(),
         ..Default::default()
     };
@@ -559,11 +572,13 @@ async fn write(
     Ok(match done? {
         Some(end) => end,
         None => {
+            let shown = plain(&text);
             let file = pb::FileContents {
                 kind: Kind::Text.into(),
                 size: i64::try_from(text.len()).unwrap_or(i64::MAX),
                 hash: hash(&text),
-                text: plain(&text),
+                html: formatted(path, &shown),
+                text: shown,
                 ..Default::default()
             };
             (SaveEnd::Saved, Some(file))

@@ -253,6 +253,29 @@ async fn reads_a_text_and_says_what_else_a_file_is() {
 }
 
 #[tokio::test]
+async fn a_markdown_file_has_its_html_too() {
+    let r = Repo::new().await;
+    let text = "# Notes\n\n[more](docs/more.md) <script>bad()</script>\n";
+    for name in ["notes.md", "NOTES2.Markdown"] {
+        fs::write(r.at("repo").join(name), text).unwrap();
+        let file = r.read(name).await;
+        assert_eq!(file["text"], text);
+        let html = file["html"].as_str().unwrap();
+        assert!(html.contains("<h2"), "{html}");
+        assert!(html.contains("href=\"docs/more.md\""), "{html}");
+        assert!(!html.contains("bad()"), "{html}");
+    }
+    // A save answers with the new one.
+    let hash = r.read("notes.md").await["hash"].clone();
+    let saved = r
+        .save("notes.md", hash.as_str().unwrap(), "**new**\n")
+        .await;
+    let html = saved["file"]["html"].as_str().unwrap();
+    assert!(html.contains("<strong>new</strong>"), "{html}");
+    assert_eq!(r.read("src/a.rs").await["html"], Value::Null);
+}
+
+#[tokio::test]
 async fn reads_names_and_text_that_have_the_words() {
     let r = Repo::new().await;
     let repo = r.at("repo");
