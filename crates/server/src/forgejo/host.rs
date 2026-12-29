@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use anvil_core::host_access::HostFailure;
 use anvil_core::host_actors::is_automation;
+use anvil_core::pr::actions::wip_title;
 use anvil_core::queue::signals::{
     Activity, ActivityKind, ActivityRef, Checks, ChecksState, HeadActors, Readiness,
     RecentActivity, SignalReview,
@@ -1298,6 +1299,7 @@ pub async fn write_pull(
             .repo_edit_pull_request(owner, name, index, edit_option(edit))
             .await
             .map(drop),
+        PrWrite::Ready(edit) => return ready(forgejo, repo, number, edit).await,
         PrWrite::Comment(body) => forgejo
             .issue_create_comment(
                 owner,
@@ -1351,6 +1353,72 @@ pub async fn write_pull(
         }
     };
     result.map_err(|e| ForgeError::Refused(refused(e, repo)))
+}
+
+/// The label that starts a ready PR's CI. The workflows name it too (docs/continuous-integration.md).
+const RUN_CI: &str = "run-ci";
+
+/// `PrWrite::Ready`: a title or description edit starts no CI, the label does, so it comes after the edit. Adding a
+/// label the PR has starts nothing: one left from before is taken off first, while the PR is still `WIP:`.
+async fn ready(forgejo: &Forgejo, repo: &str, number: u64, edit: PrEdit) -> Result<(), ForgeError> {
+    use forgejo_api::structs::{CreateLabelOption, IssueListLabelsQuery, Label};
+    let (owner, name) = split(repo);
+    let find = |labels: &[Label]| {
+        let ours = labels.iter().find(|l| l.name.as_deref() == Some(RUN_CI));
+        ours.and_then(|l| l.id)
+    };
+    let write = |w| Box::pin(write_pull(forgejo, repo, number, w));
+    let pr = forgejo
+        .repo_get_pull_request(owner, name, number as i64)
+        .await
+        .map_err(|e| ForgeError::Host(classify(e)))?;
+    let title = pr.title.unwrap_or_default();
+    let mut on_pr = find(&pr.labels.unwrap_or_default());
+    if wip_title(&title, false) != title
+        && let Some(id) = on_pr.take()
+    {
+        write(PrWrite::RemoveLabel(id)).await?;
+    }
+    write(PrWrite::Edit(edit)).await?;
+    if on_pr.is_some() {
+        return Ok(());
+    }
+    let start = async {
+        let sha = pr.head.and_then(|h| h.sha).unwrap_or_default();
+        let checks = combined_status(forgejo, repo, &sha)
+            .await
+            .map_err(ForgeError::Host)?;
+        if checks.total > 0 && checks.passed == checks.total {
+            return Ok(());
+        }
+        let labels = forgejo
+            .issue_list_labels(owner, name, IssueListLabelsQuery::default())
+            .all()
+            .await
+            .map_err(|e| ForgeError::Host(classify(e)))?;
+        let id = match find(&labels) {
+            Some(id) => id,
+            None => {
+                let label = CreateLabelOption {
+                    color: "#0e8a16".into(),
+                    description: Some("Starts CI on a pull request that is out of WIP".into()),
+                    exclusive: None,
+                    is_archived: None,
+                    name: RUN_CI.into(),
+                };
+                let made = forgejo.issue_create_label(owner, name, label).await;
+                made.map_err(|e| ForgeError::Refused(refused(e, repo)))?
+                    .id
+                    .unwrap_or_default()
+            }
+        };
+        write(PrWrite::AddLabels(vec![id])).await
+    };
+    start.await.map_err(|e: ForgeError| {
+        ForgeError::Refused(format!(
+            "The PR is out of WIP, but its CI did not start. Add the label `{RUN_CI}` to it. {e}"
+        ))
+    })
 }
 
 /// The only place a `MergeMethod` becomes Forgejo's `Do`.

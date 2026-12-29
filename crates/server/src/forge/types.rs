@@ -122,6 +122,9 @@ pub enum PrWrite {
     CancelAutoMerge,
     Update(UpdateStyle),
     Edit(PrEdit),
+    /// The edit that takes the PR out of `WIP:`, then its CI: once per head, and none for a head that passed. An edit
+    /// alone starts none. Safe to send again after a failure.
+    Ready(PrEdit),
     Comment(String),
     RequestReviewers(Vec<String>),
     RemoveReviewers(Vec<String>),

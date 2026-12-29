@@ -1205,10 +1205,14 @@ and the review started before anything said the code worked.
   without the script runs none, and the answer says so.
 - *Tests count for the commit they ran on.* HEAD moved, or files changed, while they ran: finish_group refuses, starts no
   review, and the next call runs them again. A head whose review already started isn't tested twice.
-- *No CI while the PR is `WIP:`.* `pr.yml` skips its job and the local checks pass over the PR; taking the prefix off
-  starts the one run (docs/continuous-integration.md). A job-level `if`, not a mode script: a script would start a
+- *No CI while the PR is `WIP:`.* `pr.yml` skips its job and the local checks pass over the PR; the label
+  `run-ci`, which Anvil adds once the prefix is off, starts the one run (docs/continuous-integration.md). A job-level `if`, not a mode script: a script would start a
   container for every push only to stop, and end green on a head nobody tested.
-- *A skipped run is not a pass:* `merge_pr` needs at least one check that passed.
+- *A label starts the run, never an edit* (2026-12-29). The `edited` trigger ran CI again for every title or description
+  edit. `workflow_dispatch` was the alternative: on this Forgejo (17.0.5) its run puts no status on the commit, so the
+  PR's checks would show nothing. An empty commit would move the head the final gate passed at.
+- *A skipped run is not a pass:* `merge_pr` needs at least one check that passed. Nor does it hide one: a run skipped
+  whole never replaces an earlier one that ran.
 
 ## The final gate (ANVIL-365 group 7, decided 2026-12-22)
 

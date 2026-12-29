@@ -1575,8 +1575,8 @@ impl GoalsServer {
             .await
     }
 
-    /// write_pr_description: the PR's title, out of `WIP:`, and its body in one edit, once per commit the gate passed
-    /// at. The checks and the edit to make, which runs off the loop (`described` records it); the goal is busy meanwhile.
+    /// write_pr_description: the PR's title, out of `WIP:`, and its body in one edit, then its CI, once per commit the
+    /// gate passed at. The checks and the edit to make, which runs off the loop (`described` records it); the goal is busy meanwhile.
     async fn begin_description(
         &mut self,
         m: goal::WriteDescription,
@@ -1614,8 +1614,8 @@ impl GoalsServer {
         let issue = self
             .goal_issue(&got.goal.as_option().cloned().unwrap_or_default())
             .await?;
-        // One edit, body and title together: taking `WIP:` off starts the PR's CI. Forgejo starts two
-        // runs for it, and the second skips a commit the first passed (docs/continuous-integration.md).
+        // One edit, body and title together. It starts no CI: `PrWrite::Ready` does, once per head
+        // (docs/continuous-integration.md).
         let later = |g: &GoalGroup| i64::from(g.n) > r.n && g.state != "done";
         let last = !got.groups.iter().any(later);
         let edit = crate::forge::PrEdit {
@@ -1944,18 +1944,20 @@ struct Description {
 }
 
 impl Description {
-    /// The edit, off the loop: the forge may take its time. Whether the commit has a CI workflow.
+    /// The edit and the CI's start, off the loop: the forge may take its time. Whether the commit has a CI workflow.
     async fn write(self, forges: Handle<Forges>) -> Result<bool, AppError> {
         forge_for(&forges, &self.home)
             .await?
             .write(
                 &self.home,
                 self.number,
-                crate::forge::PrWrite::Edit(self.edit),
+                crate::forge::PrWrite::Ready(self.edit),
             )
             .await
             .map_err(|e| {
-                AppError::Precondition(format!("The forge refused the PR's description: {e}"))
+                AppError::Precondition(format!(
+                    "The forge refused the PR's description: {e} Call write_pr_description again."
+                ))
             })?;
         let ci = crate::local::checks::workflows_at(&self.r.worktree, &self.head).await;
         Ok(ci.is_some())

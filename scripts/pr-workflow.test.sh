@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# Checks the workflows (a WIP PR runs nothing; taking WIP: off runs everything but Playwright; Playwright runs only on
+# Checks the workflows (a WIP PR and an edit run nothing; the run-ci label runs everything but Playwright; Playwright runs only on
 # its schedule; no run downloads what the cache holds) and what scripts/test-changed.sh plans. Run: bash scripts/pr-workflow.test.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 fail=0
 wf=.forgejo/workflows/pr.yml
 has() { grep -qF -- "$1" "$wf" || { echo "$wf: $2" >&2; fail=1; }; }
-has 'types: [opened, synchronize, reopened, edited]' 'taking WIP: off the title starts no run'
-has "    if: \${{ !startsWith(github.event.pull_request.title, 'WIP:') && !startsWith(github.event.pull_request.title, '[WIP]') }}" 'a WIP PR runs its job'
-# A commit checked once isn't checked again (a ready PR's description edit): every step after the lookup waits on it.
+# Editing a title or description has no effect on CI: `edited` never comes back. Anvil's label starts a ready PR's run.
+if grep -vE '^ *#' "$wf" | grep -n 'edited'; then echo "$wf: a title or description edit starts a run" >&2; fail=1; fi
+has '    types: [opened, synchronize, reopened, labeled]' "a ready PR's label starts no run"
+has "    if: \${{ !startsWith(github.event.pull_request.title, 'WIP:') && !startsWith(github.event.pull_request.title, '[WIP]') && (github.event.action != 'labeled' || github.event.label.name == 'run-ci') }}" 'a WIP PR, or a label that is not run-ci, runs its job'
+# A commit checked once isn't checked again (its label added again, a reopen): every step after the lookup waits on it.
 has 'key: ci-passed-light-${{ github.event.pull_request.head.sha }}' 'no passed marker'
 # The cache action puts the compression in an entry's version, so the lookup needs zstd as the save has it.
 sed '/id: passed/,$d' "$wf" | grep -qE '^      - run: .*apt-get install .*\bzstd\b' || { echo "$wf: the passed lookup runs before zstd is installed, so it never finds the marker" >&2; fail=1; }

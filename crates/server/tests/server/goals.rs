@@ -5407,6 +5407,62 @@ async fn a_refused_description_leaves_its_goal_free() {
     write_description(&a, &session).await;
 }
 
+/// How often the PR's CI was started: each label put on it.
+fn ci_starts(shared: &support::Shared) -> usize {
+    let f = shared.lock().unwrap();
+    let start = "POST /api/v1/repos/rh/anvil/issues/1/labels";
+    f.writes.iter().filter(|(c, _)| c == start).count()
+}
+
+/// The edit starts no CI, one label after it does. Written again at that head: nothing. At a later head of the PR, now
+/// out of WIP, the push has started its run, so the new description starts none.
+#[tokio::test]
+async fn a_description_starts_one_ci_run_per_head() {
+    let a = setup().await;
+    let (_, shared, wt, session) = last_close_on_forgejo(&a).await;
+    shared.lock().unwrap().green = false;
+    pass_gate(&a, &session).await;
+    assert_eq!(ci_starts(&shared), 0, "still WIP");
+    write_description(&a, &session).await;
+    let last = shared.lock().unwrap().writes.last().unwrap().0.clone();
+    assert!(last.ends_with("/issues/1/labels"), "after the edit: {last}");
+    assert_eq!(ci_starts(&shared), 1);
+
+    let wrote = shared.lock().unwrap().writes.len();
+    let args = json!({ "title": TITLE, "body": "Again." });
+    let again = mcp_call(&a, &session, "write_pr_description", args).await;
+    assert!(again.contains("written already"), "{again}");
+    assert_eq!(shared.lock().unwrap().writes.len(), wrote);
+
+    std::fs::write(wt.join("fix.txt"), "fix\n").unwrap();
+    git(&wt, &["add", "fix.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Fix"]);
+    pass_gate(&a, &session).await;
+    let edits = pr_edits(&shared).len();
+    write_description(&a, &session).await;
+    assert_eq!(pr_edits(&shared).len(), edits + 1);
+    assert_eq!(ci_starts(&shared), 1, "the push started that head's run");
+}
+
+/// The edit landed and its label didn't: the session hears so, and its next call starts the CI.
+#[tokio::test]
+async fn a_label_the_forge_refused_is_added_by_the_next_description() {
+    let a = setup().await;
+    let (_, shared, _, session) = last_close_on_forgejo(&a).await;
+    shared.lock().unwrap().green = false;
+    pass_gate(&a, &session).await;
+    let make = "POST /api/v1/repos/rh/anvil/issues/1/labels".to_owned();
+    let refusal = (500, "no".into());
+    shared.lock().unwrap().refuse.insert(make.clone(), refusal);
+    let args = json!({ "title": TITLE, "body": "Reviews are faster." });
+    let r = mcp_call(&a, &session, "write_pr_description", args).await;
+    assert!(r.contains("its CI did not start"), "{r}");
+    shared.lock().unwrap().refuse.remove(&make);
+    write_description(&a, &session).await;
+    let on_pr = shared.lock().unwrap().prs[0]["labels"].clone();
+    assert_eq!(on_pr[0]["name"], "run-ci", "{on_pr}");
+}
+
 #[tokio::test]
 async fn one_shot_merged_pr_closes_the_issue_and_finishes_the_goal() {
     let a = setup().await;

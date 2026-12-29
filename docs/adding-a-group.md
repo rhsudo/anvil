@@ -242,17 +242,18 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
 ### CI in another repository Anvil works on
 
 Anvil keeps a goal's PR as `WIP:` until the goal is done, and `finish_group` runs `scripts/test-changed.sh <base>` when
-the repository has one. So its CI should skip a `WIP:` PR and run when the prefix comes off. In its pull request
+the repository has one. So its CI should skip a `WIP:` PR and run when Anvil adds the label `run-ci`, which it does right
+after taking the prefix off. A title or description edit should start nothing, so no `edited`. In its pull request
 workflow:
 
 ```yaml
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, labeled]
 
 jobs:
   checks:
-    if: ${{ !startsWith(github.event.pull_request.title, 'WIP:') && !startsWith(github.event.pull_request.title, '[WIP]') }}
+    if: ${{ !startsWith(github.event.pull_request.title, 'WIP:') && !startsWith(github.event.pull_request.title, '[WIP]') && (github.event.action != 'labeled' || github.event.label.name == 'run-ci') }}
 ```
 
 Every job of the workflow needs the `if`. Without these lines CI runs on each group's push: slower, never wrong.

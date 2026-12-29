@@ -409,7 +409,7 @@ flowchart TD
   done: the next `final_gate` runs it again. When it fails twice in a row, on any head, the PR is held: the gate doesn't pass,
   the inbox tells the reader why, and the session isn't nudged until they have looked.
 - **One fix round** for all findings together: verdicts, fixes, then `final_gate` again, which runs the fixes' touched
-  tests and every fact's test and starts no second review. Then `write_pr_description` takes `WIP:` off.
+  tests and every fact's test and starts no second review. Then `write_pr_description` takes `WIP:` off and starts CI.
 
 ## The PR and CI
 
@@ -422,8 +422,9 @@ flowchart TD
 - **Renaming the issue renames its unfinished goal**, not what exists already: branches, worktrees and open pull requests
   keep their names. A close puts back a missing `WIP:` and leaves the rest of the title alone.
 - **No CI runs while the title starts with `WIP:`.** `finish_group` already ran the touched tests.
-- **Removing `WIP:` starts the one CI run** (`pull_request` `edited`; checked on this Forgejo 2026-12-22:
-  the `WIP:` run was skipped, and the title edit started one).
+- **Editing a PR's title or description has no effect on CI**, whatever its state or last result.
+- **Anvil starts the one CI run itself:** once `WIP:` is off it adds the label `run-ci`, and the workflow runs on that
+  (`docs/continuous-integration.md`). A head that already passed gets no new run; a later push runs by itself.
 - **CI runs once per head, in one place.** A forge PR's CI is the forge's; a Local PR's CI is the local checks. Anvil
   never runs both on one commit, and a head that already passed is not run again.
 - **The work session writes the PR's final title and description** (`write_pr_description`) once the final gate passed.
@@ -527,7 +528,7 @@ sequenceDiagram
     A->>A: goal verify, then final review (2 or more groups on the PR)
     W->>A: verdicts, one fix round, final_gate again
     W->>A: write_pr_description
-    A->>F: WIP removed, CI runs once
+    A->>F: WIP removed, then the label run-ci: CI runs once
     F-->>R: CI, merge state
     A-->>R: "Ready to merge" in the inbox, once CI passed
     W->>W: idle: at rest, its CLI stopped

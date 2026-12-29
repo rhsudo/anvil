@@ -199,6 +199,9 @@ async fn update_draft_close_reopen_and_delete_branch() {
             "POST /api/v1/repos/o/r/pulls/1/update",
             "PATCH /api/v1/repos/o/r/pulls/1",
             "PATCH /api/v1/repos/o/r/pulls/1",
+            // Ready at a head with no CI result: its label, made first.
+            "POST /api/v1/repos/o/r/labels",
+            "POST /api/v1/repos/o/r/issues/1/labels",
             "POST /api/v1/repos/o/r/issues/1/comments",
             "PATCH /api/v1/repos/o/r/pulls/1",
             "DELETE /api/v1/repos/o/r/branches/branch-1",
@@ -212,6 +215,70 @@ async fn update_draft_close_reopen_and_delete_branch() {
             .iter()
             .any(|c| c.ends_with("/pulls/1/update"))
     );
+    settle(&a).await;
+}
+
+/// The edit starts no CI, the label after it does: made when the repository lacks it, taken off and added again for a
+/// second time out of WIP, and not added at a head that passed.
+#[tokio::test]
+async fn mark_ready_starts_ci_with_the_label_once_per_head() {
+    let (a, forge, _d) = setup(LOGIN).await;
+    let status = |state: &str| {
+        let mut f = forge.lock().unwrap();
+        f.statuses
+            .insert("h1".into(), vec![status("h1", "ci", state)]);
+        f.writes.clear();
+    };
+    let calls = || -> Vec<String> {
+        let short = |c: String| c.replace("/api/v1/repos/o/r/", "");
+        writes(&forge).into_iter().map(|(c, _)| short(c)).collect()
+    };
+    let redo = async || {
+        act(&a, json!({"kind": "convert-draft", "headSha": "h1"})).await;
+        act(&a, json!({"kind": "mark-ready", "headSha": "h1"})).await
+    };
+    // A WIP PR's own run was skipped: that is no pass.
+    status("skipped");
+    let ready = redo().await;
+    assert_eq!(ready["actions"]["title"], "Change 1");
+    assert_eq!(ready["actions"]["labels"][0]["name"], "run-ci");
+    assert_eq!(
+        calls(),
+        [
+            "PATCH pulls/1",
+            "PATCH pulls/1",
+            "POST labels",
+            "POST issues/1/labels",
+        ]
+    );
+
+    status("failure");
+    redo().await;
+    let id = forge.lock().unwrap().labels["o/r"][2]["id"].clone();
+    assert_eq!(
+        calls(),
+        [
+            "PATCH pulls/1".to_owned(),
+            format!("DELETE issues/1/labels/{id}"),
+            "PATCH pulls/1".into(),
+            "POST issues/1/labels".into(),
+        ]
+    );
+
+    status("success");
+    redo().await;
+    let after = calls();
+    assert!(!after.iter().any(|c| c.starts_with("POST")), "{after:?}");
+
+    // The edit landed, the label didn't: the reader hears which label to add.
+    status("failure");
+    let add = "POST /api/v1/repos/o/r/issues/1/labels".to_owned();
+    let refusal = (403, "no".into());
+    forge.lock().unwrap().refuse.insert(add, refusal);
+    act(&a, json!({"kind": "convert-draft", "headSha": "h1"})).await;
+    let ask = with(json!({"kind": "mark-ready", "headSha": "h1"}));
+    let said = a.refused("PrService/RunPrAction", ask).await;
+    assert!(said.contains("Add the label `run-ci`"), "{said}");
     settle(&a).await;
 }
 

@@ -2,13 +2,14 @@
 name: Checks (light)
 on:
   pull_request:
-    # `edited`: taking `WIP:` off the title starts the run.
-    types: [opened, synchronize, reopened, edited]
+    # Never `edited`: a title or description edit has no effect on CI. Anvil adds the label `run-ci` to a PR it takes
+    # out of `WIP:`, and that starts the run.
+    types: [opened, synchronize, reopened, labeled]
 
 jobs:
   checks:
-    # Not while the PR is WIP: Anvil's finish_group ran the touched tests, and CI runs once the prefix comes off.
-    if: ${{ !startsWith(github.event.pull_request.title, 'WIP:') && !startsWith(github.event.pull_request.title, '[WIP]') }}
+    # Not while the PR is WIP: Anvil's finish_group ran the touched tests, and CI runs once the PR is ready.
+    if: ${{ !startsWith(github.event.pull_request.title, 'WIP:') && !startsWith(github.event.pull_request.title, '[WIP]') && (github.event.action != 'labeled' || github.event.label.name == 'run-ci') }}
     runs-on: self-hosted
     # JS actions (checkout, cache) need node in the job container; Rust comes from scripts/ci-setup.sh.
     container:
@@ -23,7 +24,7 @@ jobs:
       # Before the marker's lookup: actions/cache matches only entries of the compression it would use itself, and the
       # marker is saved with zstd. It also lets actions/cache compress on every core, not gzip several GB on one.
       - run: apt-get update && apt-get install -y --no-install-recommends zstd
-      # A commit already checked is not checked again: one edit of the title and description starts two runs.
+      # A commit already checked is not checked again: its label added again, or a reopen.
       - id: passed
         uses: actions/cache/restore@v4
         with:

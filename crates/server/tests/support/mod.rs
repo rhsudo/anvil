@@ -480,6 +480,14 @@ pub async fn start() -> (String, Shared) {
             "/api/v1/repos/{owner}/{name}/labels",
             get(|State(forge): State<Shared>, Path((o, r)): Path<(String, String)>| async move {
                 list(forge.lock().unwrap().labels.get(&format!("{o}/{r}")).cloned().unwrap_or_default())
+            })
+            .post(|State(forge): State<Shared>, Path((o, r)): Path<(String, String)>, Json(mut body): Json<Value>| async move {
+                let mut f = forge.lock().unwrap();
+                f.writes.push((format!("POST /api/v1/repos/{o}/{r}/labels"), body.clone()));
+                let labels = f.labels.entry(format!("{o}/{r}")).or_default();
+                body["id"] = json!(100 + labels.len());
+                labels.push(body.clone());
+                (StatusCode::CREATED, Json(body))
             }),
         )
         .route(

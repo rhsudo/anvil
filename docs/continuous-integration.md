@@ -56,13 +56,25 @@ run started by hand (`workflow_dispatch`) counts as a push's does.
 *Changed 2026-12-22 (ANVIL-365 group 6):* a draft used to run the tests its change touches (`changed` mode, gone).
 
 A PR whose title starts with `WIP:` (as Anvil opens a goal's PR) or `[WIP]` skips its job: `finish_group` already ran
-each group's touched tests in this container before its push. Taking the prefix off starts the run (`pr.yml` runs on
-`edited`), with everything in the table above. A Local PR works the same way: Anvil's local checks pass over a `WIP:`
-one. A skipped run is not a pass: `merge_pr` refuses on it, and no "CI passed" is recorded.
+each group's touched tests in this container before its push. A skipped run is not a pass: `merge_pr` refuses on it, and
+no "CI passed" is recorded.
 
-`edited` also fires for a description, and one edit of both title and description starts two `edited` runs on the same
-commit. A run that passes saves a marker, `ci-passed-light-<head sha>`, in the Actions cache, so the second run finds it
-and skips the rest. The lookup needs `zstd` installed first (Cache, below). A marker ignores later changes to the base: `main`'s own
+**Editing a pull request's title or description has no effect on CI.** It never starts, repeats or lists a run, so no
+workflow here has the `edited` trigger (`scripts/pr-workflow.test.sh` fails on it).
+
+What starts a ready PR's run is the label `run-ci` (`pr.yml` runs on `labeled`, for that label only), with everything in
+the table above. Anvil adds it right after the edit that takes `WIP:` off, from `write_pr_description` and from Mark
+ready (`PrWrite::Ready`), and makes it in the repository when missing. A head whose checks all passed gets none. A push
+to a ready PR runs through `synchronize`.
+
+- **`WIP:` taken off on Forgejo's own page starts nothing:** add `run-ci` there too. When the PR has it already, take it
+  off first: adding a label a PR has starts nothing.
+- **Another label lists a skipped run.** Anvil keeps showing the run before it, but Forgejo's own commit status shows
+  the skipped one.
+- **A Local PR needs no label:** Anvil's local checks pass over a `WIP:` one and run once the prefix is off.
+
+A run that passes saves a marker, `ci-passed-light-<head sha>`, in the Actions cache, so a second run on that commit (the
+label added again, a reopen) finds it and skips the rest. The lookup needs `zstd` installed first (Cache, below). A marker ignores later changes to the base: `main`'s own
 full run after the merge covers those.
 
 The title is untrusted text: only the job's `if` reads it, never a step (`scripts/pr-workflow.test.sh`).

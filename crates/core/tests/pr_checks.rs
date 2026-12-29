@@ -181,6 +181,31 @@ fn only_the_newest_run_of_a_workflow_and_event_counts() {
     assert!(none.is_empty());
 }
 
+/// A label that isn't Anvil's lists a run whose jobs are all skipped: what ran before still counts.
+#[test]
+fn a_skipped_run_hides_no_result() {
+    let old = run(270, "pr.yml", "pull_request");
+    let new = run(272, "pr.yml", "pull_request");
+    for status in ["success", "failure", "running"] {
+        let raw = vec![
+            check(1, "checks", status, &old),
+            check(2, "checks", "skipped", &new),
+        ];
+        let (checks, superseded) = current_checks(raw);
+        assert_eq!(ids(&checks), ["job:1"], "{status}");
+        assert_eq!(ids(&superseded), ["job:2"], "{status}");
+    }
+    // A newer run that ran one of its jobs counts, and one skipped alone is listed.
+    let raw = vec![
+        check(1, "checks", "failure", &old),
+        check(2, "checks", "success", &new),
+        check(3, "extra", "skipped", &new),
+    ];
+    assert_eq!(ids(&current_checks(raw).0), ["job:2", "job:3"]);
+    let alone = vec![check(2, "checks", "skipped", &new)];
+    assert_eq!(ids(&current_checks(alone).0), ["job:2"]);
+}
+
 #[test]
 fn the_newest_attempt_of_a_job_wins_whatever_its_outcome() {
     let r = run(500, "ci.yml", "pull_request");

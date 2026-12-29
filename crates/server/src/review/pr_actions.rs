@@ -287,10 +287,16 @@ fn plan_action(now: &Now, r: pb::RunPrActionRequest) -> Result<Vec<PrWrite>, App
         Kind::UpdateMerge => vec![PrWrite::Update(UpdateStyle::Merge)],
         Kind::UpdateRebase => vec![PrWrite::Update(UpdateStyle::Rebase)],
         Kind::MarkReady | Kind::ConvertDraft => {
-            vec![PrWrite::Edit(PrEdit {
+            let edit = PrEdit {
                 title: Some(wip_title(&m.title, kind == Kind::ConvertDraft)),
                 ..Default::default()
-            })]
+            };
+            // An author without write permission can't add the label that starts CI.
+            vec![if kind == Kind::MarkReady && now.state.can_write {
+                PrWrite::Ready(edit)
+            } else {
+                PrWrite::Edit(edit)
+            }]
         }
         Kind::Close => {
             let mut w = vec![];

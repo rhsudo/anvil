@@ -433,7 +433,8 @@ impl super::Forge for LocalForge {
     async fn write(&self, repo: &str, number: u64, write: PrWrite) -> Result<(), ForgeError> {
         let pr = self.get(repo, number).await?;
         let sent = match write {
-            PrWrite::Edit(e) => {
+            // The local checks learn the new title from the edit, and run.
+            PrWrite::Edit(e) | PrWrite::Ready(e) => {
                 if e.assignees.is_some() || e.milestone.is_some() {
                     return Err(no("Local PRs have no assignees or milestones."));
                 }

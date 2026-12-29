@@ -414,12 +414,17 @@ fn workflow_key(run: &CheckRun) -> (String, String) {
 }
 
 /// The checks that count for a commit, and the superseded ones: only the newest run of each workflow and event, and
-/// the newest attempt of each job in it. Statuses stay as reported. A clean list comes back unchanged.
+/// the newest attempt of each job in it. A run skipped whole (a label that isn't Anvil's) replaces none that ran.
+/// Statuses stay as reported. A clean list comes back unchanged.
 pub fn current_checks(checks: Vec<PrCheck>) -> (Vec<PrCheck>, Vec<PrCheck>) {
-    let mut latest: HashMap<(String, String), i64> = HashMap::new();
-    for run in checks.iter().filter_map(|c| c.run.as_ref()) {
-        let id = latest.entry(workflow_key(run)).or_insert(run.id);
-        *id = (*id).max(run.id);
+    // Whether any of the run's jobs ran, then its id: a run that ran beats a newer one that didn't.
+    let mut latest: HashMap<(String, String), (bool, i64)> = HashMap::new();
+    for c in &checks {
+        if let Some(run) = &c.run {
+            let this = (group_of(c) != CheckGroup::Skipped, run.id);
+            let best = latest.entry(workflow_key(run)).or_insert(this);
+            *best = (*best).max(this);
+        }
     }
     // The newest attempt of each job name in each run.
     let mut newest: HashMap<(i64, String), (u32, i64)> = HashMap::new();
@@ -436,7 +441,7 @@ pub fn current_checks(checks: Vec<PrCheck>) -> (Vec<PrCheck>, Vec<PrCheck>) {
         let keep = match &c.run {
             None => true,
             Some(run) => {
-                latest.get(&workflow_key(run)) == Some(&run.id)
+                latest.get(&workflow_key(run)).map(|l| l.1) == Some(run.id)
                     && newest.get(&(run.id, c.name.clone())) == Some(&(c.attempt, c.job_id))
             }
         };
