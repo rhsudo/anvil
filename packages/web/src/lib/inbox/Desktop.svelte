@@ -94,7 +94,7 @@
 				{#if inbox.rerunHow}<p class="m-0 text-[12.5px]" role="status">CI runs again ({inbox.rerunHow}): the card goes when it passes.</p>{/if}
 			</div>
 		{:else if inbox.kind === 'ci'}
-			<p class="m-3 text-[12.5px] text-muted-foreground" data-testid="ci-green">CI is green there again: nothing waits for you.</p>
+			<p class="m-3 text-[12.5px] text-muted-foreground" data-testid="ci-green">{inbox.settled}</p>
 		{:else if step}
 			<!-- Shaped as a thread: the session's ask as its message, then the step to tick. -->
 			<header class="flex flex-col gap-0.5 border-b border-[var(--ds-line)] p-3">
@@ -131,7 +131,7 @@
 				</li>
 			</ol>
 		{:else if inbox.kind === 'step'}
-			<p class="m-3 text-[12.5px] text-muted-foreground" data-testid="step-ticked">Ticked: that step no longer waits for you.</p>
+			<p class="m-3 text-[12.5px] text-muted-foreground" data-testid="step-ticked">{inbox.settled}</p>
 		{:else if proposal}
 			<header class="flex flex-col gap-0.5 border-b border-[var(--ds-line)] p-3">
 				<h2 class="text-[15px] font-semibold">{inbox.proposalName}</h2>
@@ -140,7 +140,7 @@
 				>
 			</header>
 		{:else if inbox.kind === 'proposal'}
-			<p class="m-3 text-[12.5px] text-muted-foreground" data-testid="proposal-decided">Decided: that proposal no longer waits for you.</p>
+			<p class="m-3 text-[12.5px] text-muted-foreground" data-testid="proposal-decided">{inbox.settled}</p>
 		{/if}
 		<!-- Kept while the proposal is open, decided or not: after an approval it holds the issue's Save and File. -->
 		{#if inbox.proposalSession}
@@ -161,6 +161,7 @@
 				<div class="flex min-w-0 flex-1 flex-col gap-0.5">
 					<h2 class="m-0 truncate text-[16px] font-semibold">{thread.subject}</h2>
 					<span class="text-[12px] text-muted-foreground">{folderName(thread.repo)}{thread.closed ? ' · closed: writing here reopens it' : ''}</span>
+					{#if inbox.settled}<span class="text-[12px] text-muted-foreground" data-testid="inbox-settled">{inbox.settled}</span>{/if}
 				</div>
 				{#if !thread.closed}
 					<button
@@ -232,7 +233,9 @@
 				{/each}
 			</ol>
 			<div class="sticky bottom-0 border-t border-[var(--ds-line)] bg-background px-6 py-3">{@render composer('Send', inbox.send, false)}</div>
-		{:else}
+		{:else if inbox.settled && inbox.kind === 'thread'}
+			<p class="m-3 text-[12.5px] text-muted-foreground" data-testid="inbox-settled">{inbox.settled}</p>
+		{:else if inbox.kind === 'nothing'}
 			<p class="m-auto text-[13px] text-muted-foreground">Pick a thread, or start a new one.</p>
 		{/if}
 	</section>

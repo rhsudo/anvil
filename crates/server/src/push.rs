@@ -55,7 +55,7 @@ pub struct Setup {
 impl Default for Setup {
     fn default() -> Self {
         Self {
-            sender: Arc::new(Https),
+            sender: send::usual(),
             every: LOOK_EVERY,
         }
     }
@@ -88,6 +88,14 @@ pub struct Switches {
     pub checks: bool,
     /// A goal is finished.
     pub goals: bool,
+}
+
+/// How notifications are for one browser.
+pub struct Now {
+    /// `None`: off.
+    pub switches: Option<Switches>,
+    /// Anvil's public key, which the browser takes messages from.
+    pub key: Vec<u8>,
 }
 
 /// The one switch a thing is under.
@@ -155,6 +163,12 @@ pub struct Addressed {
     waiting: usize,
 }
 
+const OFF: &str = "Notifications are off in this browser.";
+
+fn starting() -> AppError {
+    AppError::Precondition("Anvil is still starting. Try again in a moment.".into())
+}
+
 fn down(e: CallError) -> AppError {
     AppError::Precondition(format!("Notifications are unavailable: {e}"))
 }
@@ -188,9 +202,7 @@ impl Push {
         to: Subscription,
         switches: Switches,
     ) -> Result<(), AppError> {
-        let found = self.found().await?.ok_or_else(|| {
-            AppError::Precondition("Anvil is still starting. Try again in a moment.".into())
-        })?;
+        let found = self.found().await?.ok_or_else(starting)?;
         let on = TurnOn {
             sign_in: sign_in.to_owned(),
             to,
@@ -198,6 +210,38 @@ impl Push {
             found,
         };
         self.server.send(on).await.map_err(down)?
+    }
+
+    pub async fn now(&self, sign_in: &str) -> Result<Now, AppError> {
+        let get = GetNow(sign_in.to_owned());
+        self.server.send(get).await.map_err(down)?
+    }
+
+    pub async fn turn_off(&self, sign_in: &str) -> Result<(), AppError> {
+        let off = TurnOff(sign_in.to_owned());
+        self.server.send(off).await.map_err(down)?
+    }
+
+    /// Refused while they are off.
+    pub async fn set(&self, sign_in: &str, switches: Switches) -> Result<(), AppError> {
+        let set = Set(sign_in.to_owned(), switches);
+        self.server.send(set).await.map_err(down)?
+    }
+
+    /// Sends this browser one notification, whatever its switches say, and says why when its push service didn't take it.
+    pub async fn test(&self, sign_in: &str) -> Result<(), AppError> {
+        // The count is right on this one too.
+        let waiting = self.found().await?.ok_or_else(starting)?.waiting;
+        let test = Test(sign_in.to_owned(), waiting);
+        let to = self.server.send(test).await.map_err(down)??;
+        let why = match self.deliver(to).await {
+            Some(Outcome::Taken) => return Ok(()),
+            Some(Outcome::Gone) => "This browser no longer takes them. Turn them on again.",
+            Some(Outcome::Refused(_)) => "The browser's push service refused it.",
+            Some(Outcome::Failed) => "The browser's push service didn't answer. Try again.",
+            None => OFF,
+        };
+        Err(AppError::Precondition(why.into()))
     }
 
     /// Looks once: sends what is new and what is due for another try, and returns when that is over.
@@ -209,7 +253,9 @@ impl Push {
         let decide = Decide { found };
         let out = self.server.send(decide).await.map_err(down)??;
         futures::stream::iter(out)
-            .for_each_concurrent(AT_ONCE, |a| self.deliver(a))
+            .for_each_concurrent(AT_ONCE, |a| async {
+                self.deliver(a).await;
+            })
             .await;
         Ok(())
     }
@@ -273,10 +319,10 @@ impl Push {
         Ok(Some(found))
     }
 
-    /// Sends one message, if its browser is still signed in.
-    async fn deliver(&self, a: Addressed) {
+    /// Sends one message; `None` when its browser is no longer signed in.
+    async fn deliver(&self, a: Addressed) -> Option<Outcome> {
         let outcome = match self.owners.access.send(SignIns).await {
-            Ok(signed_in) if !signed_in.contains(&a.out.sign_in) => return,
+            Ok(signed_in) if !signed_in.contains(&a.out.sign_in) => return None,
             Ok(_) => match post(&a, (self.owners.now)()) {
                 Some(post) => self.setup.sender.send(post).await,
                 None => Outcome::Refused(None),
@@ -286,6 +332,7 @@ impl Push {
         // Down: the message is lost, as when Anvil stops.
         let ended = Ended(a.out, a.to.endpoint, outcome);
         self.server.send(ended).await.ok();
+        Some(outcome)
     }
 }
 
@@ -349,6 +396,11 @@ pub struct TurnOn {
 pub struct Decide {
     found: Found,
 }
+pub struct GetNow(String);
+pub struct TurnOff(String);
+pub struct Set(String, Switches);
+/// The test's message for this browser, with how many things wait.
+pub struct Test(String, usize);
 /// How a message to this address went.
 pub struct Ended(Out, String, Outcome);
 
@@ -356,6 +408,10 @@ requests!(PushServer, Call {
     TurnOn => Result<(), AppError>;
     Decide => Result<Vec<Addressed>, AppError>;
     Ended => ();
+    GetNow => Result<Now, AppError>;
+    TurnOff => Result<(), AppError>;
+    Set => Result<(), AppError>;
+    Test => Result<Addressed, AppError>;
 });
 casts!(PushServer, Cast {});
 
@@ -401,6 +457,79 @@ impl PushServer {
             .execute(&self.pool)
             .await?;
         Ok(key)
+    }
+
+    async fn now(&self, sign_in: &str) -> Result<Now, AppError> {
+        let row: Option<(bool, bool, bool)> =
+            sqlx::query_as("SELECT waits, checks, goals FROM push_browsers WHERE sign_in = ?")
+                .bind(sign_in)
+                .fetch_optional(&self.pool)
+                .await?;
+        let key = crypto::public_key(&self.key().await?);
+        Ok(Now {
+            switches: row.map(|(waits, checks, goals)| Switches {
+                waits,
+                checks,
+                goals,
+            }),
+            key: key.map_err(|_| {
+                AppError::Precondition("Anvil could not read its signing key.".into())
+            })?,
+        })
+    }
+
+    async fn turn_off(&mut self, sign_in: &str) -> Result<(), AppError> {
+        sqlx::query("DELETE FROM push_browsers WHERE sign_in = ?")
+            .bind(sign_in)
+            .execute(&self.pool)
+            .await?;
+        // On again, it starts anew.
+        self.again.retain(|(_, o)| o.sign_in != sign_in);
+        Ok(())
+    }
+
+    async fn set(&self, sign_in: &str, to: Switches) -> Result<(), AppError> {
+        let set = sqlx::query(
+            "UPDATE push_browsers SET waits = ?, checks = ?, goals = ? WHERE sign_in = ?",
+        )
+        .bind(to.waits)
+        .bind(to.checks)
+        .bind(to.goals)
+        .bind(sign_in)
+        .execute(&self.pool)
+        .await?;
+        match set.rows_affected() {
+            0 => Err(AppError::Precondition(OFF.into())),
+            _ => Ok(()),
+        }
+    }
+
+    async fn test(&self, sign_in: String, waiting: usize) -> Result<Addressed, AppError> {
+        let row: Option<(String, Vec<u8>, Vec<u8>)> =
+            sqlx::query_as("SELECT endpoint, p256dh, auth FROM push_browsers WHERE sign_in = ?")
+                .bind(&sign_in)
+                .fetch_optional(&self.pool)
+                .await?;
+        let (endpoint, p256dh, auth) = row.ok_or_else(|| AppError::Precondition(OFF.into()))?;
+        let (title, says) = words::TEST;
+        Ok(Addressed {
+            // Nothing a look finds has this id, so a test that failed isn't tried again by itself.
+            out: Out {
+                sign_in,
+                item: "test".into(),
+                title: title.into(),
+                says: says.into(),
+                link: "/?section=notifications".into(),
+                first_ms: (self.push.owners.now)(),
+                tries: 0,
+            },
+            to: Subscription {
+                endpoint,
+                keys: Keys { p256dh, auth },
+            },
+            key: self.key().await?,
+            waiting,
+        })
     }
 
     async fn turn_on(&self, m: TurnOn) -> Result<(), AppError> {
@@ -687,6 +816,30 @@ impl HandleCall<Ended> for PushServer {
     async fn handle_call(&mut self, m: Ended, _: &Ctx<Self>) -> Reply<Self, Ended> {
         self.ended(m).await;
         Reply::now(())
+    }
+}
+
+impl HandleCall<GetNow> for PushServer {
+    async fn handle_call(&mut self, m: GetNow, _: &Ctx<Self>) -> Reply<Self, GetNow> {
+        Reply::now(self.now(&m.0).await)
+    }
+}
+
+impl HandleCall<TurnOff> for PushServer {
+    async fn handle_call(&mut self, m: TurnOff, _: &Ctx<Self>) -> Reply<Self, TurnOff> {
+        Reply::now(self.turn_off(&m.0).await)
+    }
+}
+
+impl HandleCall<Set> for PushServer {
+    async fn handle_call(&mut self, m: Set, _: &Ctx<Self>) -> Reply<Self, Set> {
+        Reply::now(self.set(&m.0, m.1).await)
+    }
+}
+
+impl HandleCall<Test> for PushServer {
+    async fn handle_call(&mut self, m: Test, _: &Ctx<Self>) -> Reply<Self, Test> {
+        Reply::now(self.test(m.0, m.1).await)
     }
 }
 

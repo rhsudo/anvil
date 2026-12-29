@@ -230,11 +230,16 @@ test('a step is ticked with its note, and red CI is read and rerun', async ({ pa
 	// Quiet and Pair modes hide it, and its place in the tab's count, as on the desktop.
 	const check = waiting.getByRole('link', { name: /^Check it: Check step 1\.1/ });
 	await expect(check).toBeVisible();
+	const link = (await check.getAttribute('href'))!;
 	for (const mode of ['MODE_PAIR', 'MODE_QUIET']) {
 		await ok(page, 'SettingsService/SetMode', { mode });
 		await expect(waiting).toContainText('Nothing needs you.');
 		await expect(check).toHaveCount(0);
 		await expect(tabs(page).getByText(/waiting/)).toHaveCount(0);
+		// A link to it doesn't say that it is done.
+		await page.goto(link);
+		await expect(page.getByTestId('inbox-settled')).toContainText('it still waits for you');
+		await page.goto('/inbox');
 	}
 	await ok(page, 'SettingsService/SetMode', { mode: 'MODE_ASSISTANT' });
 	await check.click();

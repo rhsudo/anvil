@@ -1,0 +1,60 @@
+syntax = "proto3";
+
+package anvil.v1;
+
+// Notifications for the calling browser, known by its sign-in. A caller without one (the app's window) is refused. A
+// browser's push address and keys only go in: neither ever comes back out.
+service PushService {
+  rpc GetPush(GetPushRequest) returns (GetPushResponse);
+  // Turns them on, or gives this browser's new address. What waits already is not sent.
+  rpc TurnOnPush(TurnOnPushRequest) returns (TurnOnPushResponse);
+  rpc TurnOffPush(TurnOffPushRequest) returns (TurnOffPushResponse);
+  // Refused while they are off.
+  rpc SetPushSwitches(SetPushSwitchesRequest) returns (SetPushSwitchesResponse);
+  // Sends this browser one notification; returns once its push service took it, or says why it didn't.
+  rpc TestPush(TestPushRequest) returns (TestPushResponse);
+}
+
+// What this browser is told of.
+message PushSwitches {
+  // Something waits for the reader.
+  bool waits = 1;
+  // Checks failed on main.
+  bool checks = 2;
+  // A goal is finished.
+  bool goals = 3;
+}
+
+message Push {
+  // Unset: notifications are off.
+  PushSwitches switches = 1;
+  // Anvil's public key, for the browser's own subscribe.
+  bytes key = 2;
+}
+
+message GetPushRequest {}
+message GetPushResponse {
+  Push push = 1;
+}
+message TurnOnPushRequest {
+  // Where the browser takes messages, and the keys it made for them.
+  string endpoint = 1;
+  bytes p256dh = 2;
+  bytes auth = 3;
+  PushSwitches switches = 4;
+}
+message TurnOnPushResponse {
+  Push push = 1;
+}
+message TurnOffPushRequest {}
+message TurnOffPushResponse {
+  Push push = 1;
+}
+message SetPushSwitchesRequest {
+  PushSwitches switches = 1;
+}
+message SetPushSwitchesResponse {
+  Push push = 1;
+}
+message TestPushRequest {}
+message TestPushResponse {}

@@ -12,6 +12,7 @@
 	import { levelOptions, levelsOf, modelOptions } from './ai.svelte.ts';
 	import type { Setting } from './setting.svelte.ts';
 	import DesktopAccess from './DesktopAccess.svelte';
+	import DesktopNotifications from './DesktopNotifications.svelte';
 	import { slug, type SettingsPage } from './state.svelte.ts';
 	import { cliOptions, contactOptions, LOSES_ACCESS } from './terminals.svelte.ts';
 
@@ -81,6 +82,8 @@
 				</div>
 			{:else if section.title === 'Browser access'}
 				<DesktopAccess access={page.access} />
+			{:else if section.title === 'Notifications'}
+				<DesktopNotifications notifications={page.notifications} />
 			{:else if section.title === 'Projects'}
 				<div role="group" aria-label="New project" class="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-3 border-b border-[var(--ds-line)] py-3.5">
 					<TextField id="project-name" label="Project name" bind:value={projects.name} />

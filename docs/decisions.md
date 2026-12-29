@@ -1630,3 +1630,11 @@ main, or that a goal is finished. What leaves the Mac, and for whom: `docs/brows
 - **The words are in one file** (`crates/server/src/push/words.rs`), a sentence per kind, from names and numbers only. A
   thread without a subject gets its message's first line as one, so that subject is left out. Two things that would read
   the same are numbered.
+- **The browser's worker only shows, counts and opens** (`packages/web/src/service-worker/`). It caches nothing, so Anvil's
+  pages never come from it, and it is registered only once a browser turns notifications on, as a classic script:
+  Chromium asks for a module's file without the sign-in's cookie, and gets a 401. A tap goes to the Anvil already open,
+  without loading it again, else opens one.
+- **The icon's count has two writers with one number**: the page while Anvil is open, as the Inbox changes, and each
+  message while it isn't. So it can be behind after something is answered elsewhere, until either comes.
+- **A link to something settled says so** (`settled` in `packages/web/src/lib/inbox/state.svelte.ts`), since a
+  notification can't be taken back once it was answered on another device.

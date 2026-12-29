@@ -10,7 +10,7 @@ import { goal, inbox, issue, local } from '#lib/api.ts';
 import { inboxList } from '#lib/inbox.svelte.ts';
 import { proposals } from '#lib/issues.svelte.ts';
 import { mentionAt, mentionCandidates, reachable, stillShut, tagLabel } from '#lib/mentions.ts';
-import { assistant } from '#lib/mode.svelte.ts';
+import { assistant, mode, pairAvailable } from '#lib/mode.svelte.ts';
 import { keepTyped, takeTyped } from '#lib/signIn.ts';
 import { folderName, kindLabel, sessionName, sessions } from '#lib/terminals.svelte.ts';
 import type { InboxMessage, InboxQuestion, InboxThread } from '../../client/anvil/v1/inbox_pb.ts';
@@ -89,6 +89,31 @@ export class Inbox {
 	/** The proposing session, there also once the proposal is decided. */
 	readonly proposalSession = $derived(this.kind === 'proposal' ? sessionOf(this.#open.id) : undefined);
 	readonly proposalName = $derived(this.proposal ? this.#proposalName(this.proposal) : undefined);
+
+	/** Why what is open doesn't wait for the reader: a link, a notification's too, may be older than its answer. Empty while
+	 * it does. */
+	readonly settled = $derived.by(() => {
+		const { kind, thread } = this;
+		if (kind === 'nothing' || kind === 'new') return '';
+		if (!sessions.loaded || !mode.known) return 'Loading…';
+		const hidden = `${pairAvailable() ? 'Pair' : 'Quiet'} mode hides it, and it still waits for you: Assistant mode shows it.`;
+		switch (kind) {
+			case 'proposal':
+				if (this.proposal) return '';
+				return !assistant() && proposals.list.some((p) => p.sessionId === this.#open.id) ? hidden : 'Decided: that proposal no longer waits for you.';
+			case 'step':
+				if (this.step) return '';
+				return !assistant() && inboxList.steps.some((s) => stepKey(s) === this.#open.id) ? hidden : 'Ticked: that step no longer waits for you.';
+			case 'ci':
+				return this.ci ? '' : 'CI is green there again: nothing waits for you.';
+			case 'thread':
+				if (!thread) return 'That thread is no longer here.';
+				if (thread.waiting) return '';
+				if (thread.closed) return 'Closed: nothing in this thread waits for you.';
+				// One the reader started, and no one has answered, never waited.
+				return thread.messages.some((m) => m.author !== 'reader') ? 'Answered: nothing in this thread waits for you.' : '';
+		}
+	});
 
 	readonly repos = $derived(
 		[...this.added.map((r) => r.path), ...inboxList.threads.map((t) => t.repo), ...this.#asked.map((a) => a.s.repo), ...this.#steps.map((s) => s.repo), ...inboxList.ci.map((c) => c.repo)]

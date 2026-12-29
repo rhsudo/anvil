@@ -80,6 +80,44 @@ test('notice: Anvil is its author, with no session to open, and one that asks co
 	await expect(page.getByTestId('inbox-thread').filter({ hasText: "Fix main's CI" })).toHaveCount(0);
 });
 
+// A link may be older than its answer (a notification tapped late): each kind of thing says that it no longer waits.
+test('a link to something already answered says so, for each kind of thing', async ({ page }) => {
+	const dir = repo();
+	expect((await api(page, 'LocalService/AddRepo', { path: dir })).ok()).toBe(true);
+	const words = {
+		'thread=gone': 'That thread is no longer here.',
+		'proposal=gone': 'Decided: that proposal no longer waits for you.',
+		'step=gone+1.1': 'Ticked: that step no longer waits for you.',
+		'ci=o%2Fr%3Amain': 'CI is green there again: nothing waits for you.'
+	};
+	for (const size of [{ width: 1280, height: 720 }, { width: 393, height: 659 }]) {
+		await page.setViewportSize(size);
+		for (const [query, says] of Object.entries(words)) {
+			await page.goto(`/inbox?${query}`);
+			await expect(page.getByText(says, { exact: true })).toBeVisible();
+		}
+	}
+
+	// A thread still shows: it says that it is answered, or closed, and nothing while it waits or never did.
+	const settled = page.getByTestId('inbox-settled');
+	const threadId = (await (await api(page, 'InboxService/StartThread', { repo: dir, subject: 'Which branch?', body: 'Hi', tags: [] })).json()).threadId as string;
+	await page.goto(`/inbox?thread=${threadId}`);
+	await expect(page.getByTestId('inbox-message')).toHaveCount(1);
+	await expect(settled).toHaveCount(0);
+	const db = new DatabaseSync(join(process.env.ANVIL_E2E_DATA!, 'anvil.db'), { timeout: 5000 });
+	db.prepare("UPDATE inbox_messages SET author = 'anvil', author_name = 'Anvil', sender = 'Anvil' WHERE thread_id = ?").run(threadId);
+	db.prepare("UPDATE inbox_threads SET settles = 'branch', settles_on = 'o/r:settled' WHERE id = ?").run(threadId);
+	db.close();
+	expect((await api(page, 'InboxService/StartThread', { repo: dir, subject: 'Another', body: 'Hi', tags: [] })).ok()).toBe(true);
+	await expect(page.getByTestId('inbox-message')).toContainText('Anvil');
+	await expect(settled).toHaveCount(0);
+	expect((await api(page, 'InboxService/SendMessage', { threadId, body: 'main', tags: [] })).ok()).toBe(true);
+	await expect(settled).toHaveText('Answered: nothing in this thread waits for you.');
+	expect((await api(page, 'InboxService/CloseThread', { threadId })).ok()).toBe(true);
+	await expect(settled).toHaveText('Closed: nothing in this thread waits for you.');
+	await api(page, 'LocalService/RemoveRepo', { path: dir });
+});
+
 test('threads: the reader and a session write, tag, answer and release, filtered by repository', async ({ page }) => {
 	const [dir, other] = [repo(), repo()];
 	const sessions: string[] = [];

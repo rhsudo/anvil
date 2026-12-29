@@ -74,6 +74,8 @@ export default defineConfig({
 					filename.split(/[/\\]/).includes('node_modules') ? undefined : true
 			},
 			adapter: adapter({ fallback: 'index.html' }),
+			// Settings › Notifications registers it, once the reader turns them on.
+			serviceWorker: { register: false }
 		})
 	],
 	server: {

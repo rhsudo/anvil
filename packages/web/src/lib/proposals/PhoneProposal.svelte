@@ -9,8 +9,8 @@
 	import PhoneInterview from './PhoneInterview.svelte';
 	import PhoneReview from './PhoneReview.svelte';
 
-	/** `proposal`: what waits, none once it is decided. */
-	let { id, proposal }: { id: string; proposal?: Proposal } = $props();
+	/** `proposal`: what waits, none once it is decided; `settled` says so. */
+	let { id, proposal, settled = 'Decided: that proposal no longer waits for you.' }: { id: string; proposal?: Proposal; settled?: string } = $props();
 
 	const approved = new Approved(() => id, () => !!proposal);
 </script>
@@ -34,5 +34,5 @@
 		</PhoneCard>
 	</section>
 {:else}
-	<p class="p-4 font-sans text-[15px] text-muted-foreground" data-testid="proposal-decided">Decided: that proposal no longer waits for you.</p>
+	<p class="p-4 font-sans text-[15px] text-muted-foreground" data-testid="proposal-decided">{settled}</p>
 {/if}

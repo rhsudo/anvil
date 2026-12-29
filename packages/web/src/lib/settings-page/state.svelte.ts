@@ -16,6 +16,7 @@ import { Ai, Briefings, Pair } from './ai.svelte.ts';
 import { BrowserAccess } from './browserAccess.svelte.ts';
 import { Forgejo } from './forgejo.svelte.ts';
 import { Appearance, Code, Features, JobLogs, Projects, SessionTools } from './sections.svelte.ts';
+import { Notifications } from './notifications.svelte.ts';
 import { Saves } from './setting.svelte.ts';
 import { Terminals } from './terminals.svelte.ts';
 
@@ -23,6 +24,11 @@ const SECTIONS = [
 	{ title: 'Adapters', description: 'Each adds a service to Anvil. Anvil works with none of them: issues, Local PRs, checks, goals and the editor live on this machine.' },
 	{ title: 'Appearance', description: 'Saved as you change it, on this device only.' },
 	{ title: 'Browser access', description: 'Use this Anvil from a browser, behind one password. The desktop app never asks for it.' },
+	{
+		title: 'Notifications',
+		description:
+			"Off until you turn them on, for the browser you are using. Each goes, encrypted, through the browser's own push service (Apple's or Google's), which can't read it. They stop when this browser is signed out, as after 30 days without opening Anvil."
+	},
 	{ title: 'Projects', description: "Anvil's own: each issue in a linked repository gets a key, PREFIX-N. No forge needed." },
 	{ title: 'Forgejo', description: 'Optional. Your pull requests and their reviews on a Forgejo server, beside Local PRs.' },
 	{
@@ -73,6 +79,7 @@ export class SettingsPage {
 	readonly code = new Code(this.saves);
 	readonly appearance = new Appearance();
 	readonly access = new BrowserAccess();
+	readonly notifications = new Notifications();
 	readonly projects = new Projects();
 	readonly sessionTools = new SessionTools();
 	readonly features = new Features();
@@ -89,6 +96,8 @@ export class SettingsPage {
 			if (title === 'Pair') return pairAvailable();
 			// The app's window has a scale and a phone its text size; a computer's browser has its own zoom.
 			if (title === 'Appearance') return inTauri() || phoneWindow();
+			// The app's window has no sign-in to send them to.
+			if (title === 'Notifications') return !inTauri();
 			return !AI_SECTIONS.includes(title) || assistant();
 		})
 	);
@@ -120,7 +129,7 @@ export class SettingsPage {
 
 	constructor() {
 		$effect(() => {
-			const watch = { 'Session tools': (s: AbortSignal) => this.sessionTools.watch(s), 'Browser access': (s: AbortSignal) => this.access.watch(s), Diagnostics: watchHealth }[this.current.title as string];
+			const watch = { 'Session tools': (s: AbortSignal) => this.sessionTools.watch(s), 'Browser access': (s: AbortSignal) => this.access.watch(s), Notifications: (s: AbortSignal) => this.notifications.watch(s), Diagnostics: watchHealth }[this.current.title as string];
 			if (!watch) return;
 			const stop = new AbortController();
 			untrack(() => void watch(stop.signal));

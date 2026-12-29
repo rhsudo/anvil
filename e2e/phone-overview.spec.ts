@@ -7,7 +7,7 @@ import type { AddressInfo } from 'node:net';
 import { basename } from 'node:path';
 import { expect, test } from './anvil.ts';
 import { fake, repo, setCommands, setUpGoal } from './goal.ts';
-import { back, fits, ok, onComputer, title } from './phone.ts';
+import { above, back, fits, ok, onComputer, title } from './phone.ts';
 
 test.use({ ...devices['iPhone 15'] });
 
@@ -346,6 +346,7 @@ test('a pull request is merged and another snoozed from Today', async ({ page })
 	await page.getByRole('button', { name: 'Merge #3…' }).tap();
 	await expect(merge.getByRole('combobox', { name: 'Merge style' })).toHaveValue('squash');
 	await fits(page, 'the merge sheet');
+	await above(page, 'the merge', merge.getByLabel('Commit message'), merge.getByRole('button', { name: 'Confirm merge' }));
 	await merge.getByRole('button', { name: 'Confirm merge' }).tap();
 	await expect(merge.getByRole('alert')).toContainText('Forgejo would not merge it now');
 	expect(merges).toEqual([]);

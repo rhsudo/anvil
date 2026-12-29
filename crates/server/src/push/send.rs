@@ -49,6 +49,35 @@ impl Sender for Https {
     }
 }
 
+/// What Anvil sends with: `Https`, unless a debug build is told where its test's stand-in listens.
+pub fn usual() -> std::sync::Arc<dyn Sender> {
+    #[cfg(debug_assertions)]
+    if let Some(to) = std::env::var("ANVIL_PUSH_TO")
+        .ok()
+        .and_then(|to| Url::parse(&to).ok())
+        .filter(|to| to.host_str() == Some("127.0.0.1"))
+    {
+        return std::sync::Arc::new(StandIn(to));
+    }
+    std::sync::Arc::new(Https)
+}
+
+/// Takes every message in place of the push services: the browser specs' own server (`e2e/notifications.spec.ts`).
+#[cfg(debug_assertions)]
+struct StandIn(Url);
+
+#[cfg(debug_assertions)]
+impl Sender for StandIn {
+    fn send(&self, post: Post) -> Pin<Box<dyn Future<Output = Outcome> + Send>> {
+        let to = reqwest::Client::new().post(self.0.clone());
+        let sent = to.header("To", post.to.as_str()).body(post.body).send();
+        Box::pin(async move {
+            sent.await
+                .map_or(Outcome::Failed, |a| outcome(a.status().as_u16()))
+        })
+    }
+}
+
 async fn https(post: Post) -> Outcome {
     if post.to.scheme() != "https" {
         return Outcome::Refused(None);

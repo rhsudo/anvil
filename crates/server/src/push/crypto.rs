@@ -104,6 +104,12 @@ pub fn new_key() -> Result<Vec<u8>, Unspecified> {
     Ok(made.as_ref().to_vec())
 }
 
+/// The public half, as a browser's `subscribe` takes it.
+pub fn public_key(pkcs8: &[u8]) -> Result<Vec<u8>, Unspecified> {
+    let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8);
+    Ok(key.map_err(|_| Unspecified)?.public_key().as_ref().to_vec())
+}
+
 /// The `Authorization` header for a message to a push service (`https://host`), at `now_s` (Unix seconds).
 pub fn authorization(pkcs8: &[u8], service: &str, now_s: i64) -> Result<String, Unspecified> {
     let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8)

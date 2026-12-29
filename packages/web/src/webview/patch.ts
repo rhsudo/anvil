@@ -63,6 +63,8 @@ const text = (source: string | Uint8Array) => (typeof source === 'string' ? sour
 export function webviewPatch(): Plugin {
 	return {
 		name: 'anvil-webview-patch',
+		// The notifications' worker is a build of its own, without VS Code.
+		applyToEnvironment: (environment) => environment.name !== 'serviceWorker',
 		apply: 'build',
 		generateBundle(options, bundle) {
 			// SvelteKit builds the server too; the webview files are the client's.

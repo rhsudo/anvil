@@ -18,6 +18,7 @@
 	import type { QueueCall } from '../client/anvil/v1/agent_pb.ts';
 	import { inTauri, openExternal } from '#lib/ipc.ts';
 	import { listen } from '@tauri-apps/api/event';
+	import { onTapped, setBadge } from '#lib/notifications.ts';
 	import { goal, issue, local, pr } from '#lib/api.ts';
 	import { applyScale, drawPhoneScale, savedScale } from '#lib/appScale.ts';
 	import { SCREEN_KEY, checkFor, parseSaved, reopenTo, shouldSave } from '#lib/screen.ts';
@@ -103,10 +104,13 @@
 		void watchTerminals(abort.signal);
 		void watchModelQueue(abort.signal);
 		void pollHealth(abort.signal);
+		// eslint-disable-next-line svelte/no-navigation-without-resolve -- a path of this app, from its own server
+		const tapped = onTapped((path) => void goto(path));
 		// The app's menu bar (crates/desktop/src/main.rs): ⌘W and ⌘, arrive here even when nothing has focus.
 		const unlisten = inTauri() ? listen<string>('menu', (event) => menu(event.payload)) : undefined;
 		return () => {
 			abort.abort();
+			tapped();
 			void unlisten?.then((off) => off());
 		};
 	});
@@ -125,6 +129,10 @@
 	}
 
 	const waiting = $derived(inboxWaiting());
+	// Not before the lists are in: the icon keeps the last count.
+	$effect(() => {
+		if (sessions.loaded) setBadge(waiting);
+	});
 	// The inbox and the overview first, uncaptioned; then review, then the work.
 	const top: NavGroupData = $derived({
 		caption: '',

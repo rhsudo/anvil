@@ -198,6 +198,7 @@
 		</ol>
 		</div>
 		{/key}
+		{#if inbox.settled}<p class="flex-none border-t border-border px-4 py-2 font-sans text-[13px] text-muted-foreground" data-testid="inbox-settled">{inbox.settled}</p>{/if}
 		{@render composer('Write a reply', inbox.send)}
 	</div>
 {:else if inbox.kind === 'new'}
@@ -268,11 +269,11 @@
 	<TopBar sub="{folderName(proposalSession.repo)} · {sessionName(proposalSession)}" back={page.url.searchParams.get('from') === 'session' ? `${resolve('/local/terminal')}?id=${encodeURIComponent(proposalSession.id)}` : undefined}>
 		{#if proposalSession}<a class={phone.iconBtn} href="{resolve('/local/terminal')}?id={encodeURIComponent(proposalSession.id)}" aria-label="Open its session"><Icon name="terminal" size={22} /></a>{/if}
 	</TopBar>
-	{#key proposalSession.id}<PhoneProposal id={proposalSession.id} proposal={inbox.proposal?.p} />{/key}
+	{#key proposalSession.id}<PhoneProposal id={proposalSession.id} proposal={inbox.proposal?.p} settled={inbox.settled} />{/key}
 {:else}
 	<!-- What was open is settled, here or elsewhere, or the lists aren't in yet. -->
 	<Title page="Inbox" />
-	<p class="p-4 font-sans text-[15px] text-muted-foreground">
-		{inbox.kind === 'proposal' ? 'Decided: that proposal no longer waits for you.' : inbox.kind === 'step' ? 'Ticked: that step no longer waits for you.' : inbox.kind === 'ci' ? 'CI is green there again: nothing waits for you.' : 'That thread is no longer here.'}
+	<p class="p-4 font-sans text-[15px] text-muted-foreground" data-testid="inbox-settled">
+		{inbox.settled}
 	</p>
 {/if}

@@ -326,9 +326,15 @@ the example, `packages/web/src/lib/inbox/`:
   draws. `typing.ts` turns what a phone's keyboard does into what the program is sent (`docs/decisions.md`, "A phone types
   into a terminal live"). Pair, its chat and web search are `pairChat.svelte.ts`, `chatRun.svelte.ts` and
   `searchState.svelte.ts`, one folder up; the phone opens them in the Sessions tab's address (`openInSessions` in `pages.ts`).
+- **More's pages** are `overview-page/`, `local-page/`, `files-page/` and `settings-page/` in `packages/web/src/lib/`. More
+  itself (`packages/web/src/routes/more/`) is the phone's alone. A new page without a tab gets a row there.
+- **A new setting** is a `oneof` case of `ChangeSetting` (`proto/anvil/v1/settings.proto`), saved by itself as it changes:
+  a `Setting` (`settings-page/setting.svelte.ts`) in its section's class, drawn in `Desktop.svelte` and in `Phone.svelte`.
+  `e2e/phone-settings.spec.ts` fails when the phone lacks a control the desktop has. What belongs to one browser, as its
+  notifications do, has calls of its own instead (`PushService`).
 - **The list of pages** is `packages/web/src/lib/shell/pages.ts`: each has its tab, its name and its `layout`: `ready`, or
   the issue that will draw it. A page with an issue there says that it has no phone layout yet, and offers its desktop
-  version. **To take a page off the list**, draw its `Phone.svelte` and set its `layout` to `ready`. A new page goes on
+  version. None waits now, and VS Code never gets one. **To take a page off the list**, draw its `Phone.svelte` and set its `layout` to `ready`. A new page goes on
   the list only when its phone layout has an issue of its own.
 - **A pull request's tabs** (`PR_TABS`, in the same file) each have a `Phone<Tab>.svelte`. Two pages show them:
   `packages/web/src/lib/pr/Phone.svelte`, and a local review's `packages/web/src/lib/local-review/Phone.svelte`, which has no
@@ -337,7 +343,7 @@ the example, `packages/web/src/lib/inbox/`:
   scrolled) lives in the tab's class, which the page makes.
 - **Its test** uses `test.use({ ...devices['iPhone 15'] })` and `.tap()`, as `e2e/phone-inbox.spec.ts` does, and calls
   `fits(page, '…')` (`e2e/phone.ts`) on each screen: at three sizes, everything tapped is at least 44 px, nothing scrolls
-  sideways and a field's text is at least 16 px.
+  sideways and a field's text is at least 16 px. `above(page, '…', field, button)` checks that the keyboard hides neither.
 
 Three checks in `packages/web/src/lib/source-guards.test.ts` fail otherwise: a file named `Desktop….svelte` or
 `Phone….svelte` that calls the server, a page with neither a phone layout nor a place on the list, and a pull request's tab

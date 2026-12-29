@@ -1,10 +1,11 @@
-<!-- The phone's More tab: the pages without a tab of their own, the mode, and whether the Mac answers. -->
+<!-- The phone's More tab: the pages without a tab of their own, the mode, the AI that runs, and whether the Mac answers. -->
 <script lang="ts">
 	import type { ComponentProps } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { Icon, PhoneRow, PhoneSheet, phone } from '@anvil/design-system';
 	import Title from '#lib/Title.svelte';
 	import { mode } from '#lib/mode.svelte.ts';
+	import RunningAi from '#lib/shell/RunningAi.svelte';
 	import { MODES, chooseMode, serverWord } from '#lib/shell/state.svelte.ts';
 	import { Mode } from '../../client/anvil/v1/settings_pb.ts';
 
@@ -29,6 +30,7 @@
 	{#if current}
 		{@render row({ dot: current.mode === Mode.QUIET ? 'muted' : 'ok', title: `${current.name} mode`, sub: current.hint, onclick: () => (choosing = true) })}
 	{/if}
+	<RunningAi row />
 	<PhoneRow one dot={answers ? 'ok' : 'danger'} title={answers ? 'Connected' : `Server ${serverWord()}`} sub={answers ? 'Your Mac answers' : 'Anvil on your Mac needs a look'} />
 </div>
 

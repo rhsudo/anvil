@@ -13,6 +13,7 @@
 	import { AgentKind } from '../../client/anvil/v1/settings_pb.ts';
 	import { levelOptions, levelsOf, modelOptions } from './ai.svelte.ts';
 	import PhoneAccess from './PhoneAccess.svelte';
+	import PhoneNotifications from './PhoneNotifications.svelte';
 	import type { Setting } from './setting.svelte.ts';
 	import { slug, type SectionTitle, type SettingsPage } from './state.svelte.ts';
 	import { cliOptions, contactOptions, LOSES_ACCESS } from './terminals.svelte.ts';
@@ -25,7 +26,7 @@
 	const section = $derived(page.named);
 
 	// A section in neither of the first two is Anvil's, so none is left out.
-	const YOU: SectionTitle[] = ['Appearance', 'Browser access'];
+	const YOU: SectionTitle[] = ['Appearance', 'Browser access', 'Notifications'];
 	const AGENTS: SectionTitle[] = ['AI', 'Pair', 'Briefings', 'Terminals', 'Session tools'];
 	const groups = $derived(
 		(['You', 'Agents', 'Anvil'] as const)
@@ -83,6 +84,8 @@
 					<PhoneSelect label="Size of text and controls" help="A terminal has its own, in its session." value={appearance.phoneSize} options={appearance.phoneSizes} onchange={appearance.setPhoneSize} />
 				{:else if section.title === 'Browser access'}
 					<PhoneAccess access={page.access} />
+				{:else if section.title === 'Notifications'}
+					<PhoneNotifications notifications={page.notifications} />
 				{:else if section.title === 'Projects'}
 					<ul aria-label="Projects">
 						{#each projects.list as p (p.id)}

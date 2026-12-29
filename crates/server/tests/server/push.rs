@@ -653,3 +653,101 @@ async fn a_notification_names_its_item_and_never_its_text() {
     assert!(links.contains(&"/inbox?ci=o%2Fr%3A%237"), "{links:?}");
     card.abort();
 }
+
+/// Every call is about the browser that makes it: off until it turns them on, each switch by itself, and one test.
+#[tokio::test]
+async fn a_signed_in_browser_turns_its_own_on_and_off() {
+    let r = setup().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let served = anvil_server::serving(&r.actors, &listener).await.unwrap();
+    tokio::spawn(async move { axum::serve(listener, served).await.unwrap() });
+    let client = reqwest::Client::new();
+    let call = async |base: &str, cookie: &str, method: &str, body: Value| {
+        let url = format!("{base}/api/anvil.v1.PushService/{method}");
+        let sent = client.post(url).header("cookie", cookie).json(&body);
+        let answer = sent.send().await.unwrap();
+        let status = answer.status().as_u16();
+        (status, answer.json::<Value>().await.unwrap())
+    };
+    let (phone, other) = (r.phone().await, r.phone().await);
+    let (mine, others) = (phone.cookie.as_str(), other.cookie.as_str());
+
+    // Off, and nothing but turning them on works.
+    let (status, got) = call(&base, mine, "GetPush", json!({})).await;
+    assert_eq!((status, &got["push"]["switches"]), (200, &Value::Null));
+    let key = base64::prelude::BASE64_STANDARD
+        .decode(got["push"]["key"].as_str().unwrap())
+        .unwrap();
+    assert_eq!((key.len(), key[0]), (65, 4));
+    for (method, body) in [
+        ("TestPush", json!({})),
+        ("SetPushSwitches", json!({ "switches": { "waits": true } })),
+    ] {
+        let (status, got) = call(&base, mine, method, body).await;
+        assert_eq!(status, 400, "{method}");
+        assert_eq!(got["message"], "Notifications are off in this browser.");
+    }
+
+    // On, for this one alone. The address and the keys don't come back.
+    let to = phone.subscription();
+    let std = base64::prelude::BASE64_STANDARD;
+    let on = json!({
+        "endpoint": to.endpoint, "p256dh": std.encode(&to.keys.p256dh), "auth": std.encode(&to.keys.auth),
+        "switches": { "waits": true, "checks": true, "goals": true }
+    });
+    let (status, got) = call(&base, mine, "TurnOnPush", on.clone()).await;
+    assert_eq!(status, 200, "{got}");
+    assert_eq!(
+        got["push"]["switches"],
+        json!({ "waits": true, "checks": true, "goals": true })
+    );
+    assert_eq!(got["push"].as_object().unwrap().len(), 2, "{got}");
+    let (_, got) = call(&base, others, "GetPush", json!({})).await;
+    assert_eq!(got["push"]["switches"], Value::Null);
+
+    // The test goes to it, whatever its switches say, with the count and signed by the key the browser was given.
+    let none = json!({ "switches": {} });
+    let (_, got) = call(&base, mine, "SetPushSwitches", none).await;
+    assert_eq!(got["push"]["switches"], json!({}), "on, with no switch on");
+    r.notice(Settles::Tests, "First").await;
+    assert_eq!(call(&base, mine, "TestPush", json!({})).await.0, 200);
+    let signed = r.service.posts.lock().unwrap()[0].authorization.clone();
+    assert!(signed.ends_with(&format!("k={}", BASE64.encode(&key))));
+    let got = r.got(&phone);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0]["waiting"], 1);
+    assert_eq!(got[0]["url"], "/?section=notifications");
+    assert_eq!(call(&base, others, "TestPush", json!({})).await.0, 400);
+
+    // One that failed says so, and isn't tried again by itself.
+    *r.service.answer.lock().unwrap() = Outcome::Failed;
+    let (status, got) = call(&base, mine, "TestPush", json!({})).await;
+    assert_eq!(status, 400);
+    assert!(got["message"].as_str().unwrap().contains("didn't answer"));
+    *r.service.answer.lock().unwrap() = Outcome::Taken;
+    r.got(&phone);
+    r.now.fetch_add(2 * MINUTE, Ordering::SeqCst);
+    assert_eq!(r.told(&phone).await.len(), 0);
+
+    // An address the service says is gone turns them off.
+    *r.service.answer.lock().unwrap() = Outcome::Gone;
+    let (_, got) = call(&base, mine, "TestPush", json!({})).await;
+    assert!(got["message"].as_str().unwrap().contains("on again"));
+    let (_, got) = call(&base, mine, "GetPush", json!({})).await;
+    assert_eq!(got["push"]["switches"], Value::Null);
+    *r.service.answer.lock().unwrap() = Outcome::Taken;
+    r.got(&phone);
+
+    // Off: nothing is sent.
+    assert_eq!(call(&base, mine, "TurnOnPush", on).await.0, 200);
+    let (status, got) = call(&base, mine, "TurnOffPush", json!({})).await;
+    assert_eq!((status, &got["push"]["switches"]), (200, &Value::Null));
+    r.notice(Settles::Tests, "Second").await;
+    assert_eq!(r.told(&phone).await.len(), 0);
+
+    // The app's own window has no sign-in: there is no browser to tell.
+    let (status, got) = call(&r.a.base, "", "GetPush", json!({})).await;
+    assert_eq!(status, 400);
+    assert_eq!(got["message"], "Notifications are for a signed-in browser.");
+}

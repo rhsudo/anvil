@@ -2,7 +2,7 @@
 // draw.
 import { devices, type Locator, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { basename, join } from 'node:path';
@@ -10,7 +10,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { expect, test } from './anvil.ts';
 import { editorText, typeIn } from './editor.ts';
 import { api, fake, PLAN, repo, say, screen, setCommands } from './goal.ts';
-import { agents, fits, keyboard, onComputer, start } from './phone.ts';
+import { above, agents, fits, onComputer, start } from './phone.ts';
+import { scratch } from './scratch.ts';
 
 test.use({ ...devices['iPhone 15'] });
 
@@ -21,13 +22,14 @@ const SLOW = 'slow-reply:20000';
 let forgejo: Server;
 let base = '';
 const diff = `diff --git a/a.ts b/a.ts\nindex 1111111..2222222 100644\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-1\n+${SLOW}\n`;
+let named = `Retry uploads ${SLOW}`;
 const pr = () => {
 	const repository = { full_name: 'team/phone', name: 'phone', owner: { login: 'team' } };
 	const at = new Date(Date.now() - 3_600_000).toISOString();
 	return {
 		number: 1,
 		html_url: `${base}/team/phone/pulls/1`,
-		title: `Retry uploads ${SLOW}`,
+		title: named,
 		body: 'Uploads retry.',
 		user: { login: 'ana' },
 		state: 'open',
@@ -548,34 +550,19 @@ test('every Work page fits the phone', async ({ page }) => {
 	await fits(page, 'the board');
 
 	// Each form, with the keyboard up: its field and its button can be reached above it.
-	const above = async (form: string, field: Locator, go: Locator) => {
-		await field.focus();
-		await keyboard(page, 300);
-		// The sheet's slide.
-		await page.waitForTimeout(350);
-		const line = page.viewportSize()!.height - 300;
-		for (const [what, at] of [['field', field], ['button', go]] as const) {
-			await at.scrollIntoViewIfNeeded();
-			const { y, height } = (await at.boundingBox())!;
-			expect.soft(y, `${form}: its ${what} is under the top`).toBeGreaterThanOrEqual(0);
-			// A tall text box: its first lines.
-			expect.soft(y + Math.min(height, 96), `${form}: its ${what} is above the keyboard`).toBeLessThanOrEqual(line);
-		}
-		await keyboard(page, 0);
-	};
 	/** The form in the sheet that `open` leads to. */
 	const inSheet = async (url: string, open: Locator[], name: string, field: string, go: string) => {
 		await page.goto(url);
 		for (const tapped of open) await tapped.tap();
-		await above(name, sheet(name).getByLabel(field, { exact: true }), sheet(name).getByRole('button', { name: go, exact: true }));
+		await above(page, name, sheet(name).getByLabel(field, { exact: true }), sheet(name).getByRole('button', { name: go, exact: true }));
 	};
 	await page.goto('/new-issue');
-	await above('New issue', page.getByRole('textbox', { name: 'The problem' }), button('Save as written'));
+	await above(page, 'New issue', page.getByRole('textbox', { name: 'The problem' }), button('Save as written'));
 	await page.goto(issuePage);
-	await above('a comment', page.getByRole('textbox', { name: 'Write a comment' }), button('Send'));
+	await above(page, 'a comment', page.getByRole('textbox', { name: 'Write a comment' }), button('Send'));
 	await page.goto(`/lane?id=${lane}`);
 	await button('Edit').tap();
-	await above("a lane's goal", page.getByLabel('Lane goal (markdown)'), button('Save'));
+	await above(page, "a lane's goal", page.getByLabel('Lane goal (markdown)'), button('Save'));
 	const issueMenu = button('Issue actions');
 	await inSheet(issuePage, [issueMenu, button('Edit title and text')], 'Edit issue', 'Title', 'Save');
 	await inSheet(issuePage, [issueMenu, button('Park…')], 'Park issue', 'Reason', 'Park');
@@ -590,6 +577,207 @@ test('every Work page fits the phone', async ({ page }) => {
 	expect(heavy, 'no terminal, editor or VS Code code').toEqual([]);
 	await ok(page, 'TerminalService/CancelSession', { id: planner });
 	await api(page, 'LocalService/RemoveRepo', { path: dir });
+});
+
+test('More leads everywhere and shows the mode, running AI and the Mac', async ({ page, context }) => {
+	test.setTimeout(120_000);
+	const dir = repo();
+	await ok(page, 'LocalService/AddRepo', { path: dir });
+	await agents(page);
+	const main = page.getByRole('main');
+	await page.goto('/more');
+	for (const [name, url] of [['Overview', '/overview'], ['Local', '/local'], ['Files', '/files'], ['Settings', '/']]) {
+		await main.getByRole('link', { name: new RegExp(`^${name}`) }).tap();
+		await expect(page).toHaveURL(url);
+		await expect(title(page)).toHaveText(name);
+		await expect(page.getByTestId('no-phone-layout')).toHaveCount(0);
+		await back(page).tap();
+		await expect(page).toHaveURL('/more');
+	}
+
+	// The mode, as it changes.
+	for (const [mode, name] of [['MODE_PAIR', 'Pair'], ['MODE_QUIET', 'Quiet'], ['MODE_ASSISTANT', 'Assistant']]) {
+		await ok(page, 'SettingsService/SetMode', { mode });
+		await expect(main.getByRole('button', { name: new RegExp(`^${name} mode`) })).toBeVisible();
+	}
+
+	// The AI that runs, as it starts and stops.
+	await expect(main.getByRole('button', { name: /^No AI is running/ })).toBeVisible();
+	await start(page, dir, { prompt: 'sort-the-notes' });
+	await main.getByRole('button', { name: /^1 AI running What/ }).tap();
+	const sheet = page.getByRole('dialog', { name: 'AI running' });
+	await sheet.getByRole('button', { name: /^Stop sort-the-notes/ }).tap();
+	await expect(sheet).toContainText('Nothing is running.', { timeout: 15_000 });
+	await sheet.getByRole('button', { name: 'Close' }).tap();
+	await expect(main.getByRole('button', { name: /^No AI is running/ })).toBeVisible();
+
+	// Whether the Mac answers.
+	await expect(main).toContainText('Your Mac answers');
+	await context.setOffline(true);
+	await expect(main).toContainText('Server unreachable', { timeout: 60_000 });
+	await context.setOffline(false);
+	await expect(main).toContainText('Your Mac answers', { timeout: 60_000 });
+	await api(page, 'TerminalService/StopAllTerminals', {});
+	await api(page, 'LocalService/RemoveRepo', { path: dir });
+});
+
+test('every page under More fits the phone', async ({ page }) => {
+	test.setTimeout(400_000);
+	const heavy: string[] = [];
+	page.on('response', async (r) => {
+		if (!/\.js(\?|$)/.test(r.url())) return;
+		const code = await r.text().catch(() => '');
+		heavy.push(...['xterm-helper-textarea', 'monaco-editor', 'monaco-workbench'].filter((word) => code.includes(word)));
+	});
+	const button = (name: string | RegExp) => page.getByRole('button', { name, exact: true });
+	const sheet = (name: string) => page.getByRole('dialog', { name, exact: true });
+
+	// What is long: a repository, its branch, folder and file, a line, a pull request, an issue, a milestone, a project, a session.
+	const word = 'without-a-break'.repeat(12);
+	const long = `Sort ${'the notes by the day they were written '.repeat(4)}`.trim();
+	const dir = join(scratch('long-'), word);
+	const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args], { cwd });
+	git(process.cwd(), 'clone', '-q', repo(), dir);
+	mkdirSync(join(dir, word));
+	const file = `${word}/${word}.ts`;
+	writeFileSync(join(dir, file), `const ${word.replaceAll('-', '_')} = '${long}';\n// ${long} ${word}\n`);
+	git(dir, 'add', '.');
+	git(dir, 'commit', '-qm', long);
+	const side = `${dir}-side`;
+	git(dir, 'worktree', 'add', '-q', '-b', `side/${word}`, side);
+	writeFileSync(join(side, 'notes.txt'), 'x\n');
+	git(side, 'add', '.');
+	git(side, 'commit', '-qm', long);
+	writeFileSync(join(side, 'more.txt'), 'x\n');
+	const { path } = await ok(page, 'LocalService/AddRepo', { path: dir });
+	await agents(page);
+	named = `${long} ${word}`;
+	await ok(page, 'SettingsService/UpdateSettings', { settings: { forgejoBaseUrl: base } });
+	await ok(page, 'AuthService/SetToken', { token: TOKEN });
+	const milestone = (await ok(page, 'IssueService/CreateMilestone', { name: `First ${word}` })).milestone.id as string;
+	const { issue } = await ok(page, 'IssueService/CreateIssue', { cwd: path, type: 'bug', title: `${long} ${word}`, body: 'x' });
+	await ok(page, 'IssueService/SetIssueLane', { id: issue.id, priority: 'urgent', laneId: 0 });
+	await ok(page, 'IssueService/SetIssueMilestone', { id: issue.id, milestoneId: milestone });
+	const { project } = await ok(page, 'IssueService/CreateProject', { name: `Notes ${word}`, prefix: 'LONG' });
+	await ok(page, 'IssueService/LinkProjectRepo', { projectId: project.id, path });
+	await start(page, path, { prompt: `${word} ${long}` });
+
+	/** Opens the page and measures it once it shows. */
+	const fit = async (url: string, shows: Locator, what = url) => {
+		await page.goto(url);
+		await expect(shows, what).toBeVisible();
+		await expect(page.getByTestId('no-phone-layout')).toHaveCount(0);
+		await fits(page, what);
+	};
+
+	// More, its sheets, and the question before the mode changes.
+	await fit('/more', button(/^1 AI running What/));
+	await button(/^1 AI running What/).tap();
+	await expect(sheet('AI running').getByRole('button', { name: /^Stop / })).toBeVisible();
+	await fits(page, 'the AI that runs');
+	await sheet('AI running').getByRole('button', { name: 'Close' }).tap();
+	await button(/^Assistant mode/).tap();
+	await sheet('Mode').getByRole('button', { name: /^Quiet/ }).tap();
+	await expect(sheet('Go quiet?')).toBeVisible();
+	await fits(page, 'going quiet');
+
+	// Overview.
+	const row = page.locator('[data-testid="overview-row"][data-url$="/pulls/1"]');
+	await fit('/overview', page.getByTestId('count').first());
+	await expect(row.first()).toBeVisible({ timeout: 30_000 });
+	await fits(page, 'Today with a pull request');
+	await button('Snooze #1…').first().tap();
+	const snooze = sheet('Snooze #1');
+	await expect(snooze.getByRole('button', { name: /^Tomorrow morning/ })).toBeVisible();
+	await fits(page, 'the snooze sheet');
+	await above(page, 'the snooze', snooze.getByLabel('Until'), snooze.getByRole('button', { name: 'Snooze', exact: true }));
+	await fit('/overview?part=charts', page.getByRole('slider').first());
+	await fit('/overview?part=activity', page.getByRole('region', { name: 'Recent issues' }));
+	await button(/^Repository: /).tap();
+	await expect(sheet('Repository').getByRole('button', { name: word })).toBeVisible();
+	await fits(page, "the Overview's repositories");
+
+	// Local.
+	await fit('/local', page.getByTestId('repository').first());
+	await button('Add a repository').tap();
+	const adding = sheet('Add a repository');
+	await adding.getByLabel('Repository folder').fill(`/nowhere/${word}`);
+	await fits(page, 'Add a repository');
+	await above(page, 'Add a repository', adding.getByLabel('Repository folder'), adding.getByRole('button', { name: 'Add', exact: true }));
+	const one = `/local?repo=${encodeURIComponent(path)}`;
+	await fit(one, page.getByTestId('worktree').filter({ hasText: '1 uncommitted' }), 'a repository');
+	await button('Session').tap();
+	const starting = sheet('New session');
+	await expect(starting.getByLabel('Repository', { exact: true }).locator('option:checked')).toHaveText(word);
+	await fits(page, 'New session');
+	await above(page, 'New session', starting.getByLabel('First prompt'), starting.getByRole('button', { name: 'Start', exact: true }));
+	await page.goto(one);
+	await button('More actions').tap();
+	await fits(page, "a repository's actions");
+	await button('Open a Local pull request').tap();
+	const pull = sheet('Open a Local pull request');
+	await expect(pull.getByLabel('Head branch')).toHaveValue(`side/${word}`);
+	await fits(page, 'Open a Local pull request');
+	for (const field of ['Head branch', 'Title', 'Description']) await above(page, `a Local pull request's ${field}`, pull.getByLabel(field), pull.getByRole('button', { name: 'Open PR' }));
+	await page.goto(one);
+	await button('More actions').tap();
+	await button('Remove from Anvil').tap();
+	await expect(sheet(`Remove ${word} from Anvil?`)).toBeVisible();
+	await fits(page, 'removing a repository');
+
+	// Files.
+	const files = (rest: Record<string, string> = {}) => `/files?${new URLSearchParams({ root: path, ...rest })}`;
+	const search = page.getByRole('searchbox', { name: 'Search files and text' });
+	await fit(files(), page.getByTestId('entry').first(), 'a folder');
+	await above(page, 'the search', search);
+	await button('Change repository').tap();
+	await fits(page, "Files' repositories");
+	await fit(files({ folder: word }), page.getByTestId('entry').first(), 'a folder with a long name');
+	await search.fill('written');
+	await expect(page.getByTestId('found-line').first()).toBeVisible();
+	await fits(page, 'what a search found');
+	await fit(files({ file }), page.getByTestId('file').locator('[data-line]').first(), 'a file');
+	await button('Edit').tap();
+	const box = page.getByRole('textbox', { name: /^Text of/ });
+	await box.fill(`${long}\n${word}\n`);
+	await fits(page, 'an edit');
+	await above(page, 'an edit', box, button('Save'));
+	await back(page).tap();
+	await expect(sheet('Leave without saving?')).toBeVisible();
+	await fits(page, 'leaving an edit');
+	await sheet('Leave without saving?').getByRole('button', { name: 'Go on editing' }).tap();
+	writeFileSync(join(dir, file), `${word}\n${long}\n`);
+	await button('Save').tap();
+	await expect(page.getByRole('region', { name: 'Two versions' })).toBeVisible();
+	await fits(page, 'two versions');
+	await button('Take the Mac’s').tap();
+	await expect(page.getByRole('region', { name: 'Two versions' })).toHaveCount(0);
+
+	// Settings: each section, and each field typed in there with the button that takes it.
+	const sections = page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link');
+	await fit('/', sections.filter({ hasText: 'Terminals' }), 'Settings');
+	const goes: Record<string, string> = { 'New password': 'Set password', 'Current password': 'Set password', 'Forgejo access token (scope all)': 'Sign in', 'Project name': 'Create', 'Key prefix': 'Create' };
+	const seen: string[] = [];
+	for (const name of (await sections.allTextContents()).map((t) => t.trim())) {
+		await page.goto('/');
+		await sections.filter({ hasText: new RegExp(`^\\s*${name}\\s*$`) }).tap();
+		await expect(title(page)).toHaveText(name);
+		const section = page.getByTestId('settings-section');
+		await expect(section).toBeVisible();
+		await fits(page, name);
+		const fields = section.locator('input:not([type=checkbox], [type=radio], [hidden]), textarea').filter({ visible: true });
+		for (const field of await fields.all()) {
+			const label = await field.evaluate((e: HTMLInputElement) => (e.getAttribute('aria-label') ?? e.labels?.[0]?.textContent ?? '').trim());
+			seen.push(label);
+			const go = goes[label] && section.getByRole('button', { name: goes[label] === 'Set password' ? /^(Set|Change) password$/ : goes[label], exact: true });
+			await above(page, `${name}: ${label}`, field, go || undefined);
+		}
+	}
+	expect(seen).toEqual(expect.arrayContaining(Object.keys(goes)));
+
+	expect(heavy, 'no terminal, editor or VS Code code').toEqual([]);
+	await api(page, 'TerminalService/StopAllTerminals', {});
+	await api(page, 'LocalService/RemoveRepo', { path });
 });
 
 test("the phone's pages load no VS Code, editor or terminal code", async ({ page }) => {

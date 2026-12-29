@@ -43,8 +43,9 @@ use otp::{ChildSpec, Flags, Handle, Root, Strategy, Supervisor};
 use proto::anvil::v1::{
     AccessServiceExt, AgentServiceExt, AiReviewServiceExt, AuthServiceExt, FilesServiceExt,
     GoalServiceExt, GuideServiceExt, HealthServiceExt, InboxServiceExt, IssueServiceExt,
-    LocalServiceExt, OverviewServiceExt, PairServiceExt, PrServiceExt, QueueServiceExt,
-    SearchServiceExt, SettingsServiceExt, TerminalServiceExt, WorkServiceExt, WorkbenchServiceExt,
+    LocalServiceExt, OverviewServiceExt, PairServiceExt, PrServiceExt, PushServiceExt,
+    QueueServiceExt, SearchServiceExt, SettingsServiceExt, TerminalServiceExt, WorkServiceExt,
+    WorkbenchServiceExt,
 };
 use review::pr::PrActor;
 use review::queue::QueueActor;
@@ -605,6 +606,10 @@ fn api(actors: &Actors) -> connectrpc::Router {
             .parent()
             .unwrap_or(Path::new("."))
             .to_path_buf(),
+    })
+    .register(connect);
+    let connect = Arc::new(rpc::PushSvc {
+        push: actors.push.clone(),
     })
     .register(connect);
     let connect = Arc::new(rpc::AccessSvc {

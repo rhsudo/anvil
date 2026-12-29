@@ -1,6 +1,6 @@
 // What the specs at phone size share (phone-inbox.spec.ts, phone-proposals.spec.ts): calls to Anvil, the frame's parts, and
 // a computer's window to type to a session in.
-import { expect, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 import { api, fake } from './goal.ts';
 
 /** Calls Anvil; its answer. */
@@ -49,6 +49,24 @@ export const keyboard = (page: Page, covered: number) =>
 		Object.defineProperty(seen, 'height', { configurable: true, get: () => window.innerHeight - covered });
 		seen.dispatchEvent(new Event('resize'));
 	}, covered);
+
+/** With the keyboard up, a form's field and its button (when it has one) can both be brought into view above it. */
+export async function above(page: Page, form: string, field: Locator, go?: Locator) {
+	await field.focus();
+	await keyboard(page, 300);
+	// The sheet's slide.
+	await page.waitForTimeout(350);
+	const line = page.viewportSize()!.height - 300;
+	for (const [what, at] of [['field', field], ['button', go]] as const) {
+		if (!at) continue;
+		await at.scrollIntoViewIfNeeded();
+		const { y, height } = (await at.boundingBox())!;
+		expect.soft(y, `${form}: its ${what} is under the top`).toBeGreaterThanOrEqual(0);
+		// A tall text box: its first lines.
+		expect.soft(y + Math.min(height, 96), `${form}: its ${what} is above the keyboard`).toBeLessThanOrEqual(line);
+	}
+	await keyboard(page, 0);
+}
 
 /** A small phone, a large one, and one on its side. */
 const SIZES = [{ width: 375, height: 667 }, { width: 430, height: 932 }, { width: 844, height: 390 }];

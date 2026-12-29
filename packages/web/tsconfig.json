@@ -19,5 +19,6 @@
 		"../design-system/src",
 		"vite.config.ts",
 		"eslint.config.js"
-	]
+	],
+	"exclude": ["src/service-worker"]
 }

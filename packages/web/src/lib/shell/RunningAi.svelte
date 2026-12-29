@@ -1,8 +1,10 @@
-<!-- The AI that runs, on every phone page: its count in the top bar, and a sheet with each run and its Stop. -->
+<!-- The AI that runs: its count in the top bar of every phone page, or a row (`row`, on More), and a sheet with each run and its Stop. -->
 <script lang="ts">
 	import { ConnectError } from '@connectrpc/connect';
-	import { PhoneRow, PhoneSheet, phone, toneText } from '@anvil/design-system';
+	import { Icon, PhoneRow, PhoneSheet, phone, toneText } from '@anvil/design-system';
 	import { aiRuns, type AiRun } from './state.svelte.ts';
+
+	let { row = false }: { row?: boolean } = $props();
 
 	const runs = $derived(aiRuns());
 	const count = $derived(runs.filter((r) => !r.waiting).length);
@@ -29,7 +31,11 @@
 	}
 </script>
 
-{#if count}
+{#if row}
+	<PhoneRow one dot={count ? 'ok' : 'muted'} title={count ? `${count} AI running` : 'No AI is running'} sub="What runs and what waits, each with its Stop" onclick={show}>
+		{#snippet right()}<Icon name="chevron-right" size={22} class="text-muted-foreground" />{/snippet}
+	</PhoneRow>
+{:else if count}
 	<button type="button" class={phone.iconBtn} aria-label="{count} AI running" onclick={show}>
 		<span class="flex items-center gap-1.5 px-2 text-[14px] font-[550]"><span class="{phone.dot(true)} {toneText('ok')}"></span>{count}</span>
 	</button>

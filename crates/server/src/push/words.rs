@@ -23,6 +23,9 @@ pub(super) fn named(key: &str, title: &str) -> String {
 
 pub(super) const DONE: &str = "Its goal is finished";
 
+/// What the test button sends.
+pub(super) const TEST: (&str, &str) = ("Anvil", "Notifications reach this browser");
+
 /// What waits, in a sentence; `named` says of what.
 pub(super) fn sentence(item: &InboxItem) -> String {
     let about = line(&item.about);
