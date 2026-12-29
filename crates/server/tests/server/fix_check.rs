@@ -450,3 +450,22 @@ async fn a_forgejo_branch_is_fetched_for_its_agent() {
     let why = refuses(&a, &pr).await;
     assert!(why.contains("closed"), "{why}");
 }
+
+/// ANVIL-465: a new session runs on the repository's default agent, not on the first of the settings.
+#[tokio::test]
+async fn repo_agent_starts_the_session_that_fixes_a_check() {
+    let a = setup().await;
+    bare_repository(&a);
+    local_pr(&a, "feature", 1).await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    default_agent(&a, a.work.path(), Some(("AGENT_KIND_PI", "m9"))).await;
+    let session = ask(&a, &local(&a, 1)).await;
+    let (kind, argv): (String, String) =
+        sqlx::query_as("SELECT kind, argv FROM terminals WHERE id = ?")
+            .bind(&session)
+            .fetch_one(&a.pool().await)
+            .await
+            .unwrap();
+    assert_eq!(kind, "pi");
+    assert!(argv.contains(r#""--model","m9""#), "{argv}");
+}

@@ -56,11 +56,11 @@
 		{#if form.kinds.length > 1}
 			<div class="{phone.btns} border-b border-border px-4 py-3" role="group" aria-label="Run">
 				{#each form.kinds as k (k.kind)}
-					<button type="button" class={phone.btn(form.kind === k.kind ? 'primary' : 'default', true)} aria-pressed={form.kind === k.kind} onclick={() => (form.picked = k.kind)}>{k.label}</button>
+					<button type="button" class={phone.btn(form.kind === k.kind ? 'primary' : 'default', true)} aria-pressed={form.kind === k.kind} onclick={() => form.pick(k.kind)}>{k.label}</button>
 				{/each}
 			</div>
 		{/if}
-		{#if form.picksModel}<PhoneSelect label="pi model" bind:value={form.model} options={form.models} />{/if}
+		{#if form.picksModel}<PhoneSelect label="pi model" bind:value={form.starter.piModel} options={form.models} />{/if}
 		{#if form.kind !== 'shell'}
 			{#if form.asking}
 				<PhoneTextField label="Resume a conversation" help="Its id, from your own setup. Leave it empty to start a new one." type="url" autocomplete="off" bind:value={form.resume} />

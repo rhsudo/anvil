@@ -253,7 +253,7 @@
 </div>
 
 <PhoneSheet title="Set up goal" flush bind:open={view.choosing}>
-	<PhoneSelect label="Agent" bind:value={view.picked} options={view.agents} disabled={view.starting} />
+	<PhoneSelect label="Agent" bind:value={view.starter.choice} options={view.starter.choices} disabled={view.starting} />
 	{@render refused()}
 	<div class="px-4 pt-4"><button type="button" class="{phone.btn('primary')} w-full" disabled={view.starting} onclick={view.setUpGoal}>Start</button></div>
 </PhoneSheet>

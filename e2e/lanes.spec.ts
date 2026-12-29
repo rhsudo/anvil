@@ -171,7 +171,7 @@ test('Issues › Ready for work shows an approved goal before its issue is marke
 		await expect(mine('Ready to queue').getByRole('button', { name: 'Queue', exact: true })).toHaveCount(0);
 		await mine('Ready to queue').getByRole('button', { name: 'Mark ready for work' }).click();
 		await mine('Ready to queue').getByRole('button', { name: 'Queue', exact: true }).click();
-		await expect(mine('Already queued').getByTestId('queued-agent')).toHaveText('Claude Code');
+		await expect(mine('Already queued').getByTestId('queued-agent')).toHaveText("Claude Code · its default model (its goal's)");
 		await expect(mine('Ready to queue')).toHaveCount(0);
 	} finally {
 		if (issueId) await api(page, 'WorkService/RemoveWork', { issueId });

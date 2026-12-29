@@ -22,9 +22,9 @@
 	{#if form.error}<p role="alert" class="text-[var(--ds-danger)]">{form.error}</p>{/if}
 	<div class="flex flex-wrap items-center gap-2">
 		{#if assistant()}
-			<button type="button" class={btn('primary')} disabled={!form.ready} onclick={() => form.start('claude')}>Start with Claude Code</button>
-			<button type="button" class={btn()} disabled={!form.ready} onclick={() => form.start('pi')}>Start with pi</button>
-			<PiModel bind:value={form.model} disabled={form.busy} />
+			<button type="button" class={btn(form.starter.cli === 'claude' ? 'primary' : 'default')} disabled={!form.ready} onclick={() => form.start('claude')}>Start with {form.starter.label('claude')}</button>
+			<button type="button" class={btn(form.starter.cli === 'pi' ? 'primary' : 'default')} disabled={!form.ready} onclick={() => form.start('pi')}>Start with pi</button>
+			<PiModel bind:value={form.starter.piModel} disabled={form.busy} />
 		{/if}
 		<button type="button" class={btn(assistant() ? 'default' : 'primary')} disabled={!form.ready || !form.title.trim()} onclick={form.save}>Save as written</button>
 		{#if oncancel}<button type="button" class={btn('ghost')} onclick={oncancel}>Cancel</button>{/if}

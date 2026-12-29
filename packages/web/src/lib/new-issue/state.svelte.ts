@@ -8,11 +8,12 @@ import { onMount } from 'svelte';
 import { goto } from '$app/navigation';
 import { resolve } from '$app/paths';
 import { page } from '$app/state';
-import { loadAi, piModels } from '#lib/ai.svelte.ts';
+import { loadAi } from '#lib/ai.svelte.ts';
 import { issue, local, terminal } from '#lib/api.ts';
 import { assistant } from '#lib/mode.svelte.ts';
 import { phoneWindow } from '#lib/phone.svelte.ts';
 import { keepTyped, takeTyped } from '#lib/signIn.ts';
+import { Starter } from '#lib/starter.svelte.ts';
 import { showInDock } from '#lib/terminals.svelte.ts';
 import { asWritten } from './words.ts';
 
@@ -33,8 +34,7 @@ interface Typed {
 	type: string;
 	title: string;
 	words: string;
-	agent: string;
-	model: string;
+	picks: Starter['picks'];
 }
 
 /** One New issue form: create it as its component starts. */
@@ -45,10 +45,8 @@ export class NewIssue {
 	words = $state('');
 	/** Save as written only: an agent writes its own title. The phone has no field for it. */
 	title = $state('');
-	/** The agent the phone's one button starts; the desktop has a button for each. */
-	agent = $state('claude');
-	/** pi's model; empty is its default. */
-	model = $state('');
+	/** The agent the phone's one button starts; the desktop has a button for each, the default's first. */
+	readonly starter = new Starter(() => this.cwd);
 	busy = $state(false);
 	error = $state('');
 	/** The phone's last start or save, until the next one: it stays on the form and says where the issue is. */
@@ -58,8 +56,6 @@ export class NewIssue {
 	// Quiet mode: no agent, so Save as written is the way, and nothing names one.
 	readonly placeholder = $derived(assistant() ? PLACEHOLDERS[this.type] : PLACEHOLDERS[this.type].replace(/ The agent .*$/, ''));
 	readonly ready = $derived(!this.busy && !!this.cwd && !!this.words.trim());
-	/** Every agent the phone offers, pi once for each model. */
-	readonly agents = $derived([{ value: 'claude', label: 'Claude Code' }, ...piModels(this.model).map((m) => ({ value: `pi ${m.value}`, label: `pi · ${m.value || 'its default model'}` }))]);
 	readonly #started: (id: string) => void;
 
 	/** In a repository's own form, `cwd` is given. On New issue's own page it is picked, and what was typed is kept over a sign-in. */
@@ -67,8 +63,10 @@ export class NewIssue {
 		this.cwd = cwd;
 		this.#started = started;
 		if (cwd) return;
-		Object.assign(this, takeTyped<Typed>('new-issue'));
-		keepTyped('new-issue', (): Typed => ({ cwd: this.cwd, type: this.type, title: this.title, words: this.words, agent: this.agent, model: this.model }));
+		const { picks, ...typed } = takeTyped<Typed>('new-issue') ?? {};
+		Object.assign(this, typed);
+		if (picks) this.starter.picks = picks;
+		keepTyped('new-issue', (): Typed => ({ cwd: this.cwd, type: this.type, title: this.title, words: this.words, picks: this.starter.picks }));
 		onMount(() => {
 			void loadAi();
 			void this.#call(async () => {
@@ -81,18 +79,10 @@ export class NewIssue {
 		});
 	}
 
-	/** The phone's pick, an agent and its model in one. */
-	get picked() {
-		return this.agent === 'pi' ? `pi ${this.model}` : this.agent;
-	}
-	set picked(value: string) {
-		[this.agent, this.model] = value.startsWith('pi ') ? ['pi', value.slice(3)] : [value, this.model];
-	}
-
-	start = (kind = this.agent) =>
+	start = (kind = this.starter.cli) =>
 		this.#call(async () => {
 			const { words } = this;
-			const r = await terminal.startTerminal({ kind, cwd: this.cwd, prompt: words, purpose: 'issue', issueType: this.type, model: kind === 'pi' ? this.model : '' });
+			const r = await terminal.startTerminal({ kind, cwd: this.cwd, prompt: words, purpose: 'issue', issueType: this.type, model: this.starter.model(kind) });
 			const session = r.session?.id ?? '';
 			this.#sent(words);
 			if (this.#stays()) this.done = { session };

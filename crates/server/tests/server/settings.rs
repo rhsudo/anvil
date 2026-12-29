@@ -287,3 +287,71 @@ async fn a_star_is_every_devices_and_changes_no_other_star() {
     let again = anvil(&dir.path().join("a.db"), clock(0).0).await;
     assert_eq!(stored(&again).await["starredRepos"], json!(["/b", "/c"]));
 }
+
+#[tokio::test]
+async fn repo_agent_is_kept_by_repository_until_it_is_cleared() {
+    let (a, dir) = fresh().await;
+    let git = |cwd: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=T", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    let [one, two] = ["one", "two"].map(|name| {
+        let path = dir.path().canonicalize().unwrap().join(name);
+        std::fs::create_dir(&path).unwrap();
+        git(&path, &["init", "-q"]);
+        git(&path, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        path
+    });
+    let tree = one.with_file_name("tree");
+    git(
+        &one,
+        &["worktree", "add", "-q", "-b", "b", tree.to_str().unwrap()],
+    );
+    let set = |cwd: &std::path::Path, agent: Value| json!({ "repoAgent": { "cwd": cwd, "agent": agent } });
+    let of = async |a: &Anvil, cwd: &std::path::Path| {
+        a.call("SettingsService/GetRepoAgent", json!({ "cwd": cwd }))
+            .await["agent"]
+            .clone()
+    };
+    let opus = agent("AGENT_KIND_CLAUDE", "opus");
+    let qwen = agent("AGENT_KIND_PI", "qwen");
+    assert_eq!(of(&a, &one).await, Value::Null);
+
+    // Set from a worktree, it is the repository's: every folder of it answers with it, and no other repository does.
+    let all = saved(&a, set(&tree, agent("AGENT_KIND_CLAUDE", " opus "))).await;
+    assert_eq!(all["repoAgents"], json!([{ "cwd": one, "agent": opus }]));
+    assert_eq!(of(&a, &one).await, opus);
+    assert_eq!(of(&a, &tree).await, opus);
+    assert_eq!(of(&a, &two).await, Value::Null);
+
+    // Changing or clearing one leaves the other's, and so does a page that saves every setting it read before.
+    saved(&a, set(&two, opus.clone())).await;
+    saved(&a, set(&one, qwen.clone())).await;
+    a.call("SettingsService/UpdateSettings", json!({ "settings": all }))
+        .await;
+    assert_eq!(of(&a, &one).await, qwen);
+    saved(&a, json!({ "repoAgent": { "cwd": two } })).await;
+    assert_eq!(of(&a, &two).await, Value::Null);
+
+    for (what, why) in [
+        (set(&one, json!({ "model": "opus" })), "needs a CLI"),
+        (json!({ "repoAgent": { "agent": opus } }), "folder"),
+    ] {
+        let r = change(&a, what).await;
+        assert!(r["refused"].as_str().unwrap().contains(why), "{r}");
+    }
+
+    // It outlives Anvil.
+    drop(a);
+    let again = anvil(&dir.path().join("a.db"), clock(0).0).await;
+    assert_eq!(of(&again, &one).await, qwen);
+    assert_eq!(
+        stored(&again).await["repoAgents"],
+        json!([{ "cwd": one, "agent": qwen }])
+    );
+}

@@ -7,14 +7,14 @@ import { page } from '$app/state';
 import { ConnectError } from '@connectrpc/connect';
 import type { Tone } from '@anvil/design-system';
 import { issue as calls, work } from '#lib/api.ts';
-import { agentLabel } from '#lib/agents.ts';
+import { runsOnLabel } from '#lib/agents.ts';
 import { NO_MILESTONE, laneOrder, matches, priorityRank, readyGroup, type Lane, type ReadyGroup } from '#lib/board.ts';
 import { board, boardCards, cardHref, followBoard, loadBoard, type Card as BoardCard } from '#lib/boardCards.svelte.ts';
 import { prParams } from '#lib/links.ts';
 import { assistant } from '#lib/mode.svelte.ts';
 import { goalPrHref } from '#lib/prLinks.ts';
 import { keepTyped, takeTyped } from '#lib/signIn.ts';
-import { folderName, kindLabel, sessions } from '#lib/terminals.svelte.ts';
+import { folderName, sessions } from '#lib/terminals.svelte.ts';
 import type { Lane as RepoLane } from '../../client/anvil/v1/issue_pb.ts';
 import { WorkState, type Orchestration, type WorkItem, type WorkRepository } from '../../client/anvil/v1/work_pb.ts';
 import { freshReads, sessionMoves } from './freshReads.ts';
@@ -303,12 +303,12 @@ export class IssuesPage {
 						(group === 'goal' && Number(!!b.needs) - Number(!!a.needs)) || priorityRank(a.priority) - priorityRank(b.priority) || b.updated - a.updated
 			);
 	}
-	/** A queued card's place, and the agent it runs with: a goal's own CLI; only a one-shot takes a picked one, or the pool's turn. */
+	/** A queued card's place, and the agent it runs with: its named one, the repository's default, its goal's, or the pool's turn. */
 	queued(c: Card) {
 		const q = this.#queueItems[c.issue?.id ?? ''];
 		return {
 			place: `${q?.place === 1 ? 'Next' : `Number ${q?.place}`} in the queue`,
-			agent: q && !q.item.oneShot ? kindLabel(c.goal?.kind ?? '') : q?.item.agent ? agentLabel(q.item.agent) : "No agent picked: the pool's turn"
+			agent: q?.item.runsOn ? runsOnLabel(q.item) : "No agent picked: the pool's turn"
 		};
 	}
 

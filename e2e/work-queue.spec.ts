@@ -2,6 +2,7 @@
 // and Queue next once its goal's plan is approved); the Work queue page shows each repository's queue in order, live,
 // and moves and removes items.
 import { expect, test } from './anvil.ts';
+import { choose, combobox } from './combobox.ts';
 import { toSessionPage } from './dock.ts';
 import { api, fake, repo, say, screen, setCommands, setUpGoal, settingsSaved } from './goal.ts';
 import { execFileSync } from 'node:child_process';
@@ -461,7 +462,7 @@ test('an issue names its agent: picked from the pool, shown on the Work queue, k
 
 		const shown = page.getByTestId('work-item').filter({ hasText: 'Picked agent' }).getByTestId('work-agent');
 		await page.goto('/work');
-		await expect(shown).toHaveText('pi · qwen');
+		await expect(shown).toHaveText('pi · qwen (named)');
 		// The pool changes: the pick is a copy, and stays.
 		await agents([{ kind: 'AGENT_KIND_CLAUDE', model: 'opus' }]);
 		await page.goto(`/local/issue?id=${id}`);
@@ -476,10 +477,61 @@ test('an issue names its agent: picked from the pool, shown on the Work queue, k
 		await expect(field).toHaveText("The pool's turn");
 		await page.goto('/work');
 		await expect(page.getByTestId('work-item').filter({ hasText: 'Picked agent' })).toBeVisible();
-		await expect(shown).toHaveCount(0);
+		await expect(shown).toHaveText("the pool's turn");
 		await api(page, 'WorkService/RemoveWork', { issueId: id });
 	} finally {
 		await agents([]);
+	}
+});
+
+test("a repository's default agent: picked in its section, shown on what waits, on the Overview and the board, and cleared", async ({ page }) => {
+	const agents = async (list: object[]) => expect((await api(page, 'SettingsService/UpdateSettings', { settings: { agents: { agents: list } } })).ok()).toBe(true);
+	await agents([
+		{ kind: 'AGENT_KIND_CLAUDE', model: 'opus' },
+		{ kind: 'AGENT_KIND_PI', model: 'qwen' }
+	]);
+	const dir = repo();
+	const name = basename(dir);
+	await api(page, 'LocalService/AddRepo', { path: dir });
+	const ids: string[] = [];
+	try {
+		// Its queue is never started, so no agent takes anything.
+		for (const [title, agent] of [['Nobody named', undefined], ['Opus named', { kind: 'AGENT_KIND_CLAUDE', model: 'opus' }]] as const) {
+			const id = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'bug', title, body: 'x' })).json()).issue.id as string;
+			await ready(page, id);
+			expect((await api(page, 'WorkService/AddWork', { issueId: id, oneShot: true, agent })).ok()).toBe(true);
+			ids.push(id);
+		}
+		await page.goto('/work');
+		const field = `${name}'s default agent`;
+		const shown = page.getByRole('region', { name, exact: true }).getByTestId('work-agent');
+		await expect(combobox(page, field)).toHaveText(/^None/);
+		await expect(shown).toHaveText(["the pool's turn", 'Claude Code · opus (named)']);
+		await choose(page, field, 'pi · qwen');
+		await expect(shown).toHaveText(['pi · qwen (the default)', 'Claude Code · opus (named)']);
+		// Kept, though the agent leaves Settings › Agents.
+		await agents([{ kind: 'AGENT_KIND_CLAUDE', model: 'opus' }]);
+		await page.reload();
+		await expect(combobox(page, field)).toHaveText('pi · qwen');
+
+		await page.goto('/overview');
+		const next = page.getByTestId('next-repo').filter({ hasText: name });
+		await expect(next).toContainText('Nobody named · pi · qwen (the default)');
+		await expect(next).toContainText('Opus named · Claude Code · opus (named)');
+		await page.goto('/issues');
+		await page.getByRole('tab', { name: /^Ready for work/ }).click();
+		await expect(page.getByTestId('board-card').filter({ hasText: 'Nobody named' }).getByTestId('queued-agent')).toHaveText('pi · qwen (the default)');
+
+		await page.goto('/work');
+		await choose(page, field, /^None/);
+		await expect(shown).toHaveText(["the pool's turn", 'Claude Code · opus (named)']);
+		await page.reload();
+		await expect(shown).toHaveCount(2);
+		await expect(combobox(page, field)).toHaveText(/^None/);
+	} finally {
+		for (const issueId of ids) await api(page, 'WorkService/RemoveWork', { issueId });
+		await agents([]);
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
 	}
 });
 

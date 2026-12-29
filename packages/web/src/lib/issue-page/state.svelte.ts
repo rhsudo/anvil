@@ -5,12 +5,13 @@ import { resolve } from '$app/paths';
 import { page } from '$app/state';
 import { ConnectError } from '@connectrpc/connect';
 import { untrack } from 'svelte';
-import { agentKey, agentLabel, type AgentLike } from '#lib/agents.ts';
-import { agentChoices, loadAi } from '#lib/ai.svelte.ts';
+import { agentLabel, agentOf, agentOptions, type AgentLike } from '#lib/agents.ts';
+import { loadAi } from '#lib/ai.svelte.ts';
 import { goal, issue as issues, local, settings, work } from '#lib/api.ts';
 import { prParams } from '#lib/links.ts';
 import { phoneWindow } from '#lib/phone.svelte.ts';
 import { issuePrHref } from '#lib/prLinks.ts';
+import { Starter } from '#lib/starter.svelte.ts';
 import { showInDock } from '#lib/terminals.svelte.ts';
 import type { Goal } from '../../client/anvil/v1/goal_pb.ts';
 import { IssueGrooming, TicketDecision, type GetIssueResponse, type Issue } from '../../client/anvil/v1/issue_pb.ts';
@@ -51,11 +52,8 @@ export class IssuePage {
 	/** What is set up: a goal or a one-shot, with which CLI, and (one-shot only) a PR at start. A bug never gets a goal. */
 	picks = $state<'setup' | 'oneshot'>('setup');
 	readonly mode = $derived(this.bug ? 'oneshot' : this.picks);
-	cli = $state<'claude' | 'pi'>('claude');
-	piModel = $state('');
+	readonly starter = new Starter(() => this.got?.issue?.cwd ?? '');
 	openPr = $state(false);
-	/** Every agent the phone offers, pi once for each model. */
-	readonly starters = $derived(agentChoices(this.piModel));
 	/** The phone asks how before it sets a goal up. */
 	choosing = $state(false);
 	starting = $state(false);
@@ -68,13 +66,13 @@ export class IssuePage {
 	runningGoal = $state('');
 	/** "I merge this one": the reader merges its PR, never the point of contact. Set before queueing, or on the item. */
 	readerMerges = $state(false);
-	/** The issue's named agent, a copy of one in Settings › Agents: none, the pool's turn picks. */
+	/** The issue's named agent, a copy of one in Settings › Agents: none, the repository's default, else the pool's turn. */
 	picked = $state<AgentLike>();
 	#pool = $state<AgentLike[]>([]);
-	/** The pool's agents, once each, and the pick even when it has left the pool since. */
-	readonly agentOptions = $derived(
-		Object.values(Object.fromEntries([...this.#pool, ...(this.picked ? [this.picked] : [])].map((a) => [agentKey(a), { value: agentKey(a), label: agentLabel(a) }])))
-	);
+	readonly agentOptions = $derived([
+		{ value: '', label: this.starter.preset ? `The default agent: ${agentLabel(this.starter.preset)}` : "The pool's turn" },
+		...agentOptions(this.#pool, this.picked)
+	]);
 
 	/** Link PR is open, its field and the repository's open Local PRs not linked yet. */
 	linking = $state(false);
@@ -183,18 +181,12 @@ export class IssuePage {
 		this.choosing = true;
 		void loadAi();
 	};
-	/** The phone's pick, an agent and its model in one. */
-	get starter() {
-		return this.cli === 'pi' ? `pi ${this.piModel}` : this.cli;
-	}
-	set starter(value: string) {
-		[this.cli, this.piModel] = value.startsWith('pi ') ? ['pi', value.slice(3)] : ['claude', this.piModel];
-	}
 	start = async () => {
-		const { id, mode, cli: kind, openPr } = this;
+		const { id, mode, openPr } = this;
+		const { cli: kind } = this.starter;
 		this.starting = true;
 		const started = await this.#act(async () => {
-			const model = kind === 'pi' ? this.piModel : '';
+			const model = this.starter.model();
 			const r = mode === 'setup' ? await goal.startSetup({ issueId: id, kind, model }) : await goal.oneShot({ issueId: id, kind, model, openPr });
 			showInDock(r.sessionId);
 		});
@@ -213,7 +205,7 @@ export class IssuePage {
 	enqueue = (next: boolean, oneShot = false) => this.#act(() => work.addWork({ issueId: this.id, next, oneShot, readerMerges: this.readerMerges, agent: this.picked }));
 	/** Before it is queued the pick waits for it; then the queued item has it. */
 	pickAgent = async (key: string) => {
-		this.picked = key ? [...this.#pool, ...(this.picked ? [this.picked] : [])].find((a) => agentKey(a) === key) : undefined;
+		this.picked = agentOf(key, this.#pool, this.picked);
 		if (this.place >= 0) await this.#act(() => work.setWorkAgent({ issueId: this.id, agent: this.picked }));
 	};
 	setReaderMerges = async (on: boolean) => {

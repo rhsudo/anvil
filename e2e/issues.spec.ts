@@ -857,3 +857,99 @@ test('a board search that matches only a closed issue links to it under Done', a
 		await api(page, 'LocalService/RemoveRepo', { path: dir });
 	}
 });
+
+test('every start form opens on the default agent, and starts another when the reader picks one', async ({ page }) => {
+	test.setTimeout(90_000);
+	const call = async (method: string, data: object) => {
+		const r = await page.request.post(`/api/anvil.v1.${method}`, { data });
+		expect(r.ok(), `${method}: ${await r.text()}`).toBe(true);
+		return (await r.json()) as Record<string, any>;
+	};
+	const dir = repo();
+	const name = basename(dir);
+	const cwd = (await call('LocalService/AddRepo', { path: dir })).path as string;
+	const byDefault = (kind: string, model: string) => call('SettingsService/ChangeSetting', { repoAgent: { cwd, agent: { kind, model } } });
+	const issue = (await call('IssueService/CreateIssue', { cwd, type: 'work', title: 'Opens on it', body: 'x' })).issue.id as string;
+	const lane = (await call('IssueService/CreateLane', { cwd, name: 'Notes' })).lane.id as string;
+	await call('IssueService/SetIssueLane', { id: issue, laneId: lane });
+	// What a form starts is read off its call, which is refused: no session runs.
+	const asked = (method: string) =>
+		new Promise<Record<string, any>>((got) =>
+			page.route(`**/anvil.v1.${method}`, (route) => (got(route.request().postDataJSON()), route.fulfill({ status: 400, json: { code: 'failed_precondition', message: 'Not in this test.' } })), { times: 1 })
+		);
+	const starts = async (method: string, press: () => Promise<unknown>, what: object) => {
+		const sent = asked(method);
+		await press();
+		expect(await sent).toMatchObject(what);
+	};
+	const button = (label: string) => page.getByRole('button', { name: label, exact: true });
+	const pick = async (item: string) => {
+		await page.getByRole('button', { name: 'More choices' }).click();
+		await page.getByRole('menuitem', { name: item }).click();
+	};
+
+	await byDefault('AGENT_KIND_PI', 'local/fast');
+	// The issue's and the lane's page.
+	for (const [url, method] of [[`/local/issue?id=${issue}`, 'GoalService/StartSetup'], [`/lane?id=${lane}`, 'GoalService/StartLaneSetup']]) {
+		await page.goto(url);
+		await expect(combobox(page, 'pi model')).toHaveText('local/fast');
+		await starts(method, () => button('Set up goal with pi').click(), { kind: 'pi', model: 'local/fast' });
+		await pick('Claude Code');
+		await starts(method, () => button('Set up goal with Claude Code').click(), { kind: 'claude' });
+		await pick('pi');
+		await choose(page, 'pi model', 'local/plain');
+		await starts(method, () => button('Set up goal with pi').click(), { kind: 'pi', model: 'local/plain' });
+	}
+	// The queue's field on the issue's page names it.
+	await page.goto(`/local/issue?id=${issue}`);
+	await call('IssueService/SetIssueReady', { id: issue, ready: true });
+	await expect(combobox(page, 'Agent')).toHaveText('The default agent: pi · local/fast');
+
+	// New issue.
+	const form = page.getByRole('form', { name: 'New issue' });
+	const write = async () => {
+		await page.goto(`/new-issue?repo=${encodeURIComponent(cwd)}`);
+		await expect(combobox(page, 'Repository')).toHaveText(name);
+		await form.getByTestId('editor').locator('.monaco-editor').click();
+		await page.keyboard.type('Notes go missing');
+	};
+	await write();
+	await expect(combobox(page, 'pi model')).toHaveText('local/fast');
+	await starts('TerminalService/StartTerminal', () => button('Start with pi').click(), { kind: 'pi', model: 'local/fast', purpose: 'issue' });
+	await starts('TerminalService/StartTerminal', () => button('Start with Claude Code').click(), { kind: 'claude', purpose: 'issue' });
+
+	// Claude Code's model is the default's too, and it is said.
+	await byDefault('AGENT_KIND_CLAUDE', 'opus');
+	await page.goto(`/local/issue?id=${issue}`);
+	await starts('GoalService/StartSetup', () => button('Set up goal with Claude Code · opus').click(), { kind: 'claude', model: 'opus' });
+	await pick('pi');
+	await expect(combobox(page, 'pi model')).toHaveText("pi's default");
+	await write();
+	await starts('TerminalService/StartTerminal', () => button('Start with Claude Code · opus').click(), { kind: 'claude', model: 'opus' });
+
+	// New session, in the console; an ended goal's Continue.
+	await byDefault('AGENT_KIND_PI', 'local/fast');
+	await page.goto(`/local/issue?id=${issue}`);
+	const dock = page.getByTestId('repo-side-panel');
+	const opener = button('Open the console');
+	await expect(opener.or(dock.filter({ visible: true }))).toBeVisible();
+	if (await opener.isVisible()) await opener.click();
+	await dock.getByRole('button', { name: 'New session', exact: true }).click();
+	const session = page.getByRole('form', { name: 'New session' });
+	await expect(session.getByRole('radio', { name: 'pi' })).toBeChecked();
+	await expect(session.getByRole('combobox', { name: 'pi model' })).toHaveText('local/fast');
+	const go = () => session.getByRole('button', { name: 'Start', exact: true }).click();
+	await starts('TerminalService/StartTerminal', go, { kind: 'pi', model: 'local/fast' });
+	await session.getByRole('radio', { name: 'Claude Code' }).check();
+	await starts('TerminalService/StartTerminal', go, { kind: 'claude' });
+
+	await call('SettingsService/UpdateSettings', { settings: { terminals: { claudeCommand: fake, piCommand: fake } } });
+	const { goal, sessionId } = await call('GoalService/StartSetup', { issueId: issue, kind: 'claude', model: '' });
+	await call('GoalService/EndGoal', { id: goal.id, reason: 'over' });
+	await page.goto(`/local/goal?id=${goal.id}`);
+	await starts('GoalService/ContinueGoal', () => button('Continue as new goal with pi').click(), { id: goal.id, kind: 'pi', model: 'local/fast' });
+	await pick('Claude Code');
+	await starts('GoalService/ContinueGoal', () => button('Continue as new goal with Claude Code').click(), { id: goal.id, kind: 'claude' });
+	await page.request.post('/api/anvil.v1.TerminalService/CancelSession', { data: { id: sessionId } });
+	await call('LocalService/RemoveRepo', { path: cwd });
+});

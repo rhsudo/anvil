@@ -986,7 +986,7 @@ fn ledger_tools() -> Vec<Tool> {
         tool(
             "work_queue",
             "Read-only: every repository's work queue, in order (running first), with each item's state (queued or \
-             running), its goal, and the agent that runs or will run it (its named pick, or the pool's turn); and each \
+             running), its goal, and the agent that runs or will run it (its named pick, its repository's default, its goal's, or the pool's turn); and each \
              queue's state (started, stopped, or stopping after the current goal).",
             json!({ "type": "object", "properties": {} }),
         ),
@@ -1862,6 +1862,11 @@ impl Mcp {
                 "That belongs to {cwd}, not to this session's repository {repo}."
             )));
         }
+        // A new goal's sessions run on the repository's default agent, else on this session's CLI.
+        let default = self.goals.repo_agent(&repo).await?;
+        let (runs, model) = default
+            .as_ref()
+            .map_or((kind, String::new()), crate::local::goals::pool_pick);
         match name {
             "goal_create" => {
                 let by = if args["set_up_here"].as_bool().unwrap_or_default() {
@@ -1871,7 +1876,7 @@ impl Mcp {
                 };
                 let (goal, work) = self
                     .goals
-                    .start_setup(&issue, kind.as_str(), "", by)
+                    .start_setup(&issue, runs.as_str(), &model, by)
                     .await?;
                 if by == SetupBy::Repository {
                     return Ok(format!(
@@ -1896,9 +1901,15 @@ impl Mcp {
                 ))
             }
             "group_start" => {
+                // With a default agent, the goal's own: it was set up on that, and this session may be another CLI.
+                let own = match &default {
+                    Some(_) => self.goals.get(&field("goal")).await?.goal.into_option(),
+                    None => None,
+                };
+                let kind = own.map_or_else(|| kind.as_str().to_owned(), |g| g.kind);
                 let work = self
                     .goals
-                    .start_group(&field("goal"), n, kind.as_str(), None, true)
+                    .start_group(&field("goal"), n, &kind, None, true)
                     .await?;
                 Ok(format!(
                     "started group {n}: the goal's work session ({work}) plans and builds it in the group's worktree. \
@@ -1918,7 +1929,7 @@ impl Mcp {
             "goal_continue" => {
                 let (goal, work) = self
                     .goals
-                    .continue_from(&field("goal"), kind.as_str(), "")
+                    .continue_from(&field("goal"), runs.as_str(), &model)
                     .await?;
                 Ok(format!(
                     "created goal {} ({}), continuing the old one. Its work session ({work}) sets it up in the goal's \
@@ -3170,7 +3181,7 @@ fn work_queue(
     list: &crate::proto::anvil::v1::WatchWorkResponse,
     keys: &HashMap<String, String>,
 ) -> String {
-    use crate::proto::anvil::v1::{AgentKind, WorkControl, WorkState};
+    use crate::proto::anvil::v1::{AgentSource, WorkControl, WorkState};
     if list.repositories.is_empty() {
         return "The work queue is empty.".into();
     }
@@ -3211,17 +3222,20 @@ fn work_queue(
             if !i.goal_id.is_empty() {
                 out += &format!(" · goal {}", i.goal_id);
             }
-            out += &match i.agent.as_option() {
+            let from = match i.agent_source.as_known().unwrap_or_default() {
+                AgentSource::AGENT_SOURCE_PICK => "named",
+                AgentSource::AGENT_SOURCE_DEFAULT => "the repository's default",
+                AgentSource::AGENT_SOURCE_GOAL => "its goal's",
+                AgentSource::AGENT_SOURCE_POOL | AgentSource::AGENT_SOURCE_UNSPECIFIED => "",
+            };
+            out += &match i.runs_on.as_option() {
                 Some(a) => {
-                    let cli = match a.kind.as_known() {
-                        Some(AgentKind::AGENT_KIND_PI) => "pi",
-                        _ => "claude",
-                    };
-                    let model = match a.model.trim() {
+                    let (cli, model) = crate::local::goals::pool_pick(a);
+                    let model = match model.as_str() {
                         "" => "its default model",
                         m => m,
                     };
-                    format!(" · agent: {cli} {model} (named)\n")
+                    format!(" · agent: {} {model} ({from})\n", cli.as_str())
                 }
                 None => " · agent: the pool's turn\n".into(),
             };
@@ -4313,7 +4327,8 @@ fn proposal_text(p: &crate::proto::anvil::v1::Proposal) -> String {
 mod work_queue_tests {
     use super::work_queue;
     use crate::proto::anvil::v1::{
-        Agent, AgentKind, WatchWorkResponse, WorkControl, WorkItem, WorkRepository, WorkState,
+        Agent, AgentKind, AgentSource, WatchWorkResponse, WorkControl, WorkItem, WorkRepository,
+        WorkState,
     };
 
     fn repo(control: WorkControl, items: Vec<WorkItem>) -> WorkRepository {
@@ -4340,18 +4355,22 @@ mod work_queue_tests {
         let mut running = item("one", WorkState::WORK_STATE_RUNNING);
         running.goal_id = "g1".into();
         let mut named = item("two", WorkState::WORK_STATE_QUEUED);
-        named.agent = Some(Agent {
+        named.runs_on = Some(Agent {
             kind: AgentKind::AGENT_KIND_PI.into(),
             model: "qwen".into(),
             ..Default::default()
         })
         .into();
+        named.agent_source = AgentSource::AGENT_SOURCE_PICK.into();
+        let mut default = item("four", WorkState::WORK_STATE_QUEUED);
+        default.runs_on = named.runs_on.clone();
+        default.agent_source = AgentSource::AGENT_SOURCE_DEFAULT.into();
         let mut shot = item("three", WorkState::WORK_STATE_QUEUED);
         shot.one_shot = true;
         let list = WatchWorkResponse {
             repositories: vec![repo(
                 WorkControl::WORK_CONTROL_STOPPING,
-                vec![running, named, shot],
+                vec![running, named, default, shot],
             )],
             ..Default::default()
         };
@@ -4360,6 +4379,7 @@ mod work_queue_tests {
             "## r (/w/r): stopping after the current goal\n\
              - running · goal · one \"T one\" · goal g1 · agent: the pool's turn\n\
              - queued · goal · two \"T two\" · agent: pi qwen (named)\n\
+             - queued · goal · four \"T four\" · agent: pi qwen (the repository's default)\n\
              - queued · one-shot · three \"T three\" · agent: the pool's turn\n"
         );
     }

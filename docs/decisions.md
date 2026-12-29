@@ -1062,6 +1062,19 @@ The reader queues issues and answers the inbox; agents do the rest. It replaces 
     uses the same CLI and model or its CLI runs 2 items. When it can't run, the pool's turn takes the item, the inbox
     says so once, and the pool run clears the pick. Probes are keyed by CLI,
     command and model, so a pick shares its pool twin's.
+  - **The repository's default agent** (ANVIL-465; its section of the Work queue page, picked from Settings › Agents or
+    none; stored with the settings, by the repository's main checkout): work there that names no agent runs on it. A
+    queued one-shot, `goal_create`, `goal_continue`, a follow-up and "Ask an agent to fix" use its CLI and model, and the
+    start forms open on it. A named agent, or one picked in a form, wins. A goal keeps the agent it was set up with, and
+    plan councils and reviews keep Settings › AI's. It needs no place in the pool, doesn't move the turn, and a full
+    or empty pool doesn't hold it. A busy one is waited for. In such a repository an agent that can't run, the
+    default or a named one, holds its item too: the queue's status says why and the inbox says so once per wait
+    ("A queued issue waits for its agent"). Why: the reader chose that agent for that repository, so handing its work to
+    another is theirs to decide. The item starts once the agent can run, another is named, or the default is changed or
+    cleared. With no default the pool's turn picks, as before.
+  - **Which agent** a waiting item will run on is on the item (`WorkItem.runs_on`, `agent_source`): its named one, the
+    default, its goal's, or the pool's turn, which names none until it starts. The Work queue, the Overview, the board
+    and the `work_queue` tool show it, and `queue_add` answers it.
   - An item is done when its goal's last group closes (its final gate, description and CI follow), or the goal is done, ended
     or cancelled.
 - **Skips.** An agent can't run when its CLI's program isn't found, its pi model's provider host (in Anvil's pi

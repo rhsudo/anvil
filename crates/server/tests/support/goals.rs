@@ -582,6 +582,22 @@ pub async fn agents(a: &Anvil, list: &[(&str, &str)]) {
     .await;
 }
 
+/// Gives the repository in `dir` its default agent (kind, model), or takes it away.
+pub async fn default_agent(a: &Anvil, dir: &std::path::Path, agent: Option<(&str, &str)>) {
+    let agent = agent.map(|(kind, model)| json!({ "kind": kind, "model": model }));
+    let mut change = json!({ "cwd": dir });
+    if let Some(agent) = agent {
+        change["agent"] = agent;
+    }
+    let r = a
+        .ok(
+            "SettingsService/ChangeSetting",
+            json!({ "repoAgent": change }),
+        )
+        .await;
+    assert!(r["saved"].is_object(), "{r}");
+}
+
 /// A queue item as stored: (state, goal, agent).
 pub type Item = (String, String, Option<i64>);
 

@@ -14,6 +14,7 @@ import { proposals } from '#lib/issues.svelte.ts';
 import { prParams } from '#lib/links.ts';
 import { goalPrHref, prLabel } from '#lib/prLinks.ts';
 import { stallLabel } from '#lib/stall.ts';
+import { Starter } from '#lib/starter.svelte.ts';
 import { reviewWaitsFor, sessions, showInDock } from '#lib/terminals.svelte.ts';
 import { GoalPhaseState, GoalPrs, GoalSetupBy, type GetGoalResponse, type GoalGroup } from '../../client/anvil/v1/goal_pb.ts';
 import { kindsOf, openPrsOf } from './record.ts';
@@ -127,20 +128,22 @@ export class GoalPage {
 	readonly canPickPrs = $derived(this.g?.progress === 'ready' && !!this.got?.groups.some((x) => x.state === 'not_started'));
 	readonly #moving = $derived(this.g?.progress === 'setup' || this.g?.progress === 'ready');
 
-	/** The CLI and model of a session Start or Continue makes, for this goal (`id`): until the reader picks, the goal's own
-	 * CLI, and at Start its own model. */
+	/** The CLI and model of a session Start or Continue makes, for this goal (`id`): until the reader picks, the
+	 * goal's own; at Continue (its goal is over) the repository's default first. */
 	#picks = $state<{ id: string; cli?: 'claude' | 'pi'; model?: string }>({ id: '' });
 	readonly #pick = $derived(this.#picks.id === this.id ? this.#picks : { id: this.id });
-	readonly cli = $derived(this.#pick.cli ?? (this.g?.kind === 'pi' ? 'pi' : 'claude'));
+	readonly #over = $derived(this.g?.progress === 'ended' || this.g?.progress === 'done');
+	readonly #fresh = new Starter(() => (this.#over && this.g?.cwd) || '');
+	readonly cli = $derived(this.#pick.cli ?? (this.#fresh.preset ? this.#fresh.cli : this.g?.kind === 'pi' ? 'pi' : 'claude'));
 	readonly startModel = $derived(this.#pick.model ?? (this.g?.kind === 'pi' ? this.g.model : ''));
-	readonly continueModel = $derived(this.#pick.model ?? '');
+	readonly continueModel = $derived(this.#pick.model ?? this.#fresh.piModel);
 	/** The CLI a start goes to while the goal's work session is live. */
 	readonly liveCli = $derived(sessions.list.find((s) => s.id === this.g?.sessionId)?.kind ?? this.g?.kind ?? '');
 
 	/** The phone picks the agent, its model with it, in a sheet: which one is open. */
 	choosing = $state<'start' | 'continue' | ''>('');
 	readonly #model = $derived(this.choosing === 'continue' ? this.continueModel : this.startModel);
-	readonly agents = $derived(agentChoices(this.#model));
+	readonly agents = $derived(agentChoices(this.#model, this.#fresh.claudeModel));
 
 	/** A silent model: the setup's, or a running group's (its review's). */
 	readonly #stall = $derived.by(() => {
@@ -282,6 +285,8 @@ export class GoalPage {
 		return sessions.list.find((x) => x.id === session);
 	}
 
+	/** What Continue as new goal says it starts. */
+	continueLabel = (cli = this.cli) => this.#fresh.label(cli);
 	pickCli = (cli: 'claude' | 'pi') => (this.#picks = { ...this.#pick, cli });
 	pickModel = (model: string) => (this.#picks = { ...this.#pick, model });
 	choose = (what: 'start' | 'continue') => {
@@ -299,7 +304,7 @@ export class GoalPage {
 	continueGoal = () =>
 		this.#act(async () => {
 			const { id, cli } = this;
-			const r = await goal.continueGoal({ id, kind: cli, model: cli === 'pi' ? this.continueModel : '' });
+			const r = await goal.continueGoal({ id, kind: cli, model: cli === 'pi' ? this.continueModel : this.#fresh.claudeModel });
 			showInDock(r.sessionId);
 		});
 	/** A follow-up from review: its own issue, queued next in this repository, as its own goal and PR. */

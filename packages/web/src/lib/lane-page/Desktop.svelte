@@ -22,8 +22,8 @@
 	const lane = $derived(view.lane);
 	const setUpItems = $derived([
 		{ caption: 'CLI' },
-		{ label: 'Claude Code', hint: view.cli === 'claude' ? '✓' : undefined, onselect: () => (view.cli = 'claude') },
-		{ label: 'pi', hint: view.cli === 'pi' ? '✓' : undefined, onselect: () => (view.cli = 'pi') }
+		{ label: view.starter.label('claude'), hint: view.starter.cli === 'claude' ? '✓' : undefined, onselect: () => (view.starter.cli = 'claude') },
+		{ label: 'pi', hint: view.starter.cli === 'pi' ? '✓' : undefined, onselect: () => (view.starter.cli = 'pi') }
 	]);
 	let adding = $state('');
 	const W = 600,
@@ -36,8 +36,8 @@
 <!-- Five rows: the toolbar, the error, the header, the tabs, then the tab that scrolls. -->
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_auto_auto_minmax(0,1fr)]">
 	<Toolbar title={lane?.name ?? 'Lane'} sub={got?.path ?? ''}>
-		{#if view.canSetUp && assistant() && view.cli === 'pi'}<PiModel bind:value={view.piModel} disabled={view.starting} />{/if}
-		{#if view.canSetUp && assistant()}<SplitButton label="Set up goal with {view.cli === 'claude' ? 'Claude Code' : 'pi'}" items={setUpItems} disabled={view.starting} onclick={view.setUpGoal} />{/if}
+		{#if view.canSetUp && assistant() && view.starter.cli === 'pi'}<PiModel bind:value={view.starter.piModel} disabled={view.starting} />{/if}
+		{#if view.canSetUp && assistant()}<SplitButton label="Set up goal with {view.starter.label()}" items={setUpItems} disabled={view.starting} onclick={view.setUpGoal} />{/if}
 		{#if view.canQueue}<button class={btn('ghost')} onclick={view.addToQueue}>Add to queue</button>{/if}
 		<a class={btn('ghost')} href={resolve('/issues')}>Board</a>
 	</Toolbar>

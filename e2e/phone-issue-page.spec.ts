@@ -418,3 +418,48 @@ test('a goal is set up and a pull request linked', async ({ page }) => {
 	}
 	await api(page, 'LocalService/RemoveRepo', { path: dir });
 });
+
+test('every start form opens on the default agent, and starts another when it is picked', async ({ page }) => {
+	const { dir, id } = await saved(page);
+	const { path: cwd } = await ok(page, 'LocalService/AddRepo', { path: dir });
+	await ok(page, 'SettingsService/ChangeSetting', { repoAgent: { cwd, agent: { kind: 'AGENT_KIND_PI', model: 'local/fast' } } });
+	// What is started is read off its call, which is refused: no session runs.
+	const starts = async (method: string, press: () => Promise<unknown>, what: object) => {
+		const sent = new Promise((got) =>
+			page.route(`**/anvil.v1.${method}`, (route) => (got(route.request().postDataJSON()), route.fulfill({ status: 400, json: { code: 'failed_precondition', message: 'Not in this test.' } })), { times: 1 })
+		);
+		await press();
+		expect(await sent).toMatchObject(what);
+	};
+
+	await page.goto(`/local/issue?id=${id}`);
+	await expect(region(page, 'Queue').getByLabel('Agent', { exact: true }).locator('option:checked')).toHaveText('The default agent: pi · local/fast');
+	await button(page, 'Set up goal').tap();
+	const how = sheet(page, 'Set up goal');
+	const agent = how.getByLabel('Agent', { exact: true });
+	await expect(agent.locator('option:checked')).toHaveText('pi · local/fast');
+	await fits(page, 'a start on the default agent');
+	const go = () => how.getByRole('button', { name: 'Start' }).tap();
+	await starts('GoalService/StartSetup', go, { kind: 'pi', model: 'local/fast' });
+	await agent.selectOption({ label: 'Claude Code' });
+	await starts('GoalService/StartSetup', go, { kind: 'claude' });
+
+	await page.goto(`/new-issue?repo=${encodeURIComponent(cwd)}`);
+	const picked = page.getByRole('form', { name: 'New issue' }).getByLabel('Agent', { exact: true });
+	await expect(picked.locator('option:checked')).toHaveText('pi · local/fast');
+	await page.getByLabel('The problem').fill('Notes go missing');
+	await starts('TerminalService/StartTerminal', () => button(page, 'Write it up').tap(), { kind: 'pi', model: 'local/fast', purpose: 'issue' });
+	await picked.selectOption({ label: 'pi · local/plain' });
+	await starts('TerminalService/StartTerminal', () => button(page, 'Write it up').tap(), { kind: 'pi', model: 'local/plain' });
+
+	await page.goto(`/local?repo=${encodeURIComponent(cwd)}`);
+	await button(page, 'Session').tap();
+	const session = sheet(page, 'New session');
+	await expect(session.getByRole('button', { name: 'pi', exact: true })).toHaveAttribute('aria-pressed', 'true');
+	await expect(session.getByLabel('pi model', { exact: true }).locator('option:checked')).toHaveText('local/fast');
+	const start = () => session.getByRole('button', { name: 'Start', exact: true }).tap();
+	await starts('TerminalService/StartTerminal', start, { kind: 'pi', model: 'local/fast' });
+	await session.getByRole('button', { name: 'Claude Code', exact: true }).tap();
+	await starts('TerminalService/StartTerminal', start, { kind: 'claude' });
+	await api(page, 'LocalService/RemoveRepo', { path: dir });
+});

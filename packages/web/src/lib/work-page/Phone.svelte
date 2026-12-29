@@ -4,8 +4,8 @@
 -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { EmptyState, Icon, PhoneRow, phone, toneText } from '@anvil/design-system';
-	import { agentLabel } from '#lib/agents.ts';
+	import { EmptyState, Icon, PhoneRow, PhoneSelect, phone, toneText } from '@anvil/design-system';
+	import { runsOnLabel } from '#lib/agents.ts';
 	import { assistant } from '#lib/mode.svelte.ts';
 	import { localPr, prHref, prLabel } from '#lib/prLinks.ts';
 	import { byTitle, endedLabel, inboxQuery } from '#lib/since.ts';
@@ -40,7 +40,7 @@
 			{#if item.laneId}<span class={phone.tag()}>lane</span>{/if}
 			<span class={phone.tag()} data-testid="work-kind">{item.oneShot ? 'one-shot' : 'goal'}</span>
 			{#if item.automated}<span class={phone.tag()} data-testid="work-automated">automated</span>{/if}
-			{#if item.agent && assistant()}<span class={phone.tag()} data-testid="work-agent">{agentLabel(item.agent)}</span>{/if}
+			{#if assistant()}<span class={phone.tag()} data-testid="work-agent">{runsOnLabel(item)}</span>{/if}
 			{#if running}
 				{#if assistant()}<span class={phone.tag('info')}>running</span>{/if}
 				{#if item.goalId && assistant()}<a class={link} href="{resolve('/local/goal')}?id={encodeURIComponent(item.goalId)}">Goal</a>{/if}
@@ -152,7 +152,11 @@
 						{/each}
 					</div>
 					{#if r.prLimit > 0}<p class="px-4 pb-2 {quiet}" data-testid="open-prs">{r.openPrs} of {r.prLimit} PRs open</p>{/if}
-					<div class="border-y border-border px-4 py-3">
+					{@const agent = view.defaultAgent(r.cwd)}
+					<div class="border-t border-border">
+						<PhoneSelect label="Default agent" help="Its queued issues and new sessions run on it, unless you name another. Plan councils and reviews run on Settings › AI's." value={agent.value} options={agent.options} onchange={(key: string) => view.setDefaultAgent(r.cwd, key)} />
+					</div>
+					<div class="border-b border-border px-4 py-3">
 						{#if o}
 							<p class="flex flex-wrap items-center gap-x-2">
 								<span class="font-[550]" data-testid="orchestrating">Orchestrating</span>

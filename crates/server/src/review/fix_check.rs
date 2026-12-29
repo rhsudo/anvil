@@ -242,13 +242,19 @@ impl Fixer {
             self.inbox.start_thread(folder, &subject, message).await?;
             return Ok((session, false));
         }
-        let agents = actors::agents(&self.pool).await?;
-        let agent = agents.first().ok_or_else(|| {
-            AppError::Precondition(
-                "No agent is set up: add one in Settings › Agents, then ask again.".into(),
-            )
-        })?;
-        let kind = local::goals::ready_agent(&self.terminals, agent).await?;
+        let (agent, whose) = match self.goals.repo_agent(&branch.main).await? {
+            Some(default) => (default, "The repository's default agent"),
+            None => {
+                let first = actors::agents(&self.pool).await?.into_iter().next();
+                let first = first.ok_or_else(|| {
+                    AppError::Precondition(
+                        "No agent is set up: add one in Settings › Agents, then ask again.".into(),
+                    )
+                })?;
+                (first, "The first agent in Settings › Agents")
+            }
+        };
+        let kind = local::goals::ready_agent(&self.terminals, &agent, whose).await?;
         let asked: Vec<String> =
             sqlx::query_scalar("SELECT DISTINCT session_id FROM fix_requests WHERE started = 1")
                 .fetch_all(&self.pool)

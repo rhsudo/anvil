@@ -6,8 +6,9 @@
 import { page } from '$app/state';
 import { create } from '@bufbuild/protobuf';
 import { ConnectError } from '@connectrpc/connect';
-import { tick } from 'svelte';
-import { local, work } from '#lib/api.ts';
+import { tick, untrack } from 'svelte';
+import { agentKey, agentOf, agentOptions, type AgentLike } from '#lib/agents.ts';
+import { local, settings, work } from '#lib/api.ts';
 import { folderName, sessions } from '#lib/terminals.svelte.ts';
 import {
 	SincePrState,
@@ -70,7 +71,25 @@ export class WorkPage {
 	report = $state<GetSinceReportResponse>();
 	readonly rows = $derived(this.report ? this.report.items.length + this.report.decisions.length + this.report.waits.length : 0);
 
+	/** Settings › Agents, which a repository's default agent is picked from, and each repository's (undefined: none). */
+	#pool = $state<AgentLike[]>([]);
+	#defaults = $state<Record<string, AgentLike | undefined>>({});
+
 	constructor() {
+		void settings.getSettings({}).then(
+			(r) => (this.#pool = r.settings?.agents?.agents ?? []),
+			(e) => (this.error = ConnectError.from(e).rawMessage)
+		);
+		$effect(() => {
+			for (const { cwd } of this.repositories) {
+				if (untrack(() => cwd in this.#defaults)) continue;
+				untrack(() => (this.#defaults[cwd] = undefined));
+				void settings.getRepoAgent({ cwd }).then(
+					(r) => (this.#defaults[cwd] = r.agent),
+					(e) => (this.error = ConnectError.from(e).rawMessage)
+				);
+			}
+		});
 		localStorage.setItem(SEEN, String(Date.now()));
 		void local.getLocal({}).then(
 			(r) => (this.#added = r.repos.map((x) => x.path)),
@@ -132,5 +151,17 @@ export class WorkPage {
 	move = (item: WorkItem, to: number) => this.#act(() => work.moveWork({ ...which(item), to }));
 	remove = (item: WorkItem) => this.#act(() => work.removeWork(which(item)));
 	control = (cwd: string, control: WorkControl) => this.#act(() => work.setWorkControl({ cwd, control }));
+	/** The repository's default agent: its work runs on it unless an issue or a start names another. */
+	defaultAgent = (cwd: string) => {
+		const agent = this.#defaults[cwd];
+		return { value: agent ? agentKey(agent) : '', options: [{ value: '', label: 'None: the agents of Settings › Agents take turns' }, ...agentOptions(this.#pool, agent)] };
+	};
+	setDefaultAgent = (cwd: string, key: string) =>
+		this.#act(async () => {
+			const agent = agentOf(key, this.#pool, this.#defaults[cwd]);
+			const { outcome } = await settings.changeSetting({ change: { case: 'repoAgent', value: { cwd, agent: agent && { kind: agent.kind, model: agent.model } } } });
+			if (outcome.case !== 'saved') throw new Error(outcome.case === 'refused' ? outcome.value : 'Anvil did not save the default agent.');
+			this.#defaults[cwd] = agent;
+		});
 	orchestrate = (cwd: string, on: boolean) => this.#act(() => work.setOrchestration({ cwd, on }));
 }

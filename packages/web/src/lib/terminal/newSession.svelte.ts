@@ -3,11 +3,12 @@ import { piModels } from '../ai.svelte.ts';
 import { local, terminal } from '../api.ts';
 import { isLive } from '../consoleLayout.ts';
 import { assistant } from '../mode.svelte.ts';
+import { Starter, type Cli } from '../starter.svelte.ts';
 import { dock, sessions } from '../terminals.svelte.ts';
 import type { LocalRepo } from '../../client/anvil/v1/local_pb.ts';
 import { Calls } from './calls.svelte.ts';
 
-const AGENTS = [
+const AGENTS: { kind: Cli; label: string }[] = [
 	{ kind: 'claude', label: 'Claude Code' },
 	{ kind: 'pi', label: 'pi' }
 ];
@@ -15,18 +16,18 @@ const SHELL = { kind: 'shell', label: 'Shell' };
 
 /** A session in a folder: Claude Code or pi, with a first prompt or a conversation resumed by its id, or a shell. */
 export class NewSession extends Calls {
-	picked = $state('claude');
+	readonly starter = new Starter(() => this.#cwd());
+	#shell = $state(false);
 	prompt = $state('');
-	model = $state('');
 	resume = $state('');
 	/** The reader asked to resume a conversation by its id (Resume by id…). */
 	asking = $state(false);
 	// Quiet mode offers a shell only; the reader's pick comes back with Assistant mode.
-	readonly kinds = $derived(assistant() ? [...AGENTS, SHELL] : [SHELL]);
-	readonly kind = $derived(assistant() ? this.picked : 'shell');
+	readonly kinds = $derived(assistant() ? [...AGENTS.map((a) => ({ ...a, label: this.starter.label(a.kind) })), SHELL] : [SHELL]);
+	readonly kind = $derived(assistant() && !this.#shell ? this.starter.cli : 'shell');
 	/** pi starts a conversation; one reopened by its id is sent no model. */
 	readonly picksModel = $derived(this.kind === 'pi' && !this.resume.trim());
-	readonly models = $derived(piModels(this.model));
+	readonly models = $derived(piModels(this.starter.piModel));
 	readonly #cwd: () => string;
 	readonly #started: (id: string) => void;
 
@@ -36,6 +37,11 @@ export class NewSession extends Calls {
 		this.#started = started;
 	}
 
+	pick = (kind: string) => {
+		this.#shell = kind === SHELL.kind;
+		if (!this.#shell) this.starter.cli = kind as Cli;
+	};
+
 	start = () =>
 		this.act(async () => {
 			const agent = this.kind !== 'shell';
@@ -44,7 +50,7 @@ export class NewSession extends Calls {
 				cwd: this.#cwd(),
 				prompt: agent && !this.resume.trim() ? this.prompt : '',
 				resume: agent ? this.resume.trim() : '',
-				model: this.picksModel ? this.model : ''
+				model: agent && !this.resume.trim() ? this.starter.model() : ''
 			});
 			this.prompt = '';
 			this.resume = '';

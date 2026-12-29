@@ -8,6 +8,8 @@ service SettingsService {
   rpc UpdateSettings(UpdateSettingsRequest) returns (UpdateSettingsResponse);
   // Changes one setting, or one set of settings that belong together, and leaves every other as it is stored.
   rpc ChangeSetting(ChangeSettingRequest) returns (ChangeSettingResponse);
+  // The default agent of the repository a folder is in (any of its worktrees): a start form opens on it.
+  rpc GetRepoAgent(GetRepoAgentRequest) returns (GetRepoAgentResponse);
   // The tools Anvil installs into its own Claude Code and pi directories for its sessions (i-have-adhd, ponytail,
   // pi-subagents): each one's state, then again on every change.
   rpc WatchSessionTools(WatchSessionToolsRequest) returns (stream WatchSessionToolsResponse);
@@ -118,6 +120,27 @@ message Settings {
   // The repositories the reader starred on Local, by path, in the order starred: the same on every device. Read only
   // here: ChangeSetting's `star` changes them, UpdateSettings ignores them.
   repeated string starred_repos = 16;
+  // Each repository's default agent, for those that have one. Read only here: ChangeSetting's `repo_agent` changes
+  // them, UpdateSettings ignores them.
+  repeated RepoAgent repo_agents = 17;
+}
+
+// A repository's default agent: work started there runs on it unless the reader names another. Reviews and plan
+// councils keep `review_session`.
+message RepoAgent {
+  // The repository's folder; a worktree's stands for its repository.
+  string cwd = 1;
+  // Unset in a change: the repository has no default any more.
+  Agent agent = 2;
+}
+
+message GetRepoAgentRequest {
+  string cwd = 1;
+}
+
+message GetRepoAgentResponse {
+  // Unset: the repository has no default.
+  Agent agent = 1;
 }
 
 // Pair's own settings. An empty model uses `ai`'s model; an empty thinking uses `ai`'s thinking, else the model's
@@ -242,6 +265,7 @@ message ChangeSettingRequest {
     bool whole_function = 19;
     LanguageSwitch language = 20;
     StarRepos star = 21;
+    RepoAgent repo_agent = 22;
   }
 }
 

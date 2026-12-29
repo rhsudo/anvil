@@ -19,7 +19,7 @@ use crate::otp::{Ctx, Flow, GenServer, Handle, HandleCall, HandleCast, INFINITY,
 use crate::proto::anvil::v1::__buffa::oneof::change_setting_request::Change as SettingChange;
 use crate::proto::anvil::v1::{
     Agent, AgentKind, Agents, Ai, AuthStatus, CodeIntelligence, JobLogs, ModelCalls, PairSettings,
-    QueueSnapshot, ReviewLimit, Settings, StallLimit, Terminals,
+    QueueSnapshot, RepoAgent, ReviewLimit, Settings, StallLimit, Terminals,
 };
 use crate::state_file::StateFile;
 use crate::{casts, requests};
@@ -38,6 +38,7 @@ const STALL_LIMIT: &str = "stall_limit";
 const REVIEW_SESSION: &str = "review_session";
 const TERMINALS: &str = "terminals";
 const AGENTS: &str = "agents";
+const REPO_AGENTS: &str = "repo_agents";
 const CONTACT: &str = "contact";
 const MODE: &str = "mode";
 const FLAGS: &str = "flags";
@@ -212,6 +213,9 @@ pub enum Changed {
     AgentsElsewhere(Agents),
 }
 
+/// Every repository's default agent, by its main checkout's folder. `repo_agent` finds a folder's.
+pub struct GetRepoAgents;
+
 /// Settings › Agents' point of contact and its switches, read now (`contact_status`).
 pub struct GetContact;
 
@@ -228,6 +232,7 @@ pub mod settings {
         SetMode => Result<(Settings, Mode), AppError>;
         SetFlag => Result<Flags, AppError>;
         GetContact => Result<Option<Contact>, sqlx::Error>;
+        GetRepoAgents => Result<Vec<RepoAgent>, sqlx::Error>;
     });
     casts!(SettingsActor, Cast {});
 }
@@ -356,6 +361,12 @@ impl HandleCall<GetContact> for SettingsActor {
     }
 }
 
+impl HandleCall<GetRepoAgents> for SettingsActor {
+    async fn handle_call(&mut self, _: GetRepoAgents, _: &Ctx<Self>) -> Reply<Self, GetRepoAgents> {
+        Reply::now(repo_agents(&self.pool).await)
+    }
+}
+
 impl HandleCall<ForgejoAccess> for SettingsActor {
     async fn handle_call(&mut self, _: ForgejoAccess, _: &Ctx<Self>) -> Reply<Self, ForgejoAccess> {
         let read = async {
@@ -409,7 +420,7 @@ impl HandleCall<ChangeSetting> for SettingsActor {
         ChangeSetting(c): ChangeSetting,
         _: &Ctx<Self>,
     ) -> Reply<Self, ChangeSetting> {
-        Reply::now(change(&self.pool, &self.token, c).await)
+        Reply::now(change(&self.pool, &self.token, &self.ledger, c).await)
     }
 }
 
@@ -471,6 +482,7 @@ pub(crate) async fn load(pool: &SqlitePool) -> Result<Settings, sqlx::Error> {
         mode: mode(pool).await?.wire().into(),
         pair: pair_settings(pool).await?.into(),
         starred_repos: starred_repos(pool).await?,
+        repo_agents: repo_agents(pool).await?,
         ..Default::default()
     })
 }
@@ -524,21 +536,119 @@ pub(crate) async fn agents(pool: &SqlitePool) -> Result<Vec<Agent>, sqlx::Error>
         .await?
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
+    Ok(saved.iter().filter_map(stored_agent).collect())
+}
+
+/// An agent as `agent_json` stored it.
+fn stored_agent(a: &serde_json::Value) -> Option<Agent> {
+    let kind = match a.get("kind")?.as_str()? {
+        "claude" => AgentKind::AGENT_KIND_CLAUDE,
+        "pi" => AgentKind::AGENT_KIND_PI,
+        _ => return None,
+    };
+    Some(Agent {
+        kind: kind.into(),
+        model: a.get("model")?.as_str()?.to_owned(),
+        ..Default::default()
+    })
+}
+
+/// `{"kind", "model"}`; refused with no CLI.
+fn agent_json(agent: &Agent) -> Result<serde_json::Value, AppError> {
+    let kind = match agent.kind.as_known() {
+        Some(AgentKind::AGENT_KIND_CLAUDE) => Kind::Claude,
+        Some(AgentKind::AGENT_KIND_PI) => Kind::Pi,
+        _ => {
+            return Err(AppError::Invalid(
+                "Each agent needs a CLI: Claude Code or pi.".into(),
+            ));
+        }
+    };
+    Ok(serde_json::json!({ "kind": kind.as_str(), "model": agent.model.trim() }))
+}
+
+/// The repositories' default agents (`{"<main checkout>": {"kind", "model"}}`).
+async fn repo_agents(pool: &SqlitePool) -> Result<Vec<RepoAgent>, sqlx::Error> {
+    let saved: std::collections::BTreeMap<String, serde_json::Value> = get(pool, REPO_AGENTS)
+        .await?
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
     Ok(saved
-        .iter()
-        .filter_map(|a| {
-            let kind = match a.get("kind")?.as_str()? {
-                "claude" => AgentKind::AGENT_KIND_CLAUDE,
-                "pi" => AgentKind::AGENT_KIND_PI,
-                _ => return None,
-            };
-            Some(Agent {
-                kind: kind.into(),
-                model: a.get("model")?.as_str()?.to_owned(),
+        .into_iter()
+        .filter_map(|(cwd, a)| {
+            Some(RepoAgent {
+                cwd,
+                agent: stored_agent(&a)?.into(),
                 ..Default::default()
             })
         })
         .collect())
+}
+
+/// Sets a repository's default agent, or clears it. Recorded in the ledger, whose revision runs the work queue again:
+/// an item may wait for the old one.
+async fn set_repo_agent(pool: &SqlitePool, ledger: &Ledger, r: RepoAgent) -> Result<(), AppError> {
+    if r.cwd.is_empty() {
+        return Err(AppError::Invalid("Name the repository's folder.".into()));
+    }
+    let to = r.agent.as_option().map(agent_json).transpose()?;
+    let mut all = serde_json::Map::new();
+    for known in repo_agents(pool).await? {
+        if let Some(a) = known.agent.as_option() {
+            all.insert(known.cwd.clone(), agent_json(a)?);
+        }
+    }
+    let from = match &to {
+        Some(a) => all.insert(r.cwd.clone(), a.clone()),
+        None => all.remove(&r.cwd),
+    };
+    if from == to {
+        return Ok(());
+    }
+    let mut tx = crate::begin(pool).await?;
+    put(
+        &mut *tx,
+        REPO_AGENTS,
+        &serde_json::Value::Object(all).to_string(),
+    )
+    .await?;
+    let change = Change {
+        subject: Subject::Repo,
+        id: &r.cwd,
+        action: "default_agent",
+        from: serde_json::json!({ "agent": from }),
+        to: serde_json::json!({ "agent": to }),
+    };
+    ledger::record(&mut tx, &Actor::Reader, change).await?;
+    ledger.commit(tx).await?;
+    Ok(())
+}
+
+/// The default agent of the repository `cwd` is in, if it has one.
+pub(crate) async fn repo_agent(
+    settings: &Handle<SettingsActor>,
+    cwd: &str,
+) -> Result<Option<Agent>, AppError> {
+    let all = settings
+        .send(GetRepoAgents)
+        .await
+        .map_err(|_| settings_down())??;
+    // Most have none set: no git then.
+    if all.is_empty() {
+        return Ok(None);
+    }
+    let main = main_folder(cwd).await;
+    Ok(all
+        .into_iter()
+        .find(|r| r.cwd == main)
+        .and_then(|r| r.agent.into_option()))
+}
+
+/// The folder a repository's default agent is kept by: its main checkout's, or `cwd` itself outside git.
+pub(crate) async fn main_folder(cwd: &str) -> String {
+    let main = crate::local::main_checkout(cwd).await;
+    let main = main.unwrap_or_else(|_| cwd.trim_end_matches('/').to_owned());
+    std::fs::canonicalize(&main).map_or(main, |p| p.to_string_lossy().into_owned())
 }
 
 /// Settings › Terminals (`{"claude", "pi"}`): the commands agent terminals start; empty runs the default.
@@ -775,6 +885,7 @@ fn forgejo_url(raw: &str) -> Result<String, AppError> {
 async fn change(
     pool: &SqlitePool,
     token: &StateFile,
+    ledger: &Ledger,
     change: SettingChange,
 ) -> Result<Changed, AppError> {
     let stored = load(pool).await?;
@@ -894,6 +1005,10 @@ async fn change(
             put(pool, STARRED_REPOS, &serde_json::json!(starred).to_string()).await?;
             return Ok(Changed::Saved(Box::new(load(pool).await?)));
         }
+        SettingChange::RepoAgent(r) => {
+            set_repo_agent(pool, ledger, *r).await?;
+            return Ok(Changed::Saved(Box::new(load(pool).await?)));
+        }
     }
     Ok(Changed::Saved(Box::new(update(pool, token, s).await?)))
 }
@@ -977,16 +1092,7 @@ async fn update(pool: &SqlitePool, token: &StateFile, s: Settings) -> Result<Set
     if let Some(a) = s.agents.as_option() {
         let mut saved = Vec::new();
         for agent in &a.agents {
-            let kind = match agent.kind.as_known() {
-                Some(AgentKind::AGENT_KIND_CLAUDE) => "claude",
-                Some(AgentKind::AGENT_KIND_PI) => "pi",
-                _ => {
-                    return Err(AppError::Invalid(
-                        "Each agent needs a CLI: Claude Code or pi.".into(),
-                    ));
-                }
-            };
-            saved.push(serde_json::json!({ "kind": kind, "model": agent.model.trim() }));
+            saved.push(agent_json(agent)?);
         }
         rows.push((AGENTS, serde_json::Value::Array(saved).to_string()));
         let kind = match a.contact.as_known() {

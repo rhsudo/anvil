@@ -4394,3 +4394,256 @@ async fn the_queue_runs_past_a_session_free_setup() {
     item_until(&a, &bug, |i| i.0 == "running").await;
     assert_eq!(crate::goals::goal_progress(&a, &goal).await, "setup");
 }
+
+// A repository's default agent (ANVIL-465).
+
+/// Waits until `dir`'s status line contains `want`.
+async fn says(a: &Anvil, dir: &std::path::Path, want: &str) {
+    status_until(a, dir, |s| {
+        s["text"].as_str().unwrap_or_default().contains(want)
+    })
+    .await;
+}
+
+const WAITS: &str = "A queued issue waits for its agent";
+
+#[tokio::test]
+async fn repo_agent_queue_runs_an_item_with_no_pick_on_the_default_and_one_with_a_pick_on_that() {
+    let a = setup().await;
+    agents(
+        &a,
+        &[("AGENT_KIND_CLAUDE", "opus"), ("AGENT_KIND_PI", "qwen")],
+    )
+    .await;
+    // Not the turn's agent, and in no pool.
+    default_agent(&a, a.work.path(), Some(("AGENT_KIND_PI", "m9"))).await;
+    let one = issue_of(&a, "bug").await;
+    add(&a, &one).await;
+    control(&a, &one, "WORK_CONTROL_STARTED").await;
+    let (_, goal, agent) = item_until(&a, &one, |i| i.0 == "running").await;
+    assert_eq!(agent, None, "no pool agent");
+    let argv = setup_argv(&a, &goal).await.1;
+    assert!(argv.contains(r#""--model","m9""#), "{argv}");
+    assert_eq!(turn_now(&a).await, None, "the turn didn't move");
+
+    let elsewhere = tempfile::tempdir().unwrap();
+    default_agent(&a, elsewhere.path(), Some(("AGENT_KIND_PI", "m9"))).await;
+    let two = issue_in(&a, elsewhere.path()).await;
+    add_named(&a, &two, ("AGENT_KIND_CLAUDE", "opus")).await;
+    control(&a, &two, "WORK_CONTROL_STARTED").await;
+    let (_, goal, _) = item_until(&a, &two, |i| i.0 == "running").await;
+    let argv = setup_argv(&a, &goal).await.1;
+    assert!(argv.contains(r#""--model","opus""#), "{argv}");
+}
+
+/// The default runs elsewhere already: its item waits, though a pool agent is free, and the inbox hears nothing.
+#[tokio::test]
+async fn repo_agent_queue_waits_for_a_busy_default() {
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    let [here, there] = [0, 1].map(|_| tempfile::tempdir().unwrap());
+    for dir in [&here, &there] {
+        default_agent(&a, dir.path(), Some(("AGENT_KIND_PI", "m9"))).await;
+    }
+    let first = issue_in(&a, there.path()).await;
+    queue(&a, &first).await;
+    item_until(&a, &first, |i| i.0 == "running").await;
+    let waits = issue_in(&a, here.path()).await;
+    queue(&a, &waits).await;
+    says(
+        &a,
+        here.path(),
+        "the repository's default agent (pi, m9) is busy",
+    )
+    .await;
+    passes(&a, &waits).await;
+    assert_eq!(item(&a, &waits).await.0, "queued");
+    assert!(threads(&a, WAITS).await.is_empty());
+    end_item(&a, &first).await;
+    let (_, _, agent) = item_until(&a, &waits, |i| i.0 == "running").await;
+    assert_eq!(agent, None);
+}
+
+/// The default can't run: its item waits, though a pool agent is free, and the queue and the inbox (once) say why. The
+/// reader's new default starts it.
+#[tokio::test]
+async fn repo_agent_queue_waits_for_a_default_that_cant_run_and_tells_once() {
+    let a = setup().await;
+    commands(&a, FAKE, "/nonexistent/pi").await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    let dir = a.work.path();
+    default_agent(&a, dir, Some(("AGENT_KIND_PI", "m9"))).await;
+    let one = issue_of(&a, "bug").await;
+    queue(&a, &one).await;
+    says(
+        &a,
+        dir,
+        "the repository's default agent (pi, m9) can't run: its CLI `/nonexistent/pi` isn't found",
+    )
+    .await;
+    passes(&a, &one).await;
+    assert_eq!(item(&a, &one).await.0, "queued");
+    let told = threads(&a, WAITS).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    let body = told[0].to_string();
+    for said in ["isn't found", "default agent", "name another agent"] {
+        assert!(body.contains(said), "{said}: {body}");
+    }
+
+    // Another that can't run either is another wait: told once more.
+    default_agent(&a, dir, Some(("AGENT_KIND_PI", "m8"))).await;
+    says(&a, dir, "(pi, m8) can't run").await;
+    passes(&a, &one).await;
+    assert_eq!(threads(&a, WAITS).await.len(), 2);
+
+    default_agent(&a, dir, Some(("AGENT_KIND_CLAUDE", "sonnet"))).await;
+    let (_, goal, agent) = item_until(&a, &one, |i| i.0 == "running").await;
+    assert_eq!(agent, None);
+    let argv = setup_argv(&a, &goal).await.1;
+    assert!(argv.contains(r#""--model","sonnet""#), "{argv}");
+}
+
+/// A pick that can't run isn't handed to the pool either, in a repository with a default. With the default taken away it
+/// is, as before.
+#[tokio::test]
+async fn repo_agent_queue_keeps_a_pick_that_cant_run_until_the_default_is_cleared() {
+    let a = setup().await;
+    commands(&a, FAKE, "/nonexistent/pi").await;
+    agents(
+        &a,
+        &[("AGENT_KIND_CLAUDE", "opus"), ("AGENT_KIND_PI", "m9")],
+    )
+    .await;
+    let dir = a.work.path();
+    default_agent(&a, dir, Some(("AGENT_KIND_CLAUDE", "sonnet"))).await;
+    let one = issue_of(&a, "bug").await;
+    add_named(&a, &one, ("AGENT_KIND_PI", "m9")).await;
+    control(&a, &one, "WORK_CONTROL_STARTED").await;
+    says(&a, dir, "the picked agent (pi, m9) can't run").await;
+    passes(&a, &one).await;
+    assert_eq!(item(&a, &one).await.0, "queued");
+    assert_eq!(threads(&a, WAITS).await.len(), 1);
+    default_agent(&a, dir, None).await;
+    let (_, _, agent) = item_until(&a, &one, |i| i.0 == "running").await;
+    assert_eq!(agent, Some(0), "the pool's turn");
+}
+
+/// The pool has nothing to do with a default's item: neither a full one nor an empty one holds it.
+#[tokio::test]
+async fn repo_agent_queue_needs_no_pool() {
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    let parent = tempfile::tempdir().unwrap();
+    // The runner's order: `b`'s head finds the pool full before `c`'s and `d`'s are looked at.
+    let dirs = ["a", "b", "c", "d"].map(|d| parent.path().join(d));
+    let mut issues = vec![];
+    for dir in &dirs {
+        std::fs::create_dir(dir).unwrap();
+        issues.push(issue_in(&a, dir).await);
+    }
+    queue(&a, &issues[0]).await;
+    item_until(&a, &issues[0], |i| i.0 == "running").await;
+    queue(&a, &issues[1]).await;
+    says(&a, &dirs[1], "runs Issue").await;
+    default_agent(&a, &dirs[2], Some(("AGENT_KIND_PI", "m9"))).await;
+    queue(&a, &issues[2]).await;
+    item_until(&a, &issues[2], |i| i.0 == "running").await;
+
+    agents(&a, &[]).await;
+    default_agent(&a, &dirs[3], Some(("AGENT_KIND_PI", "m8"))).await;
+    queue(&a, &issues[3]).await;
+    item_until(&a, &issues[3], |i| i.0 == "running").await;
+    assert_eq!(item(&a, &issues[1]).await.0, "queued");
+}
+
+/// Each waiting item says which agent it will run on and why that one.
+#[tokio::test]
+async fn repo_agent_list_says_which_agent_and_where_it_comes_from() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    agents(&a, &[("AGENT_KIND_PI", "qwen")]).await;
+    let planned = issue(&a, true).await;
+    let (_, work) = start_setup(&a, &planned).await;
+    through_plan_with(&a, &work, "DECISION_APPROVE", crate::goals::GROUPS).await;
+    ready(&a, &planned).await;
+    a.ok("WorkService/AddWork", json!({ "issueId": planned }))
+        .await;
+    let [none, picked] = [issue_of(&a, "bug").await, issue_of(&a, "bug").await];
+    add(&a, &none).await;
+    add_named(&a, &picked, ("AGENT_KIND_PI", "qwen")).await;
+
+    let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
+    let mut shows = async |issue: &str, source: &str, agent: serde_json::Value| {
+        let want = (json!(source), agent);
+        let mut last = Default::default();
+        let wait = async {
+            while let Some(v) = rx.recv().await {
+                let repos = v["repositories"].as_array().cloned().unwrap_or_default();
+                let mut items = repos
+                    .iter()
+                    .flat_map(|r| r["items"].as_array().cloned().unwrap_or_default());
+                let i = items.find(|i| i["issueId"] == issue).unwrap_or_default();
+                last = (i["agentSource"].clone(), i["runsOn"].clone());
+                if last == want {
+                    return;
+                }
+            }
+        };
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), wait).await;
+        assert_eq!(last, want);
+        // Only a change sends the list again.
+        a.ok(
+            "IssueService/AddIssueComment",
+            json!({ "id": issue, "body": "again" }),
+        )
+        .await;
+    };
+    let claude = json!({ "kind": "AGENT_KIND_CLAUDE", "model": "opus" });
+    let pi = json!({ "kind": "AGENT_KIND_PI", "model": "qwen" });
+    shows(&none, "AGENT_SOURCE_POOL", serde_json::Value::Null).await;
+    default_agent(&a, a.work.path(), Some(("AGENT_KIND_CLAUDE", "opus"))).await;
+    shows(&none, "AGENT_SOURCE_DEFAULT", claude).await;
+    shows(&picked, "AGENT_SOURCE_PICK", pi).await;
+    shows(
+        &planned,
+        "AGENT_SOURCE_GOAL",
+        json!({ "kind": "AGENT_KIND_CLAUDE" }),
+    )
+    .await;
+}
+
+/// The point of contact hears which agent the issue it queued will run on.
+#[tokio::test]
+async fn repo_agent_list_is_what_queue_add_answers() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    agents(&a, &[]).await;
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "agents": { "contact": "AGENT_KIND_CLAUDE", "contactDecides": true } } }),
+    )
+    .await;
+    let contact = a
+        .ok(
+            "WorkService/SetOrchestration",
+            json!({ "cwd": a.work.path(), "on": true }),
+        )
+        .await["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let queue_add = async || {
+        let id = issue_of(&a, "bug").await;
+        ready(&a, &id).await;
+        let args = json!({ "issue": id, "one_shot": true });
+        mcp(&a.socket(), &a.token(), &contact, "queue_add", args).await
+    };
+    let r = queue_add().await;
+    assert!(
+        r.starts_with("queued.") && r.contains("no default agent"),
+        "{r}"
+    );
+    default_agent(&a, a.work.path(), Some(("AGENT_KIND_PI", "m9"))).await;
+    let r = queue_add().await;
+    assert!(r.contains("the repository's default agent (pi, m9)"), "{r}");
+}

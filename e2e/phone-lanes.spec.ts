@@ -428,3 +428,25 @@ test('a tap on the burnup shows that day', async ({ page, baseURL, storageState 
 	}
 	await api(page, 'LocalService/RemoveRepo', { path: dir });
 });
+
+test("a lane's Set up goal opens on the default agent, and starts another when it is picked", async ({ page }) => {
+	const { dir, issue } = await added(page);
+	const { lane } = await ok(page, 'IssueService/CreateLane', { cwd: dir, name: 'Alpha' });
+	await ok(page, 'IssueService/SetIssueLane', { id: issue, laneId: lane.id });
+	await ok(page, 'SettingsService/ChangeSetting', { repoAgent: { cwd: dir, agent: { kind: 'AGENT_KIND_CLAUDE', model: 'opus' } } });
+	const starts = async (what: object) => {
+		const sent = new Promise((got) =>
+			page.route('**/anvil.v1.GoalService/StartLaneSetup', (route) => (got(route.request().postDataJSON()), route.fulfill({ status: 400, json: { code: 'failed_precondition', message: 'Not in this test.' } })), { times: 1 })
+		);
+		await sheet(page, 'Set up goal').getByRole('button', { name: 'Start' }).tap();
+		expect(await sent).toMatchObject(what);
+	};
+	await page.goto(`/lane?id=${lane.id}`);
+	await page.getByRole('button', { name: 'Set up goal', exact: true }).tap();
+	const agent = sheet(page, 'Set up goal').getByLabel('Agent');
+	await expect(agent.locator('option:checked')).toHaveText('Claude Code · opus');
+	await starts({ kind: 'claude', model: 'opus' });
+	await agent.selectOption({ label: 'pi · local/fast' });
+	await starts({ kind: 'pi', model: 'local/fast' });
+	await api(page, 'LocalService/RemoveRepo', { path: dir });
+});

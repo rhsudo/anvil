@@ -14605,3 +14605,96 @@ async fn a_renamed_issue_leaves_the_pr_branch_and_worktree_named_as_they_were() 
     assert_eq!(worktree(&a, &goal, 1), wt);
     assert!(wt.is_dir());
 }
+
+/// ANVIL-465: the starts that ask for no agent run on the repository's default, whatever CLI the session that asks runs.
+#[tokio::test]
+async fn repo_agent_starts_goals_and_follow_ups() {
+    let a = setup().await;
+    repository(&a);
+    let repo = start(&a, a.work.path(), "repo").await;
+    let tool =
+        async |name: &str, args: Value| mcp(&a.socket(), &a.token(), &repo, name, args).await;
+    // Set up on an agent of the reader's own choice, before there was a default.
+    let picked = issue(&a, true).await;
+    let r = a
+        .ok(
+            "GoalService/StartSetup",
+            json!({ "issueId": picked, "kind": "pi", "model": "m1" }),
+        )
+        .await;
+    let own = r["goal"]["id"].as_str().unwrap().to_owned();
+    let work = r["sessionId"].as_str().unwrap().to_owned();
+    through_plan_with(&a, &work, "DECISION_APPROVE", GROUPS).await;
+    set_aside(&a, &work).await;
+    default_agent(&a, a.work.path(), Some(("AGENT_KIND_PI", "m9"))).await;
+
+    // Its group runs on the goal's own, not on the asking session's CLI.
+    let r = tool("group_start", json!({ "goal": own, "n": 1 })).await;
+    assert!(r.starts_with("started group 1"), "{r}");
+    let session = group(&get_goal(&a, &own).await, 1)["sessionId"].clone();
+    let argv_of = async |session: &Value| -> String {
+        sqlx::query_scalar("SELECT argv FROM terminals WHERE id = ?")
+            .bind(session.as_str().unwrap())
+            .fetch_one(&a.pool().await)
+            .await
+            .unwrap()
+    };
+    let argv = argv_of(&session).await;
+    assert!(argv.contains(r#""--model","m1""#), "{argv}");
+
+    let on_default = async |goal: &str| {
+        let g = get_goal(&a, goal).await["goal"].clone();
+        assert_eq!((&g["kind"], &g["model"]), (&json!("pi"), &json!("m9")));
+        let argv = setup_argv(&a, goal).await.1;
+        assert!(argv.contains(r#""--model","m9""#), "{argv}");
+    };
+    let second = issue(&a, true).await;
+    let made = created(&tool("goal_create", json!({ "issue": second })).await);
+    on_default(&made).await;
+
+    let r = a.ok("WorkService/FollowUp", json!({ "goalId": own })).await;
+    let s = session_until(&a.base, r["sessionId"].as_str().unwrap(), |_| true).await;
+    assert_eq!((&s["kind"], &s["purpose"]), (&json!("pi"), &json!("issue")));
+    // The goal's own CLI is pi too: only the model tells the default from it.
+    let argv = argv_of(&r["sessionId"]).await;
+    assert!(argv.contains(r#""--model","m9""#), "{argv}");
+
+    let r = tool(
+        "goal_end",
+        json!({ "goal": own, "reason": "scope changed" }),
+    )
+    .await;
+    assert!(r.starts_with("ended"), "{r}");
+    let next = created(&tool("goal_continue", json!({ "goal": own })).await);
+    on_default(&next).await;
+}
+
+/// Plan councils and reviews keep Settings › AI's agent.
+#[tokio::test]
+async fn repo_agent_starts_no_review_and_no_council() {
+    let a = setup().await;
+    repository(&a);
+    default_agent(&a, a.work.path(), Some(("AGENT_KIND_PI", "m9"))).await;
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "reviewSession": { "kind": "AGENT_KIND_CLAUDE", "model": "r1" } } }),
+    )
+    .await;
+    let (goal, _) = ready_here(&a, GROUPS).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    finished(&a, &session).await;
+    a.review_session(0).await;
+    let ran: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT purpose, kind, argv FROM terminals WHERE purpose IN ('council', 'review') ORDER BY purpose",
+    )
+    .fetch_all(&a.pool().await)
+    .await
+    .unwrap();
+    let purposes: Vec<&str> = ran.iter().map(|r| r.0.as_str()).collect();
+    assert_eq!(purposes, ["council", "review"]);
+    for (purpose, kind, argv) in &ran {
+        assert_eq!(kind, "claude", "{purpose}");
+        assert!(argv.contains(r#""--model","r1""#), "{purpose}: {argv}");
+    }
+}

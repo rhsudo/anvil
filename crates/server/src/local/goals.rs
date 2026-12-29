@@ -18,11 +18,11 @@ pub(crate) use group::add_worktree;
 pub use group::finish::finish_group;
 pub use group::sync::{Landed, Stop, sync};
 pub use group::trusted;
-pub(crate) use work::{OPEN_PR_LIMIT, ready_agent};
+pub(crate) use work::{OPEN_PR_LIMIT, pool_pick, ready_agent};
 
 use std::collections::{HashMap, HashSet};
 
-use crate::actors::AppError;
+use crate::actors::{AppError, SettingsActor};
 use crate::forge::{Forge, Forges, forge_for};
 use crate::local::inbox::Settles;
 use crate::local::issues::Issues;
@@ -417,6 +417,8 @@ pub struct GoalsServer {
     issues: Issues,
     /// The review queue: a PR the reader snoozed or muted holds no slot of the work queue's PR limit.
     queue: Handle<crate::review::queue::QueueActor>,
+    /// Asked for a repository's default agent.
+    settings: Handle<SettingsActor>,
     /// Goals whose group is being started, closed or verified off the loop: one at a time per goal.
     busy: HashSet<String>,
     /// Each running finish_group's or run_tests' Stop, by goal.
@@ -443,8 +445,9 @@ pub struct GoalsServer {
     probes: HashMap<String, work::Probe>,
     /// Agents the reader was told were skipped, until they run again.
     noticed: HashSet<i64>,
-    /// Queued issues whose named agent the reader was told was passed over, until they run.
-    passed: HashSet<String>,
+    /// Queued issues whose agent, named or their repository's default, the reader was told can't run, with that agent:
+    /// told once for each, until they run.
+    passed: HashMap<String, work::Pick>,
     /// Sessions of queued goals whose stop the reader was told about.
     told: HashSet<String>,
     /// Why each started repository's head didn't start in the last pass, by its folder.
@@ -836,6 +839,7 @@ impl Goals {
         forges: Handle<Forges>,
         queue: Handle<crate::review::queue::QueueActor>,
         clock: Clock,
+        settings: Handle<SettingsActor>,
     ) -> ChildSpec {
         ChildSpec::worker(
             "goals",
@@ -851,8 +855,20 @@ impl Goals {
                 inbox,
                 queue,
                 clock,
+                settings,
             ),
         )
+    }
+
+    /// The default agent of the repository `cwd` is in, if it has one.
+    pub async fn repo_agent(
+        &self,
+        cwd: &str,
+    ) -> Result<Option<crate::proto::anvil::v1::Agent>, AppError> {
+        self.server
+            .send(goal::RepoAgent(cwd.to_owned()))
+            .await
+            .map_err(down)?
     }
 
     /// Puts up a proposal on the shared board and waits for the reader.
@@ -2402,6 +2418,8 @@ pub mod goal {
         pub reader_merges: bool,
         pub actor: Actor,
     }
+    /// The default agent of the repository the folder is in.
+    pub struct RepoAgent(pub String);
     pub struct SetWorkAgent {
         pub issue_id: String,
         pub agent: Option<crate::proto::anvil::v1::Agent>,
@@ -2501,6 +2519,7 @@ pub mod goal {
         SetWorkMerge => Result<(), AppError>;
         SetWorkControl => Result<(), AppError>;
         SetWorkAgent => Result<(), AppError>;
+        RepoAgent => Result<Option<crate::proto::anvil::v1::Agent>, AppError>;
         MergeTarget => Result<crate::local::merge::Target, AppError>;
         MergeCandidates => Result<Vec<String>, AppError>;
         Unanswered => Result<bool, AppError>;
@@ -2544,13 +2563,14 @@ impl GenServer for GoalsServer {
         crate::local::inbox::Inbox,
         Handle<crate::review::queue::QueueActor>,
         Clock,
+        Handle<SettingsActor>,
     );
     type Call = goal::Call;
     type Cast = goal::Cast;
     type Info = work::Info;
 
     async fn init(
-        (pool, forges, ledger, board, terminals, issues, work, inbox, queue, clock): Self::Args,
+        (pool, forges, ledger, board, terminals, issues, work, inbox, queue, clock, settings): Self::Args,
         ctx: &Ctx<Self>,
     ) -> Result<Self, String> {
         work::watch_ledger(ledger.watch(), ctx);
@@ -2564,6 +2584,7 @@ impl GenServer for GoalsServer {
             terminals,
             issues,
             queue,
+            settings,
             busy: HashSet::new(),
             no_container: HashMap::new(),
             stops: HashMap::new(),
@@ -2575,7 +2596,7 @@ impl GenServer for GoalsServer {
             starting: HashSet::new(),
             probes: HashMap::new(),
             noticed: HashSet::new(),
-            passed: HashSet::new(),
+            passed: HashMap::new(),
             told: HashSet::new(),
             holds: HashMap::new(),
             cleanups: HashMap::new(),
@@ -6002,6 +6023,7 @@ mod tests {
             terminals: Terminals::new(pool.clone()).unwrap(),
             issues: Issues::new(board.clone(), Ledger::default()),
             queue: Handle::new(),
+            settings: Handle::new(),
             board,
             busy: HashSet::new(),
             no_container: HashMap::new(),
@@ -6014,7 +6036,7 @@ mod tests {
             starting: HashSet::new(),
             probes: HashMap::new(),
             noticed: HashSet::new(),
-            passed: HashSet::new(),
+            passed: HashMap::new(),
             told: HashSet::new(),
             holds: HashMap::new(),
             cleanups: HashMap::new(),
@@ -6073,6 +6095,7 @@ mod tests {
             Handle::new(),
             Handle::new(),
             crate::review::queue::system_clock(),
+            Handle::new(),
         );
         let _root = crate::otp::Root::start(crate::ROOT_FLAGS, vec![spec])
             .await

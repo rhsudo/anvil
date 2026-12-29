@@ -69,7 +69,7 @@ test('the queue shows since you left, running and next', async ({ page }) => {
 	await expect(running).toHaveText([/Fix the build.*one-shot.*running/s]);
 	await expect(running.getByRole('link', { name: 'Goal' })).toHaveAttribute('href', /\/local\/goal\?id=.+/);
 	await expect(next).toHaveText([/Add a licence/]);
-	await expect(next.getByTestId('work-agent')).toHaveText('pi · qwen');
+	await expect(next.getByTestId('work-agent')).toHaveText('pi · qwen (named)');
 	await expect(section.getByTestId('work-status')).toContainText('Running: Fix the build');
 
 	// What ran, what was decided with its reason, and what waits, which opens.
@@ -156,5 +156,31 @@ test('the queue is reordered, controlled and orchestrated', async ({ page }) => 
 	await expect(state).toHaveText('Stopped');
 	// What runs is moved and removed by nobody.
 	await expect(section.getByRole('button', { name: /Fix the build/ })).toHaveCount(0);
+	await over(page, dir, ids);
+});
+
+test("a repository's default agent is picked, shown on what waits and cleared", async ({ page }) => {
+	await pool(page, { agents: POOL });
+	const { dir, ids } = await queued(page, { 'Nobody named': {}, 'Opus named': { agent: POOL[0] } });
+	await page.goto('/work');
+	const section = page.getByRole('region', { name: basename(dir), exact: true });
+	const field = section.getByLabel('Default agent', { exact: true });
+	const shown = section.getByTestId('work-agent');
+	await expect(field.locator('option:checked')).toHaveText(/^None/);
+	await expect(shown).toHaveText(["the pool's turn", 'Claude Code · opus (named)']);
+	await field.selectOption({ label: 'pi · qwen' });
+	await expect(shown).toHaveText(['pi · qwen (the default)', 'Claude Code · opus (named)']);
+	await fits(page, 'a default agent');
+	await page.reload();
+	await expect(field.locator('option:checked')).toHaveText('pi · qwen');
+
+	await page.goto('/overview');
+	const next = page.getByTestId('next-repo').filter({ hasText: basename(dir) });
+	await expect(next).toContainText('pi · qwen (the default)');
+	await expect(next).toContainText('Claude Code · opus (named)');
+
+	await page.goto('/work');
+	await field.selectOption({ index: 0 });
+	await expect(shown).toHaveText(["the pool's turn", 'Claude Code · opus (named)']);
 	await over(page, dir, ids);
 });

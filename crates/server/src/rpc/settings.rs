@@ -260,6 +260,20 @@ impl SettingsService for SettingsSvc {
         })
     }
 
+    async fn get_repo_agent(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetRepoAgentRequest>,
+    ) -> ServiceResult<GetRepoAgentResponse> {
+        let agent = crate::actors::repo_agent(&self.actor, &request.to_owned_message().cwd)
+            .await
+            .map_err(app_error)?;
+        Response::ok(GetRepoAgentResponse {
+            agent: agent.into(),
+            ..Default::default()
+        })
+    }
+
     async fn change_setting(
         &self,
         _: RequestContext,
@@ -267,10 +281,16 @@ impl SettingsService for SettingsSvc {
     ) -> ServiceResult<ChangeSettingResponse> {
         use crate::proto::anvil::v1::__buffa::oneof::change_setting_request::Change;
         use crate::proto::anvil::v1::__buffa::oneof::change_setting_response::Outcome;
-        let change = request
+        let mut change = request
             .to_owned_message()
             .change
             .ok_or_else(|| app_error(AppError::Invalid("Say which setting to change.".into())))?;
+        // Here, not in the actor: git answers for the folder.
+        if let Change::RepoAgent(r) = &mut change
+            && !r.cwd.is_empty()
+        {
+            r.cwd = crate::actors::main_folder(&r.cwd).await;
+        }
         let forgejo = matches!(
             change,
             Change::ForgejoAddress(_) | Change::WatchedRepos(_) | Change::PrInactivityDays(_)

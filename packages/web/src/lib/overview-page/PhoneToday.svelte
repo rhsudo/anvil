@@ -3,7 +3,7 @@
 	// priorities, milestones, the pull request lanes, the sessions and the starred repositories.
 	import { resolve } from '$app/paths';
 	import { PhoneRow, ProgressBar, phone, toneText, type LaneData } from '@anvil/design-system';
-	import { agentLabel } from '#lib/agents.ts';
+	import { runsOnLabel } from '#lib/agents.ts';
 	import { NO_MILESTONE, dueDate, overdue } from '#lib/board.ts';
 	import { assistant } from '#lib/mode.svelte.ts';
 	import { forecastWords, issueStateTone, nowCard, prCiWord } from '#lib/overview.ts';
@@ -104,7 +104,7 @@
 			<div data-testid="next-repo">
 				<p class="flex justify-between gap-3 border-b border-border bg-muted/30 px-4 py-2 font-sans text-[14px]"><span class="min-w-0 truncate font-[550]">{r.name || folderName(r.cwd)}</span><span class="flex-none text-muted-foreground">{r.openPrs} of {r.prLimit} open PRs</span></p>
 				<ol>
-					{#each r.items as i (i.issueId || i.goalId)}<li><PhoneRow title={i.title} sub={i.agent ? agentLabel(i.agent) : 'the pool picks'} href={i.issueId ? issueHref(i.issueId) : undefined} /></li>{:else}<li class={quiet}>Nothing queued.</li>{/each}
+					{#each r.items as i (i.issueId || i.goalId)}<li><PhoneRow title={i.title} sub={runsOnLabel(i)} href={i.issueId ? issueHref(i.issueId) : undefined} /></li>{:else}<li class={quiet}>Nothing queued.</li>{/each}
 				</ol>
 			</div>
 		{:else}<p class={quiet}>Nothing queued.</p>{/each}

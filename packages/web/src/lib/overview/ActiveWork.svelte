@@ -4,7 +4,7 @@
 	import { PaneTitle, ProgressBar, toneText } from '@anvil/design-system';
 	import { DashboardPriority, type DashboardIssue, type DashboardNow } from '../../client/anvil/v1/overview_pb.ts';
 	import type { WorkRepository } from '../../client/anvil/v1/work_pb.ts';
-	import { agentLabel } from '../agents.ts';
+	import { runsOnLabel } from '../agents.ts';
 	import { folderName, showInDock } from '../terminals.svelte.ts';
 	import { issueStateTone, nowCard, prCiWord } from '../overview.ts';
 	import { goalHref, issueHref } from '../overview-page/words.ts';
@@ -67,7 +67,7 @@
 									<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- issueHref() resolves the route -->
 									<a class="hover:underline" href={issueHref(i.issueId)}>{i.title}</a>
 								{:else}{i.title}{/if}
-								<span class="text-muted-foreground"> · {i.agent ? agentLabel(i.agent) : 'the pool picks'}</span>
+								<span class="text-muted-foreground"> · {runsOnLabel(i)}</span>
 							</li>
 						{:else}
 							<li class="list-none text-muted-foreground">Nothing queued.</li>

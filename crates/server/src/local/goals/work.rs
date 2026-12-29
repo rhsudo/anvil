@@ -17,8 +17,8 @@ use crate::local::terminals::Terminals;
 use crate::otp::{Ctx, HandleCall, Reply};
 use crate::proto::anvil::v1 as pb;
 use crate::proto::anvil::v1::{
-    Agent, AgentKind, Orchestration, WatchTerminalsResponse, WatchWorkResponse, WorkControl,
-    WorkItem, WorkRepository, WorkState,
+    Agent, AgentKind, AgentSource, Orchestration, WatchTerminalsResponse, WatchWorkResponse,
+    WorkControl, WorkItem, WorkRepository, WorkState,
 };
 use anvil_core::local::goal::{Owner, Progress, SetupBy};
 use anvil_core::local::issue::{State as IssueState, Type as IssueType};
@@ -312,6 +312,15 @@ fn agent_label(i: i64, agent: &Agent) -> String {
     format!("agent {} ({}, {model})", i + 1, kind_of(agent).as_str())
 }
 
+/// A named agent as the reader reads it: "(kind, model)".
+fn pick_words((kind, model): &Pick) -> String {
+    let model = match model.as_str() {
+        "" => "its default model",
+        m => m,
+    };
+    format!("({}, {model})", kind.as_str())
+}
+
 impl GoalsServer {
     /// A repository's queue control: `Stopped` when the reader never set one.
     async fn control(&self, cwd: &str) -> Result<Control, sqlx::Error> {
@@ -514,6 +523,8 @@ impl GoalsServer {
             starts: self.goal_starts().await?,
             ..Default::default()
         };
+        // The current repository's, read once for its items.
+        let mut default = None;
         for ListRow {
             cwd,
             issue_id,
@@ -534,22 +545,37 @@ impl GoalsServer {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| cwd.clone()),
-                    cwd,
+                    cwd: cwd.clone(),
                     ..Default::default()
                 });
+                default = self.repo_default(&cwd).await?;
             }
             let item = item_of(issue_id, lane_id)?;
+            let state = Stage::parse(&s)?;
+            let pick = named(&agent_kind, agent_model)?;
+            let (source, runs_on) = self
+                .runs_on(
+                    &item,
+                    state,
+                    one_shot,
+                    &goal_id,
+                    pick.as_ref(),
+                    default.as_ref(),
+                )
+                .await?;
             if let Some(r) = out.repositories.last_mut() {
                 r.items.push(WorkItem {
                     issue_id: item.issue().unwrap_or_default().to_owned(),
                     lane_id: item.lane().unwrap_or_default(),
                     title,
-                    state: Stage::parse(&s)?.wire().into(),
+                    state: state.wire().into(),
                     goal_id,
                     one_shot,
                     reader_merges,
-                    agent: named(&agent_kind, agent_model)?.map(wire_agent).into(),
+                    agent: pick.map(wire_agent).into(),
                     automated,
+                    runs_on: runs_on.map(wire_agent).into(),
+                    agent_source: source.into(),
                     ..Default::default()
                 });
             }
@@ -602,6 +628,46 @@ impl GoalsServer {
             })
             .collect();
         Ok(out)
+    }
+
+    /// The agent a listed item will run on, and where that comes from: a goal's own (a running item is its goal's), else
+    /// its pick, its repository's default, or the pool's turn, which names none before its start.
+    async fn runs_on(
+        &self,
+        item: &Owner,
+        state: Stage,
+        one_shot: bool,
+        goal_id: &str,
+        pick: Option<&Pick>,
+        default: Option<&Pick>,
+    ) -> Result<(AgentSource, Option<Pick>), AppError> {
+        let goal = match (state, one_shot) {
+            (Stage::Running, _) => Some(goal_id.to_owned()),
+            (_, false) => self.live_goal(item).await?,
+            (_, true) => None,
+        };
+        if goal.is_some() || !one_shot {
+            let row: Option<(String, String)> =
+                sqlx::query_as("SELECT kind, model FROM goals WHERE id = ?")
+                    .bind(goal)
+                    .fetch_optional(&self.pool)
+                    .await?;
+            let own = row.map_or(Ok(None), |(k, m)| named(&k, m))?;
+            return Ok((AgentSource::AGENT_SOURCE_GOAL, own));
+        }
+        if let Some(pick) = pick {
+            return Ok((AgentSource::AGENT_SOURCE_PICK, Some(pick.clone())));
+        }
+        Ok(match default {
+            Some(agent) => (AgentSource::AGENT_SOURCE_DEFAULT, Some(agent.clone())),
+            None => (AgentSource::AGENT_SOURCE_POOL, None),
+        })
+    }
+
+    /// The default agent of the repository `cwd` is in.
+    async fn repo_default(&self, cwd: &str) -> Result<Option<Pick>, AppError> {
+        let agent = crate::actors::repo_agent(&self.settings, cwd).await?;
+        Ok(agent.as_ref().map(pool_pick))
     }
 
     /// A listed repository's status, in order: an item runs; nothing is queued; the queue is stopped; Quiet mode; the
@@ -814,7 +880,30 @@ impl GoalsServer {
             &Actor::Session(session.to_owned()),
         )
         .await?;
-        Ok("queued.".into())
+        let list = self.work_list().await?;
+        let item = list
+            .repositories
+            .iter()
+            .flat_map(|r| &r.items)
+            .find(|i| i.issue_id == issue_id);
+        let on = item.and_then(|i| {
+            let agent = i.runs_on.as_option().map(|a| pick_words(&pool_pick(a)));
+            let agent = agent.unwrap_or_default();
+            Some(match i.agent_source.as_known()? {
+                AgentSource::AGENT_SOURCE_DEFAULT => {
+                    format!(" It runs on the repository's default agent {agent}.")
+                }
+                AgentSource::AGENT_SOURCE_GOAL => format!(" It runs on its goal's agent {agent}."),
+                AgentSource::AGENT_SOURCE_POOL => {
+                    " It runs on the next agent of Settings › Agents in turn: the repository has no default agent."
+                        .into()
+                }
+                AgentSource::AGENT_SOURCE_PICK | AgentSource::AGENT_SOURCE_UNSPECIFIED => {
+                    return None;
+                }
+            })
+        });
+        Ok(format!("queued.{}", on.unwrap_or_default()))
     }
 
     pub(super) async fn publish_work(&self) {
@@ -1570,8 +1659,8 @@ impl GoalsServer {
         Ok(recorded)
     }
 
-    /// A goal's Follow-up: a New issue session in its repository, with its CLI, kept so the inbox says what to do with
-    /// its saved issue (`tell_follow_ups`).
+    /// A goal's Follow-up: a New issue session in its repository, on the repository's default agent, else with the
+    /// goal's CLI, kept so the inbox says what to do with its saved issue (`tell_follow_ups`).
     async fn follow_up(&self, goal_id: &str) -> Result<String, AppError> {
         let row: Option<(String, String, String)> =
             sqlx::query_as("SELECT cwd, title, kind FROM goals WHERE id = ?")
@@ -1579,6 +1668,10 @@ impl GoalsServer {
                 .fetch_optional(&self.pool)
                 .await?;
         let (cwd, title, kind) = row.ok_or_else(|| AppError::Invalid("No such goal.".into()))?;
+        let (kind, model) = match self.repo_default(&cwd).await? {
+            Some((kind, model)) => (kind.as_str().to_owned(), model),
+            None => (kind, String::new()),
+        };
         let parsed = Kind::parse(&kind)
             .ok_or_else(|| AppError::Invalid(format!("The goal's CLI is {kind:?}.")))?;
         let command = self.terminals.command(parsed).await?;
@@ -1595,7 +1688,7 @@ impl GoalsServer {
                 cwd,
                 prompt,
                 command,
-                model: String::new(),
+                model,
                 size: (0, 0),
                 purpose: crate::local::terminals::Purpose::Issue,
                 driver: crate::local::terminals::Driver::Unattended,
@@ -1812,6 +1905,16 @@ impl HandleCall<goal::SetWorkAgent> for GoalsServer {
         let r = self.set_work_agent(&m.issue_id, m.agent).await;
         self.run_queue(me).await;
         Reply::now(r)
+    }
+}
+
+impl HandleCall<goal::RepoAgent> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::RepoAgent,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::RepoAgent> {
+        Reply::now(crate::actors::repo_agent(&self.settings, &m.0).await)
     }
 }
 
@@ -2054,7 +2157,7 @@ struct ListRow {
 }
 
 /// An issue's named agent: its CLI and model, as picked.
-pub(super) type Pick = (Kind, String);
+pub(crate) type Pick = (Kind, String);
 
 /// `work_queue.agent_kind` and `agent_model` as a pick, parsed once: empty is none.
 fn named(kind: &str, model: String) -> Result<Option<Pick>, sqlx::Error> {
@@ -2106,15 +2209,23 @@ struct Running {
     item: Owner,
     cwd: String,
     goal_id: String,
-    /// Its pool agent's index; -1 when it runs with no pool agent (adopted, or its named agent).
+    /// Its pool agent's index; -1 when it runs with no pool agent (adopted, or its named or default agent).
     agent: i64,
-    /// Its named agent, kept while that runs it.
+    /// Its named or default agent, kept while that runs it.
     pick: Option<Pick>,
 }
 
 /// A pool agent's CLI and model, as a pick compares them.
-fn pool_pick(agent: &Agent) -> Pick {
+pub(crate) fn pool_pick(agent: &Agent) -> Pick {
     (kind_of(agent), agent.model.trim().to_owned())
+}
+
+/// What a queued one-shot starts on.
+enum RunsOn<'a> {
+    /// Pool agent `agent`, which clears its pick and moves the turn to `next`.
+    Pool { agent: i64, next: i64 },
+    /// Its named agent or its repository's default: the turn is left alone.
+    Named(&'a Pick),
 }
 
 /// A queued head's start: it left the queue (the issue can't start), or its goal runs, or its session didn't start.
@@ -2291,25 +2402,22 @@ impl GoalsServer {
                 self.hold(&cwd, Hold::AnotherGoal { goal, title });
                 continue;
             }
-            if let Some(notes) = &full {
-                self.hold(&cwd, Hold::NoAgent(notes.clone()));
-                continue;
-            }
             let mut notes = vec![];
-            // Its named agent runs it, unless that is busy (it waits) or can't run (the pool's turn takes it).
-            if let Some(pick) = self.pick_of(&issue_id).await? {
+            let default = self.repo_default(&cwd).await?;
+            // Its named agent runs it, else its repository's default. Busy, the item waits; one that can't run is waited
+            // for too in a repository with a default, and passed over for the pool's turn in one without.
+            let own = self.pick_of(&issue_id).await?;
+            let whose = match own {
+                Some(_) => "picked agent",
+                None => "repository's default agent",
+            };
+            if let Some(pick) = own.or_else(|| default.clone()) {
                 let busy = using.contains(&pick)
                     || using.iter().filter(|(k, _)| *k == pick.0).count()
                         >= crate::local::terminals::CLI_RUNS;
                 let agent = wire_agent(pick.clone());
-                let picked = format!(
-                    "the picked agent ({}, {})",
-                    pick.0.as_str(),
-                    match pick.1.as_str() {
-                        "" => "its default model",
-                        m => m,
-                    }
-                );
+                let words = pick_words(&pick);
+                let picked = format!("the {whose} {words}");
                 let mut wait = format!("{picked} is busy");
                 let why = match busy {
                     true => None,
@@ -2322,7 +2430,8 @@ impl GoalsServer {
                         Ready::Yes => match self.start_head(&issue_id, &agent, &cwd).await? {
                             HeadStart::Left => continue,
                             HeadStart::Started(goal) => {
-                                self.mark_running(&issue_id, &goal, None, None).await?;
+                                self.mark_running(&issue_id, &goal, RunsOn::Named(&pick))
+                                    .await?;
                                 self.passed.remove(&issue_id);
                                 let what = named_item(&Owner::Issue(issue_id.clone()));
                                 shares(&mut busy_agents, &mut holding, &pick, &what);
@@ -2342,26 +2451,42 @@ impl GoalsServer {
                     self.hold(&cwd, Hold::NoAgent(vec![wait]));
                     continue;
                 };
-                notes.push(format!("{picked} was passed over: {why}"));
-                if self.passed.insert(issue_id.clone()) {
-                    let model = match pick.1.as_str() {
-                        "" => "its default model",
-                        m => m,
+                let waits = default.is_some();
+                if self.passed.get(&issue_id) != Some(&pick) {
+                    self.passed.insert(issue_id.clone(), pick);
+                    let (subject, body) = match waits {
+                        true => (
+                            "A queued issue waits for its agent",
+                            format!(
+                                "Issue {issue_id} waits, and its repository's queue with it: the {whose} {words} can't \
+                                 run: {why}. Anvil checks it again every minute. To go on without it, change the \
+                                 repository's default agent on the Work queue page, or name another agent on the \
+                                 issue's page."
+                            ),
+                        ),
+                        false => (
+                            "A picked agent was passed over",
+                            format!(
+                                "Issue {issue_id}'s picked agent {words} was passed over: {why}. The pool's next agent \
+                                 takes it."
+                            ),
+                        ),
                     };
-                    let body = format!(
-                        "Issue {issue_id}'s picked agent ({}, {model}) was passed over: {why}. The pool's next agent \
-                         takes it.",
-                        pick.0.as_str()
-                    );
-                    self.post(
-                        &cwd,
-                        Settles::Item(issue_id.clone()),
-                        false,
-                        "A picked agent was passed over",
-                        body,
-                    )
-                    .await;
+                    self.post(&cwd, Settles::Item(issue_id.clone()), waits, subject, body)
+                        .await;
                 }
+                if waits {
+                    self.hold(
+                        &cwd,
+                        Hold::NoAgent(vec![format!("{picked} can't run: {why}")]),
+                    );
+                    continue;
+                }
+                notes.push(format!("{picked} was passed over: {why}"));
+            }
+            if let Some(notes) = &full {
+                self.hold(&cwd, Hold::NoAgent(notes.clone()));
+                continue;
             }
             if agents.is_empty() {
                 notes.push("the pool has no agents".into());
@@ -2409,7 +2534,7 @@ impl GoalsServer {
                     }
                     HeadStart::Started(goal) => {
                         let next = skipped.unwrap_or((i + 1) % n);
-                        self.mark_running(&issue_id, &goal, Some(i), Some(next))
+                        self.mark_running(&issue_id, &goal, RunsOn::Pool { agent: i, next })
                             .await?;
                         self.noticed.remove(&i);
                         self.passed.remove(&issue_id);
@@ -3183,25 +3308,27 @@ impl GoalsServer {
         }
     }
 
-    /// The item runs: on pool agent `agent`, which clears its pick and moves the turn to `next`; or (`None`) on its
-    /// named agent, the pick kept and the turn left alone.
+    /// The item runs. The agent it runs on is kept with it: the next passes read there what is busy.
     async fn mark_running(
         &self,
         issue_id: &str,
         goal_id: &str,
-        agent: Option<i64>,
-        next: Option<i64>,
+        on: RunsOn<'_>,
     ) -> Result<(), AppError> {
+        let (agent, next, (kind, model)) = match on {
+            RunsOn::Pool { agent, next } => (Some(agent), Some(next), ("", "")),
+            RunsOn::Named((kind, model)) => (None, None, (kind.as_str(), model.as_str())),
+        };
         let mut tx = crate::begin(&self.pool).await?;
         sqlx::query(
-            "UPDATE work_queue SET state = ?, goal_id = ?, agent = ?, position = 0, \
-             agent_kind = CASE WHEN ?4 IS NULL THEN agent_kind ELSE '' END, \
-             agent_model = CASE WHEN ?4 IS NULL THEN agent_model ELSE '' END WHERE issue_id = ?5",
+            "UPDATE work_queue SET state = ?, goal_id = ?, agent = ?, position = 0, agent_kind = ?, agent_model = ? \
+             WHERE issue_id = ?",
         )
         .bind(Stage::Running.as_str())
         .bind(goal_id)
         .bind(agent)
-        .bind(agent)
+        .bind(kind)
+        .bind(model)
         .bind(issue_id)
         .execute(&mut *tx)
         .await?;
@@ -3308,17 +3435,17 @@ async fn needs(terminals: &Terminals, agent: &Agent) -> Result<Result<Needs, Str
     )
 }
 
-/// `agent`'s CLI, once it is seen able to run; refused with why it can't.
-pub(crate) async fn ready_agent(terminals: &Terminals, agent: &Agent) -> Result<Kind, AppError> {
+/// `agent`'s CLI, once it is seen able to run; refused with why it can't, naming it `whose`.
+pub(crate) async fn ready_agent(
+    terminals: &Terminals,
+    agent: &Agent,
+    whose: &str,
+) -> Result<Kind, AppError> {
     let can = match needs(terminals, agent).await? {
         Ok((program, host)) => can_run(&program, host).await,
         Err(why) => Err(why),
     };
-    can.map_err(|why| {
-        AppError::Precondition(format!(
-            "The first agent in Settings › Agents can't run: {why}."
-        ))
-    })?;
+    can.map_err(|why| AppError::Precondition(format!("{whose} can't run: {why}.")))?;
     Ok(kind_of(agent))
 }
 

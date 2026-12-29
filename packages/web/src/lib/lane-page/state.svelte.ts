@@ -6,11 +6,12 @@ import { resolve } from '$app/paths';
 import { page } from '$app/state';
 import { ConnectError } from '@connectrpc/connect';
 import type { Tone } from '@anvil/design-system';
-import { agentChoices, loadAi } from '#lib/ai.svelte.ts';
+import { loadAi } from '#lib/ai.svelte.ts';
 import { goal as goals, issue as issues, work } from '#lib/api.ts';
 import { prParams } from '#lib/links.ts';
 import { goalPrHref, issuePrHref } from '#lib/prLinks.ts';
 import { keepTyped, takeTyped } from '#lib/signIn.ts';
+import { Starter } from '#lib/starter.svelte.ts';
 import { showInDock } from '#lib/terminals.svelte.ts';
 import type { GetLaneGoalResponse, Goal, LaneIssueMark } from '../../client/anvil/v1/goal_pb.ts';
 import type { GetLaneResponse, Issue, Lane, LaneEvent, LanePerson } from '../../client/anvil/v1/issue_pb.ts';
@@ -59,11 +60,7 @@ export class LanePage {
 	readonly canSetUp = $derived(!!this.lane && !this.lane.archived && !this.#ownGoals.some((g) => LIVE.includes(g.progress)));
 	/** Once the lane's goal is ready (its plan approved); Anvil refuses a second add with its reason. */
 	readonly canQueue = $derived(!!this.lane && !this.lane.archived && this.#ownGoals.some((g) => g.progress === 'ready'));
-	cli = $state<'claude' | 'pi'>('claude');
-	/** pi's model; empty is its default. */
-	piModel = $state('');
-	/** Every agent the phone offers, pi once for each model. */
-	readonly agents = $derived(agentChoices(this.piModel));
+	readonly starter = new Starter(() => this.got?.path ?? '');
 	starting = $state(false);
 
 	/** The goal's text while it is edited. */
@@ -119,17 +116,10 @@ export class LanePage {
 		this.choosing = true;
 		void loadAi();
 	};
-	/** The phone's pick, an agent and its model in one. */
-	get picked() {
-		return this.cli === 'pi' ? `pi ${this.piModel}` : this.cli;
-	}
-	set picked(value: string) {
-		[this.cli, this.piModel] = value.startsWith('pi ') ? ['pi', value.slice(3)] : ['claude', this.piModel];
-	}
 	setUpGoal = async () => {
 		this.starting = true;
 		const started = await this.#act(async () => {
-			const r = await goals.startLaneSetup({ laneId: BigInt(this.id), kind: this.cli, model: this.cli === 'pi' ? this.piModel : '' });
+			const r = await goals.startLaneSetup({ laneId: BigInt(this.id), kind: this.starter.cli, model: this.starter.model() });
 			showInDock(r.sessionId);
 		});
 		if (started) this.choosing = false;

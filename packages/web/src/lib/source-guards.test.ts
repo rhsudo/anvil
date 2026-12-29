@@ -105,10 +105,9 @@ void test('every page that offers pi offers its model', () => {
 	const offers = svelte.filter((s) => /'pi'/.test(s.text) && !['lib/settings-page/Desktop.svelte', 'lib/settings-page/Phone.svelte'].includes(s.path));
 	assert.ok(offers.some((s) => s.path === 'lib/NewTerminal.svelte'), 'the scan sees the pi choice');
 	assert.deepEqual(offers.filter((s) => !/<PiModel\b/.test(s.text)).map((s) => s.path), []);
-	// The phone's list of agents is made beside the call that starts one.
+	// The phone's list of agents is starter.svelte.ts's; a form with its own `pi` makes its own list of models.
 	const lists = all.filter((s) => s.path.endsWith('.svelte.ts') && /'pi'/.test(s.text) && /\.startTerminal\(/.test(s.text));
 	assert.deepEqual(lists.map((s) => [s.path, /\bpiModels\(/.test(s.text)]), [
-		['lib/new-issue/state.svelte.ts', true],
 		['lib/terminal/newSession.svelte.ts', true]
 	]);
 	// The picker's value is sent: every call that starts a session names its model.

@@ -1,8 +1,8 @@
 <!-- The work queue on a computer: Since you left, then a section for each repository. Its behaviour is state.svelte.ts's. -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { Banner, Button, EmptyState, IconButton, Toolbar, tag } from '@anvil/design-system';
-	import { agentLabel } from '#lib/agents.ts';
+	import { Banner, Button, EmptyState, IconButton, SelectField, Toolbar, tag } from '@anvil/design-system';
+	import { runsOnLabel } from '#lib/agents.ts';
 	import { assistant } from '#lib/mode.svelte.ts';
 	import { prHref, prLabel } from '#lib/prLinks.ts';
 	import { byTitle, endedLabel, inboxQuery } from '#lib/since.ts';
@@ -129,6 +129,13 @@
 					</Banner>
 				</div>
 			{/if}
+			{#if assistant()}
+				{@const agent = view.defaultAgent(r.cwd)}
+				<div class="flex items-center gap-3 border-b border-border px-4 py-2 text-[length:var(--type-control)]">
+					<span class="text-muted-foreground" title="Its queued issues and new sessions run on it, unless you name another. Plan councils and reviews run on Settings › AI's.">Default agent</span>
+					<div class="w-80 min-w-0"><SelectField ariaLabel="{r.name}'s default agent" compact value={agent.value} options={agent.options} onchange={(key: string) => view.setDefaultAgent(r.cwd, key)} /></div>
+				</div>
+			{/if}
 			<ol class="m-0 list-none p-0">
 				{#each r.items as item (itemKey(item))}
 					{@const at = queued.indexOf(item)}
@@ -143,7 +150,7 @@
 						<span class={tag} data-testid="work-kind">{item.oneShot ? 'one-shot' : 'goal'}</span>
 						{#if item.automated}<span class={tag} data-testid="work-automated" title="Anvil made this issue">automated</span>{/if}
 						{#if item.key}<span class="font-mono text-[11px] text-muted-foreground">{item.key}</span>{/if}
-						{#if item.agent && assistant()}<span class={tag} data-testid="work-agent" title="Its named agent">{agentLabel(item.agent)}</span>{/if}
+						{#if assistant()}<span class={tag} data-testid="work-agent" title="The agent it runs on">{runsOnLabel(item)}</span>{/if}
 						{#if item.state === WorkState.RUNNING}
 							{#if assistant()}<span class={tag}>running</span>{/if}
 							{#if item.goalId && assistant()}<a class="text-[length:var(--type-control)]" href="{resolve('/local/goal')}?id={item.goalId}">Goal</a>{/if}

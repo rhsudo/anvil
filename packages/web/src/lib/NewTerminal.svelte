@@ -30,10 +30,10 @@
 	<fieldset class="{seg} self-start">
 		<legend class="sr-only">Run</legend>
 		{#each form.kinds as k (k.kind)}
-			<label class={choice}><input class="absolute inset-0 cursor-pointer opacity-0" type="radio" name="kind" value={k.kind} checked={form.kind === k.kind} onchange={() => (form.picked = k.kind)} />{k.label}</label>
+			<label class={choice}><input class="absolute inset-0 cursor-pointer opacity-0" type="radio" name="kind" value={k.kind} checked={form.kind === k.kind} onchange={() => form.pick(k.kind)} />{k.label}</label>
 		{/each}
 	</fieldset>
-	{#if form.picksModel}<PiModel bind:value={form.model} disabled={form.busy} />{/if}
+	{#if form.picksModel}<PiModel bind:value={form.starter.piModel} disabled={form.busy} />{/if}
 	{#if form.kind !== 'shell'}
 		{#if form.asking || form.resume.trim()}
 			<TextField bind:value={form.resume} label="Resume a conversation (optional)" placeholder="Its id, from your {form.kind === 'claude' ? 'Claude Code' : 'pi'} setup" />

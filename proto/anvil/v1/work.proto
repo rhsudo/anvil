@@ -129,12 +129,30 @@ message WorkItem {
   // Was a queued item's goal set up ahead of its turn: the queue takes only goals the reader approved.
   reserved 8;
   reserved "goal_progress";
-  // Its named agent, as picked (a copy: later pool edits don't change it); unset: the pool's turn picks.
+  // Its named agent, as picked (a copy: later pool edits don't change it); unset: its repository's default agent,
+  // else the pool's turn.
   Agent agent = 9;
   // A lane's item (its goal, set up on the lane page; `issue_id` is empty, `title` is its goal's); 0 for an issue's.
   int64 lane_id = 10;
   // Its issue was made by Anvil (Issue.automated); false for a lane's item.
   bool automated = 11;
+  // The agent it will run on, or runs on: its named agent, its repository's default or its goal's. Unset while the
+  // pool's turn decides, at its start.
+  Agent runs_on = 12;
+  AgentSource agent_source = 13;
+}
+
+// Where a queued item's agent comes from.
+enum AgentSource {
+  AGENT_SOURCE_UNSPECIFIED = 0;
+  // Its own named agent.
+  AGENT_SOURCE_PICK = 1;
+  // Its repository's default (Settings.repo_agents).
+  AGENT_SOURCE_DEFAULT = 2;
+  // Its goal's, chosen as the goal was set up or, running, as it started.
+  AGENT_SOURCE_GOAL = 3;
+  // The next of Settings › Agents in turn: its repository has no default.
+  AGENT_SOURCE_POOL = 4;
 }
 
 // One repository's queue: running first, then queued, in order.
@@ -269,7 +287,7 @@ message AddWorkRequest {
   bool one_shot = 3;
   // "I merge this one": the point of contact never merges its PR.
   bool reader_merges = 4;
-  // Its named agent, one in the pool now; unset: the pool's turn picks.
+  // Its named agent, one in the pool now; unset: its repository's default agent, else the pool's turn.
   Agent agent = 5;
   // A lane instead of an issue (`issue_id` empty): its goal, once its plan is approved. No one-shot or agent.
   int64 lane_id = 6;

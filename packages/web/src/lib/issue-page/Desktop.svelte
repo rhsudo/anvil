@@ -23,7 +23,7 @@
 
 	let { view }: { view: IssuePage } = $props();
 
-	const { got, error, streamError, goals, live, approved, startable, workable, oneShots, mode, cli, openPr, starting, working } = $derived(view);
+	const { got, error, streamError, goals, live, approved, startable, workable, oneShots, mode, starter, openPr, starting, working } = $derived(view);
 	const { place, queuedOneShot, runningGoal, readerMerges, picked, agentOptions, linking, localPrs, copied, views, byState, newest, groups, commenting } = $derived(view);
 
 	/** The issue whose title and text are being edited: another one never opens in its editor. */
@@ -35,15 +35,15 @@
 	}
 
 	// The split button's choices: set up a goal or one-shot it, with which CLI, and (one-shot only) a PR at start.
-	const startLabel = $derived(`${mode === 'setup' ? 'Set up goal' : 'One-shot'} with ${cli === 'claude' ? 'Claude Code' : 'pi'}`);
+	const startLabel = $derived(`${mode === 'setup' ? 'Set up goal' : 'One-shot'} with ${starter.label()}`);
 	const chosen = (on: boolean) => (on ? '✓' : undefined);
 	const startItems = $derived([
 		{ caption: 'Mode' },
 		...(view.bug ? [] : [{ label: 'Set up goal', hint: chosen(mode === 'setup'), onselect: () => (view.picks = 'setup') }]),
 		{ label: 'One-shot', hint: chosen(mode === 'oneshot'), onselect: () => (view.picks = 'oneshot') },
 		{ caption: 'CLI' },
-		{ label: 'Claude Code', hint: chosen(cli === 'claude'), onselect: () => (view.cli = 'claude') },
-		{ label: 'pi', hint: chosen(cli === 'pi'), onselect: () => (view.cli = 'pi') },
+		{ label: starter.label('claude'), hint: chosen(starter.cli === 'claude'), onselect: () => (starter.cli = 'claude') },
+		{ label: 'pi', hint: chosen(starter.cli === 'pi'), onselect: () => (starter.cli = 'pi') },
 		...(mode === 'oneshot' ? [{ separator: true }, { label: 'Open PR at start', hint: openPr ? 'on' : 'off', onselect: () => (view.openPr = !openPr) }] : [])
 	]);
 
@@ -125,7 +125,7 @@
 									</a>
 								{/each}
 								{#if startable}
-									{#if cli === 'pi'}<PiModel bind:value={view.piModel} disabled={starting} />{/if}
+									{#if starter.cli === 'pi'}<PiModel bind:value={starter.piModel} disabled={starting} />{/if}
 									<div class="w-fit"><SplitButton label={startLabel} items={startItems} disabled={starting} onclick={view.start} /></div>
 								{/if}
 							</section>
@@ -199,7 +199,7 @@
 									{#if assistant()}
 										<div class="grid min-h-8 grid-cols-[76px_minmax(0,1fr)] items-center gap-x-3">
 											<span class={propLabel}>Agent</span>
-											<SelectField ariaLabel="Agent" quiet disabled={place === 0} value={picked ? agentKey(picked) : ''} options={[{ value: '', label: "The pool's turn" }, ...agentOptions]} onchange={view.pickAgent} />
+											<SelectField ariaLabel="Agent" quiet disabled={place === 0} value={picked ? agentKey(picked) : ''} options={agentOptions} onchange={view.pickAgent} />
 										</div>
 									{/if}
 								{/if}

@@ -26,7 +26,7 @@
 		</div>
 		<PhoneTextField label="The problem" help="Saved as written, its first line is the title." placeholder={form.placeholder} multiline bind:value={form.words} />
 		{#if assistant()}
-			<PhoneSelect label="Agent" bind:value={form.picked} options={form.agents} />
+			<PhoneSelect label="Agent" bind:value={form.starter.choice} options={form.starter.choices} />
 			<p class="{quiet} px-4 py-3">{WHAT[form.type]} Nothing is saved until you approve it.</p>
 		{/if}
 	</div>

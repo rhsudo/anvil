@@ -150,7 +150,7 @@
 						<div class={phone.fields}>
 							<PhoneSwitch label="I merge this one" help="You merge its pull request, never the point of contact." checked={view.readerMerges} onchange={view.setReaderMerges} />
 							<!-- A running item's agent is set; a pool run clears the pick. -->
-							{#if assistant()}<PhoneSelect label="Agent" disabled={place === 0} value={view.picked ? agentKey(view.picked) : ''} options={[{ value: '', label: "The pool's turn" }, ...view.agentOptions]} onchange={view.pickAgent} />{/if}
+							{#if assistant()}<PhoneSelect label="Agent" disabled={place === 0} value={view.picked ? agentKey(view.picked) : ''} options={view.agentOptions} onchange={view.pickAgent} />{/if}
 						</div>
 					{/if}
 				</section>
@@ -236,7 +236,7 @@
 
 <PhoneSheet title={startWords} flush bind:open={view.choosing}>
 	{#if !view.bug}<PhoneSelect label="How" bind:value={() => view.picks, (v: string) => (view.picks = v as 'setup' | 'oneshot')} options={[{ value: 'setup', label: 'As a goal' }, { value: 'oneshot', label: 'As a one-shot' }]} />{/if}
-	<PhoneSelect label="Agent" bind:value={view.starter} options={view.starters} disabled={view.starting} />
+	<PhoneSelect label="Agent" bind:value={view.starter.choice} options={view.starter.choices} disabled={view.starting} />
 	{#if view.mode === 'oneshot'}<PhoneSwitch label="Open the pull request at the start" bind:checked={view.openPr} />{/if}
 	<p class="{quiet} px-4 pt-3">{view.mode === 'setup' ? 'An interview, facts and a plan, each for you to decide.' : 'One group, with no interview and no facts.'}</p>
 	{@render refused(view.error)}

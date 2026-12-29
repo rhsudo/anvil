@@ -134,7 +134,7 @@
 										<div class={nextWords}><span class="text-[12px] text-muted-foreground">{g.progress === 'done' ? 'Done' : 'Ended here'}</span><span class="text-[15px]">{g.endedReason || 'Every group is in.'}</span></div>
 										{#if g.progress === 'ended' || g.progress === 'done'}
 											{#if cli === 'pi'}<PiModel bind:value={() => continueModel, view.pickModel} disabled={busy} />{/if}
-											<SplitButton label="Continue as new goal with {kindLabel(cli)}" items={cliItems} disabled={busy} onclick={view.continueGoal} />
+											<SplitButton label="Continue as new goal with {view.continueLabel()}" items={cliItems} disabled={busy} onclick={view.continueGoal} />
 										{/if}
 									</div>
 								{/if}
