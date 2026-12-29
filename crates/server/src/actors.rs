@@ -26,6 +26,7 @@ use crate::{casts, requests};
 
 const FORGEJO_BASE_URL: &str = "forgejo_base_url";
 const WATCHED_REPOS: &str = "watched_repos";
+const STARRED_REPOS: &str = "starred_repos";
 const PR_INACTIVITY_DAYS: &str = "pr_inactivity_days";
 const CODE_INTELLIGENCE: &str = "code_intelligence";
 const JOB_LOGS: &str = "job_logs";
@@ -469,8 +470,17 @@ pub(crate) async fn load(pool: &SqlitePool) -> Result<Settings, sqlx::Error> {
         },
         mode: mode(pool).await?.wire().into(),
         pair: pair_settings(pool).await?.into(),
+        starred_repos: starred_repos(pool).await?,
         ..Default::default()
     })
+}
+
+/// The repositories starred on Local (`["<path>"]`).
+async fn starred_repos(pool: &SqlitePool) -> Result<Vec<String>, sqlx::Error> {
+    Ok(get(pool, STARRED_REPOS)
+        .await?
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default())
 }
 
 /// Settings › Agents › Point of contact: the repository session of `kind` answers sessions' questions in the reader's
@@ -871,6 +881,18 @@ async fn change(
                 code.disabled_languages.push(language.as_str().to_owned());
             }
             s.code_intelligence = code.into();
+        }
+        SettingChange::Star(c) => {
+            let mut starred = stored.starred_repos;
+            for path in c.paths {
+                match starred.iter().position(|p| *p == path) {
+                    None if c.on => starred.push(path),
+                    Some(at) if !c.on => drop(starred.remove(at)),
+                    _ => {}
+                }
+            }
+            put(pool, STARRED_REPOS, &serde_json::json!(starred).to_string()).await?;
+            return Ok(Changed::Saved(Box::new(load(pool).await?)));
         }
     }
     Ok(Changed::Saved(Box::new(update(pool, token, s).await?)))

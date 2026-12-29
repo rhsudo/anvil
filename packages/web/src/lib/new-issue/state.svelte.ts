@@ -7,6 +7,7 @@ import { ConnectError } from '@connectrpc/connect';
 import { onMount } from 'svelte';
 import { goto } from '$app/navigation';
 import { resolve } from '$app/paths';
+import { page } from '$app/state';
 import { loadAi, piModels } from '#lib/ai.svelte.ts';
 import { issue, local, terminal } from '#lib/api.ts';
 import { assistant } from '#lib/mode.svelte.ts';
@@ -73,7 +74,9 @@ export class NewIssue {
 			void this.#call(async () => {
 				const { repos } = await local.getLocal({});
 				this.repos = [{ value: '', label: 'Repository…', disabled: true }, ...repos.map((r) => ({ value: r.path, label: r.name }))];
-				if (repos.length === 1) this.cwd ||= repos[0].path;
+				// The one its link names (Local's), else the only one.
+				const asked = page.url.searchParams.get('repo');
+				this.cwd ||= (repos.length === 1 ? repos[0] : repos.find((r) => r.path === asked))?.path ?? '';
 			});
 		});
 	}

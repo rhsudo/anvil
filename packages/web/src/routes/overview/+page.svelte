@@ -15,7 +15,7 @@
 	import { board, boardCards, cardHref, followBoard, loadBoard } from '#lib/boardCards.svelte.ts';
 	import { proposals } from '#lib/issues.svelte.ts';
 	import { folderName, sessionName, sessionPlace, sessions, showInDock } from '#lib/terminals.svelte.ts';
-	import { starred } from '#lib/starred.svelte.ts';
+	import { loadStarred, starred } from '#lib/starred.svelte.ts';
 	import type { LocalRepo } from '../../client/anvil/v1/local_pb.ts';
 	import { failures, hidden, store, watchQueue } from '#lib/queue.svelte.ts';
 	import SyncLine from '#lib/SyncLine.svelte';
@@ -62,6 +62,7 @@
 		void loadBoard();
 		void loadForgejo();
 		local.getLocal({}).then((r) => (repos = r.repos), () => {});
+		loadStarred().catch(() => {});
 	});
 	followBoard();
 	const cards = $derived(boardCards());

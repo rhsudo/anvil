@@ -9,7 +9,8 @@
 	import { showInDock } from '#lib/terminals.svelte.ts';
 	import { NewSession, Places, RepoSession } from './newSession.svelte.ts';
 
-	let { open = $bindable(false) }: { open?: boolean } = $props();
+	/** `at`: the repository it is opened for, picked first. */
+	let { open = $bindable(false), at }: { open?: boolean; at?: string } = $props();
 
 	function started(id: string) {
 		open = false;
@@ -30,7 +31,7 @@
 		if (!open) return;
 		// What failed the last time it was open is over.
 		form.error = own.error = '';
-		untrack(() => void places.load());
+		untrack(() => void places.load(at));
 		void loadAi();
 	});
 </script>

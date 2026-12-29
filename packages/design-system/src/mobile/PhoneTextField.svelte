@@ -11,6 +11,7 @@
 		autocomplete,
 		multiline = false,
 		literal = false,
+		suggestions,
 		help,
 		error,
 		note,
@@ -33,6 +34,8 @@
 		note?: string;
 		/** Taken as typed: the keyboard corrects and capitalises nothing (a command, an address, a name). */
 		literal?: boolean;
+		/** What the keyboard offers to fill in; anything else may be typed. One line only. */
+		suggestions?: string[];
 		disabled?: boolean;
 		name?: string;
 		id?: string;
@@ -54,7 +57,8 @@
 	{#if multiline}
 		<textarea id={inputId} {name} {...typing} class={textarea} bind:value {placeholder} {disabled} aria-invalid={error ? 'true' : undefined} aria-describedby={words} onchange={() => onchange?.(value)}></textarea>
 	{:else}
-		<input id={inputId} {name} {...typing} {type} {inputmode} {autocomplete} class={input()} bind:value {placeholder} {disabled} aria-invalid={error ? 'true' : undefined} aria-describedby={words} onchange={() => onchange?.(value)} />
+		<input id={inputId} {name} {...typing} {type} {inputmode} {autocomplete} list={suggestions && `${inputId}-list`} class={input()} bind:value {placeholder} {disabled} aria-invalid={error ? 'true' : undefined} aria-describedby={words} onchange={() => onchange?.(value)} />
+		{#if suggestions}<datalist id="{inputId}-list">{#each suggestions as s (s)}<option value={s}></option>{/each}</datalist>{/if}
 	{/if}
 	{#if error}<p id="{inputId}-said" class={fieldError} role="alert">{error}</p>{:else if note}<p id="{inputId}-said" class={fieldHelp}>{note}</p>{/if}
 </div>

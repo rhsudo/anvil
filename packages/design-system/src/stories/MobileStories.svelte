@@ -196,6 +196,7 @@
 		<PhoneTextField label="Port" inputmode="numeric" value="80800" error="A port is at most 65535." />
 		<PhoneTextField label="Command" literal note="Saved" value="claude --verbose" />
 		<PhoneTextField label="Branch" value="main" disabled />
+		<PhoneTextField label="Base branch" literal suggestions={['main', 'release']} value="main" />
 	</div>
 </StorySection>
 

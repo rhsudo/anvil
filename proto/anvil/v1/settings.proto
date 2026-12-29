@@ -115,6 +115,9 @@ message Settings {
   PairSettings pair = 14;
   // How long a model call may go silent before Anvil retries the session. Unset in an update: left as it is.
   StallLimit stall_limit = 15;
+  // The repositories the reader starred on Local, by path, in the order starred: the same on every device. Read only
+  // here: ChangeSetting's `star` changes them, UpdateSettings ignores them.
+  repeated string starred_repos = 16;
 }
 
 // Pair's own settings. An empty model uses `ai`'s model; an empty thinking uses `ai`'s thinking, else the model's
@@ -238,6 +241,7 @@ message ChangeSettingRequest {
     bool code_structure = 18;
     bool whole_function = 19;
     LanguageSwitch language = 20;
+    StarRepos star = 21;
   }
 }
 
@@ -262,6 +266,12 @@ message AgentsChange {
 message LanguageSwitch {
   // As in CodeIntelligence.disabled_languages.
   string language = 1;
+  bool on = 2;
+}
+
+// Stars these repositories, or takes their stars off; every other star stays.
+message StarRepos {
+  repeated string paths = 1;
   bool on = 2;
 }
 

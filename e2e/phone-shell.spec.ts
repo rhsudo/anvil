@@ -324,26 +324,18 @@ test('a page without a phone layout says so and opens its desktop version; VS Co
 	await expect(page).toHaveURL('/overview');
 	await expect(open).toBeVisible();
 
-	// Nothing under More leads to a broken page.
-	for (const url of ['/overview', '/local']) {
-		await page.goto(url);
-		await expect(open, url).toBeVisible();
-	}
-
-	// A computer's window made small keeps the page behind the note: what was typed in it stays, either way.
+	// A computer's window made small keeps the page behind the note: it is the same one, either way.
 	await page.setViewportSize(computer);
-	await page.goto('/local');
-	await page.getByRole('button', { name: '+ Repository' }).click();
-	const find = page.getByLabel('Repository folder');
-	await find.fill('notes to sort');
+	await page.goto('/overview');
+	await card.evaluate((e) => (e.dataset.kept = 'yes'));
 	await page.setViewportSize(phone);
 	await expect(open).toBeVisible();
-	await expect(find).toBeHidden();
+	await expect(card).toBeHidden();
 	await page.setViewportSize(computer);
-	await expect(find).toHaveValue('notes to sort');
+	await expect(card).toHaveAttribute('data-kept', 'yes');
 	await page.setViewportSize(phone);
 	await open.click();
-	await expect(find).toHaveValue('notes to sort');
+	await expect(card).toHaveAttribute('data-kept', 'yes');
 
 	// VS Code only says so.
 	await page.goto(`/workbench?path=${encodeURIComponent(dir)}`);
@@ -514,6 +506,7 @@ test("targets are 44 px, nothing scrolls sideways and fields don't zoom, at thre
 		[`/local/goal?id=${goals[0].id}`]: () => expect(page.getByTestId('goal-waits')).toBeVisible(),
 		'/sessions': () => expect(page.locator('a[href^="/local/terminal"]').first()).toBeVisible(),
 		'/': () => expect(page.getByRole('link', { name: 'Terminals', exact: true })).toBeVisible(),
+		'/local': () => expect(page.getByTestId('repository').first()).toBeVisible(),
 		// Last: the sheets below open from it.
 		'/more': () => expect(page.getByText('Connected')).toBeVisible()
 	};
@@ -697,6 +690,8 @@ test("the phone's pages load no VS Code, editor or terminal code", async ({ page
 		'/sessions?search': page.getByRole('textbox', { name: 'Search the web' }),
 		'/more': page.getByText('Connected'),
 		'/': page.getByRole('link', { name: 'Terminals', exact: true }),
+		'/local': page.getByTestId('repository').first(),
+		[`/local?${new URLSearchParams({ repo: dir })}`]: page.getByTestId('worktree').first(),
 		'/?section=terminals': page.getByLabel('Claude Code command')
 	};
 	for (const [url, content] of Object.entries(shows)) {

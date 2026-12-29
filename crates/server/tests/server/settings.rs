@@ -116,6 +116,11 @@ async fn each_change_leaves_every_other_setting_as_it_was() {
             "/codeIntelligence",
             json!({ "disabledLanguages": ["rust"] }),
         ),
+        (
+            json!({ "star": { "paths": ["/a"], "on": true } }),
+            "/starredRepos",
+            json!(["/a"]),
+        ),
     ];
     // Each one's part is the only difference it makes: with it put back, the settings read as before.
     for (what, at, want) in changes {
@@ -259,4 +264,26 @@ async fn only_a_forgejo_setting_syncs_the_queue_again() {
     assert_eq!(settled().await, before);
     saved(&a, json!({ "prInactivityDays": 9 })).await;
     assert!(settled().await > before);
+}
+
+#[tokio::test]
+async fn a_star_is_every_devices_and_changes_no_other_star() {
+    let (a, dir) = fresh().await;
+    let star = |paths: Value, on: bool| json!({ "star": { "paths": paths, "on": on } });
+    // One browser hands over the stars it kept, another one stars a third, and a star given twice is one.
+    saved(&a, star(json!(["/b", "/a"]), true)).await;
+    saved(&a, star(json!(["/c"]), true)).await;
+    let all = saved(&a, star(json!(["/a", "/c"]), true)).await;
+    assert_eq!(all["starredRepos"], json!(["/b", "/a", "/c"]));
+    saved(&a, star(json!(["/a", "/unknown"]), false)).await;
+
+    // A page that saves every setting it read before leaves the stars as they are.
+    a.call("SettingsService/UpdateSettings", json!({ "settings": all }))
+        .await;
+    assert_eq!(stored(&a).await["starredRepos"], json!(["/b", "/c"]));
+
+    // They outlive Anvil.
+    drop(a);
+    let again = anvil(&dir.path().join("a.db"), clock(0).0).await;
+    assert_eq!(stored(&again).await["starredRepos"], json!(["/b", "/c"]));
 }
