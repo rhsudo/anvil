@@ -12,7 +12,7 @@
 	import { onDestroy } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import { EmptyState, Icon, PhonePager, PhoneSelect, PhoneSheet, PhoneSwitch, phone, type PhonePageData } from '@anvil/design-system';
+	import { EmptyState, Icon, PhonePager, PhoneRow, PhoneSelect, PhoneSheet, PhoneSwitch, phone, type PhonePageData } from '@anvil/design-system';
 	import { dueDate, laneLine, overdue, type Lane, type ReadyGroup } from '#lib/board.ts';
 	import { compact, short } from '#lib/duration.ts';
 	import { assistant } from '#lib/mode.svelte.ts';
@@ -216,6 +216,13 @@
 							{@render lane(repo, name, issues.inTab(repo, name), issues.tabOf.label, issues.tab)}
 						{/if}
 					{/each}
+					{#if !at && issues.archivedIssues(repo).length}
+						{@const gone = issues.archivedIssues(repo)}
+						<details open={!!issues.query.trim()} class="border-b border-border" data-testid="archived-issues">
+							<summary class="{phone.heading} min-h-11 touch-manipulation px-4 py-3">Archived issues {gone.length}</summary>
+							{#each gone as i (i.id)}<PhoneRow one title={i.title} sub={i.key || undefined} href={issues.issueHref(i.id)} />{/each}
+						</details>
+					{/if}
 				{/if}
 			</section>
 		{/if}

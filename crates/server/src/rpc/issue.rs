@@ -61,9 +61,10 @@ impl IssueService for IssueSvc {
     async fn list_issues(
         &self,
         _: RequestContext,
-        _: ServiceRequest<'_, ListIssuesRequest>,
+        request: ServiceRequest<'_, ListIssuesRequest>,
     ) -> ServiceResult<ListIssuesResponse> {
-        let issues = self.issues.list().await.map_err(app_error)?;
+        let r = request.to_owned_message();
+        let issues = self.issues.list(r.archived).await.map_err(app_error)?;
         Response::ok(ListIssuesResponse {
             issues,
             ..Default::default()
@@ -431,8 +432,29 @@ impl IssueService for IssueSvc {
         request: ServiceRequest<'_, ArchiveIssueRequest>,
     ) -> ServiceResult<ArchiveIssueResponse> {
         let r = request.to_owned_message();
-        let issue = self.issues.archive(&r.id).await.map_err(app_error)?;
+        let issue = self
+            .issues
+            .set_archived(&r.id, true)
+            .await
+            .map_err(app_error)?;
         Response::ok(ArchiveIssueResponse {
+            issue: Some(issue).into(),
+            ..Default::default()
+        })
+    }
+
+    async fn unarchive_issue(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, UnarchiveIssueRequest>,
+    ) -> ServiceResult<UnarchiveIssueResponse> {
+        let r = request.to_owned_message();
+        let issue = self
+            .issues
+            .set_archived(&r.id, false)
+            .await
+            .map_err(app_error)?;
+        Response::ok(UnarchiveIssueResponse {
             issue: Some(issue).into(),
             ..Default::default()
         })

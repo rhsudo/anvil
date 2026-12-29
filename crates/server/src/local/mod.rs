@@ -1400,7 +1400,7 @@ pub async fn since_report(
         .iter()
         .any(|d| d.title.is_empty() && !d.issue_id.is_empty())
     {
-        let issues = issues.list().await?;
+        let issues = issues.list(false).await?;
         for d in report.decisions.iter_mut().filter(|d| d.title.is_empty()) {
             if let Some(i) = issues.iter().find(|i| i.id == d.issue_id) {
                 d.title.clone_from(&i.title);

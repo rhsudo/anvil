@@ -141,11 +141,16 @@ export class IssuesPage {
 				matches([c.title, c.issue?.key ?? '', c.key, c.initiative, c.place, c.issue?.type ?? '', c.issue?.state ?? '', c.priority], this.query)
 		)
 	);
+	/** The archived issues the search and the types let through. */
+	readonly #archived = $derived(
+		board.archived.filter((i) => (!this.types.length || this.types.includes(i.type)) && matches([i.title, i.key, i.id, i.lane, i.type, i.state, i.priority], this.query))
+	);
 	// A swimlane per repository, by name; in each, a group per lane, in the repository's order of lanes, no lane last.
-	// A repository with lanes keeps its swimlane (not while searching), so its archived ones can be restored.
+	// A repository with lanes keeps its swimlane (not while searching), so its archived ones can be restored; one with
+	// archived issues too, for their fold.
 	// The issues' folders of a repository may differ (a worktree): their lanes are the same, so any one's order does.
 	readonly repos = $derived(
-		unique([...this.shown.map((c) => c.repo), ...(this.query.trim() ? [] : this.byMilestone ? [MILESTONES] : Object.keys(board.lanes).filter((r) => lanesOf(r).length))])
+		unique([...this.shown.map((c) => c.repo), ...(this.byMilestone ? [] : this.#archived.map((i) => i.cwd)), ...(this.query.trim() ? [] : this.byMilestone ? [MILESTONES] : Object.keys(board.lanes).filter((r) => lanesOf(r).length))])
 			.filter((r) => !this.types.length || this.initiativesOf(r).length > 0)
 			.sort((a, b) => folderName(a).localeCompare(folderName(b)))
 	);
@@ -316,6 +321,9 @@ export class IssuesPage {
 	liveLanes(repo: string) {
 		return lanesOf(repo).filter((l) => !l.archived);
 	}
+	archivedIssues(repo: string) {
+		return this.#archived.filter((i) => i.cwd === repo);
+	}
 	archivedOf(repo: string) {
 		return lanesOf(repo).filter((l) => l.archived);
 	}
@@ -445,6 +453,9 @@ export class IssuesPage {
 	}
 
 	// Where a card leads.
+	issueHref(id: string) {
+		return `${resolve('/local/issue')}?id=${encodeURIComponent(id)}`;
+	}
 	href(c: Card) {
 		return cardHref({ goal: resolve('/local/goal'), issue: resolve('/local/issue') }, c);
 	}

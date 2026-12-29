@@ -70,7 +70,7 @@
 			<div class="-mr-1 flex gap-0.5">
 				{#if got.issue.state}<IconButton icon="edit" label="Edit" onclick={() => (editing = got?.issue?.id ?? '')} />{/if}
 				<IconButton icon="copy" label={copied ? 'Copied' : 'Copy as Markdown'} onclick={view.copyMarkdown} />
-				{#if !got.issue.archivedMs}<IconButton icon="archive" label="Archive" onclick={view.archive} />{/if}
+				{#if got.issue.archivedMs}<IconButton icon="refresh" label="Unarchive" onclick={view.unarchive} />{:else}<IconButton icon="archive" label="Archive" onclick={view.archive} />{/if}
 			</div>
 		{/if}
 	</div>

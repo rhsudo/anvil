@@ -60,6 +60,8 @@ service IssueService {
   rpc CreateIssue(CreateIssueRequest) returns (CreateIssueResponse);
   // Hides it from the lists; it is kept, with its history.
   rpc ArchiveIssue(ArchiveIssueRequest) returns (ArchiveIssueResponse);
+  // Puts an archived issue back in the lists, as it was.
+  rpc UnarchiveIssue(UnarchiveIssueRequest) returns (UnarchiveIssueResponse);
   // One issue as GetIssue reads it, then again after each recorded change. Opening it checks its linked PRs: one
   // merged last closes the issue, with the PR as evidence.
   rpc WatchIssue(WatchIssueRequest) returns (stream WatchIssueResponse);
@@ -237,7 +239,10 @@ message IssueStage {
   string html = 6;
 }
 
-message ListIssuesRequest {}
+message ListIssuesRequest {
+  // The archived issues too (archived_ms says which).
+  bool archived = 1;
+}
 
 message ListIssuesResponse {
   repeated Issue issues = 1;
@@ -528,6 +533,14 @@ message ArchiveIssueRequest {
 }
 
 message ArchiveIssueResponse {
+  Issue issue = 1;
+}
+
+message UnarchiveIssueRequest {
+  string id = 1;
+}
+
+message UnarchiveIssueResponse {
   Issue issue = 1;
 }
 

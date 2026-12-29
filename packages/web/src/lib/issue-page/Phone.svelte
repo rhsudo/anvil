@@ -198,7 +198,7 @@
 		{:else if issue.state}
 			<PhoneRow one title="Reopen" icon="refresh" onclick={() => choose(moves.move('open'))} />
 		{/if}
-		{#if !issue.archivedMs}<PhoneRow one title="Archive" icon="archive" tone="danger" onclick={() => choose(view.archive())} />{/if}
+		{#if issue.archivedMs}<PhoneRow one title="Unarchive" icon="refresh" onclick={() => choose(view.unarchive())} />{:else}<PhoneRow one title="Archive" icon="archive" tone="danger" onclick={() => choose(view.archive())} />{/if}
 	{/if}
 </PhoneSheet>
 

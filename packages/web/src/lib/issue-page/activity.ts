@@ -63,6 +63,8 @@ function describe(e: IssueEvent): { text: string; body: string } {
 			return { text: 'read the conversation again', body: '' };
 		case 'archived':
 			return { text: 'archived it', body: text(to.why) };
+		case 'unarchived':
+			return { text: 'unarchived it', body: '' };
 		case 'created':
 			return { text: `recorded it: ${words(to.type)}, open`, body: text(to.replaces) ? `Was: ${text(to.replaces)}` : '' };
 		case 'unqueued':
@@ -121,6 +123,7 @@ export const ICONS: Record<string, IconName> = {
 	milestone: 'folder',
 	conversation: 'chat',
 	archived: 'archive',
+	unarchived: 'refresh',
 	linked: 'branch',
 	queued: 'play',
 	merge_mark: 'play'

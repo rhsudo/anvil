@@ -80,7 +80,7 @@ test('the reader manages lanes on the board and sees their progress', async ({ p
 		await expect(row('Alpha').getByTestId('lane-lead')).toHaveText(/^lead \d+[smhd]$/);
 
 		// Archived: off the board and out of another issue's lane picker (its own issue still shows it as its lane),
-		// listed in Archived.
+		// listed in Archived lanes.
 		await swimlane.getByRole('button', { name: 'Lane actions: Alpha' }).click();
 		await page.getByRole('menuitem', { name: 'Archive' }).click();
 		await expect(names).toHaveText(['Second', 'No lane']);

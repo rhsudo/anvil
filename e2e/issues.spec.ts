@@ -646,6 +646,54 @@ test('the Goals board searches its cards and remembers a folded initiative', asy
 	}
 });
 
+// Archived issues: off the board, in their repository's fold (closed until opened or searched), and back once unarchived.
+test("an archived issue waits in its repository's fold until it is unarchived", async ({ page }) => {
+	const dir = repo();
+	let id = '';
+	try {
+		const added = await (await api(page, 'LocalService/AddRepo', { path: dir })).json();
+		id = (await (await api(page, 'IssueService/CreateIssue', { cwd: added.path, type: 'work', title: 'Bring me back', body: 'x' })).json()).issue.id;
+		const button = (name: string) => page.getByRole('button', { name, exact: true });
+		await page.goto(`/local/issue?id=${id}`);
+		await button('Archive').click();
+		await expect(button('Unarchive')).toBeVisible();
+		await expect(button('Archive')).toHaveCount(0);
+
+		// Its repository's only issue: the section stays, or nothing would lead to the fold.
+		await page.goto('/issues');
+		const lane = page.locator(`[id="${dir}"]`);
+		const fold = lane.getByTestId('archived-issues');
+		const link = fold.getByRole('link', { name: 'Bring me back' });
+		await expect(fold.locator('summary')).toHaveText(/^\s*Archived issues\s+1\s*$/);
+		await expect(lane.getByTestId('board-card')).toHaveCount(0);
+		await expect(link).toBeHidden();
+		// A search opens it on a match, and leaves it out without one.
+		await page.getByLabel('Search issues').fill('bring');
+		await expect(link).toBeVisible();
+		await page.getByLabel('Search issues').fill('nothing like it');
+		await expect(fold).toHaveCount(0);
+		await page.getByLabel('Search issues').fill('');
+		await expect(link).toBeHidden();
+		// The board has it too.
+		await button('Board').click();
+		await expect(fold).toBeVisible();
+		await button('List').click();
+
+		await fold.locator('summary').click();
+		await link.click();
+		await expect(page).toHaveURL(/\/local\/issue\?id=/);
+		await button('Unarchive').click();
+		await expect(button('Archive')).toBeVisible();
+		await expect(page.getByTestId('timeline-entry').filter({ hasText: 'You unarchived it' })).toHaveCount(1);
+		await page.goto('/issues');
+		await expect(lane.getByTestId('board-card')).toHaveText([/Bring me back/]);
+		await expect(fold).toHaveCount(0);
+	} finally {
+		if (id) await api(page, 'IssueService/ArchiveIssue', { id });
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+	}
+});
+
 // Lanes are Anvil's own: a repository has its own, made on an issue, and the board folds by them, in
 // their order, no lane last.
 test('a lane made on an unlinked repository is its own fold on the board', async ({ page }) => {

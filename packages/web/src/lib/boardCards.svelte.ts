@@ -13,6 +13,8 @@ import type { Issue, Lane as RepoLane, Milestone } from '../client/anvil/v1/issu
 
 type Board = {
 	issues: Issue[];
+	/** The archived issues, newest first: no cards, only the Issues page's fold. */
+	archived: Issue[];
 	goals: Goal[];
 	/** A ready goal's groups, by goal id: they say whether it is being built or waits on review. */
 	groups: Record<string, GoalGroup[]>;
@@ -24,13 +26,14 @@ type Board = {
 	loaded: boolean;
 	error: string;
 };
-export const board = $state<Board>({ issues: [], goals: [], groups: {}, lanes: {}, milestones: [], loaded: false, error: '' });
+export const board = $state<Board>({ issues: [], archived: [], goals: [], groups: {}, lanes: {}, milestones: [], loaded: false, error: '' });
 
 export async function loadBoard() {
 	try {
-		const [i, g, m] = await Promise.all([issues.listIssues({}), goals.listGoals({}), issues.listMilestones({})]);
+		const [i, g, m] = await Promise.all([issues.listIssues({ archived: true }), goals.listGoals({}), issues.listMilestones({})]);
 		board.error = '';
-		board.issues = i.issues;
+		board.issues = i.issues.filter((x) => !x.archivedMs);
+		board.archived = i.issues.filter((x) => x.archivedMs);
 		board.goals = g.goals;
 		board.milestones = m.milestones;
 		board.loaded = true;

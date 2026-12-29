@@ -1261,6 +1261,56 @@ async fn a_saved_issue_keeps_its_history_and_its_watchers_see_each_change() {
     assert_ne!(got["issue"]["archivedMs"], json!(null));
 }
 
+/// An archived issue is listed only when archived ones are asked for; unarchived, it is back, and its timeline says who
+/// did both. Unarchiving one that isn't archived records nothing.
+#[tokio::test]
+async fn an_archived_issue_is_listed_on_request_and_unarchived() {
+    let a = setup().await;
+    let repo = checkout("");
+    let id = new_issue(&a.base, repo.path(), "Bring me back").await;
+    let listed = async |archived: bool| {
+        let r = ok(
+            &a.base,
+            "IssueService/ListIssues",
+            json!({ "archived": archived }),
+        )
+        .await;
+        r["issues"].as_array().cloned().unwrap_or_default()
+    };
+
+    ok(&a.base, "IssueService/ArchiveIssue", json!({ "id": id })).await;
+    assert!(listed(false).await.is_empty());
+    let all = listed(true).await;
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(all[0]["id"], json!(id));
+    assert!(all[0].get("archivedMs").is_some(), "{all:?}");
+
+    for _ in 0..2 {
+        let r = ok(&a.base, "IssueService/UnarchiveIssue", json!({ "id": id })).await;
+        assert_eq!(r["issue"].get("archivedMs"), None, "{r}");
+    }
+    let back = listed(false).await;
+    assert_eq!(back.len(), 1, "{back:?}");
+    assert_eq!(back[0]["state"], "open", "{back:?}");
+
+    let got = ok(&a.base, "IssueService/GetIssue", json!({ "id": id })).await;
+    let events: Vec<_> = got["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["action"].as_str().unwrap(), e["actor"].as_str().unwrap()))
+        .collect();
+    let n = events
+        .iter()
+        .filter(|(a, _)| a.contains("archived"))
+        .count();
+    assert_eq!(n, 2, "{events:?}");
+    assert_eq!(
+        events[events.len() - 2..],
+        [("archived", "reader"), ("unarchived", "reader")]
+    );
+}
+
 /// Proposing again in a session whose issue is saved makes it a proposal again: no state until it is saved again, and
 /// the state it had is kept in the event.
 #[tokio::test]

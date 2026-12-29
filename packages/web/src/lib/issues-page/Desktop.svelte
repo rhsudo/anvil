@@ -8,7 +8,8 @@
 	lane's "n parked", and a lane with nothing in a column is only its row. A card opens its goal, else its issue.
 	Each repository folds, and in it each lane (Anvil's own, in the reader's order, empty ones too, no lane last); folds are
 	remembered. A lane's row shows its goal's first line, done of total, its age and its lead time; its menu renames it,
-	edits its goal or archives it, and it moves by drag or Alt+Up/Down. Archived lanes wait in a fold with Restore. In a
+	edits its goal or archives it, and it moves by drag or Alt+Up/Down. Archived lanes wait in a fold with Restore, and
+	archived issues in one of their own, whose links open the issue (Unarchive is on its page); a search opens it. In a
 	column, what waits on the reader comes first, then by priority. The search filters every card and opens what it found.
 	The type filter (bugs, work, ideas; none picked is all, remembered) narrows it all too, and hides the lanes it empties;
 	a correction's own card and a goal without its issue show only with none picked.
@@ -400,10 +401,25 @@
 							<Icon name="chevron-down" size={14} class="flex-none text-muted-foreground transition-transform group-[:not([open])]:-rotate-90" />
 						</summary>
 						{@render groups(repo)}
+						{#if issues.archivedIssues(repo).length}
+							{@const gone = issues.archivedIssues(repo)}
+							<details open={!!issues.query.trim()} class="border-t border-[var(--ds-line)]" data-testid="archived-issues">
+								<summary class="{paneTitle} sticky left-0 w-[100cqw] cursor-pointer border-b-0 pl-6">Archived issues <span class="text-[var(--ds-meta)]">{gone.length}</span></summary>
+								<ul class="m-0 grid list-none gap-1 py-2 pr-3 pl-6">
+									{#each gone as i (i.id)}
+										<li class="flex items-center gap-2 font-sans text-[12px]">
+											{#if i.key}<span class="font-mono text-[11px] text-muted-foreground">{i.key}</span>{/if}
+											<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- issueHref() resolves the route -->
+											<a class="min-w-0 truncate text-foreground hover:underline" href={issues.issueHref(i.id)}>{i.title}</a>
+										</li>
+									{/each}
+								</ul>
+							</details>
+						{/if}
 						{#if issues.archivedOf(repo).length}
 							{@const archived = issues.archivedOf(repo)}
 							<details class="border-t border-[var(--ds-line)]" data-testid="archived-lanes">
-								<summary class="{paneTitle} sticky left-0 w-[100cqw] cursor-pointer border-b-0 pl-6">Archived <span class="text-[var(--ds-meta)]">{archived.length}</span></summary>
+								<summary class="{paneTitle} sticky left-0 w-[100cqw] cursor-pointer border-b-0 pl-6">Archived lanes <span class="text-[var(--ds-meta)]">{archived.length}</span></summary>
 								<ul class="m-0 grid list-none gap-1 py-2 pr-3 pl-6">
 									{#each archived as a (a.id)}
 										<li class="flex items-center gap-2 font-sans text-[12px] text-muted-foreground" data-testid="archived-lane">

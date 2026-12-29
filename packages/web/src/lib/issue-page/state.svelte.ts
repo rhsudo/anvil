@@ -250,6 +250,7 @@ export class IssuePage {
 	prHref = (l: { url: string; repo: string; number: bigint }) => issuePrHref(l, (repo, n) => resolve('/pr/[owner]/[repo]/[index]', prParams(repo, n)), resolve('/local/pr'));
 
 	archive = () => this.#act(() => issues.archiveIssue({ id: this.id }));
+	unarchive = () => this.#act(() => issues.unarchiveIssue({ id: this.id }));
 	/** The window of the desktop app ignores browser downloads, so the markdown goes to the clipboard. */
 	copyMarkdown = () => this.copy(this.got?.markdown ?? '');
 	copy = async (text: string) => {

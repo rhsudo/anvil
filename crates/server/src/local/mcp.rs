@@ -2707,7 +2707,7 @@ impl Mcp {
                 Ok(out.to_string())
             }
             "issue_list" => {
-                let all = self.issues.list().await?;
+                let all = self.issues.list(false).await?;
                 // This repository: the session's and each issue's folder, as their main checkout (a worktree is its
                 // repository's); a folder that is no checkout stands for itself.
                 let repo = |dir: String| async move {
@@ -2776,7 +2776,7 @@ impl Mcp {
                         "issue_find needs a query: an id prefix, a key or title words.".into(),
                     ));
                 }
-                let all = self.issues.list().await?;
+                let all = self.issues.list(false).await?;
                 let found = find_issues(&all, &query);
                 if found.is_empty() {
                     return Ok(format!("No issue matches {query:?}."));

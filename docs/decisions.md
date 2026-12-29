@@ -346,6 +346,8 @@ mentions it outside Anvil but a PR naming its key.
   unfinished goal when the ledger moves; an edit never calls it, since it calls the issues server. Branches, worktrees
   and open pull requests keep the old name.
 - **Nothing is deleted.** Cancel on a New issue session archives its unsaved issue (`archived_ms`, out of the lists);
+  an archived issue waits in its repository's "Archived issues" fold on the Issues page, and Unarchive on its own page
+  puts it back as it was (an `unarchived` event); the agents' lists leave it out;
   a goal whose setup session never starts stays as `setup_failed`, out of the lists, the live-goal check and slug
   reuse.
 - **Live by revision.** One `watch` revision, shared by the issues and goals servers, moves after every commit that

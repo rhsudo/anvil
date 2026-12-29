@@ -135,9 +135,12 @@ impl Issues {
         self.board.withdraw(session).await
     }
 
-    /// Issues past a proposal, newest first.
-    pub async fn list(&self) -> Result<Vec<Issue>, AppError> {
-        self.server.send(issue::List).await.map_err(down)?
+    /// Issues past a proposal, newest first; the archived ones too when `archived`.
+    pub async fn list(&self, archived: bool) -> Result<Vec<Issue>, AppError> {
+        self.server
+            .send(issue::List(archived))
+            .await
+            .map_err(down)?
     }
 
     /// The issue, its stages, and the whole record as one markdown document.
@@ -312,9 +315,9 @@ impl Issues {
         self.server.send(msg).await.map_err(down)?
     }
 
-    /// Hides the issue from the lists; it is kept, with its history.
-    pub async fn archive(&self, id: &str) -> Result<Issue, AppError> {
-        let msg = issue::Archive(id.to_owned());
+    /// Hides the issue from the lists (it is kept, with its history), or shows it there again.
+    pub async fn set_archived(&self, id: &str, archived: bool) -> Result<Issue, AppError> {
+        let msg = issue::SetArchived(id.to_owned(), archived);
         self.server.send(msg).await.map_err(down)?
     }
 
@@ -499,7 +502,7 @@ pub mod issue {
     pub struct Decide(pub String, pub Decision, pub String, pub Actor);
     pub struct OfSession(pub String);
     pub struct Discard(pub String);
-    pub struct List;
+    pub struct List(pub bool);
     pub struct Get(pub String);
     pub struct Save(pub String);
     pub struct SetLane(pub Actor, pub String, pub i64, pub Option<Priority>);
@@ -542,7 +545,7 @@ pub mod issue {
     }
     /// The reader's ready-for-work mark; recorded as the reader's, so no session can pass itself.
     pub struct SetReady(pub String, pub bool);
-    pub struct Archive(pub String);
+    pub struct SetArchived(pub String, pub bool);
     pub struct Create(pub NewIssue);
     pub struct Link {
         pub actor: Actor,
@@ -605,7 +608,7 @@ pub mod issue {
         Edit => Result<Issue, AppError>, timeout = INFINITY;
         Triage => Result<Issue, AppError>, timeout = INFINITY;
         SetReady => Result<Issue, AppError>, timeout = INFINITY;
-        Archive => Result<Issue, AppError>, timeout = INFINITY;
+        SetArchived => Result<Issue, AppError>, timeout = INFINITY;
         Create => Result<Issue, AppError>, timeout = INFINITY;
         Link => Result<(), AppError>, timeout = INFINITY;
         CheckLinks => Result<(), AppError>, timeout = INFINITY;
@@ -694,9 +697,13 @@ impl HandleCall<issue::Discard> for IssuesServer {
 }
 
 impl HandleCall<issue::List> for IssuesServer {
-    async fn handle_call(&mut self, _: issue::List, _: &Ctx<Self>) -> Reply<Self, issue::List> {
+    async fn handle_call(
+        &mut self,
+        issue::List(archived): issue::List,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::List> {
         let db = self.db.clone();
-        Reply::off(async move { db.list().await })
+        Reply::off(async move { db.list(archived).await })
     }
 }
 
@@ -914,14 +921,14 @@ impl HandleCall<issue::SetReady> for IssuesServer {
     }
 }
 
-impl HandleCall<issue::Archive> for IssuesServer {
+impl HandleCall<issue::SetArchived> for IssuesServer {
     async fn handle_call(
         &mut self,
-        issue::Archive(id): issue::Archive,
+        issue::SetArchived(id, archived): issue::SetArchived,
         _: &Ctx<Self>,
-    ) -> Reply<Self, issue::Archive> {
+    ) -> Reply<Self, issue::SetArchived> {
         let db = self.db.clone();
-        Reply::off(async move { db.archive(&id).await })
+        Reply::off(async move { db.set_archived(&id, archived).await })
     }
 }
 
@@ -1633,11 +1640,13 @@ impl Db {
         Ok(issue)
     }
 
-    /// Issues past a proposal, newest first.
-    async fn list(&self) -> Result<Vec<Issue>, AppError> {
+    /// Issues past a proposal, newest first; the archived ones too when `archived`.
+    async fn list(&self, archived: bool) -> Result<Vec<Issue>, AppError> {
         let rows: Vec<Row> = sqlx::query_as(&format!(
-            "SELECT {COLUMNS} FROM issues WHERE progress != 'drafted' AND archived_ms IS NULL ORDER BY created_ms DESC"
+            "SELECT {COLUMNS} FROM issues WHERE progress != 'drafted' AND (? OR archived_ms IS NULL) \
+             ORDER BY created_ms DESC"
         ))
+        .bind(archived)
         .fetch_all(&self.pool)
         .await?;
         // Every issue's state changes in one read, for each one's stats.
@@ -2468,23 +2477,25 @@ impl Db {
         self.issue(id).await
     }
 
-    async fn archive(&self, id: &str) -> Result<Issue, AppError> {
+    async fn set_archived(&self, id: &str, archived: bool) -> Result<Issue, AppError> {
+        let action = if archived { "archived" } else { "unarchived" };
         let mut tx = crate::begin(&self.pool).await?;
         let done = sqlx::query(
-            "UPDATE issues SET archived_ms = ?, updated_ms = ? WHERE id = ? AND archived_ms IS NULL",
+            "UPDATE issues SET archived_ms = ?, updated_ms = ? WHERE id = ? AND (archived_ms IS NULL) = ?",
         )
-        .bind(now_ms())
+        .bind(archived.then(now_ms))
         .bind(now_ms())
         .bind(id)
+        .bind(archived)
         .execute(&mut *tx)
         .await?;
         if done.rows_affected() > 0 {
             let change = Change {
                 subject: Subject::Issue,
                 id,
-                action: "archived",
+                action,
                 from: serde_json::Value::Null,
-                to: json!({ "why": "archived by the reader" }),
+                to: json!({ "why": format!("{action} by the reader") }),
             };
             ledger::record(&mut tx, &Actor::Reader, change).await?;
         }
@@ -2709,7 +2720,7 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(actions, ["archived"]);
-        let listed = server.db.list().await.unwrap();
+        let listed = server.db.list(false).await.unwrap();
         assert!(listed.is_empty(), "an archived issue is listed: {listed:?}");
     }
 

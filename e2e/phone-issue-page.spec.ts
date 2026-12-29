@@ -157,7 +157,25 @@ test('an issue is edited, parked, reopened, closed and archived', async ({ page 
 	await act(page, 'Archive');
 	await expect(region(page, 'Issue')).toContainText('Archived');
 	await button(page, 'Issue actions').tap();
-	await expect(sheet(page, 'Issue').getByRole('button', { name: 'Archive' })).toHaveCount(0);
+	await expect(sheet(page, 'Issue').getByRole('button', { name: 'Unarchive', exact: true })).toBeVisible();
+	await expect(sheet(page, 'Issue').getByRole('button', { name: 'Archive', exact: true })).toHaveCount(0);
+
+	// Off the list, it waits in its repository's fold, closed at first; unarchived, it is back under Done.
+	await page.goto('/issues');
+	const group = region(page, basename(dir));
+	const fold = group.getByTestId('archived-issues');
+	await expect(fold.locator('summary')).toHaveText(/^\s*Archived issues\s+1\s*$/);
+	await expect(fold.getByRole('link')).toBeHidden();
+	await fold.locator('summary').tap();
+	await fits(page, 'the archived issues');
+	await fold.getByRole('link').tap();
+	await expect(state(page)).toHaveText('closed');
+	await act(page, 'Unarchive');
+	await expect(region(page, 'Issue')).not.toContainText('Archived');
+	await page.goto('/issues');
+	await page.getByRole('navigation', { name: 'Issue states' }).getByRole('button', { name: /^Done/ }).tap();
+	await expect(group.getByTestId('board-card')).toHaveCount(1);
+	await expect(fold).toHaveCount(0);
 	await api(page, 'LocalService/RemoveRepo', { path: dir });
 });
 
