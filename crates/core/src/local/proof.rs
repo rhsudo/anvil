@@ -1,6 +1,8 @@
 //! What a fact's named test proves: the final gate runs it at the goal's head, where it must pass, and at the goal's
 //! base, where it must fail. The rules only, read from a command and its output; the server runs the commands.
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 
 /// A fact's test at the goal's head.
@@ -164,11 +166,20 @@ pub fn unfiltered(command: &str) -> String {
     out
 }
 
-/// The file and name of a fact's test (`<file> › <test name>`); None for one checked by hand.
-pub fn named(test: &str) -> Option<Test<'_>> {
+/// The file and name of a fact's test (`<file> › <test name>`); None for one checked by hand. A Rust
+/// test named in words (`it adds`) is its function (`it_adds`).
+pub fn named(test: &str) -> Option<(&str, Cow<'_, str>)> {
     let (file, name) = test.split_once(" › ")?;
     let (file, name) = (file.trim(), name.trim());
-    (!file.is_empty() && !name.is_empty()).then_some((file, name))
+    if file.is_empty() || name.is_empty() {
+        return None;
+    }
+    let name = if is_rust(file) {
+        name.replace(' ', "_").into()
+    } else {
+        name.into()
+    };
+    Some((file, name))
 }
 
 /// Whether `text` holds `name` whole: not as part of a longer name.
@@ -402,10 +413,28 @@ mod tests {
 
     #[test]
     fn a_fact_names_a_file_and_a_test() {
-        assert_eq!(named("a.rs › adds"), Some(("a.rs", "adds")));
-        assert_eq!(named("e2e/a.ts › it adds"), Some(("e2e/a.ts", "it adds")));
+        assert_eq!(named("a.rs › adds"), Some(("a.rs", "adds".into())));
+        assert_eq!(
+            named("e2e/a.ts › it adds"),
+            Some(("e2e/a.ts", "it adds".into()))
+        );
         assert_eq!(named("checked by hand"), None);
         assert_eq!(named("a.rs › "), None);
+    }
+
+    #[test]
+    fn a_rust_test_named_in_words_is_its_function() {
+        let (file, name) = named("tests/a.rs › it adds").unwrap();
+        let test = (file, &*name);
+        let run = "cargo test --test server -- it_adds";
+        assert_eq!(command_for(test, &[run.to_owned()]), Some(run));
+        let ok = "test math::it_adds ... ok";
+        assert_eq!(AtHead::of(run, test, true, ok), AtHead::Passed);
+        let failed = "test math::it_adds ... FAILED";
+        assert_eq!(AtBase::of(run, test, false, failed), AtBase::Fails);
+        // Another runner's title keeps its spaces.
+        let title = named("e2e/a.spec.ts › it adds");
+        assert_eq!(title, Some(("e2e/a.spec.ts", "it adds".into())));
     }
 
     #[test]

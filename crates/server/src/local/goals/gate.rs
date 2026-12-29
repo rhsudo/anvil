@@ -911,7 +911,7 @@ async fn goal_verify(goals: &Goals, session: &str, job: &mut Job) -> Result<(), 
         let Some((file, name)) = proof::named(&f.test) else {
             continue;
         };
-        f.command = proof::command_for((file, name), &job.verifies).map(str::to_owned);
+        f.command = proof::command_for((file, &name), &job.verifies).map(str::to_owned);
         let Some(command) = &f.command else {
             f.at_head = Some(AtHead::NotRun);
             continue;
@@ -992,7 +992,7 @@ fn running<'a>(
         .filter(move |f| f.command.as_deref() == Some(command))
         .filter_map(|f| {
             let (file, name) = proof::named(&f.test)?;
-            let test = (file.to_owned(), name.to_owned());
+            let test = (file.to_owned(), name.into_owned());
             Some((f, test))
         })
 }
