@@ -46,6 +46,8 @@ export const comments = $state<{
 	error: string;
 	/** The list of threads whose line left the diff is open (Changes' header). */
 	showOutdated: boolean;
+	/** The local draft posted to the inbox last: where it was, its thread, and the session tagged (none: empty). */
+	posted?: Spot & { threadId: string; sessionId: string };
 }>({ unfinished: [], busy: false, sending: false, error: '', showOutdated: false });
 
 // Local reviews all have owner '', repo '' and index 0: their worktree and mode tell them apart.
@@ -94,7 +96,7 @@ async function send<T extends { threads?: ReviewThreads }>(call: (ref: PrRef) =>
 export function loadThreads(ref: PrRef) {
 	if (!same(ref, comments.ref)) {
 		const composer = Object.entries(typedIn(ref)).findLast(([place, c]) => place !== OVERALL && !c.shut)?.[1];
-		Object.assign(comments, { ref, data: undefined, composer, error: '' });
+		Object.assign(comments, { ref, data: undefined, composer, error: '', posted: undefined });
 		// A file marked Viewed starts folded, with the text inside.
 		if (composer) unfold(composer.path);
 		list();
@@ -198,7 +200,7 @@ export const intoText = (d: ReviewDraft) => !!comments.data && !isLocal() && (d.
 /** Drafts with no line in the diff to sit under. */
 export const strayDrafts = () => (comments.data?.drafts ?? []).filter((d) => !d.replyTo && !commentable(d));
 
-/** A local review's drafts are kept, never sent (G14b). A Local PR (a local ref with a number) sends them, as a PR. */
+/** A local review's drafts are kept (G14b) until one is posted to the inbox (`postToInbox`). A Local PR (a local ref with a number) sends them, as a PR. */
 export const isLocal = () => !!comments.ref?.local && !comments.ref.index;
 /** What the page shows, in words. */
 export const noun = () => (isLocal() ? 'review' : 'pull request');
@@ -221,6 +223,7 @@ export function spotsIn(path: string, composer: boolean): string {
 	const add = (s: Spot) => s.path === path && spots.push(`${s.side}:${s.line}`);
 	for (const t of comments.data?.threads ?? []) if (!t.outdated) add(t);
 	for (const d of comments.data?.drafts ?? []) if (!d.replyTo) add(d);
+	if (comments.posted) add(comments.posted);
 	if (composer && comments.composer && !comments.composer.replyTo && !comments.composer.draft) add(comments.composer);
 	return spots
 		.filter((s, i) => spots.indexOf(s) === i)
@@ -272,6 +275,14 @@ export async function saveDraft(c: Composer) {
 }
 
 export const deleteDraft = (id: string) => run((ref) => pr.deleteDraft({ pr: ref, id }));
+
+/** Posts a local review's draft to the inbox, for the session working in its folder. The draft is gone after it. */
+export async function postToInbox({ id, path, side, line }: ReviewDraft) {
+	const at = comments.ref;
+	const r = await run((ref) => pr.postDraftToInbox({ pr: ref, id }));
+	if (r && same(at, comments.ref)) comments.posted = { path, side, line, threadId: r.threadId, sessionId: r.sessionId };
+	return !!r;
+}
 
 export async function postNow(c: Composer) {
 	const at = comments.ref;

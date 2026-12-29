@@ -55,8 +55,8 @@ pub struct Fixer {
     pool: SqlitePool,
     forges: Handle<Forges>,
     goals: Goals,
-    terminals: Terminals,
-    inbox: Inbox,
+    pub(super) terminals: Terminals,
+    pub(super) inbox: Inbox,
     data: PathBuf,
     /// One request at a time: a second tap finds the session the first one asked.
     one: Arc<Mutex<()>>,

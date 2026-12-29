@@ -2801,3 +2801,152 @@ async fn a_notice_the_reader_answered_stays_open() {
         assert!(thread_in(&inbox, &answered)["closed"].is_null(), "{inbox}");
     }
 }
+
+/// A worktree of the test's repository with one line changed and a new `.env`, both uncommitted: its folder.
+fn changed_worktree(a: &Anvil) -> std::path::PathBuf {
+    let main = std::path::PathBuf::from(repo(a));
+    for (key, value) in [
+        ("core.excludesFile", "/dev/null"),
+        ("user.name", "T"),
+        ("user.email", "t@example.com"),
+    ] {
+        git_in(&main, &["config", key, value]);
+    }
+    std::fs::write(main.join("a.txt"), "one\ntwo\n").unwrap();
+    git_in(&main, &["add", "a.txt"]);
+    git_in(&main, &["commit", "-qm", "base"]);
+    let side = a.dir.path().canonicalize().unwrap().join("side");
+    let path = side.to_str().unwrap();
+    git_in(&main, &["worktree", "add", "-q", "-b", "side", path]);
+    std::fs::write(side.join("a.txt"), "one\nTWO ``` here\n").unwrap();
+    std::fs::write(side.join(".env"), "KEY=hunter2\n").unwrap();
+    side
+}
+
+fn uncommitted(folder: &std::path::Path) -> Value {
+    json!({ "local": { "path": folder, "mode": "uncommitted", "base": "" } })
+}
+
+/// Saves a comment on lines of `path`: its draft's id.
+async fn local_draft(a: &Anvil, pr: &Value, path: &str, line: u32, body: &str) -> String {
+    let draft = json!({ "path": path, "side": "after", "line": line, "body": body });
+    let r = a
+        .ok("PrService/SaveDraft", json!({ "pr": pr, "draft": draft }))
+        .await;
+    let drafts = r["threads"]["drafts"].as_array().unwrap();
+    let mine = drafts.iter().find(|d| d["body"] == body).unwrap();
+    mine["id"].as_str().unwrap().to_owned()
+}
+
+async fn post_draft(a: &Anvil, pr: &Value, id: &str) -> Value {
+    a.ok("PrService/PostDraftToInbox", json!({ "pr": pr, "id": id }))
+        .await
+}
+
+/// The message a posted draft started its thread with.
+async fn posted(a: &Anvil, r: &Value) -> Value {
+    let thread = r["threadId"].as_str().unwrap();
+    let inbox = inbox_until(a, |i| !messages(i, thread).is_empty()).await;
+    messages(&inbox, thread)[0].clone()
+}
+
+/// The reader's comment on a worktree's changes reaches the session working there, never one elsewhere nor a shell.
+#[tokio::test]
+async fn a_local_review_comment_goes_to_the_session_in_its_folder() {
+    let a = setup().await;
+    let side = changed_worktree(&a);
+    let there = session(&a, side.to_str().unwrap()).await;
+    session(&a, a.work.path().to_str().unwrap()).await;
+    let shell = json!({ "kind": "shell", "cwd": side });
+    a.ok("TerminalService/StartTerminal", shell).await;
+    let pr = uncommitted(&side);
+    let id = local_draft(&a, &pr, "a.txt", 2, "Why shout?").await;
+
+    let r = post_draft(&a, &pr, &id).await;
+    assert_eq!(r["sessionId"], there.as_str(), "{r}");
+    assert!(r["threads"]["drafts"].is_null(), "the draft is gone: {r}");
+    let m = posted(&a, &r).await;
+    assert_eq!(m["author"], "reader");
+    assert_eq!(m["tags"].as_array().unwrap().len(), 1, "{m}");
+    assert_eq!(m["tags"][0]["sessionId"], there.as_str());
+    let body = m["body"].as_str().unwrap();
+    for part in [
+        "`a.txt:2`",
+        side.to_str().unwrap(),
+        "````\nTWO ``` here\n````",
+        "Why shout?",
+    ] {
+        assert!(body.contains(part), "{part} in {body}");
+    }
+}
+
+/// At rest, a goal's work session is still the one that works there. With none there, the thread is posted untagged.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_review_comment_wakes_a_session_at_rest_or_waits_untagged() {
+    let a = setup().await;
+    let side = changed_worktree(&a);
+    let pr = uncommitted(&side);
+    let id = local_draft(&a, &pr, "a.txt", 2, "Anyone?").await;
+    let r = post_draft(&a, &pr, &id).await;
+    assert!(r["sessionId"].is_null(), "{r}");
+    let m = posted(&a, &r).await;
+    assert!(m["tags"].is_null() && m["body"].as_str().unwrap().contains("Anyone?"));
+
+    support::goals::printing_cli(&a).await;
+    let s = crate::terminals::start_work(&a.terminals, &side).await;
+    assert!(a.terminals.rest(&s).await.unwrap());
+    support::goals::session_until(&a.base, &s, |s| {
+        s["state"] == "awaiting" && s["running"] != true
+    })
+    .await;
+    let id = local_draft(&a, &pr, "a.txt", 2, "Wake up.").await;
+    let r = post_draft(&a, &pr, &id).await;
+    assert_eq!(r["sessionId"], s.as_str(), "{r}");
+    support::goals::shows(&a, &s, "A message waits for you in Anvil's inbox").await;
+}
+
+/// A secret's code never reaches the thread, and a draft that isn't there posts nothing.
+#[tokio::test]
+async fn a_local_review_comment_leaves_out_secrets_and_needs_its_draft() {
+    let a = setup().await;
+    let side = changed_worktree(&a);
+    let pr = uncommitted(&side);
+    let id = local_draft(&a, &pr, ".env", 1, "Not this one.").await;
+    let r = post_draft(&a, &pr, &id).await;
+    let body = posted(&a, &r).await["body"].as_str().unwrap().to_owned();
+    assert!(
+        body.contains("`.env:1`") && body.contains("Not this one."),
+        "{body}"
+    );
+    assert!(!body.contains("hunter2"), "{body}");
+
+    let why = a
+        .refused(
+            "PrService/PostDraftToInbox",
+            json!({ "pr": pr, "id": "nope" }),
+        )
+        .await;
+    assert!(why.contains("already posted or deleted"), "{why}");
+    let inbox = inbox_until(&a, |_| true).await;
+    assert_eq!(inbox["threads"].as_array().unwrap().len(), 1);
+}
+
+/// Two presses in flight at once (a slow connection, two devices): one thread, and the other is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_posts_of_a_local_comment_start_one_thread() {
+    let a = setup().await;
+    let side = changed_worktree(&a);
+    let pr = uncommitted(&side);
+    let id = local_draft(&a, &pr, "a.txt", 2, "Once.").await;
+    let body = json!({ "pr": pr, "id": id });
+    let post = || support::call(&a.base, "PrService/PostDraftToInbox", body.clone());
+    let (one, two) = tokio::join!(post(), post());
+    let mut codes = [one.0, two.0];
+    codes.sort();
+    assert!(codes[0] == 200 && codes[1] != 200, "{one:?} {two:?}");
+    let threads: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM inbox_threads")
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    assert_eq!(threads, 1);
+}

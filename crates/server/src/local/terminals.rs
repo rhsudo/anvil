@@ -801,6 +801,30 @@ impl Terminals {
             .map_err(down)?
     }
 
+    /// The session a message about `folder`'s code goes to: the agent running there, else a goal's work session at rest
+    /// there (the message wakes it) or a repository session whose group's worktree it is.
+    pub async fn works_in(&self, folder: &str) -> Result<Option<String>, AppError> {
+        if let Some(id) = self.agent_in(folder).await? {
+            return Ok(Some(id));
+        }
+        let there: Vec<String> = (self.shared.list.borrow().sessions.iter())
+            .filter(|s| {
+                matches!(
+                    Purpose::parse(&s.purpose),
+                    Some(Purpose::Repo | Purpose::Work)
+                ) && (same_folder(&s.cwd, folder)
+                    || (!s.worktree.is_empty() && same_folder(&s.worktree, folder)))
+            })
+            .map(|s| s.id.clone())
+            .collect();
+        for id in there {
+            if self.reachable(&id).await {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
+
     /// The CLI conversation id a session's row holds (`agent_session_id`), empty when none.
     pub async fn conversation(&self, id: &str) -> Result<String, AppError> {
         self.server

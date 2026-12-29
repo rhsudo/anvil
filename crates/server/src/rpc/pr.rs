@@ -145,9 +145,9 @@ fn forge_ref(pr: Option<&PrRef>) -> Result<(String, u64), ConnectError> {
 
 impl PrSvc {
     async fn comments(&self, pr: Option<&PrRef>, op: Op) -> Result<Written, ConnectError> {
-        // A local review keeps drafts (G14b), never sent: only reading, saving and deleting them.
+        // A local review keeps drafts (G14b): they are read, saved, deleted, or posted to the inbox.
         let (repo, number) = match op {
-            Op::Get | Op::Save(_) | Op::Delete(_) => pr_ref(pr)?,
+            Op::Get | Op::Save(_) | Op::Delete(_) | Op::ToInbox(_) => pr_ref(pr)?,
             _ => forge_ref(pr)?,
         };
         self.actor
@@ -266,6 +266,21 @@ impl PrService for PrSvc {
         let w = self.comments(r.pr.as_option(), Op::Delete(r.id)).await?;
         Response::ok(DeleteDraftResponse {
             threads: w.threads.into(),
+            ..Default::default()
+        })
+    }
+
+    async fn post_draft_to_inbox(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, PostDraftToInboxRequest>,
+    ) -> ServiceResult<PostDraftToInboxResponse> {
+        let r = request.to_owned_message();
+        let w = self.comments(r.pr.as_option(), Op::ToInbox(r.id)).await?;
+        Response::ok(PostDraftToInboxResponse {
+            threads: w.threads.into(),
+            thread_id: w.inbox_thread,
+            session_id: w.tagged,
             ..Default::default()
         })
     }

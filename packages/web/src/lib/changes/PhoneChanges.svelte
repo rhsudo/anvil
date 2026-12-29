@@ -5,9 +5,10 @@
 <script lang="ts">
 	import { untrack, type Snippet } from 'svelte';
 	import { Icon, PhoneSheet, PhoneTextField, phone } from '@anvil/design-system';
-	import { comments, open as compose, outdatedThreads, strayDrafts, unfinishedOn } from '#lib/comments.svelte.ts';
+	import { commentable, comments, open as compose, outdatedThreads, strayDrafts, unfinishedOn } from '#lib/comments.svelte.ts';
 	import { fileIcon } from '#lib/file-icons.ts';
 	import PhoneDraft from '#lib/PhoneDraft.svelte';
+	import PostedToInbox from '#lib/PostedToInbox.svelte';
 	import PhoneThread from '#lib/PhoneThread.svelte';
 	import { treeIconMask } from '#lib/tree-icons.ts';
 	import { placeOf } from '#lib/typed.ts';
@@ -130,6 +131,7 @@
 		{/if}
 		<ul aria-label="Changed files" data-testid="file-list">{@render children(folderTree(shown), 0)}</ul>
 		{#if !shown.length}<p class="p-4 text-muted-foreground">{files.length ? 'No files match.' : 'No files changed.'}</p>{/if}
+		{#if comments.posted && !commentable(comments.posted)}<div class="px-4 py-3"><PostedToInbox link="inline-flex min-h-11 items-center" /></div>{/if}
 		{#if outdated.length || stray.length}
 			<button type="button" class={phone.row(true)} aria-expanded={comments.showOutdated} onclick={() => (comments.showOutdated = !comments.showOutdated)}>
 				<span class="{phone.rowText} {phone.rowTitle}">Comments not on this diff ({outdated.length + stray.length})</span>{@render chevron(!comments.showOutdated)}

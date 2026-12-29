@@ -341,7 +341,7 @@ test('Summary shows a code thread in the timeline, and opens it in Changes', asy
 	await expect(page.getByTestId('changes-diff').getByTestId('thread')).toBeVisible();
 });
 
-test('a local review opened after a PR shows none of its threads, and keeps drafts it never sends', async ({ page }) => {
+test('a local review opened after a PR shows none of its threads, and keeps drafts it never sends to the forge', async ({ page }) => {
 	reset();
 	await signIn(page);
 	await changes(page);
@@ -366,7 +366,7 @@ test('a local review opened after a PR shows none of its threads, and keeps draf
 	const diffBox = page.getByTestId('changes-diff');
 	await expect(diffBox.locator('[data-line="3"]').first()).toBeVisible();
 	await expect(diffBox.getByTestId('thread')).toHaveCount(0);
-	// G14b: a local draft is kept, never sent. The row can redraw under the pointer while drafts load: hover again.
+	// G14b: a local draft is kept, never sent to the forge. The row can redraw under the pointer while drafts load: hover again.
 	await expect(async () => {
 		await diffBox.locator('[data-line="4"]').first().hover();
 		await diffBox.locator('[data-utility-button]').first().click({ timeout: 1000 });

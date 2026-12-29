@@ -93,6 +93,8 @@ pub struct PrActor {
     pub(crate) goals: Goals,
     /// Has an agent fix a failed check.
     pub(crate) fixer: Fixer,
+    /// One local draft is posted to the inbox at a time: a second request for it finds it gone.
+    pub(crate) posting: Arc<tokio::sync::Mutex<()>>,
     /// By `owner/name#index`.
     pub(crate) diffs: HashMap<String, Arc<Loaded>>,
     /// After-side lines by (repo, head sha, path).
@@ -127,6 +129,7 @@ impl PrActor {
             forges,
             goals,
             fixer,
+            posting: Arc::default(),
             diffs: HashMap::new(),
             afters: HashMap::new(),
             structures: HashMap::new(),

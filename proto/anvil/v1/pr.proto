@@ -44,6 +44,9 @@ service PrService {
   // Creates a draft (no id) or changes one. Drafts are kept in SQLite until submitted or deleted.
   rpc SaveDraft(SaveDraftRequest) returns (SaveDraftResponse);
   rpc DeleteDraft(DeleteDraftRequest) returns (DeleteDraftResponse);
+  // Posts a local review's draft to the inbox, as a thread that quotes its file, lines and code and tags the session
+  // working in that folder. The draft is gone after it. Refused on a pull request, a Local one too.
+  rpc PostDraftToInbox(PostDraftToInboxRequest) returns (PostDraftToInboxResponse);
   // Posts one comment now, as a comment review holding it.
   rpc PostComment(PostCommentRequest) returns (PostCommentResponse);
   // Posts a review with every draft; drafts whose line left the diff are written into its body.
@@ -629,6 +632,17 @@ message DeleteDraftRequest {
 
 message DeleteDraftResponse {
   ReviewThreads threads = 1;
+}
+
+message PostDraftToInboxRequest {
+  PrRef pr = 1;
+  string id = 2;
+}
+
+message PostDraftToInboxResponse {
+  ReviewThreads threads = 1;
+  string thread_id = 2; // the inbox thread it started
+  string session_id = 3; // the session it tagged; empty when none works in the folder
 }
 
 message PostCommentRequest {

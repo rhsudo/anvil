@@ -167,7 +167,8 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    **Drafts with a range** (`start_line`..`line`) sit under their last line in Changes with the rows tinted
    (`rangesIn`); Forgejo takes one line, so a range posts on its last line, "Lines a–b:" before its text
    (`review_write::ranged`). A whole-file draft has line 0 and a general one path "": both fold into the review text.
-   Local reviews keep drafts too (account `local`), never sent.
+   Local reviews keep drafts too (account `local`), with no review to send them in: **Post to inbox** on one starts an
+   inbox thread that quotes its lines and tags the session working in the folder (`Op::ToInbox`), and the draft is gone.
 17. **The model queue** (G8): every model call goes through `Agent`, which takes a permit from one `agent::Gate`
    (policy in `anvil_core::ai::model_queue`). The limit is per model: different models run side by side. Default 1 call
    at a time per model; Settings → "Calls at once per model" (1–8, key `model_calls`) resizes it at once. Interactive work (chats, Generate guide, Run review) goes before background work

@@ -46,7 +46,7 @@
 					<button type="button" class={phone.btn('primary')} disabled={!ready} onclick={() => saveDraft(c)}>{c.draft ? 'Save' : 'Add to review'}</button>
 				</div>
 				{#if c.body.trim() && c.body !== c.was}<button type="button" class="{phone.btn('default', true)} mt-2.5 w-full" onclick={discard}>Discard</button>{/if}
-				{#if !c.draft}<p class="pt-2 text-[13px] text-muted-foreground">{isLocal() ? 'Kept with this review: only you see it.' : 'Added to the review, only you see it until you finish it.'}</p>{/if}
+				{#if !c.draft}<p class="pt-2 text-[13px] text-muted-foreground">{isLocal() ? 'Kept with this review: only you see it until you post it to the inbox.' : 'Added to the review, only you see it until you finish it.'}</p>{/if}
 			</div>
 		{/if}
 	{/if}

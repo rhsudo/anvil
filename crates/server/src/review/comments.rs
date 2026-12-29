@@ -18,6 +18,8 @@ use anvil_core::workbench::PrState;
 
 use crate::actors::{self, AppError};
 use crate::forge::{Forge, RepoForge};
+use crate::local::inbox::Message;
+use crate::local::ledger::Actor;
 use crate::otp::{Ctx, Handle, HandleCall, Reply};
 use crate::proto::anvil::v1 as pb;
 use crate::review::pr::{Loaded, PrActor, Src, host_error, load, load_forge, source};
@@ -27,6 +29,8 @@ pub enum Op {
     Get,
     Save(pb::ReviewDraft),
     Delete(String),
+    /// A local review's draft, by its id: to the inbox.
+    ToInbox(String),
     Post {
         path: String,
         side: String,
@@ -54,6 +58,9 @@ pub struct Written {
     pub threads: pb::ReviewThreads,
     pub folded: u32,
     pub url: String,
+    /// The inbox thread a local draft was posted as, and the session it tagged (empty: none works in the folder).
+    pub inbox_thread: String,
+    pub tagged: String,
 }
 
 pub struct Comments {
@@ -199,6 +206,48 @@ fn forge(f: &Option<RepoForge>) -> Result<&RepoForge, AppError> {
         .ok_or_else(|| AppError::Precondition("Not available for local reviews.".into()))
 }
 
+/// A local review's draft as an inbox thread: its subject, and its text with the place and the code it is on. Code that
+/// looks like a secret stays out: an agent reads the thread.
+fn inbox_text(
+    folder: &str,
+    d: &pb::ReviewDraft,
+    loaded: &Loaded,
+    lines: &DiffLines,
+) -> Result<(String, String), AppError> {
+    let side = side_of(&d.side)?;
+    let first = match d.start_line {
+        0 => d.line,
+        start => start,
+    };
+    let at = match (d.path.as_str(), d.line) {
+        ("", _) => String::new(),
+        (path, 0) => path.to_owned(),
+        (path, line) if first < line => format!("{path}:{first}-{line}"),
+        (path, line) => format!("{path}:{line}"),
+    };
+    let old = match side {
+        Side::Before if d.line > 0 => " (old)",
+        _ => "",
+    };
+    let secret = (crate::local::sendable(&loaded.files).1.iter()).any(|(path, _)| *path == d.path);
+    let code: Vec<&str> = (lines.get(&d.path).into_iter())
+        .flat_map(|l| (first..=d.line).filter_map(|n| l.get(&(side, n))))
+        .map(String::as_str)
+        .collect();
+    let quoted = match d.line {
+        0 => String::new(),
+        _ if secret => "(The code is left out: this file looks like it holds a secret.)\n\n".into(),
+        _ if code.is_empty() => "(This line is no longer in the diff.)\n\n".into(),
+        _ => format!("{}\n\n", anvil_core::ci::fence(&code.join("\n"))),
+    };
+    let (subject, place) = match at.as_str() {
+        "" => ("Comment on the local changes".into(), "the changes".into()),
+        at => (format!("Comment on {at}{old}"), format!("`{at}`{old}")),
+    };
+    let text = format!("On {place} in `{folder}`:\n\n{quoted}{}", d.body.trim());
+    Ok((subject, text))
+}
+
 pub(crate) fn diff_lines(loaded: &Loaded) -> DiffLines {
     loaded
         .files
@@ -283,13 +332,14 @@ impl HandleCall<Comments> for PrActor {
         let key = format!("{}#{}", msg.repo, msg.number);
         let cached = self.diffs.get(&key).cloned();
         let (pool, queue, forges) = (self.pool.clone(), self.queue.clone(), self.forges.clone());
+        let (fixer, posting) = (self.fixer.clone(), self.posting.clone());
         let Comments { repo, number, op } = msg;
         let job = async move {
-            // A local review has drafts only: no account, no threads, nothing sent (G14b).
+            // A local review has drafts only: no account, no threads (G14b). One leaves it for the inbox.
             let src = source(&forges, &repo).await?;
             let (account, f, loaded) = match src {
                 Src::Local(_) => {
-                    if !matches!(op, Op::Get | Op::Save(_) | Op::Delete(_)) {
+                    if !matches!(op, Op::Get | Op::Save(_) | Op::Delete(_) | Op::ToInbox(_)) {
                         return Err(AppError::Precondition(
                             "Not available for local reviews.".into(),
                         ));
@@ -372,6 +422,39 @@ impl HandleCall<Comments> for PrActor {
                     .await?;
                 }
                 Op::Delete(id) => {
+                    sqlx::query("DELETE FROM review_drafts WHERE id = ? AND account = ?")
+                        .bind(id)
+                        .bind(&account)
+                        .execute(&pool)
+                        .await?;
+                }
+                Op::ToInbox(id) => {
+                    let Some(folder) = crate::local::review_key(&repo).map(|r| r.path) else {
+                        return Err(AppError::Precondition(
+                            "Only a local review's comment goes to the inbox.".into(),
+                        ));
+                    };
+                    // Held until the draft is gone: the same draft posted twice at once starts one thread.
+                    let _one = posting.lock().await;
+                    let d = (drafts(&pool, &account, &m.url).await?.into_iter())
+                        .find(|d| d.id == id)
+                        .ok_or_else(|| {
+                            AppError::Precondition(
+                                "This comment was already posted or deleted.".into(),
+                            )
+                        })?;
+                    let (subject, body) = inbox_text(&folder, &d, &loaded, &lines)?;
+                    let session = fixer.terminals.works_in(&folder).await?;
+                    let message = Message {
+                        actor: Actor::Reader,
+                        body,
+                        tags: session.iter().cloned().collect(),
+                        questions: vec![],
+                        info: false,
+                    };
+                    let sent = fixer.inbox.start_thread(&folder, &subject, message).await?;
+                    written.inbox_thread = sent.thread_id;
+                    written.tagged = session.unwrap_or_default();
                     sqlx::query("DELETE FROM review_drafts WHERE id = ? AND account = ?")
                         .bind(id)
                         .bind(&account)

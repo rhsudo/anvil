@@ -24,7 +24,7 @@ export class Finish {
 	readonly drafts = $derived.by(() => comments.data?.drafts.length ?? 0);
 	/** Of those, the ones the review puts in its text. */
 	readonly intoText = $derived.by(() => comments.data?.drafts.filter(intoText).length ?? 0);
-	/** The PR takes a review: it is open. A local review's comments are never sent. */
+	/** The PR takes a review: it is open. A local review's comments go to the inbox, one by one. */
 	readonly can = $derived.by(() => !!comments.data?.open && !isLocal());
 	readonly verdicts = $derived.by(() =>
 		VERDICTS.map((v) => {

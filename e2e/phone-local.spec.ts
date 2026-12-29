@@ -5,7 +5,7 @@ import { rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { expect, test } from './anvil.ts';
 import { api, repo, screen } from './goal.ts';
-import { agents, back, fits, ok, onComputer, title } from './phone.ts';
+import { agents, back, fits, ok, onComputer, start, title } from './phone.ts';
 import { scratch } from './scratch.ts';
 
 test.use({ ...devices['iPhone 15'] });
@@ -330,4 +330,47 @@ test('a repository is pushed and set to always sync', async ({ page }) => {
 	// The star is this page's too.
 	await star(page, basename(path)).tap();
 	await expect.poll(() => stars(page)).toContain(path);
+});
+
+test('a comment on a local review is posted to the inbox', async ({ page }) => {
+	const { side } = await added(page);
+	await agents(page);
+	writeFileSync(join(side, 'a.txt'), 'b\n');
+	writeFileSync(join(side, 'notes.txt'), 'x\n');
+	const session = await start(page, side, { prompt: 'phone-local' });
+	const pr = { local: { path: side, mode: 'uncommitted', base: '' } };
+	const comment = (path: string, body: string) => ok(page, 'PrService/SaveDraft', { pr, draft: { path, side: 'after', line: 1, body } });
+	await comment('a.txt', 'Why b?');
+	await comment('notes.txt', 'Whose notes?');
+	// This one's line leaves the diff.
+	rmSync(join(side, 'notes.txt'));
+	const review = `/local/review?path=${encodeURIComponent(side)}&mode=uncommitted`;
+	const posted = page.getByTestId('posted');
+	const post = button(page, 'Post to inbox');
+
+	await page.goto(review);
+	await button(page, 'Comments not on this diff (1)').tap();
+	await post.tap();
+	await expect(posted).toContainText('Posted to the inbox for phone-local');
+	await expect(page.getByTestId('unsent')).toHaveCount(0);
+
+	await page.getByTestId('file-list').getByText('a.txt').tap();
+	// On its way, it can't be pressed again.
+	let go = () => {};
+	await page.route('**/*PrService/PostDraftToInbox', async (route) => {
+		await new Promise<void>((done) => (go = done));
+		await route.continue();
+	});
+	await expect(page.getByTestId('unsent')).toContainText('Why b?');
+	await fits(page, 'a local comment');
+	await post.tap();
+	await expect(button(page, 'Posting…')).toBeDisabled();
+	go();
+	await expect(page.getByTestId('line-comments').getByTestId('posted')).toContainText('Posted to the inbox for phone-local');
+	await expect(page.getByTestId('unsent')).toHaveCount(0);
+	await fits(page, 'a posted comment');
+	await posted.getByRole('link', { name: 'Open the thread' }).tap();
+	await expect(page).toHaveURL(/\/inbox\?thread=/);
+	await expect(page.getByText('Why b?')).toBeVisible();
+	await ok(page, 'TerminalService/StopTerminal', { id: session });
 });

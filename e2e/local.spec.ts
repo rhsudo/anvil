@@ -3,6 +3,7 @@ import { expect, test } from './anvil.ts';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { agents, ok, start } from './phone.ts';
 import { scratch } from './scratch.ts';
 
 // G14: a local checkout reviewed with no Forgejo sign-in. Add the repository, open its branch (All changes), switch to
@@ -115,4 +116,42 @@ test("a local review's tab keeps no one-off terminal, and a review without a fol
 	await page.goto('/local/review');
 	await expect(page.getByRole('alert')).toBeVisible();
 	await expect(tabs.getByRole('tab', { selected: true })).toHaveText('Local review');
+});
+
+test('a comment on a local review is posted to the inbox', async ({ page }) => {
+	const dir = repo();
+	await agents(page);
+	const session = await start(page, dir, { prompt: 'inbox-local' });
+	const pr = { local: { path: dir, mode: 'uncommitted', base: '' } };
+	await ok(page, 'PrService/SaveDraft', { pr, draft: { path: 'b.txt', side: 'after', line: 1, body: 'Why two?' } });
+	await page.goto(`/local/review?path=${encodeURIComponent(dir)}&mode=uncommitted&tab=changes`);
+	const under = page.locator('[data-testid="line-comments"][data-spot="after:1"]').filter({ hasText: /Why two|Posted/ });
+	const draft = under.getByTestId('draft');
+	const post = draft.getByRole('button', { name: 'Post to inbox' });
+
+	// One that fails says so on the comment, which stays.
+	await page.route('**/*PrService/PostDraftToInbox', (route) => route.abort(), { times: 1 });
+	await post.click();
+	await expect(draft.getByRole('alert')).toBeVisible();
+
+	// On its way, it can't be pressed again.
+	let go = () => {};
+	await page.route('**/*PrService/PostDraftToInbox', async (route) => {
+		await new Promise<void>((done) => (go = done));
+		await route.continue();
+	});
+	await post.click();
+	await expect(draft.getByRole('button', { name: 'Posting…' })).toBeDisabled();
+	go();
+	const posted = under.getByTestId('posted');
+	await expect(posted).toContainText('Posted to the inbox for inbox-local');
+	await expect(draft).toHaveCount(0);
+
+	// The thread has the place, the code and the words, and tags the session.
+	await posted.getByRole('link', { name: 'Open the thread' }).click();
+	await expect(page).toHaveURL(/\/inbox\?thread=/);
+	const main = page.getByRole('main');
+	for (const text of ['Comment on b.txt:1', 'b2', 'Why two?']) await expect(main.getByText(text, { exact: true }).first()).toBeVisible();
+	await expect(main).toContainText('@inbox-local');
+	await ok(page, 'TerminalService/StopTerminal', { id: session });
 });

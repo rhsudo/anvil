@@ -4,7 +4,7 @@
 -->
 <script lang="ts">
 	import { phone } from '@anvil/design-system';
-	import { comments, deleteDraft, edit, intoText, isLocal } from '#lib/comments.svelte.ts';
+	import { comments, deleteDraft, edit, intoText, isLocal, postToInbox } from '#lib/comments.svelte.ts';
 	import { assistant } from '#lib/mode.svelte.ts';
 	import type { ReviewDraft } from '../client/anvil/v1/pr_pb.ts';
 
@@ -26,6 +26,13 @@
 		error = '';
 		if (!(await deleteDraft(draft.id))) error = comments.error;
 	}
+	let posting = $state(false);
+	async function post() {
+		error = '';
+		posting = true;
+		if (!(await postToInbox(draft))) error = comments.error;
+		posting = false;
+	}
 	const quiet = 'text-[13px] text-muted-foreground';
 </script>
 
@@ -41,7 +48,8 @@
 	{/if}
 	{#if error}<p role="alert" class="text-[14px] text-[var(--ds-danger)] [overflow-wrap:anywhere]">{error}</p>{/if}
 	<div class="flex flex-wrap gap-2">
-		<button type="button" class={phone.btn('default', true)} onclick={() => edit(draft)}>Edit</button>
+		<button type="button" class={phone.btn('default', true)} disabled={posting} onclick={() => edit(draft)}>Edit</button>
 		<button type="button" class={phone.btn('default', true)} disabled={comments.busy} onclick={remove}>Delete</button>
+		{#if isLocal()}<button type="button" class={phone.btn('default', true)} disabled={comments.busy} onclick={post}>{posting ? 'Posting…' : 'Post to inbox'}</button>{/if}
 	</div>
 </div>
