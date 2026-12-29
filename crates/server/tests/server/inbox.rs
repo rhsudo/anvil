@@ -1997,7 +1997,7 @@ async fn a_done_goal_closes_the_threads_its_sessions_started() {
 
 /// Seeds, in `repo`, a goal with a running group whose manual step 1.1 the session asked the reader to tick, and a
 /// red CI card on its default branch.
-async fn seed_step_and_ci(pool: &sqlx::SqlitePool, goal: &str, repo: &str, at: i64) {
+pub(crate) async fn seed_step_and_ci(pool: &sqlx::SqlitePool, goal: &str, repo: &str, at: i64) {
     sqlx::query(
         "INSERT INTO goals (id, issue_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
          VALUES (?, 'i', ?, ?, ?, 'claude', 'ready', 0, 0)",

@@ -69,6 +69,7 @@ Anvil is for one person, on that person's machine. It listens on this machine on
 - **Programs that run as you on this Mac.** They can read your files, Anvil's database included, so Anvil can't keep them out. Agents' shell commands run in a sandbox that denies them those files, but a shell you open yourself has no such limit.
 - **Whoever has root on this Mac.** `sudo anvil access` needs no password of Anvil's.
 - **Tailscale**, to let only your network's devices reach Anvil, and to name them honestly.
+- **Your browser's push service** (Apple's for an iPhone, Google's for Chrome), only while a browser has notifications on, and only to pass them on. See "What a notification sends out" below.
 
 **Not trusted:**
 
@@ -84,6 +85,16 @@ Anvil is for one person, on that person's machine. It listens on this machine on
 | Sign-in cookie | One browser's access | That browser; its pages' scripts can't read it |
 | Terminal token | The terminals' WebSocket, on top of the sign-in | Anvil's own page. New at each start |
 | Each agent session's MCP token | Anvil's tools, as that session | That agent only |
+| Notification signing key | The right to send to your browsers' push addresses | Nobody. It stays in Anvil's database |
+| A browser's push address and keys | Writing notifications to that browser | Anvil, from that browser; never shown or logged |
+
+**What a notification sends out:**
+
+- **With no browser's notifications on, nothing leaves this Mac.** They are off until you turn them on, in each browser.
+- **The push service sees** which address a message is for, when it came, about how long it is, and a signature that is the same for all your browsers. It can't read it: only your browser has the key. The signature doesn't name you.
+- **Your browser gets** the issue, goal or repository, one sentence on what waits, a link, and how many things wait. A thread's subject is shown; a message's text, a file's or code never is. Whoever sees the locked screen can read it.
+- **Signing a browser out, a new password, or turning browser access off** stops them there: Anvil checks the sign-in again right before each one. One the push service already has may still arrive, for up to a day.
+- **The address comes from the browser**, so Anvil sends only over HTTPS and never to this Mac or its network.
 
 **Risks that stay:**
 

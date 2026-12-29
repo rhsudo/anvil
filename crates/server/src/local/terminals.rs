@@ -607,6 +607,11 @@ impl Terminals {
         self.server.send(SyncNow).await.ok();
     }
 
+    /// Whether the list says what runs now: right after a start it says nothing until the helper answered.
+    pub async fn known(&self) -> bool {
+        self.server.send(SyncNow).await.unwrap_or(false)
+    }
+
     /// A running session with this purpose: its kind and folder. Anything else (unknown, ended, another purpose) is
     /// `None`.
     pub async fn purpose_session(&self, id: &str, purpose: Purpose) -> Option<(Kind, String)> {
@@ -1064,6 +1069,7 @@ pub struct MaySpeak(pub String);
 pub struct RevokeAccess;
 /// A running session's activity, as the helper's last list said.
 pub struct ActivityOf(pub String);
+/// Asks the helper what runs; whether that is known now (`Terminals::known`).
 pub struct SyncNow;
 pub struct RestartHelper;
 pub struct QueuePause(pub Vec<String>);
@@ -1094,7 +1100,7 @@ requests!(TerminalsServer, Call {
     MaySpeak => bool, timeout = INFINITY;
     RevokeAccess => Result<(), AppError>, timeout = INFINITY;
     ActivityOf => Option<Activity>, timeout = INFINITY;
-    SyncNow => (), timeout = INFINITY;
+    SyncNow => bool, timeout = INFINITY;
     RestartHelper => (), timeout = INFINITY;
     QueuePause => Result<(), AppError>, timeout = INFINITY;
     QueueResume => Result<(), AppError>, timeout = INFINITY;
@@ -1555,8 +1561,7 @@ impl HandleCall<ActivityOf> for TerminalsServer {
 
 impl HandleCall<SyncNow> for TerminalsServer {
     async fn handle_call(&mut self, _: SyncNow, me: &Ctx<Self>) -> Reply<Self, SyncNow> {
-        self.sync(me).await;
-        Reply::now(())
+        Reply::now(self.sync(me).await)
     }
 }
 
@@ -1762,7 +1767,10 @@ impl TerminalsServer {
 
     /// Asks the helper what runs: saves changed screens, records ended sessions, tells supervised sessions whose CLI
     /// is gone, and supervises running purpose sessions that are not yet.
-    async fn sync(&mut self, me: &Ctx<Self>) {
+    /// False when it didn't answer. A helper from another version is never asked: what it runs stays unknown, and
+    /// nobody waits for it.
+    async fn sync(&mut self, me: &Ctx<Self>) -> bool {
+        let mut known = true;
         if self.problem.is_none() {
             match self.sync_rows().await {
                 // Only a round the helper answered says what runs: an unanswered one leaves `live` as it was.
@@ -1783,14 +1791,18 @@ impl TerminalsServer {
                         eprintln!("anvil: starting the sessions waiting their turn failed: {e:?}");
                     }
                 }
-                Ok(false) => {}
-                Err(e) => eprintln!("anvil: updating terminal sessions failed: {e}"),
+                Ok(false) => known = false,
+                Err(e) => {
+                    known = false;
+                    eprintln!("anvil: updating terminal sessions failed: {e}");
+                }
             }
         }
         let now = now_ms();
         self.held
             .retain(|_, (_, tried)| now - *tried < HELD_FOR.as_millis() as i64);
         self.publish().await;
+        known
     }
 
     /// Each supervised session whose CLI the helper no longer runs (it exited, the helper died) gets `Exited`: its

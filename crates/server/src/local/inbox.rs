@@ -909,6 +909,9 @@ fn event<'a>(id: &'a str, action: &'a str, to: Value) -> Change<'a> {
     }
 }
 
+/// A row of `inbox_threads` as the snapshot reads it.
+type ThreadRow = (String, String, String, i64, bool, String, String, String);
+
 /// A row of `inbox_messages` as the snapshot reads it.
 type MessageRow = (
     String,
@@ -1477,8 +1480,9 @@ impl InboxServer {
     }
 
     async fn publish(&self) -> Result<(), AppError> {
-        let threads: Vec<(String, String, String, i64, bool)> = sqlx::query_as(
-            "SELECT id, repo, subject, updated_ms, closed_ms IS NOT NULL FROM inbox_threads ORDER BY updated_ms DESC",
+        let threads: Vec<ThreadRow> = sqlx::query_as(
+            "SELECT id, repo, subject, updated_ms, closed_ms IS NOT NULL, goal_id, settles, settles_on \
+             FROM inbox_threads ORDER BY updated_ms DESC",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -1499,12 +1503,19 @@ impl InboxServer {
             ci: self.ci.clone(),
             ..Default::default()
         };
-        for (id, repo, subject, updated, closed) in threads {
+        for (id, repo, subject, updated, closed, goal_id, settles, on) in threads {
             let mut thread = InboxThread {
                 id: id.clone(),
                 repo,
                 subject,
                 updated_at: ms_iso(updated),
+                merge_pr: match Settles::parse(&settles, on, goal_id.clone()) {
+                    Some(Settles::Merge(_, pr)) => Some(pr),
+                    // Only a goal without a pull request is told this way (`ready_to_merge`).
+                    Some(Settles::Goal(_)) => Some(0),
+                    _ => None,
+                },
+                goal_id,
                 ..Default::default()
             };
             for (

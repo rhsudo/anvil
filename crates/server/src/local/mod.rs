@@ -25,6 +25,7 @@ pub mod session_tools;
 pub mod spans;
 pub mod stats;
 pub mod terminals;
+pub(crate) mod waits;
 
 use std::path::{Component, Path};
 use std::process::Stdio;
@@ -1410,13 +1411,13 @@ pub async fn since_report(
     let proposals = issues.watch().borrow().proposals.clone();
     let sessions = terminals.watch().borrow().sessions.clone();
     let keys = issues.keys().await?;
-    report.waits = mcp::inbox_items(&threads, &proposals, &sessions, &keys)
+    report.waits = waits::inbox_items(&threads, &proposals, &sessions, &keys)
         .into_iter()
         // An open thread the reader wrote last waits on no one.
         .filter(|i| i.waiting)
         .map(|i| pb::SinceWait {
             repo: i.repo,
-            kind: i.kind.into(),
+            kind: i.kind.as_str().into(),
             subject: i.subject,
             what: i.what,
             waits: i.waits,

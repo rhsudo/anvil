@@ -3770,7 +3770,7 @@ fn named(id: &str, key: &str) -> String {
 }
 
 /// `named`, with the key from `keys` (`Issues::keys`).
-fn keyed(id: &str, keys: &HashMap<String, String>) -> String {
+pub(crate) fn keyed(id: &str, keys: &HashMap<String, String>) -> String {
     named(id, keys.get(id).map_or("", String::as_str))
 }
 
@@ -4182,7 +4182,7 @@ impl Mcp {
         let sessions = self.terminals.watch().borrow().sessions.clone();
         let proposals = self.issues.watch().borrow().proposals.clone();
         let keys = self.issues.keys().await?;
-        let items = inbox_items(&inbox, &proposals, &sessions, &keys);
+        let items = crate::local::waits::inbox_items(&inbox, &proposals, &sessions, &keys);
         let mut out =
             format!("Inbox of {repo}: everything the Inbox page shows for it, oldest first.\n");
         let here: Vec<_> = items
@@ -4195,7 +4195,11 @@ impl Mcp {
         for i in &here {
             out.push_str(&format!(
                 "- {} · {} · {} · arrived {} · waits on: {}\n",
-                i.kind, i.subject, i.what, i.at, i.waits
+                i.kind.as_str(),
+                i.subject,
+                i.what,
+                i.at,
+                i.waits
             ));
         }
         let tagged: Vec<_> = inbox
@@ -4303,135 +4307,6 @@ fn proposal_text(p: &crate::proto::anvil::v1::Proposal) -> String {
         Some(ProposalKind::Issue | ProposalKind::Draft | ProposalKind::Verify) | None => {}
     }
     out
-}
-
-/// One row of the inbox as `inbox_read` lists it: what the Inbox page shows, never a body, a key or a token.
-pub(crate) struct InboxItem {
-    pub repo: String,
-    pub kind: &'static str,
-    /// Its issue, PR or goal.
-    pub subject: String,
-    pub what: String,
-    pub at: String,
-    pub waits: String,
-    /// It counts in the reader's badge.
-    pub waiting: bool,
-    /// Its title for the reader, without ids.
-    pub title: String,
-    /// The Inbox page's query that opens it.
-    pub open: String,
-}
-
-/// Every row of the inbox, by repository: open threads, proposals waiting for the reader, manual steps asked of
-/// them and red CI cards, oldest first. A proposal's repository is its session's.
-pub(crate) fn inbox_items(
-    inbox: &crate::proto::anvil::v1::WatchInboxResponse,
-    proposals: &[crate::proto::anvil::v1::Proposal],
-    sessions: &[crate::proto::anvil::v1::TerminalSession],
-    keys: &HashMap<String, String>,
-) -> Vec<InboxItem> {
-    let mut items = vec![];
-    for t in inbox.threads.iter().filter(|t| !t.closed) {
-        let goal = t.messages.iter().find(|m| !m.goal_id.is_empty());
-        let last = t.messages.last();
-        let by = last.map_or(String::new(), |m| match m.author.as_str() {
-            "reader" => "the reader".to_owned(),
-            _ => m.sender.clone(),
-        });
-        items.push(InboxItem {
-            repo: t.repo.clone(),
-            kind: "thread",
-            subject: goal.map_or("no goal".to_owned(), |m| {
-                format!("goal {} ({})", m.goal_title, m.goal_id)
-            }),
-            what: format!(
-                "{} · {} · {} messages · last: {by}",
-                t.id,
-                t.subject,
-                t.messages.len()
-            ),
-            at: last.map_or(t.updated_at.clone(), |m| m.at.clone()),
-            waits: match t.waiting {
-                true => "the reader's reply".to_owned(),
-                false if last.is_some_and(|m| m.info) => {
-                    "no one: the last message asks nothing".to_owned()
-                }
-                false => "no one: the reader wrote last".to_owned(),
-            },
-            waiting: t.waiting,
-            title: t.subject.clone(),
-            open: format!("thread={}", t.id),
-        });
-    }
-    for p in proposals {
-        let Some(s) = sessions.iter().find(|s| s.id == p.session_id) else {
-            continue;
-        };
-        use crate::local::proposals::ProposalKind;
-        let goal = || format!("goal {}", p.goal_id);
-        let (kind, subject) = match ProposalKind::of(p) {
-            Some(ProposalKind::Issue) => (
-                "issue proposal",
-                format!("issue {}", keyed(&p.issue_id, keys)),
-            ),
-            Some(ProposalKind::Interview) => ("interview", goal()),
-            Some(ProposalKind::Facts) => ("facts proposal", goal()),
-            Some(ProposalKind::Plan | ProposalKind::Draft) => ("plan proposal", goal()),
-            Some(ProposalKind::Verify) => ("verify correction", goal()),
-            None => ("proposal", format!("issue {}", keyed(&p.issue_id, keys))),
-        };
-        let from = match s.title.is_empty() {
-            true => s.id.clone(),
-            false => s.title.clone(),
-        };
-        items.push(InboxItem {
-            repo: s.repo.clone(),
-            kind,
-            subject,
-            what: format!("{} (from {from}, session {})", p.title, p.session_id),
-            at: p.at.clone(),
-            waits: "the reader's decision on the Inbox page".to_owned(),
-            waiting: true,
-            title: p.title.clone(),
-            open: format!("proposal={}", p.session_id),
-        });
-    }
-    for st in &inbox.steps {
-        items.push(InboxItem {
-            repo: st.repo.clone(),
-            kind: "manual step",
-            subject: format!("goal {} ({})", st.goal_title, st.goal_id),
-            what: format!("step {} of group {}: {}", st.step_id, st.group_n, st.text),
-            at: st.at.clone(),
-            waits: "the reader to check it and tick it".to_owned(),
-            waiting: true,
-            title: st.text.clone(),
-            open: format!("step={} {}", st.goal_id, st.step_id),
-        });
-    }
-    for c in &inbox.ci {
-        let subject = match c.target.starts_with('#') {
-            true => format!("PR {} ({})", c.target, c.url),
-            false => format!("branch {} ({})", c.target, c.url),
-        };
-        let checks: Vec<&str> = c.failures.iter().map(|f| f.check.as_str()).collect();
-        items.push(InboxItem {
-            repo: c.repo.clone(),
-            kind: "red CI",
-            subject,
-            what: format!("{} failing: {}", c.failures.len(), checks.join(", ")),
-            at: c.at.clone(),
-            waits: match c.rerun {
-                true => "a Rerun: every failure is a known flake".to_owned(),
-                false => "a fix".to_owned(),
-            },
-            waiting: true,
-            title: format!("CI on {}", c.target),
-            open: format!("ci={}", c.id),
-        });
-    }
-    items.sort_by(|a, b| a.at.cmp(&b.at));
-    items
 }
 
 #[cfg(test)]

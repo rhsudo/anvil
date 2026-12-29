@@ -194,12 +194,20 @@ pub struct Admitted {
 
 /// A browser's sign-in, as an open stream or socket watches it.
 #[derive(Clone)]
-pub struct SignedIn(watch::Receiver<()>);
+pub struct SignedIn {
+    open: watch::Receiver<()>,
+    id: String,
+}
 
 impl SignedIn {
+    /// What others may know it by (`SignIns`): neither its cookie nor the cookie's hash.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
     /// Returns once the sign-in has ended.
     pub async fn ended(mut self) {
-        while self.0.changed().await.is_ok() {}
+        while self.open.changed().await.is_ok() {}
     }
 }
 
@@ -278,6 +286,8 @@ async fn machine_name() -> &'static str {
 }
 
 struct Browser {
+    /// The sign-in's id.
+    id: String,
     /// As stored: up to an hour behind.
     used_at: i64,
     /// Never sent on: dropping it, by whatever takes this entry away, ends every `SignedIn`. A restart of the access
@@ -286,9 +296,9 @@ struct Browser {
 }
 
 impl Browser {
-    fn new(used_at: i64) -> Self {
+    fn new(id: String, used_at: i64) -> Self {
         let open = watch::Sender::new(());
-        Self { used_at, open }
+        Self { id, used_at, open }
     }
 }
 
@@ -363,6 +373,8 @@ pub struct SignOut(pub Vec<String>);
 pub struct SetName(pub String);
 /// Signs every browser out; access stays on.
 pub struct SignOutEverywhere;
+/// The ids of the browsers signed in now.
+pub struct SignIns;
 pub struct GetStatus;
 /// Counts a try and gives what to check it against. Only `checked` sends it.
 pub struct Try {
@@ -406,6 +418,7 @@ requests!(Access, Call {
     Report => Result<(), Stopped>;
     SignOut => Result<(), Refused>;
     SignOutEverywhere => Result<(), Refused>;
+    SignIns => HashSet<String>;
     SetName => Result<(), Refused>;
     GetStatus => Status;
     Try => Result<Against, Refused>;
@@ -698,13 +711,14 @@ impl Access {
 
     async fn new_browser(&mut self) -> Result<SetCookie, Refused> {
         let cookie = random_hex(32);
-        let (hash, now) = (hashed(&cookie), (self.now)());
-        sqlx::query("INSERT INTO sign_ins (cookie, used_at) VALUES (?, ?)")
+        let (hash, now, id) = (hashed(&cookie), (self.now)(), random_hex(16));
+        sqlx::query("INSERT INTO sign_ins (cookie, used_at, id) VALUES (?, ?, ?)")
             .bind(&hash)
             .bind(now)
+            .bind(&id)
             .execute(&self.pool)
             .await?;
-        self.browsers.insert(hash, Browser::new(now));
+        self.browsers.insert(hash, Browser::new(id, now));
         // Lax: a link to Anvil from another page opens signed in. `http` refuses everything else from another site.
         // The server ends a sign-in; the cookie itself lasts as long as browsers let one.
         let secure = match self.state {
@@ -723,7 +737,10 @@ impl Access {
         let hash = hashed(cookie);
         let now = (self.now)();
         let browser = self.browsers.get_mut(&hash)?;
-        let signed_in = SignedIn(browser.open.subscribe());
+        let signed_in = SignedIn {
+            open: browser.open.subscribe(),
+            id: browser.id.clone(),
+        };
         let since = now - browser.used_at;
         let write = if since >= UNUSED_MS {
             self.browsers.remove(&hash);
@@ -780,10 +797,11 @@ impl GenServer for Access {
             .execute(&pool)
             .await
             .map_err(failed)?;
-        let browsers: Vec<(String, i64)> = sqlx::query_as("SELECT cookie, used_at FROM sign_ins")
-            .fetch_all(&pool)
-            .await
-            .map_err(failed)?;
+        let browsers: Vec<(String, String, i64)> =
+            sqlx::query_as("SELECT cookie, id, used_at FROM sign_ins")
+                .fetch_all(&pool)
+                .await
+                .map_err(failed)?;
         let path = pool.connect_options().get_filename().to_path_buf();
         // The same path however it was written, so a restart keeps its browsers' cookies.
         let path = path.canonicalize().unwrap_or(path);
@@ -806,7 +824,7 @@ impl GenServer for Access {
             name,
             browsers: browsers
                 .into_iter()
-                .map(|(cookie, used_at)| (cookie, Browser::new(used_at)))
+                .map(|(cookie, id, used_at)| (cookie, Browser::new(id, used_at)))
                 .collect(),
             pool,
             now,
@@ -912,6 +930,15 @@ impl HandleCall<SignOutEverywhere> for Access {
         _: &Ctx<Self>,
     ) -> Reply<Self, SignOutEverywhere> {
         Reply::now(self.sign_everyone_out().await)
+    }
+}
+
+impl HandleCall<SignIns> for Access {
+    async fn handle_call(&mut self, _: SignIns, _: &Ctx<Self>) -> Reply<Self, SignIns> {
+        // One unused for too long is signed out when it next asks: until then it is still listed.
+        let oldest = (self.now)() - UNUSED_MS;
+        let used = self.browsers.values().filter(|b| b.used_at > oldest);
+        Reply::now(used.map(|b| b.id.clone()).collect())
     }
 }
 

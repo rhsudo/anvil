@@ -44,6 +44,7 @@ mod pair_mode;
 mod phases;
 mod pr;
 mod pr_actions;
+mod push;
 mod queue;
 mod quiet_mode;
 mod quiet_moves;

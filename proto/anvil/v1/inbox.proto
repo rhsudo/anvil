@@ -116,6 +116,10 @@ message InboxThread {
   bool waiting = 6;
   // The reader closed it, its goal is done, or what its notice reports is settled. A message written in it reopens it. Not in `waiting`.
   bool closed = 7;
+  // The goal its notice is about, or whose session started it; empty for none.
+  string goal_id = 8;
+  // Its notice says this pull request of the goal is ready to merge: its number, 0 for a goal's branch without one.
+  optional int64 merge_pr = 9;
 }
 
 message InboxMessage {

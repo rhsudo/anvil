@@ -623,6 +623,11 @@ impl Goals {
             .map_err(down)?
     }
 
+    /// Every goal's name, and whether it is done.
+    pub async fn names(&self) -> Result<Vec<Named>, AppError> {
+        self.server.send(goal::Names).await.map_err(down)?
+    }
+
     /// Why the PR at `url` can't merge yet: it is stacked on another group's, was closed, or owes the session a look.
     pub async fn stacked_on(&self, url: &str) -> Result<Option<String>, AppError> {
         self.server
@@ -2011,6 +2016,37 @@ fn session_role(purpose: Purpose, group: i64, title: &str) -> String {
     }
 }
 
+/// A goal, as a notification names it.
+pub struct Named {
+    pub id: String,
+    /// Empty for a lane's goal.
+    pub issue: String,
+    pub title: String,
+    pub done: bool,
+}
+
+impl HandleCall<goal::Names> for GoalsServer {
+    async fn handle_call(&mut self, _: goal::Names, _: &Ctx<Self>) -> Reply<Self, goal::Names> {
+        let rows = sqlx::query_as(
+            "SELECT id, COALESCE(issue_id, ''), title, progress = ? FROM goals ORDER BY updated_ms",
+        )
+        .bind(Progress::Done.as_str())
+        .fetch_all(&self.pool)
+        .await;
+        let named = |(id, issue, title, done)| Named {
+            id,
+            issue,
+            title,
+            done,
+        };
+        let rows: Result<Vec<_>, _> = rows;
+        Reply::now(
+            rows.map(|r| r.into_iter().map(named).collect())
+                .map_err(Into::into),
+        )
+    }
+}
+
 pub mod goal {
     use super::*;
     pub struct StartSetup {
@@ -2308,6 +2344,8 @@ pub mod goal {
     pub struct StackedOn(pub String);
     /// The goal of the PR at this url, with its live work session.
     pub struct MadeBy(pub String);
+    /// Every goal's name.
+    pub struct Names;
     /// A commit made: what to answer, and its pull request's size when git could say.
     pub struct Committed {
         pub said: String,
@@ -2468,6 +2506,7 @@ pub mod goal {
         Unanswered => Result<bool, AppError>;
         StackedOn => Result<Option<String>, AppError>;
         MadeBy => Result<Option<(String, String)>, AppError>, timeout = INFINITY;
+        Names => Result<Vec<Named>, AppError>;
         Counted => Result<(), AppError>;
         LargePr => Result<Option<String>, AppError>;
         OwesLook => Result<bool, AppError>;

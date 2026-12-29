@@ -10,6 +10,7 @@ pub mod forgejo;
 pub mod ipc;
 pub mod local;
 pub mod otp;
+pub mod push;
 pub mod review;
 pub mod rpc;
 pub mod search;
@@ -125,6 +126,8 @@ pub struct Actors {
     pub inbox: local::inbox::Inbox,
     pub session_tools: local::session_tools::SessionTools,
     pub notify: local::notify::Notify,
+    /// Notifications: the one owner of the browsers that get them and of what was sent.
+    pub push: push::Push,
     /// The Overview dashboard's numbers, asked of each owner.
     pub stats: local::stats::Stats,
     /// The repositories' code indexes, for the agents' code_search.
@@ -200,6 +203,28 @@ pub async fn start_actors_with_search(
     engines: Arc<dyn search::engines::EngineSet>,
     fetcher: Arc<dyn search::fetch::Fetcher>,
 ) -> Result<Actors, String> {
+    start_actors_with_push(
+        pool,
+        tick_every,
+        now,
+        sync_every,
+        engines,
+        fetcher,
+        push::Setup::default(),
+    )
+    .await
+}
+
+/// As `start_actors_with_search`, with the way to the push services chosen by the caller (tests stand in for them).
+pub async fn start_actors_with_push(
+    pool: SqlitePool,
+    tick_every: Duration,
+    now: review::queue::Clock,
+    sync_every: Duration,
+    engines: Arc<dyn search::engines::EngineSet>,
+    fetcher: Arc<dyn search::fetch::Fetcher>,
+    pushes: push::Setup,
+) -> Result<Actors, String> {
     let (bus, settings, forges, auth, queue, pr) = (
         Handle::<EventBus>::new(),
         Handle::<SettingsActor>::new(),
@@ -262,6 +287,18 @@ pub async fn start_actors_with_search(
     );
     let guides = ai::guide::Guides::new(pool.clone(), agent.clone(), pr.clone());
     let pair = ai::pair::Pair::new();
+    let push = push::Push::new(
+        push::Owners {
+            pool: pool.clone(),
+            access: access.clone(),
+            inbox: inbox.clone(),
+            issues: issues.clone(),
+            goals: goals.clone(),
+            terminals: terminals.clone(),
+            now: now.clone(),
+        },
+        pushes,
+    );
     let runs_sup = Handle::<Supervisor>::new();
     let root = Root::start(
         ROOT_FLAGS,
@@ -386,6 +423,8 @@ pub async fn start_actors_with_search(
             ),
             code_index.child_spec(data_dir.join("code-index")),
             files.child_spec(),
+            // It asks the owners above.
+            push.child_spec(),
             // Last: it asks the owners above.
             stats.child_spec(local::stats::Owners {
                 pool: pool.clone(),
@@ -426,6 +465,7 @@ pub async fn start_actors_with_search(
         session_tools,
         notify,
         stats,
+        push,
         auth,
         access,
         ai_reviews,

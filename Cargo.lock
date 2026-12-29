@@ -163,6 +163,7 @@ version = "0.1.0"
 dependencies = [
  "anvil-core",
  "argon2",
+ "aws-lc-rs",
  "axum",
  "base64 0.23.1",
  "buffa",

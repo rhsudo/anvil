@@ -122,7 +122,7 @@ impl<R: Resolver, T: Transport> FetchClient<R, T> {
         let mut current = Url::parse(input).map_err(|_| FetchError::InvalidUrl)?;
         let mut redirects = 0usize;
         loop {
-            let addrs = self.validated_addresses(&current).await?;
+            let addrs = validated_addresses(&self.resolver, &current).await?;
             let response = self.transport.get(current.clone(), addrs).await?;
             if (300..400).contains(&response.status)
                 && response.status != 304
@@ -148,42 +148,46 @@ impl<R: Resolver, T: Transport> FetchClient<R, T> {
             });
         }
     }
+}
 
-    async fn validated_addresses(&self, url: &Url) -> Result<Vec<SocketAddr>, FetchError> {
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err(FetchError::UnsupportedScheme);
+/// Where `url` may be asked: its host's addresses, none of them on this Mac or its network.
+pub(crate) async fn validated_addresses(
+    resolver: &impl Resolver,
+    url: &Url,
+) -> Result<Vec<SocketAddr>, FetchError> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(FetchError::UnsupportedScheme);
+    }
+    let port = url.port_or_known_default().ok_or(FetchError::InvalidUrl)?;
+    let host = url.host().ok_or(FetchError::InvalidUrl)?;
+    match host {
+        Host::Ipv4(ip) => {
+            if is_refused_ip(IpAddr::V4(ip)) {
+                return Err(FetchError::RefusedAddress);
+            }
+            Ok(vec![SocketAddr::new(IpAddr::V4(ip), port)])
         }
-        let port = url.port_or_known_default().ok_or(FetchError::InvalidUrl)?;
-        let host = url.host().ok_or(FetchError::InvalidUrl)?;
-        match host {
-            Host::Ipv4(ip) => {
-                if is_refused_ip(IpAddr::V4(ip)) {
-                    return Err(FetchError::RefusedAddress);
-                }
-                Ok(vec![SocketAddr::new(IpAddr::V4(ip), port)])
+        Host::Ipv6(ip) => {
+            if is_refused_ip(IpAddr::V6(ip)) {
+                return Err(FetchError::RefusedAddress);
             }
-            Host::Ipv6(ip) => {
-                if is_refused_ip(IpAddr::V6(ip)) {
-                    return Err(FetchError::RefusedAddress);
-                }
-                Ok(vec![SocketAddr::new(IpAddr::V6(ip), port)])
+            Ok(vec![SocketAddr::new(IpAddr::V6(ip), port)])
+        }
+        Host::Domain(domain) => {
+            if is_refused_host(domain) {
+                return Err(FetchError::RefusedHost);
             }
-            Host::Domain(domain) => {
-                if is_refused_host(domain) {
-                    return Err(FetchError::RefusedHost);
-                }
-                let ips = self.resolver.resolve(domain.to_owned()).await?;
-                if ips.is_empty() {
-                    return Err(FetchError::ResolveFailed);
-                }
-                if ips.iter().any(|ip| is_refused_ip(*ip)) {
-                    return Err(FetchError::RefusedAddress);
-                }
-                Ok(ips
-                    .into_iter()
-                    .map(|ip| SocketAddr::new(ip, port))
-                    .collect())
+            let ips = resolver.resolve(domain.to_owned()).await?;
+            if ips.is_empty() {
+                return Err(FetchError::ResolveFailed);
             }
+            if ips.iter().any(|ip| is_refused_ip(*ip)) {
+                return Err(FetchError::RefusedAddress);
+            }
+            Ok(ips
+                .into_iter()
+                .map(|ip| SocketAddr::new(ip, port))
+                .collect())
         }
     }
 }

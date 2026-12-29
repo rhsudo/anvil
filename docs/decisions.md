@@ -1604,3 +1604,29 @@ as soon as it passes. One PR for the whole goal stays a choice. The flow is in `
   same line. Anvil merges the squash's parent, then records the squash with the branch's own files unchanged when it holds
   exactly the merged PR's work (`crates/server/src/local/goals/group/sync.rs`). It never pushes by force.
 - *The large PR's figure*, 5,000 lines, only warns. It leaves out what nobody reads: lockfiles, generated files and fixtures.
+
+## Notifications (ANVIL-447, decided 2026-12-29)
+
+A signed-in browser can be told, through its own push service, that something waits for the reader, that checks failed on
+main, or that a goal is finished. What leaves the Mac, and for whom: `docs/browser-access.md`, Threat model.
+
+- **Web Push, without a service of Anvil's or a library.** RFC 8030 carries it, RFC 8291 encrypts it, RFC 8292 signs it:
+  about 100 lines over `aws-lc-rs`, which rustls already brings. RFC 8291's own example is a test. The signature's `sub`
+  is `https://anvil.invalid`: Apple needs a URL or an email there, and the reader's is nobody's business.
+- **One actor owns it** (`crates/server/src/push.rs`): the browsers, their switches, the key and what was sent. A browser
+  is tied to its sign-in by an id the access actor gives (`SignIns`), never by its cookie or the cookie's hash. Access is
+  asked at each look and again right before each message; without an answer nothing is sent.
+- **It looks every 5 seconds, only while a browser has notifications on**, at one typed list of what waits
+  (`crates/server/src/local/waits.rs`), which `inbox_read` and "Since you left" use too. An event per change would need
+  one from each of the owners, and the point of contact stopping is no event at all.
+- **Each thing once.** It has an id that lasts while it waits and across restarts, and is stored as sent before it is sent:
+  a message lost when Anvil stops is better than two. What is told of under a switch that is off, and what waits already
+  when a browser turns them on, is stored the same way. It is forgotten 30 days after it was last there, so one that is
+  missing for a moment isn't sent again.
+- **What an agent sees to isn't the reader's**: what the running point of contact answers (`readers_alone` is the one rule
+  for proposals), and red checks on a pull request whose work session lives. Once that agent is gone, it is.
+- **A failed message is tried again for an hour at most**, after 10 seconds, 20, 40…, and only while the thing waits. An
+  address its service says is gone (404, 410) is forgotten.
+- **The words are in one file** (`crates/server/src/push/words.rs`), a sentence per kind, from names and numbers only. A
+  thread without a subject gets its message's first line as one, so that subject is left out. Two things that would read
+  the same are numbered.
