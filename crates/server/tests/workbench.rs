@@ -732,7 +732,7 @@ async fn the_webview_host_serves_only_the_built_assets() {
 }
 
 #[tokio::test]
-async fn a_signal_to_anvil_stops_the_workbench_server_too() {
+async fn a_signal_stops_anvil_and_its_workbench_server_with_a_page_open() {
     let _one = ONE_AT_A_TIME.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let addr = {
@@ -776,14 +776,12 @@ async fn a_signal_to_anvil_stops_the_workbench_server_too() {
         .send()
         .await
         .unwrap();
+    let cookie = pair(traded.headers()["set-cookie"].to_str().unwrap());
     let started = http
         .post(format!(
             "{base}/api/anvil.v1.WorkbenchService/StartWorkbench"
         ))
-        .header(
-            "cookie",
-            pair(traded.headers()["set-cookie"].to_str().unwrap()),
-        )
+        .header("cookie", &cookie)
         .json(&serde_json::json!({}))
         .send()
         .await
@@ -795,6 +793,18 @@ async fn a_signal_to_anvil_stops_the_workbench_server_too() {
         .parse()
         .unwrap();
     assert!(alive(pid));
+    // An open page's stream never ends by itself (plain HTTP: the server waits for it as it stops).
+    let mut page = http
+        .post(format!("{base}/api/anvil.v1.HealthService/Watch"))
+        .header("cookie", &cookie)
+        .header("content-type", "application/connect+json")
+        .header("connect-protocol-version", "1")
+        .body(&b"\0\0\0\0\x02{}"[..])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status().as_u16(), 200);
+    assert!(page.chunk().await.unwrap().is_some());
 
     let term = Command::new("kill")
         .args(["-TERM", &anvil.id().unwrap().to_string()])
@@ -806,6 +816,7 @@ async fn a_signal_to_anvil_stops_the_workbench_server_too() {
         .expect("Anvil exits on SIGTERM")
         .unwrap();
     assert!(exit.success(), "{exit:?}");
+    drop(page);
     let stopped = gone(pid).await;
     if !stopped {
         // Leave nothing behind for the next test, then fail.

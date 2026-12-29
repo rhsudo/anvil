@@ -1,3 +1,6 @@
+/// How long open requests have to finish once Anvil is told to stop.
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
 fn main() {
     // A refusal (another Anvil on this database, the address in use) reads as a sentence, not as a debug dump.
     if let Err(e) = run() {
@@ -27,9 +30,19 @@ fn run() -> std::io::Result<()> {
         let app = anvil_server::serving(&started.actors, &listener).await?;
         println!("Anvil: {served}  (db: {})", db.display());
         // `started` holds the database lock for as long as this serves.
-        axum::serve(listener, app)
-            .with_graceful_shutdown(stopped())
-            .await?;
+        let (signal, signalled) = tokio::sync::oneshot::channel();
+        let serve = axum::serve(listener, app).with_graceful_shutdown(async {
+            stopped().await;
+            let _ = signal.send(());
+        });
+        // Axum waits for every open connection, and a page's streams never end.
+        tokio::select! {
+            served = serve => served?,
+            _ = async {
+                let _ = signalled.await;
+                tokio::time::sleep(STOP_WAIT).await;
+            } => {}
+        }
         // The workbench server runs in its own process group: stop it, or it outlives Anvil. Terminal sessions are
         // meant to outlive it (the helper keeps them), so they stay.
         started.actors.workbench.stop().await;
