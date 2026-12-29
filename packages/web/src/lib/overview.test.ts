@@ -105,6 +105,7 @@ void test('an activity row words its event: a verb for each known kind, the raw 
 	assert.equal(activityVerb('ready'), 'marked ready');
 	assert.equal(activityVerb('state'), 'moved');
 	assert.equal(activityVerb('lane'), 'set the lane of');
+	assert.equal(activityVerb('milestone'), 'set the milestone of');
 	assert.equal(activityVerb('created'), 'created');
 	assert.equal(activityVerb('merge_ready'), 'merge ready');
 	assert.equal(activityVerb('pr'), 'opened');

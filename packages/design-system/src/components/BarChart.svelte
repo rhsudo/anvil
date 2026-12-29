@@ -1,23 +1,36 @@
 <script lang="ts">
 	// Bars per category, with an optional line over them on the same scale (one axis), a legend, and the data as a
 	// table for screen readers. The geometry is charts.ts's.
-	import { LINE_BG, LINE_STROKE, SERIES_BG, SERIES_FILL, axisTicks, barChart, chartTable, foldSeries } from '../charts.ts';
+	import { LINE_BG, LINE_STROKE, SERIES_BG, SERIES_FILL, axisTicks, bandAt, barChart, chartTable, chartWords, foldSeries } from '../charts.ts';
 	import type { ChartSeries } from '../types.ts';
+	import ChartChooser from './ChartChooser.svelte';
 	import ChartTip from './ChartTip.svelte';
 
 	let {
 		label,
 		categories,
 		bars: given,
-		line
-	}: { label: string; categories: string[]; bars: ChartSeries[]; line?: ChartSeries } = $props();
+		line,
+		chosen,
+		onchoose
+	}: {
+		label: string;
+		categories: string[];
+		bars: ChartSeries[];
+		line?: ChartSeries;
+		/** The chosen point; with `onchoose`, a tap or the arrow keys choose one, and the page shows its numbers. */
+		chosen?: number;
+		onchoose?: (index: number) => void;
+	} = $props();
 
 	const W = 600;
 	const H = 160;
 	// Series past the palette fold into "Other", so every bar has a hue.
 	const bars = $derived(foldSeries(given));
 	const g = $derived(barChart(categories, bars, line, W, H));
-	const table = $derived(chartTable(categories, line ? [...bars, line] : bars));
+	const all = $derived(line ? [...bars, line] : bars);
+	const table = $derived(chartTable(categories, all));
+	const picked = $derived(chosen !== undefined && chosen < categories.length ? chosen : undefined);
 
 	// The hovered category's box: its name and every series' value, the line's included.
 	let figure: HTMLElement | undefined = $state();
@@ -38,15 +51,17 @@
 </script>
 
 <figure class="relative flex min-w-0 flex-col gap-2" bind:this={figure} bind:clientWidth={figureWidth}>
+	<div class="relative">
 	<svg
 		viewBox="0 0 {W} {H}"
-		class="h-auto w-full overflow-visible"
+		class="block h-auto w-full overflow-visible"
 		role="img"
 		aria-label={label}
 		onpointermove={track}
 		onpointerleave={() => (hover = undefined)}
 	>
 		<line x1="0" y1={H} x2={W} y2={H} class="stroke-border" stroke-width="1" />
+		{#if picked !== undefined}<rect x={(picked * W) / categories.length} y="0" width={W / categories.length} height={H} class="fill-muted" data-testid="chart-chosen" />{/if}
 		{#each g.rects as r (`${r.category}:${r.series}`)}
 			{#if r.h > 0}<rect x={r.x} y={r.y} width={r.w} height={r.h} rx="2" class={SERIES_FILL[r.series]} />{/if}
 		{/each}
@@ -61,6 +76,8 @@
 			{/each}
 		{/if}
 	</svg>
+	{#if onchoose}<ChartChooser {label} count={categories.length} chosen={picked} words={picked === undefined ? undefined : chartWords(categories, all, picked)} at={(x: number) => bandAt(categories.length, x)} {onchoose} />{/if}
+	</div>
 	{#if hover}<ChartTip text={hover.text} x={hover.x} y={hover.y} width={figureWidth} />{/if}
 	{#if categories.length}
 		<!-- The x axis: a tick and its name under every `every`-th category, at most about 7, the last always shown. -->
@@ -82,7 +99,7 @@
 			{/if}
 		</ul>
 	{/if}
-	<table class="sr-only">
+	{#if !onchoose}<table class="sr-only">
 		<caption>{label}</caption>
 		<thead><tr>{#each table.head as h, i (i)}<th scope="col">{h}</th>{/each}</tr></thead>
 		<tbody>
@@ -90,5 +107,5 @@
 				<tr>{#each row as cell, j (j)}{#if j === 0}<th scope="row">{cell}</th>{:else}<td>{cell}</td>{/if}{/each}</tr>
 			{/each}
 		</tbody>
-	</table>
+	</table>{/if}
 </figure>

@@ -5,15 +5,13 @@
 	import { LineChart, PaneTitle, ProgressBar, SelectField, toneText } from '@anvil/design-system';
 	import type { DashboardMilestone } from '../../client/anvil/v1/overview_pb.ts';
 	import { NO_MILESTONE, dueDate, overdue } from '../board.ts';
-	import { forecastWords, milestoneBurnup } from '../overview.ts';
+	import { forecastWords } from '../overview.ts';
+	import type { Charts } from '../overview-page/charts.svelte.ts';
 
-	let { milestones, unassigned }: { milestones: DashboardMilestone[]; unassigned: number } = $props();
+	let { milestones, unassigned, charts }: { milestones: DashboardMilestone[]; unassigned: number; charts: Charts } = $props();
 
-	let picked = $state('');
-	// The first until one is picked, and again once the picked one is finished or out of the filter.
-	const shown = $derived(milestones.find((m) => String(m.id) === picked) ?? milestones[0]);
-	const date = (ms: number) => new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-	const burnup = $derived(shown && milestoneBurnup(shown, date));
+	const shown = $derived(charts.milestone);
+	const burnup = $derived(charts.milestoneBurnup);
 	const card = 'flex min-w-0 flex-col overflow-hidden rounded-lg border border-[var(--ds-line)] bg-card';
 	const th = 'px-3 py-1.5 text-left font-medium whitespace-nowrap text-muted-foreground';
 	const td = 'px-3 py-1.5 whitespace-nowrap tabular-nums';
@@ -71,8 +69,8 @@
 					ariaLabel="Milestone"
 					compact
 					value={String(shown.id)}
-					options={milestones.map((m) => ({ value: String(m.id), label: m.name }))}
-					onchange={(v: string) => (picked = v)}
+					options={charts.milestones}
+					onchange={(v: string) => (charts.picked = v)}
 				/>
 				<LineChart label="{shown.name}: scope and done per day" {...burnup.chart} />
 				{#if burnup.note}<p class="m-0 font-sans text-[12px] text-muted-foreground" data-testid="due-note">{burnup.note}</p>{/if}

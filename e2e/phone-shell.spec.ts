@@ -1,5 +1,5 @@
-// The phone's frame, in WebKit, the engine an iPhone uses: its tabs and Back, the AI that runs, and the pages it can't
-// draw yet.
+// The phone's frame, in WebKit, the engine an iPhone uses: its tabs and Back, the AI that runs, and the page it can't
+// draw.
 import { devices, type Locator, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -276,71 +276,14 @@ test('the top bar counts running AI on every page, and Stop stops each kind', as
 	await api(page, 'TerminalService/StopAllTerminals', {});
 });
 
-test('a page without a phone layout says so and opens its desktop version; VS Code only says so', async ({ page }) => {
-	const phone = page.viewportSize()!;
-	const computer = { width: 1280, height: 720 };
+test('VS Code has no phone layout, and only says so', async ({ page }) => {
 	const dir = repo();
 	await ok(page, 'LocalService/AddRepo', { path: dir });
-	await agents(page);
-	const { issue } = await ok(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Sort the notes', body: 'x' });
-	const note = page.getByTestId('no-phone-layout');
-	const open = note.getByRole('button', { name: 'Open the desktop version' });
-
-	// The note, with Back to its tab. Nothing of the page is asked of Anvil before its desktop version opens.
-	const asked: string[] = [];
-	page.on('request', (r) => r.url().includes('OverviewService/') && asked.push(r.url()));
-	await page.goto('/overview');
-	await expect(note).toContainText('This page has no phone layout yet');
-	await expect(back(page)).toHaveAttribute('href', '/more');
-	await page.waitForTimeout(1000);
-	expect(asked).toEqual([]);
-
-	// Its desktop version, inside the phone's frame: as wide as the app's smallest window, and it scrolls sideways.
-	await open.click();
-	await expect(note).toHaveCount(0);
-	const card = page.getByRole('link', { name: /Sort the notes/ }).first();
-	await expect(card).toBeVisible();
-	await expect(title(page)).toHaveText('Overview');
-	expect(asked).not.toEqual([]);
-	const scrolled = await card.evaluate((e) => {
-		for (let box = e.parentElement; box; box = box.parentElement) {
-			if (box.scrollWidth < 980 || box.clientWidth > innerWidth || getComputedStyle(box).overflowX !== 'auto') continue;
-			box.scrollLeft = 300;
-			return box.scrollLeft;
-		}
-	});
-	expect(scrolled).toBe(300);
-	expect(await page.evaluate(() => document.documentElement.scrollWidth), 'the window itself never scrolls').toBe(phone.width);
-	// The reader may zoom it: nothing holds the page's scale.
-	expect(await page.locator('meta[name=viewport]').getAttribute('content')).not.toMatch(/maximum-scale|user-scalable/);
-
-	// A page opened from there shows its phone layout, and Back returns to the note.
-	await card.click();
-	await expect(page).toHaveURL(`/local/issue?id=${issue.id}`);
-	await expect(title(page)).toHaveText('Sort the notes');
-	await expect(page.getByTestId('issue-body')).toBeVisible();
-	await expect(open).toHaveCount(0);
-	await back(page).click();
-	await expect(page).toHaveURL('/overview');
-	await expect(open).toBeVisible();
-
-	// A computer's window made small keeps the page behind the note: it is the same one, either way.
-	await page.setViewportSize(computer);
-	await page.goto('/overview');
-	await card.evaluate((e) => (e.dataset.kept = 'yes'));
-	await page.setViewportSize(phone);
-	await expect(open).toBeVisible();
-	await expect(card).toBeHidden();
-	await page.setViewportSize(computer);
-	await expect(card).toHaveAttribute('data-kept', 'yes');
-	await page.setViewportSize(phone);
-	await open.click();
-	await expect(card).toHaveAttribute('data-kept', 'yes');
-
-	// VS Code only says so.
 	await page.goto(`/workbench?path=${encodeURIComponent(dir)}`);
 	await expect(page.getByTestId('open-on-computer')).toContainText('Open VS Code on a computer');
 	await expect(page.getByRole('button')).toHaveCount(0);
+	// The reader may zoom any page: nothing holds its scale.
+	expect(await page.locator('meta[name=viewport]').getAttribute('content')).not.toMatch(/maximum-scale|user-scalable/);
 	await api(page, 'LocalService/RemoveRepo', { path: dir });
 });
 
@@ -352,13 +295,11 @@ test('the frame downloads no terminal on a phone, and Sessions and More show in 
 	page.on('response', async (r) => {
 		if (/\.js(\?|$)/.test(r.url()) && (await r.text().catch(() => '')).includes('xterm-helper-textarea')) terminals.push(r.url());
 	});
-	const shows = { '/sessions': page.getByRole('main').getByRole('link', { name: /^Shell · .*running/ }).first(), '/more': page.getByRole('main').getByText('Where everything stands') };
+	const shows = { '/sessions': page.getByRole('main').getByRole('link', { name: /^Shell · .*running/ }).first(), '/more': page.getByRole('main').getByText('Where everything stands'), '/overview': page.getByRole('region', { name: 'Priorities', exact: true }) };
 	for (const [url, content] of Object.entries(shows)) {
 		await page.goto(url);
 		await expect(content).toBeVisible();
 	}
-	await page.goto('/overview');
-	await expect(page.getByTestId('no-phone-layout')).toBeVisible();
 	await page.waitForTimeout(1000);
 	expect(terminals).toEqual([]);
 
@@ -507,6 +448,7 @@ test("targets are 44 px, nothing scrolls sideways and fields don't zoom, at thre
 		'/sessions': () => expect(page.locator('a[href^="/local/terminal"]').first()).toBeVisible(),
 		'/': () => expect(page.getByRole('link', { name: 'Terminals', exact: true })).toBeVisible(),
 		'/local': () => expect(page.getByTestId('repository').first()).toBeVisible(),
+		'/overview': () => expect(page.getByTestId('count').first()).toBeVisible(),
 		// Last: the sheets below open from it.
 		'/more': () => expect(page.getByText('Connected')).toBeVisible()
 	};
@@ -690,6 +632,8 @@ test("the phone's pages load no VS Code, editor or terminal code", async ({ page
 		'/sessions?search': page.getByRole('textbox', { name: 'Search the web' }),
 		'/more': page.getByText('Connected'),
 		'/': page.getByRole('link', { name: 'Terminals', exact: true }),
+		'/overview': page.getByTestId('count').first(),
+		'/overview?part=charts': page.getByRole('slider').first(),
 		'/local': page.getByTestId('repository').first(),
 		[`/local?${new URLSearchParams({ repo: dir })}`]: page.getByTestId('worktree').first(),
 		'/?section=terminals': page.getByLabel('Claude Code command')

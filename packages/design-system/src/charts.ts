@@ -263,3 +263,41 @@ export function lineChart(
 	});
 	return mark === undefined ? { lines, max } : { lines, max, markX: x(mark) };
 }
+
+/* Choosing a point: where a tap lands, what it says, and every point as a table. */
+
+const within = (i: number, n: number) => (n > 0 ? Math.min(n - 1, Math.max(0, i)) : undefined);
+/** The bar band under a tap, `x` across the plot (0–1). */
+export const bandAt = (n: number, x: number) => within(Math.floor(x * n), n);
+/** The line's nearest point to a tap, `x` across the plot (0–1). */
+export const pointAt = (n: number, x: number) => within(Math.round(x * (n - 1)), n);
+/** The slice under a tap at `x`, `y` in the ring's square (0–1), by its angle: the hole and the corners count too. */
+export function sliceAt(slices: ChartSlice[], x: number, y: number): number | undefined {
+	const total = slices.reduce((n, s) => n + Math.max(0, s.count), 0);
+	if (!total) return undefined;
+	const turn = (Math.atan2(x - 0.5, 0.5 - y) / (2 * Math.PI) + 1) % 1;
+	let to = 0;
+	const hit = slices.findIndex((s) => (to += Math.max(0, s.count) / total) > turn);
+	return hit < 0 ? slices.findLastIndex((s) => s.count > 0) : hit;
+}
+/** The day nearest to a tap, at `col`, `row` of the grid (their fractions say where in a cell). */
+export function dayAt(n: number, firstWeekday: number, col: number, row: number): number | undefined {
+	return within(Math.floor(col) * 7 + Math.min(6, Math.max(0, Math.floor(row))) - ((firstWeekday + 6) % 7), n);
+}
+
+/** A category's numbers in words: "Nov 18 · Created 2 · Closed 1"; a series that ended before it is left out. */
+export const chartWords = (categories: string[], series: ChartSeries[], i: number, mark?: ChartMark) =>
+	[i === mark?.index ? `${categories[i]} (${mark.label})` : categories[i], ...series.flatMap((s) => (s.values[i] === undefined ? [] : [`${s.label} ${s.values[i]}`]))].join(' · ');
+/** "Open 4 (50%)". */
+export function sliceWords(slices: ChartSlice[], i: number): string {
+	const total = slices.reduce((n, s) => n + s.count, 0);
+	return `${slices[i].label || 'None'} ${slices[i].count} (${total ? Math.round((slices[i].count / total) * 100) : 0}%)`;
+}
+/** "3 events on Nov 18". */
+export const dayWords = (count: number, day: string) => `${count === 0 ? 'No' : count} ${count === 1 ? 'event' : 'events'} on ${day}`;
+
+/** Names and their values as a table's rows, in the caller's words. */
+export const pairsTable = (head: [string, string], names: string[], values: (string | number)[]): { head: string[]; rows: string[][] } => ({
+	head,
+	rows: names.map((name, i) => [name, String(values[i])])
+});

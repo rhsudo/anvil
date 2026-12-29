@@ -1,24 +1,16 @@
 <script lang="ts">
 	// Recent issues beside the Activity feed, both newest first, as the server sent them.
-	import { resolve } from '$app/paths';
 	import { PaneTitle, toneText } from '@anvil/design-system';
 	import type { DashboardActivity, DashboardIssue } from '../../client/anvil/v1/overview_pb.ts';
-	import { DashboardSubject } from '../../client/anvil/v1/overview_pb.ts';
 	import { short } from '../duration.ts';
 	import { activityVerb, issueStateTone } from '../overview.ts';
+	import { day, issueHref, subjectHref, subjectKind, who } from '../overview-page/words.ts';
 
 	let { issues, activity, nowMs }: { issues: DashboardIssue[]; activity: DashboardActivity[]; nowMs: number } = $props();
 
 	const card = 'overflow-hidden rounded-lg border border-[var(--ds-line)] bg-card';
 	const row = 'flex h-8 min-w-0 items-center gap-2 px-3 font-sans text-[12.5px]';
 	const empty = 'px-3 py-2 font-sans text-[12px] text-muted-foreground';
-	const href = (path: '/local/issue' | '/local/goal', id: string) => `${resolve(path)}?${new URLSearchParams({ id })}`;
-	const date = (ms: bigint) => new Date(Number(ms)).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-	const subject = (a: DashboardActivity) =>
-		a.subject === DashboardSubject.ISSUE ? href('/local/issue', a.subjectId) : href('/local/goal', a.subjectId);
-	const kind = (a: DashboardActivity) =>
-		a.subject === DashboardSubject.ISSUE ? 'issue' : a.subject === DashboardSubject.PR ? 'PR of' : 'goal';
-	const who = (w: string) => (w === 'reader' ? 'You' : w.length > 12 ? `session ${w.slice(0, 8)}` : w);
 </script>
 
 <div class="grid gap-3 lg:grid-cols-2">
@@ -28,12 +20,12 @@
 			{#each issues as i (i.id)}
 				{@const st = issueStateTone(i.state)}
 				<li data-testid="recent-issue">
-					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- href() resolves the route -->
-					<a class="{row} hover:bg-muted" href={href('/local/issue', i.id)}>
+					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- issueHref() resolves the route -->
+					<a class="{row} hover:bg-muted" href={issueHref(i.id)}>
 						<span class="flex-none {toneText(st.tone)}" title={st.word}>●</span><span class="sr-only">{st.word}</span>
 						{#if i.key}<span class="flex-none font-mono text-muted-foreground">{i.key}</span>{/if}
 						<span class="min-w-0 flex-1 truncate">{i.title}</span>
-						<span class="flex-none text-muted-foreground tabular-nums">{date(i.createdMs)}</span>
+						<span class="flex-none text-muted-foreground tabular-nums">{day(i.createdMs)}</span>
 					</a>
 				</li>
 			{:else}
@@ -48,9 +40,9 @@
 				<li class={row} data-testid="activity">
 					<span class="flex-none text-foreground">{who(a.who)}</span>
 					<span class="flex-none text-muted-foreground">{activityVerb(a.what)}</span>
-					<span class="flex-none text-muted-foreground">{kind(a)}</span>
-					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- subject() resolves the route -->
-					<a class="min-w-0 flex-1 truncate hover:underline" href={subject(a)}>{a.key ? `${a.key} ` : ''}{a.title}</a>
+					<span class="flex-none text-muted-foreground">{subjectKind(a)}</span>
+					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- subjectHref() resolves the route -->
+					<a class="min-w-0 flex-1 truncate hover:underline" href={subjectHref(a)}>{a.key ? `${a.key} ` : ''}{a.title}</a>
 					<span class="flex-none text-muted-foreground tabular-nums">{short(nowMs - Number(a.atMs))} ago</span>
 				</li>
 			{:else}

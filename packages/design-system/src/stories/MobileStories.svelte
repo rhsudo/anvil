@@ -2,8 +2,13 @@
 	// The phone's domain: every control with its states at phone width, then the prototype the reader approved, in a frame
 	// of its own so its page styles stay its own.
 	import {
+		BarChart,
+		Donut,
+		Heatmap,
 		Icon,
+		LineChart,
 		PhoneCard,
+		PhoneChart,
 		PhoneComposer,
 		PhonePager,
 		PhoneRow,
@@ -15,8 +20,14 @@
 		PhoneTextField,
 		PhoneToast,
 		PhoneTopBar,
+		Sparkline,
+		chartTable,
+		chartWords,
+		dayWords,
 		link,
+		pairsTable,
 		phone,
+		sliceWords,
 		type PhonePageData,
 		type PhoneSectionData,
 		type PhoneTabData
@@ -54,6 +65,22 @@
 		{ id: 'building', label: 'Building', count: 2 },
 		{ id: 'review', label: 'In review', count: 0 }
 	];
+	const weekNames = Array.from({ length: 12 }, (_, i) => `Week ${i + 1}`);
+	const throughput = [
+		{ label: 'Created', values: [3, 5, 2, 8, 6, 4, 7, 9, 5, 3, 6, 4] },
+		{ label: 'Closed', values: [1, 4, 3, 6, 7, 2, 5, 8, 6, 4, 5, 3] }
+	];
+	const shares = [
+		{ label: 'Open', count: 14 },
+		{ label: 'In progress', count: 3 },
+		{ label: 'Parked', count: 6 }
+	];
+	const year = Array.from({ length: 371 }, (_, i) => ((i * 7) % 11) % 5);
+	const speeds = [4, 6, 3, 8, 5, 9, 2, 7];
+	let week = $state<number>();
+	let slice = $state<number>();
+	let heatDay = $state<number>();
+	let speed = $state<number>();
 	let column = $state('shaping');
 	let sheetOpen = $state(false);
 	let rowsOpen = $state(false);
@@ -207,6 +234,31 @@
 		<PhoneSwitch label="Rust" note="Saving…" checked />
 		<PhoneSwitch label="Python" error="Not saved: try again." />
 		<PhoneSwitch label="Always sync" help="Needs a remote." disabled />
+	</div>
+</StorySection>
+
+<StorySection title="PhoneChart" note="Each chart with a tap or the arrow keys choosing a point: its numbers in words under it, and all of them in a table. The year of days goes on below when it doesn't fit. Nothing yet.">
+	<div class="flex flex-col gap-4">
+		{#each [{ title: 'Throughput', words: week === undefined ? undefined : chartWords(weekNames, throughput, week), table: chartTable(weekNames, throughput) }] as c (c.title)}
+			<div class={screen}><PhoneChart {...c}><BarChart label={c.title} categories={weekNames} bars={throughput} chosen={week} onchoose={(i: number) => (week = i)} /></PhoneChart></div>
+			<div class={screen}><PhoneChart {...c} title="Burnup"><LineChart label="Burnup" categories={weekNames} series={throughput} chosen={week} onchoose={(i: number) => (week = i)} /></PhoneChart></div>
+		{/each}
+		<div class={screen}>
+			<PhoneChart title="Breakdown" words={slice === undefined ? undefined : sliceWords(shares, slice)} table={pairsTable(['', 'Count'], shares.map((s) => s.label), shares.map((s) => s.count))}>
+				<Donut label="Open issues by state" slices={shares} chosen={slice} onchoose={(i: number) => (slice = i)} />
+			</PhoneChart>
+		</div>
+		<div class={screen}>
+			<PhoneChart title="Pulse" words={heatDay === undefined ? undefined : dayWords(year[heatDay], `day ${heatDay + 1}`)} table={pairsTable(['', 'Events'], year.map((_, i) => `day ${i + 1}`), year)}>
+				<Heatmap label="Recorded events per day" days={year} firstWeekday={1} total={742} activeDays={318} wrap={27} chosen={heatDay} onchoose={(i: number) => (heatDay = i)} />
+			</PhoneChart>
+		</div>
+		<div class={screen}>
+			<PhoneChart title="Speed" words={speed === undefined ? undefined : `day ${speed + 1} · ${speeds[speed]}h`} table={pairsTable(['', 'Median'], speeds.map((_, i) => `day ${i + 1}`), speeds.map((v) => `${v}h`))}>
+				<Sparkline label="Issue time to close" values={speeds} format={(v: number) => `${v}h`} pointLabel={(i: number) => `day ${i + 1}`} chosen={speed} onchoose={(i: number) => (speed = i)} />
+			</PhoneChart>
+		</div>
+		<div class={screen}><PhoneChart title="Nothing yet" table={{ head: [], rows: [] }}><BarChart label="No data" categories={[]} bars={[]} onchoose={() => {}} /></PhoneChart></div>
 	</div>
 </StorySection>
 

@@ -43,7 +43,7 @@ const PAGES: Record<RouteId, PhonePage> = {
 	'/sessions': { tab: 'sessions', name: 'Sessions', root: true, layout: 'ready' },
 	'/local/terminal': { tab: 'sessions', name: 'Session', layout: 'ready' },
 	'/more': { tab: 'more', name: 'More', root: true, layout: 'ready' },
-	'/overview': { tab: 'more', name: 'Overview', layout: 'ANVIL-447' },
+	'/overview': { tab: 'more', name: 'Overview', back: '/more', layout: 'ready' },
 	'/local': { tab: 'more', name: 'Local', back: '/more', layout: 'ready' },
 	'/': { tab: 'more', name: 'Settings', back: '/more', layout: 'ready' },
 	'/workbench': { tab: 'review', name: 'VS Code', layout: 'never' }

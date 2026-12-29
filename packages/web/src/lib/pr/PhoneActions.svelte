@@ -3,7 +3,8 @@
 	why one cannot run now, and the sheets that ask before a merge or a close. Its behaviour is actions.svelte.ts's.
 -->
 <script lang="ts">
-	import { PhoneRow, PhoneSelect, PhoneSheet, PhoneSwitch, PhoneTextField, phone } from '@anvil/design-system';
+	import { PhoneRow, PhoneSheet, PhoneTextField, phone } from '@anvil/design-system';
+	import PhoneMergeSheet from './PhoneMergeSheet.svelte';
 	import type { PrView } from './state.svelte.ts';
 
 	let {
@@ -68,24 +69,12 @@
 	{/if}
 </PhoneSheet>
 
-<PhoneSheet title={form.auto ? `Merge #${form.number} when checks succeed?` : `Merge #${form.number}?`} flush bind:open={form.open}>
+<PhoneMergeSheet {form}>
 	<p class="px-4 pb-3 text-muted-foreground [overflow-wrap:anywhere]">
 		{does.viewed === view.files.length ? 'You’ve viewed every file.' : `You’ve viewed ${does.viewed} of ${s(view.files.length, 'file')}.`}
 		{does.unsent ? `You have ${s(does.unsent, 'unsent comment')}.` : does.unsent === 0 ? 'No unsent comments.' : ''}
 	</p>
-	<div class={phone.fields}>
-		<PhoneSelect label="Merge style" bind:value={form.method} options={form.methods} />
-		{#if form.titled}
-			<PhoneTextField label="Commit title" bind:value={form.title} placeholder="Forgejo's default" />
-			<PhoneTextField label="Commit message" multiline bind:value={form.message} placeholder="Forgejo's default" />
-		{/if}
-		<PhoneSwitch label="Delete the branch after" help={allowed?.headBranch} bind:checked={form.deleteBranch} />
-	</div>
-	<div class="px-4 pt-3">
-		{#if form.error}<p role="alert" class="{alert} pb-2">{form.error}</p>{/if}
-		<button type="button" class="{phone.btn('primary')} w-full" disabled={form.busy} onclick={form.submit}>{form.auto ? 'Merge when checks succeed' : 'Confirm merge'}</button>
-	</div>
-</PhoneSheet>
+</PhoneMergeSheet>
 
 <PhoneSheet title="Close #{form.number} without merging?" flush bind:open={does.closing}>
 	<PhoneTextField label="Closing comment" multiline placeholder="Why close it? (optional)" bind:value={does.comment} />

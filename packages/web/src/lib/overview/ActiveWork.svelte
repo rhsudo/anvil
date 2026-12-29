@@ -1,13 +1,13 @@
 <script lang="ts">
 	// Active work in three columns: Now (each running goal), Next (each repository's next queued items) and Priorities
 	// (urgent and high issues not yet queued). The server chose and ordered them; this only shows them.
-	import { resolve } from '$app/paths';
 	import { PaneTitle, ProgressBar, toneText } from '@anvil/design-system';
 	import { DashboardPriority, type DashboardIssue, type DashboardNow } from '../../client/anvil/v1/overview_pb.ts';
 	import type { WorkRepository } from '../../client/anvil/v1/work_pb.ts';
 	import { agentLabel } from '../agents.ts';
 	import { folderName, showInDock } from '../terminals.svelte.ts';
 	import { issueStateTone, nowCard, prCiWord } from '../overview.ts';
+	import { goalHref, issueHref } from '../overview-page/words.ts';
 
 	let {
 		now,
@@ -21,8 +21,6 @@
 	const shown = $derived(all ? priorities : priorities.slice(0, PRIORITIES));
 	const card = 'overflow-hidden rounded-lg border border-[var(--ds-line)] bg-card';
 	const empty = 'px-3 py-2 font-sans text-[12px] text-muted-foreground';
-	const goalHref = (id: string) => `${resolve('/local/goal')}?${new URLSearchParams({ id })}`;
-	const issueHref = (id: string) => `${resolve('/local/issue')}?${new URLSearchParams({ id })}`;
 </script>
 
 <div class="grid gap-3 lg:grid-cols-3">

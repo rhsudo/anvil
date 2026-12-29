@@ -160,6 +160,7 @@ const VERBS: Record<string, string> = {
 	state: 'moved',
 	ready: 'marked ready',
 	lane: 'set the lane of',
+	milestone: 'set the milestone of',
 	queued: 'queued',
 	requeued: 'requeued',
 	comment: 'commented on',

@@ -4,8 +4,12 @@ import { test } from 'node:test';
 import {
 	HEAT_CLASS,
 	SERIES_FILL,
+	bandAt,
 	barChart,
 	chartTable,
+	chartWords,
+	dayAt,
+	dayWords,
 	donutArcs,
 	donutSummary,
 	foldSeries,
@@ -16,6 +20,10 @@ import {
 	heatmapMonths,
 	heatmapSummary,
 	lineChart,
+	pairsTable,
+	pointAt,
+	sliceAt,
+	sliceWords,
 	sparklinePoints,
 	sparklineSummary
 } from './charts.ts';
@@ -250,4 +258,38 @@ void test('lines: a series ends at its last value, and the mark stands at its ca
 	assert.equal(lineChart(days, series, 100, 22, 1).markX, 25);
 	assert.equal(lineChart(['1'], [{ label: 'Scope', values: [2] }], 100, 22, 0).markX, 50);
 	assert.deepEqual(chartTable(days, series, mark).rows, [['1', '2'], ['2', '4'], ['3', ''], ['4', ''], ['5 (Due day 5)', '']]);
+});
+
+void test('a tap chooses the nearest point, and one past either end the first or last', () => {
+	assert.deepEqual([-0.1, 0, 0.24, 0.26, 0.99, 1.2].map((x) => bandAt(4, x)), [0, 0, 0, 1, 3, 3]);
+	// A line's points stand on both edges, so the nearest one, not the band.
+	assert.deepEqual([0, 0.12, 0.13, 0.5, 1].map((x) => pointAt(5, x)), [0, 0, 1, 2, 4]);
+	assert.equal(pointAt(1, 0.9), 0);
+	assert.deepEqual([bandAt(0, 0.5), pointAt(0, 0.5), dayAt(0, 1, 0, 0), sliceAt([], 0.5, 0)], [undefined, undefined, undefined, undefined]);
+});
+
+void test('a tap on the ring chooses its slice, clockwise from the top, never an empty one', () => {
+	const slices = [{ label: 'Open', count: 2 }, { label: 'Parked', count: 0 }, { label: 'Closed', count: 2 }, { label: 'None', count: 0 }];
+	assert.equal(sliceAt(slices, 0.9, 0.5), 0, 'right');
+	assert.equal(sliceAt(slices, 0.1, 0.5), 2, 'left');
+	assert.equal(sliceAt(slices, 0.499999, 0), 2, 'just left of the top');
+	assert.equal(sliceAt([{ label: 'Open', count: 0 }], 0.9, 0.5), undefined);
+});
+
+void test('a tap on the days finds the same day its cell draws', () => {
+	const days = Array.from({ length: 30 }, () => 1);
+	for (const weekday of [0, 1, 3, 6])
+		for (const c of heatmapCells(days, weekday).cells) assert.equal(dayAt(days.length, weekday, c.col + 0.4, c.row + 0.4), c.index);
+	// Before the first day and after the last.
+	assert.deepEqual([dayAt(30, 3, 0, 0), dayAt(30, 3, 9, 6)], [0, 29]);
+});
+
+void test('a chosen point in words, and the rows of a table', () => {
+	const series = [{ label: 'Scope', values: [2, 4] }, { label: 'Done', values: [1] }];
+	assert.equal(chartWords(['Nov 1', 'Nov 2'], series, 0), 'Nov 1 · Scope 2 · Done 1');
+	assert.equal(chartWords(['Nov 1', 'Nov 2'], series, 1, { index: 1, label: 'Due' }), 'Nov 2 (Due) · Scope 4');
+	assert.equal(sliceWords([{ label: 'Open', count: 3 }, { label: '', count: 1 }], 1), 'None 1 (25%)');
+	assert.equal(sliceWords([{ label: 'Open', count: 0 }], 0), 'Open 0 (0%)');
+	assert.deepEqual([0, 1, 2].map((n) => dayWords(n, 'Nov 1')), ['No events on Nov 1', '1 event on Nov 1', '2 events on Nov 1']);
+	assert.deepEqual(pairsTable(['', 'Count'], ['Open'], [3]), { head: ['', 'Count'], rows: [['Open', '3']] });
 });

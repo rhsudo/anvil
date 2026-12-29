@@ -18,6 +18,7 @@ export { default as CommandPalette } from './components/CommandPalette.svelte';
 export { default as Donut } from './components/Donut.svelte';
 export { default as EmptyState } from './components/EmptyState.svelte';
 export { default as Field } from './components/Field.svelte';
+export { default as ChartChooser } from './components/ChartChooser.svelte';
 export { default as ChartTip } from './components/ChartTip.svelte';
 export { default as Heatmap } from './components/Heatmap.svelte';
 export { default as FilterChips } from './components/FilterChips.svelte';
@@ -58,6 +59,7 @@ export { default as Toolbar } from './components/Toolbar.svelte';
 
 // The phone's controls, and their class strings as one group (`phone.btn('primary')`): the desktop has the same names.
 export { default as PhoneCard } from './mobile/PhoneCard.svelte';
+export { default as PhoneChart } from './mobile/PhoneChart.svelte';
 export { default as PhoneComposer } from './mobile/PhoneComposer.svelte';
 export { default as PhonePager } from './mobile/PhonePager.svelte';
 export { default as PhoneRow } from './mobile/PhoneRow.svelte';

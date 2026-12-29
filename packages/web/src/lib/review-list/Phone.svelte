@@ -11,6 +11,7 @@
 	import { resolve } from '$app/paths';
 	import { EmptyState, Icon, PhoneRow, PhoneSelect, PhoneSheet, PhoneSwitch, PhoneTextField, briefingText, phone, prKey, type Tone } from '@anvil/design-system';
 	import { assistant } from '#lib/mode.svelte.ts';
+	import PhoneSnooze from '#lib/PhoneSnooze.svelte';
 	import TopBar from '#lib/shell/TopBar.svelte';
 	import Title from '#lib/Title.svelte';
 	import { prHref, type Choice, type ReviewList, type Row } from './state.svelte.ts';
@@ -26,8 +27,6 @@
 	const menu = $derived(list.rows.find((r) => prKey(r) === menuKey));
 	/** The menu shows when to snooze until. */
 	let snoozing = $state(false);
-	let snoozeAt = $state('');
-	const snoozeUntil = $derived(Date.parse(snoozeAt));
 
 	const keepPlace = (el: HTMLElement) => {
 		el.scrollTop = place;
@@ -42,7 +41,6 @@
 	}
 	function openMenu(row: Row) {
 		snoozing = false;
-		snoozeAt = '';
 		menuKey = prKey(row);
 	}
 	/** Does it, then closes the menu: closed first, it would have no row. */
@@ -68,7 +66,6 @@
 	const briefed = (r: Row) => !!(r.briefing?.summary || r.briefing?.error);
 	const briefing = (r: Row) => r.briefing?.status === 'generating' || r.briefing?.status === 'queued';
 	const alert = 'px-4 py-2 font-sans text-[14px] text-[var(--ds-danger)] [overflow-wrap:anywhere]';
-	const quiet = 'px-4 py-2 font-sans text-[14px] text-muted-foreground';
 	/** Beside a row, on its line. */
 	const beside = 'flex flex-none items-center border-b border-border pr-1.5';
 </script>
@@ -240,15 +237,7 @@
 		{@const row = menu}
 		{@render refused()}
 		{#if snoozing}
-			{#each list.presets as p (p.id)}
-				<PhoneRow one title={p.label} sub={p.detail} onclick={pick(() => list.snooze(row, p.until, p.on))} />
-			{/each}
-			<div class={phone.field(true)}>
-				<label for="snooze-until" class={phone.fieldLabel}>Until</label>
-				<input id="snooze-until" type="datetime-local" class="{phone.input()} appearance-none" bind:value={snoozeAt} />
-				<button type="button" class={phone.btn('primary')} disabled={!Number.isFinite(snoozeUntil)} onclick={pick(() => list.snooze(row, BigInt(snoozeUntil)))}>Snooze</button>
-			</div>
-			<p class={quiet}>Timed snoozes also end on a new review or review request.</p>
+			<PhoneSnooze presets={list.presets} onsnooze={(until: bigint, on: string[]) => pick(() => list.snooze(row, until, on))()} />
 		{:else}
 			<div class="border-b border-border px-4 pb-3 [overflow-wrap:anywhere]">
 				<p class="font-[550]">{row.title}</p>

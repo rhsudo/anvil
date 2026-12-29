@@ -1,7 +1,8 @@
 <script lang="ts">
 	// A count per day as a week grid (columns are weeks, rows Monday first), with the total, the active days and a
 	// Less–More scale; the summary is its text alternative. The geometry is charts.ts's.
-	import { HEAT_BG, HEAT_CLASS, heatmapCells, heatmapMonths, heatmapSummary } from '../charts.ts';
+	import { HEAT_BG, HEAT_CLASS, dayAt, dayWords, heatmapCells, heatmapMonths, heatmapSummary } from '../charts.ts';
+	import ChartChooser from './ChartChooser.svelte';
 	import ChartTip from './ChartTip.svelte';
 
 	let {
@@ -11,7 +12,10 @@
 		total,
 		activeDays,
 		dayLabel = (i: number) => `day ${i + 1}`,
-		monthOf
+		monthOf,
+		wrap = Infinity,
+		chosen,
+		onchoose
 	}: {
 		label: string;
 		/** A count per day, oldest first. */
@@ -24,6 +28,11 @@
 		dayLabel?: (index: number) => string;
 		/** A day's month name, by its index: the column labels; none without it. */
 		monthOf?: (index: number) => string;
+		/** How many weeks fit side by side: the rest go on below, for a narrow screen. */
+		wrap?: number;
+		/** The chosen day; with `onchoose`, a tap or the arrow keys choose one, and the page shows its numbers. */
+		chosen?: number;
+		onchoose?: (index: number) => void;
 	} = $props();
 
 	const CELL = 10;
@@ -38,8 +47,21 @@
 	];
 	const grid = $derived(heatmapCells(days, firstWeekday));
 	const months = $derived(monthOf ? heatmapMonths(grid.cells, monthOf) : []);
-	const tip = (value: number, index: number) =>
-		`${value === 0 ? 'No' : value} ${value === 1 ? 'event' : 'events'} on ${dayLabel(index)}`;
+	const tip = (index: number) => dayWords(days[index] ?? 0, dayLabel(index));
+	// The weeks in strips, one under the other.
+	const across = $derived(Math.min(wrap, Math.max(1, grid.weeks)));
+	const strips = $derived(Math.ceil(Math.max(1, grid.weeks) / across));
+	const TALL = $derived(TOP + 7 * STEP);
+	const x = (col: number) => LEFT + (col % across) * STEP;
+	const top = (col: number) => Math.floor(col / across) * (TALL + STEP);
+	const width = $derived(LEFT + across * STEP);
+	const height = $derived(strips * TALL + (strips - 1) * STEP);
+	const picked = $derived(chosen !== undefined && chosen < days.length ? chosen : undefined);
+	function at(fx: number, fy: number) {
+		const strip = Math.min(strips - 1, Math.floor((fy * height) / (TALL + STEP)));
+		const col = Math.min(across - 1, Math.max(0, (fx * width - LEFT) / STEP));
+		return dayAt(days.length, firstWeekday, strip * across + Math.floor(col), (fy * height - strip * (TALL + STEP) - TOP) / STEP);
+	}
 	const busiest = $derived.by(() => {
 		const max = Math.max(0, ...days);
 		return max > 0 ? { label: dayLabel(days.indexOf(max)), count: max } : undefined;
@@ -60,38 +82,44 @@
 		}
 		const r = cell.getBoundingClientRect();
 		const box = figure.getBoundingClientRect();
-		hover = { text: tip(days[index] ?? 0, index), x: r.left + r.width / 2 - box.left, y: r.top - box.top };
+		hover = { text: tip(index), x: r.left + r.width / 2 - box.left, y: r.top - box.top };
 	}
 </script>
 
 <figure class="relative flex min-w-0 flex-col gap-2" bind:this={figure} bind:clientWidth={figureWidth}>
+	<div class="relative">
 	<svg
-		viewBox="0 0 {LEFT + Math.max(1, grid.weeks) * STEP} {TOP + 7 * STEP}"
-		class="h-auto w-full"
+		viewBox="0 0 {width} {height}"
+		class="block h-auto w-full"
 		role="img"
 		aria-label="{label}: {summary}"
 		onpointermove={track}
 		onpointerleave={() => (hover = undefined)}
 	>
 		{#each months as m (m.col)}
-			<text x={LEFT + m.col * STEP} y="8" class="fill-muted-foreground text-[8px]">{m.label}</text>
+			<text x={x(m.col)} y={top(m.col) + 8} class="fill-muted-foreground text-[8px]">{m.label}</text>
 		{/each}
-		{#each WEEKDAYS as d (d.row)}
-			<text x="0" y={TOP + d.row * STEP + 8} class="fill-muted-foreground text-[8px]">{d.label}</text>
+		{#each Array(strips).keys() as strip (strip)}
+			{#each WEEKDAYS as d (d.row)}
+				<text x="0" y={strip * (TALL + STEP) + TOP + d.row * STEP + 8} class="fill-muted-foreground text-[8px]">{d.label}</text>
+			{/each}
 		{/each}
 		{#each grid.cells as c (c.index)}
 			<rect
-				x={LEFT + c.col * STEP}
-				y={TOP + c.row * STEP}
+				x={x(c.col)}
+				y={top(c.col) + TOP + c.row * STEP}
 				width={CELL}
 				height={CELL}
 				rx="2"
-				class={HEAT_CLASS[c.level]}
+				class="{HEAT_CLASS[c.level]} {picked === c.index ? 'stroke-foreground' : ''}"
+				stroke-width="2"
 				data-testid="heat-cell"
 				data-index={c.index}
 			/>
 		{/each}
 	</svg>
+	{#if onchoose}<ChartChooser {label} count={days.length} chosen={picked} words={picked === undefined ? undefined : tip(picked)} {at} {onchoose} />{/if}
+	</div>
 	{#if hover}<ChartTip text={hover.text} x={hover.x} y={hover.y} width={figureWidth} />{/if}
 	<div class="flex flex-wrap items-center justify-between gap-2 text-[12px] text-muted-foreground" aria-hidden="true">
 		<span class="tabular-nums">{summary}</span>
