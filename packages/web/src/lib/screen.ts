@@ -34,7 +34,7 @@ export type Check =
 	| { kind: 'page' }
 	| { kind: 'unknown' };
 
-const PAGES = ['/', '/inbox', '/overview', '/queue', '/local', '/issues', '/goals', '/work', '/local/terminal'];
+const PAGES = ['/', '/inbox', '/overview', '/queue', '/local', '/files', '/issues', '/goals', '/work', '/local/terminal'];
 
 export function checkFor(url: string): Check {
 	const { pathname, searchParams: q } = new URL(url, ORIGIN);

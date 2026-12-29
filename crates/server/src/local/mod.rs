@@ -8,6 +8,7 @@
 pub mod checks;
 pub mod cli_dirs;
 pub mod code_index;
+pub mod files;
 pub mod goals;
 pub mod inbox;
 pub mod issues;
@@ -41,9 +42,9 @@ use anvil_core::local::changes::{
 };
 use anvil_core::local::secrets::{Status, privacy_reason, secret_name_reason};
 use anvil_core::local::work::{
-    BaseCount, LocalWorktree, RECENT_WORKTREES, last_activity, list_worktrees, parse_left_right,
-    parse_status, parse_worktree_list, status_paths, uncommitted_count, worktree_folder_label,
-    worktree_summary,
+    BaseCount, LocalWorktree, RECENT_WORKTREES, WorktreeListEntry, last_activity, list_worktrees,
+    parse_left_right, parse_status, parse_worktree_list, status_paths, uncommitted_count,
+    worktree_folder_label, worktree_summary,
 };
 use anvil_core::pr::commits::PrCommit;
 use anvil_core::workbench::ReviewMember;
@@ -222,6 +223,15 @@ async fn git_output_env(
     args: &[&str],
     env: &[(&str, &str)],
 ) -> Result<std::process::Output, AppError> {
+    let out = tokio::time::timeout(GIT_TIMEOUT, git_command(cwd, args, env).output())
+        .await
+        .map_err(|_| AppError::Precondition("Git took too long to answer.".into()))?
+        .map_err(|e| AppError::Precondition(format!("Could not run git: {e}")))?;
+    Ok(out)
+}
+
+/// The command `git` runs, for a caller that reads its output as it comes.
+fn git_command(cwd: &str, args: &[&str], env: &[(&str, &str)]) -> Command {
     // A flag, not `-c diff.ignoreSubmodules`, which a session's `.gitmodules` overrides.
     let (sub, rest) = args.split_at(args.len().min(1));
     let ignore: &[&str] = match sub {
@@ -276,11 +286,7 @@ async fn git_output_env(
     if std::env::var_os("GIT_SSH_COMMAND").is_none() {
         cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
     }
-    let out = tokio::time::timeout(GIT_TIMEOUT, cmd.output())
-        .await
-        .map_err(|_| AppError::Precondition("Git took too long to answer.".into()))?
-        .map_err(|e| AppError::Precondition(format!("Could not run git: {e}")))?;
-    Ok(out)
+    cmd
 }
 
 pub(crate) async fn git_text(cwd: &str, args: &[&str]) -> Result<String, AppError> {
@@ -1240,25 +1246,33 @@ fn worktree_proto(w: &LocalWorktree, checkout: &str) -> pb::Worktree {
     }
 }
 
+/// The repository's checkouts, the main one first.
+async fn worktree_entries(path: &str) -> Result<Vec<WorktreeListEntry>, AppError> {
+    let listed = match git(path, &["worktree", "list", "--porcelain", "-z"]).await {
+        Ok(out) => out,
+        // Git before 2.36 has no -z here.
+        Err(_) => git(path, &["worktree", "list", "--porcelain"]).await?,
+    };
+    let mut list = parse_worktree_list(&String::from_utf8_lossy(&listed));
+    list.retain(|e| !e.bare);
+    Ok(list)
+}
+
 async fn read_repo(path: &str) -> pb::LocalRepo {
     let mut repo = pb::LocalRepo {
         path: path.into(),
         name: folder_name(path),
         ..Default::default()
     };
-    let listed = match git(path, &["worktree", "list", "--porcelain", "-z"]).await {
-        Ok(out) => out,
-        // Git before 2.36 has no -z here.
-        Err(_) => match git(path, &["worktree", "list", "--porcelain"]).await {
-            Ok(out) => out,
-            Err(e) => {
-                repo.error = match e {
-                    AppError::Precondition(m) | AppError::Invalid(m) => m,
-                    _ => "Could not read this repository.".into(),
-                };
-                return repo;
-            }
-        },
+    let listed = match worktree_entries(path).await {
+        Ok(list) => list,
+        Err(e) => {
+            repo.error = match e {
+                AppError::Precondition(m) | AppError::Invalid(m) => m,
+                _ => "Could not read this repository.".into(),
+            };
+            return repo;
+        }
     };
     let default = default_branch(path).await;
     repo.default_branch = default.clone().unwrap_or_default();
@@ -1274,11 +1288,7 @@ async fn read_repo(path: &str) -> pb::LocalRepo {
         });
     }
     let mut worktrees = vec![];
-    for (i, e) in parse_worktree_list(&String::from_utf8_lossy(&listed))
-        .into_iter()
-        .filter(|e| !e.bare)
-        .enumerate()
-    {
+    for (i, e) in listed.into_iter().enumerate() {
         let w = LocalWorktree {
             path: e.path,
             branch: e.branch,

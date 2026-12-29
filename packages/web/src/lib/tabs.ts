@@ -48,6 +48,7 @@ const NAMES: Record<string, string> = {
 	'/work': 'Work queue',
 	'/lanes': 'Initiatives',
 	'/local': 'Local',
+	'/files': 'Files',
 	'/local/review': 'Local review',
 	'/local/terminal': 'Session'
 };

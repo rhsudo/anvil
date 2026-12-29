@@ -148,7 +148,8 @@
 			{ id: resolve('/issues'), label: 'Issues', icon: 'file', href: resolve('/issues') },
 			...(assistant() ? [{ id: resolve('/goals'), label: 'Goals', icon: 'target' as const, href: resolve('/goals') }] : []),
 			{ id: resolve('/work'), label: 'Work queue', icon: 'play', href: resolve('/work') },
-			{ id: resolve('/local'), label: 'Local', icon: 'folder', href: resolve('/local') }
+			{ id: resolve('/local'), label: 'Local', icon: 'folder', href: resolve('/local') },
+			{ id: resolve('/files'), label: 'Files', icon: 'file', href: resolve('/files') }
 		]
 	});
 	const review: NavGroupData = { caption: 'Review', items: [{ id: resolve('/queue'), label: 'Pull requests', icon: 'queue', href: resolve('/queue') }] };

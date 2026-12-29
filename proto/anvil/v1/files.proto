@@ -1,0 +1,117 @@
+syntax = "proto3";
+
+package anvil.v1;
+
+// The files of an added repository or one of its worktrees, as they are on disk: browsed, searched, read and edited.
+// `root` is that folder, as LocalService.GetLocal names it; another is refused. Every `path` is relative to it,
+// '/'-separated. One that leaves it, by its words or through a link, is refused, and so is `.git`.
+service FilesService {
+  rpc ListFolder(ListFolderRequest) returns (ListFolderResponse);
+  rpc ReadFile(ReadFileRequest) returns (ReadFileResponse);
+  // Finds the words as typed, in any case, in the names and the text of tracked and new files. Ignored ones are left out.
+  rpc SearchFiles(SearchFilesRequest) returns (SearchFilesResponse);
+  // Writes the file only when it is still the one the edit started from.
+  rpc SaveFile(SaveFileRequest) returns (SaveFileResponse);
+}
+
+// What Git says of a file. A folder is new or ignored as a whole, and changed when something in it is new or changed.
+enum FileGitState {
+  FILE_GIT_STATE_UNSPECIFIED = 0;
+  // As committed.
+  FILE_GIT_STATE_CLEAN = 1;
+  FILE_GIT_STATE_NEW = 2;
+  FILE_GIT_STATE_CHANGED = 3;
+  FILE_GIT_STATE_IGNORED = 4;
+}
+
+message ListFolderRequest {
+  string root = 1;
+  // Empty: the root itself.
+  string path = 2;
+}
+
+message FolderEntry {
+  string name = 1;
+  // A link to a folder inside the root is one too.
+  bool folder = 2;
+  FileGitState state = 3;
+}
+
+message ListFolderResponse {
+  // Folders first, then by name.
+  repeated FolderEntry entries = 1;
+  // There are more entries than are listed.
+  bool more = 2;
+}
+
+enum FileKind {
+  FILE_KIND_UNSPECIFIED = 0;
+  FILE_KIND_TEXT = 1;
+  FILE_KIND_PICTURE = 2;
+  // Neither text nor a picture.
+  FILE_KIND_BINARY = 3;
+  // Over 1 MB, and not a picture.
+  FILE_KIND_TOO_LARGE = 4;
+}
+
+message FileContents {
+  FileKind kind = 1;
+  // Bytes.
+  int64 size = 2;
+  // Text only, with every line end as "\n" and no byte order mark: SaveFile puts the file's own back.
+  string text = 3;
+  // Text only: the hash of the file's bytes, which SaveFile takes.
+  string hash = 4;
+}
+
+message ReadFileRequest {
+  string root = 1;
+  string path = 2;
+}
+
+message ReadFileResponse {
+  FileContents file = 1;
+}
+
+message SearchFilesRequest {
+  string root = 1;
+  string words = 2;
+}
+
+message FoundLine {
+  string path = 1;
+  uint32 line = 2;
+  // The line, cut around the words when it is long.
+  string text = 3;
+}
+
+message SearchFilesResponse {
+  // Files whose path has the words: those whose own name has them first.
+  repeated string names = 1;
+  bool more_names = 2;
+  repeated FoundLine lines = 3;
+  bool more_lines = 4;
+}
+
+message SaveFileRequest {
+  string root = 1;
+  string path = 2;
+  // The hash of the version the edit started from. Empty: there is no file there, as after SAVE_END_DELETED.
+  string hash = 3;
+  string text = 4;
+}
+
+enum SaveEnd {
+  SAVE_END_UNSPECIFIED = 0;
+  SAVE_END_SAVED = 1;
+  // The file on disk is another version, which `file` holds. Nothing was written.
+  SAVE_END_CHANGED = 2;
+  // The file is gone. Nothing was written.
+  SAVE_END_DELETED = 3;
+}
+
+message SaveFileResponse {
+  SaveEnd end = 1;
+  // The file as it is on disk now; none when it is gone.
+  FileContents file = 2;
+}

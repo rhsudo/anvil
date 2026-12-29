@@ -5,6 +5,7 @@ fn main() {
             "../../proto/anvil/v1/agent.proto",
             "../../proto/anvil/v1/ai_review.proto",
             "../../proto/anvil/v1/auth.proto",
+            "../../proto/anvil/v1/files.proto",
             "../../proto/anvil/v1/goal.proto",
             "../../proto/anvil/v1/guide.proto",
             "../../proto/anvil/v1/health.proto",

@@ -23,6 +23,7 @@
 <div class="h-full overflow-y-auto">
 	{@render row({ icon: 'overview', title: 'Overview', sub: 'Where everything stands', href: resolve('/overview') })}
 	{@render row({ icon: 'folder', title: 'Local', sub: 'Repositories, branches and worktrees', href: resolve('/local') })}
+	{@render row({ icon: 'file', title: 'Files', sub: 'Browse, search and make small edits', href: resolve('/files') })}
 	{@render row({ icon: 'settings', title: 'Settings', sub: 'Agents, models and features', href: resolve('/') })}
 	<div class={phone.caption}><h2 class={phone.heading}>Anvil on your Mac</h2></div>
 	{#if current}

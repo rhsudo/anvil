@@ -45,6 +45,7 @@ const PAGES: Record<RouteId, PhonePage> = {
 	'/more': { tab: 'more', name: 'More', root: true, layout: 'ready' },
 	'/overview': { tab: 'more', name: 'Overview', back: '/more', layout: 'ready' },
 	'/local': { tab: 'more', name: 'Local', back: '/more', layout: 'ready' },
+	'/files': { tab: 'more', name: 'Files', back: '/more', layout: 'ready' },
 	'/': { tab: 'more', name: 'Settings', back: '/more', layout: 'ready' },
 	'/workbench': { tab: 'review', name: 'VS Code', layout: 'never' }
 };

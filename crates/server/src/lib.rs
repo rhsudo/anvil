@@ -40,10 +40,10 @@ use sqlx::{
 use actors::{AuthActor, EventBus, SettingsActor};
 use otp::{ChildSpec, Flags, Handle, Root, Strategy, Supervisor};
 use proto::anvil::v1::{
-    AccessServiceExt, AgentServiceExt, AiReviewServiceExt, AuthServiceExt, GoalServiceExt,
-    GuideServiceExt, HealthServiceExt, InboxServiceExt, IssueServiceExt, LocalServiceExt,
-    OverviewServiceExt, PairServiceExt, PrServiceExt, QueueServiceExt, SearchServiceExt,
-    SettingsServiceExt, TerminalServiceExt, WorkServiceExt, WorkbenchServiceExt,
+    AccessServiceExt, AgentServiceExt, AiReviewServiceExt, AuthServiceExt, FilesServiceExt,
+    GoalServiceExt, GuideServiceExt, HealthServiceExt, InboxServiceExt, IssueServiceExt,
+    LocalServiceExt, OverviewServiceExt, PairServiceExt, PrServiceExt, QueueServiceExt,
+    SearchServiceExt, SettingsServiceExt, TerminalServiceExt, WorkServiceExt, WorkbenchServiceExt,
 };
 use review::pr::PrActor;
 use review::queue::QueueActor;
@@ -129,6 +129,7 @@ pub struct Actors {
     pub stats: local::stats::Stats,
     /// The repositories' code indexes, for the agents' code_search.
     pub code_index: local::code_index::CodeIndex,
+    pub files: local::files::Files,
     /// The workbench's server, beside the database; started on first use and stopped with Anvil.
     pub workbench: workbench::Workbench,
 }
@@ -230,6 +231,7 @@ pub async fn start_actors_with_search(
         .with_local_prs(local_prs.clone());
     let inbox = local::inbox::Inbox::default().with_forges(forges.clone());
     let code_index = local::code_index::CodeIndex::default();
+    let files = local::files::Files::new(pool.clone());
     let stats = local::stats::Stats::default();
     // Beside the database, as the workbench's data is.
     let data_dir = pool
@@ -383,6 +385,7 @@ pub async fn start_actors_with_search(
                 local::notify::UNSENT_LIMIT,
             ),
             code_index.child_spec(data_dir.join("code-index")),
+            files.child_spec(),
             // Last: it asks the owners above.
             stats.child_spec(local::stats::Owners {
                 pool: pool.clone(),
@@ -435,6 +438,7 @@ pub async fn start_actors_with_search(
         queue,
         bus,
         code_index,
+        files,
         workbench: workbench::Workbench::new(&data_dir, workbench::default_server()),
     })
 }
@@ -541,6 +545,10 @@ fn api(actors: &Actors) -> connectrpc::Router {
         inbox: actors.inbox.clone(),
         issues: actors.issues.clone(),
         terminals: actors.terminals.clone(),
+    })
+    .register(connect);
+    let connect = Arc::new(rpc::FilesSvc {
+        files: actors.files.clone(),
     })
     .register(connect);
     let connect = Arc::new(rpc::OverviewSvc {

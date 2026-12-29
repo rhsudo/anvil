@@ -1,12 +1,16 @@
 // The diff renderer (@pierre/diffs, as the donor uses) and the reader's diff appearance.
 import {
+	CodeView,
 	FileDiff,
 	getFiletypeFromFileName,
 	getHighlighterIfLoaded,
+	parseDiffFromFile,
 	preloadHighlighter,
 	processFile,
+	type CodeViewItem,
 	type DiffLineAnnotation,
-	type FileDiffOptions
+	type FileDiffOptions,
+	type ParseDiffOptions
 } from '@pierre/diffs';
 import { mount, unmount, type Component } from 'svelte';
 import type { Attachment } from 'svelte/attachments';
@@ -213,8 +217,8 @@ function drain() {
 }
 
 /** Runs `render` in a later task, a few at a time, so a big diff never blocks input; the cleanup drops it if still waiting. */
-function later(view: SliceView, render: () => void): () => void {
-	const langs = [...new Set([view.prevName ?? view.name, view.name].map((name) => getFiletypeFromFileName(name)))];
+function later(names: string[], render: () => void): () => void {
+	const langs = [...new Set(names.map((name) => getFiletypeFromFileName(name)))];
 	const item: Waiting = { langs, render };
 	waiting.push(item);
 	schedule();
@@ -233,7 +237,7 @@ export function slice(view: SliceView): Attachment<HTMLElement> {
 	return (node) => {
 		node.setAttribute('data-pending', '');
 		let cleanup: (() => void) | undefined;
-		const cancel = later(view, () => (cleanup = draw(view, node)));
+		const cancel = later([view.prevName ?? view.name, view.name], () => (cleanup = draw(view, node)));
 		return () => {
 			cancel();
 			cleanup?.();
@@ -313,6 +317,62 @@ function draw(view: SliceView, node: HTMLElement): (() => void) | undefined {
 		for (const m of mounted) void unmount(m);
 	};
 }
+
+/** Draws `item` in an element that scrolls, only the lines near the ones that show; `line` is brought to its middle and marked. */
+function viewer(name: string, wrap: boolean, item: () => CodeViewItem<undefined>, line = 0): Attachment<HTMLElement> {
+	return (node) => {
+		node.setAttribute('data-pending', '');
+		const view = new CodeView({
+			theme: THEME,
+			themeType: 'dark',
+			diffStyle: 'unified',
+			overflow: wrap ? 'wrap' : 'scroll',
+			disableFileHeader: true,
+			hunkSeparators: 'simple',
+			onPostRender: (container: HTMLElement) => {
+				if (container.shadowRoot?.querySelector('[data-line]')) node.removeAttribute('data-pending');
+			}
+		});
+		const cancel = later([name], () => {
+			try {
+				const shown = item();
+				view.setup(node);
+				view.setItems([shown]);
+				if (!line) return;
+				view.setSelectedLines({ id: shown.id, range: { start: line, end: line } });
+				view.scrollTo({ type: 'line', id: shown.id, lineNumber: line, align: 'center', behavior: 'instant' });
+			} catch (e) {
+				console.error('Anvil: a file was not drawn:', e);
+				node.removeAttribute('data-pending');
+				node.textContent = 'This could not be drawn here.';
+			}
+		});
+		return () => {
+			cancel();
+			view.cleanUp();
+			node.replaceChildren();
+		};
+	};
+}
+
+/** A whole file, coloured, with its lines numbered. */
+export const wholeFile = ({ name, text, wrap, line = 0 }: { name: string; text: string; wrap: boolean; line?: number }) =>
+	// A line past the end is the last one: an address may be older than the file.
+	viewer(name, wrap, () => ({ id: name, type: 'file', file: { name, contents: text } }), Math.min(line, text.split('\n').length));
+
+/** Two versions of a file as one diff: `old`'s lines as taken out, `text`'s as put in. */
+export const versions = ({ name, old, text, wrap }: { name: string; old: string; text: string; wrap: boolean }) =>
+	viewer(name, wrap, () => {
+		// Two long texts with nothing in common would take minutes. jsdiff stops at its own limit, which Pierre's type leaves
+		// out; then this says so, and the reader has each of them beside it.
+		const options = { context: 3, timeout: 2000 } as ParseDiffOptions;
+		const sides = [{ name, contents: old }, { name, contents: text }] as const;
+		try {
+			return { id: name, type: 'diff', fileDiff: parseDiffFromFile(...sides, options, true) };
+		} catch {
+			return { id: name, type: 'file', file: { name, contents: 'These versions are too different to compare here. Look at each of them.' } };
+		}
+	});
 
 /**
  * The slices of one long hunk scroll sideways as one block: each slice is its own Pierre diff with its own scrolling

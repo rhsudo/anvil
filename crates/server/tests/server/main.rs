@@ -19,6 +19,7 @@ mod ci;
 mod code_search;
 mod comments;
 mod commits;
+mod files;
 mod fix_check;
 mod flags;
 mod goals;

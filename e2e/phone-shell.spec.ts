@@ -239,7 +239,7 @@ test('the top bar counts running AI on every page, and Stop stops each kind', as
 
 	// Two sessions (a shell is no AI) and six model runs, on a tab's page and on one opened from it.
 	await expect(count).toHaveText('8', { timeout: 30_000 });
-	for (const url of ['/inbox', '/issues', '/goals', '/work', '/sessions', '/more', '/overview', '/', `/local/terminal?id=${ordinary}`]) {
+	for (const url of ['/inbox', '/issues', '/goals', '/work', '/sessions', '/more', '/overview', '/files', '/', `/local/terminal?id=${ordinary}`]) {
 		await page.goto(url);
 		await expect(count, url).toHaveText('8');
 	}
@@ -448,6 +448,7 @@ test("targets are 44 px, nothing scrolls sideways and fields don't zoom, at thre
 		'/sessions': () => expect(page.locator('a[href^="/local/terminal"]').first()).toBeVisible(),
 		'/': () => expect(page.getByRole('link', { name: 'Terminals', exact: true })).toBeVisible(),
 		'/local': () => expect(page.getByTestId('repository').first()).toBeVisible(),
+		'/files': () => expect(page.getByTestId('entry').first()).toBeVisible(),
 		'/overview': () => expect(page.getByTestId('count').first()).toBeVisible(),
 		// Last: the sheets below open from it.
 		'/more': () => expect(page.getByText('Connected')).toBeVisible()
@@ -636,6 +637,8 @@ test("the phone's pages load no VS Code, editor or terminal code", async ({ page
 		'/overview?part=charts': page.getByRole('slider').first(),
 		'/local': page.getByTestId('repository').first(),
 		[`/local?${new URLSearchParams({ repo: dir })}`]: page.getByTestId('worktree').first(),
+		'/files': page.getByTestId('entry').first(),
+		[`/files?${new URLSearchParams({ root: dir, file: 'plan.md' })}`]: page.getByTestId('file').locator('[data-line]').first(),
 		'/?section=terminals': page.getByLabel('Claude Code command')
 	};
 	for (const [url, content] of Object.entries(shows)) {
