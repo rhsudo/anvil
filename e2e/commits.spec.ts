@@ -2,6 +2,7 @@ import { expect, test } from './anvil.ts';
 import type { Page } from '@playwright/test';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { settingsSaved } from './goal.ts';
 
 // The Commits tab: three commits (the first one initial), one commit's diff at a time, and Viewed marks that belong to
 // the commit, not to the PR.
@@ -105,8 +106,7 @@ test.afterAll(() => forgejo.close());
 async function signIn(page: Page) {
 	await page.goto('/?section=forgejo');
 	await page.getByLabel('Forgejo base URL').fill(base);
-	await page.getByRole('button', { name: 'Save' }).click();
-	await expect(page.getByRole('status')).toHaveText('Saved');
+	await settingsSaved(page);
 	await page.getByLabel(/access token/).fill(TOKEN);
 	await page.getByRole('button', { name: 'Sign in' }).click();
 	await expect(page.getByTestId('auth')).toContainText('Signed in as me');

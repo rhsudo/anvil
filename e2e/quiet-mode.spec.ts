@@ -1,6 +1,6 @@
 import { choose, combobox } from './combobox.ts';
 import { expect, test } from './anvil.ts';
-import { api, fake, repo, say, screen, setCommands } from './goal.ts';
+import { api, fake, repo, say, screen, setCommands, settingsSaved } from './goal.ts';
 import { toSessionPage } from './dock.ts';
 import { showsNoAi } from './ai-free.ts';
 import type { Page } from '@playwright/test';
@@ -95,8 +95,7 @@ async function pickMode(page: Page, name: 'Assistant' | 'Pair' | 'Quiet') {
 async function signIn(page: Page) {
 	await page.goto('/?section=forgejo');
 	await page.getByLabel('Forgejo base URL').fill(base);
-	await page.getByRole('button', { name: 'Save' }).click();
-	await expect(page.getByRole('status')).toHaveText('Saved');
+	await settingsSaved(page);
 	await page.getByLabel(/access token/).fill(TOKEN);
 	await page.getByRole('button', { name: 'Sign in' }).click();
 	await expect(page.getByTestId('auth')).toContainText('Signed in as me');
@@ -268,8 +267,7 @@ test("in Quiet mode a lane's goal and Orchestrate leave the lane page and the bo
 		await page.getByRole('combobox', { name: 'Point of contact' }).click();
 		await page.getByRole('option', { name: 'Claude Code' }).click();
 		await page.getByRole('switch', { name: 'Point of contact answers everything' }).check();
-		await page.getByRole('button', { name: 'Save' }).click();
-		await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
+		await settingsSaved(page);
 		const on = await api(page, 'WorkService/SetOrchestration', { cwd: added.path, on: true });
 		expect(on.ok(), await on.text()).toBe(true);
 		await page.goto('/issues');

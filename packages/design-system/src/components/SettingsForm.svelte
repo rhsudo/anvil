@@ -1,6 +1,6 @@
 <script lang="ts">
-	// Settings: one centred column of sections, each a captioned panel of rows (label and help left, control right); Save
-	// sits in the toolbar. The caller supplies the fields, as rows; this component owns the rhythm.
+	// Settings: one centred column of sections, each a captioned panel of rows (label and help left, control right).
+	// The caller supplies the fields, as rows; this component owns the rhythm.
 	import type { Snippet } from 'svelte';
 	import type { SettingsSection } from '../types.ts';
 

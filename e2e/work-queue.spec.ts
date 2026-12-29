@@ -3,7 +3,7 @@
 // and moves and removes items.
 import { expect, test } from './anvil.ts';
 import { toSessionPage } from './dock.ts';
-import { api, fake, repo, say, screen, setCommands, setUpGoal } from './goal.ts';
+import { api, fake, repo, say, screen, setCommands, setUpGoal, settingsSaved } from './goal.ts';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -214,8 +214,7 @@ test('Orchestrate on the Work queue page: refused with no point of contact, then
 	await page.getByRole('combobox', { name: 'Point of contact' }).click();
 	await page.getByRole('option', { name: 'Claude Code' }).click();
 	await page.getByRole('switch', { name: 'Point of contact answers everything' }).check();
-	await page.getByRole('button', { name: 'Save' }).click();
-	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
+	await settingsSaved(page);
 	await page.goto('/work');
 	await section.getByRole('button', { name: 'Orchestrate', exact: true }).click();
 	await expect(section.getByTestId('orchestrating')).toHaveText('Orchestrating');
@@ -275,8 +274,7 @@ test('"merges PRs" in Settings, and the queue\'s "I merge this one" mark when ad
 	await expect(merges).toBeDisabled();
 	await page.getByRole('switch', { name: 'Point of contact answers everything' }).check();
 	await merges.check();
-	await page.getByRole('button', { name: 'Save' }).click();
-	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
+	await settingsSaved(page);
 	await page.reload();
 	await expect(page.getByRole('switch', { name: 'Point of contact merges PRs' })).toBeChecked();
 

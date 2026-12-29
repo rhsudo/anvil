@@ -51,8 +51,14 @@ export async function setCommands(page: Page, command: string) {
 	await page.goto('/?section=terminals');
 	await page.getByLabel('Claude Code command').fill(command);
 	await page.getByLabel('pi command').fill(command);
-	await page.getByRole('button', { name: 'Save' }).click();
-	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
+	await settingsSaved(page);
+}
+
+/** Settings save as they change: leaves the field being typed in, then waits for every save to end. Nothing is said when
+ * nothing changed (the value was already stored); a refusal fails. */
+export async function settingsSaved(page: Page) {
+	await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+	await expect(page.getByTestId('saves')).toHaveText(/^(Saved)?$/);
 }
 
 export const screen = (page: Page) => page.getByTestId('terminal').locator('.xterm-rows');

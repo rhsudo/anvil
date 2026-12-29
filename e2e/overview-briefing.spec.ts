@@ -1,7 +1,7 @@
 import { expect, test } from './anvil.ts';
 import type { Page } from '@playwright/test';
 import { choose, combobox } from './combobox.ts';
-import { api, repo } from './goal.ts';
+import { api, repo, settingsSaved } from './goal.ts';
 
 // The Overview's briefing across all of Anvil (QueueService.BriefOverview), with the fake pi
 // (tests/fake-pi/overview-reply.txt). No Forgejo: there are no PRs. The seeded issue's title carries `slow-reply:1500`
@@ -21,8 +21,7 @@ async function setUp(page: Page) {
 	await page.getByRole('link', { name: 'Briefings', exact: true }).click();
 	await expect(combobox(page, 'Briefing model')).toBeEnabled();
 	await choose(page, 'Briefing model', /· local\/fast$/);
-	await page.getByRole('button', { name: 'Save' }).click();
-	await expect(page.getByRole('status')).toHaveText('Saved');
+	await settingsSaved(page);
 	const path = repo();
 	expect((await api(page, 'LocalService/AddRepo', { path })).ok()).toBe(true);
 	const project = await (await api(page, 'IssueService/CreateProject', { name: 'Brief', prefix: 'BRF' })).json();

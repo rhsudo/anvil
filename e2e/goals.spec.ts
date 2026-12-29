@@ -9,7 +9,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { basename, join } from 'node:path';
 import { scratch } from './scratch.ts';
-import { acceptedFacts, api, buildApprovedPlan, fake, FACT_TESTS, finishThroughAnvil, goalOf, groupPlan, repo, say, screen, sessionId, setCommands, setUpGoal, startGoal, VERDICTS } from './goal.ts';
+import { acceptedFacts, api, buildApprovedPlan, fake, FACT_TESTS, finishThroughAnvil, goalOf, groupPlan, repo, say, screen, sessionId, setCommands, setUpGoal, startGoal, VERDICTS, settingsSaved } from './goal.ts';
 
 /** Group k (0 first) picked on the goal page's Progress tab: its detail, the only group shown. */
 async function pickGroup(page: Page, k: number) {
@@ -998,8 +998,7 @@ test('with origin on Forgejo, one PR and one session run both groups, each with 
 	await setCommands(page, fake);
 	await page.goto('/?section=forgejo');
 	await page.getByLabel('Forgejo base URL').fill(forge);
-	await page.getByRole('button', { name: 'Save' }).click();
-	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
+	await settingsSaved(page);
 	await page.getByLabel(/access token/).fill(TOKEN);
 	await page.getByRole('button', { name: 'Sign in' }).click();
 	await expect(page.getByTestId('auth')).toContainText('Signed in as me');

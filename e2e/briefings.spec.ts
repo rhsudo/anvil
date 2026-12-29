@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test';
 import { choose, combobox } from './combobox.ts';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { settingsSaved } from './goal.ts';
 
 // Briefings on the queue: Brief all with the fake pi (tests/fake-pi/briefing-reply.txt).
 const TOKEN = 'e2e-briefings-token-71c2';
@@ -73,12 +74,11 @@ test.afterAll(() => forgejo.close());
 async function signIn(page: Page) {
 	await page.goto('/?section=forgejo');
 	await page.getByLabel('Forgejo base URL').fill(base);
-	// Another section keeps the edit above: Save saves every section.
+	// Another section keeps the address above: leaving its field saved it.
 	await page.getByRole('link', { name: 'Briefings', exact: true }).click();
 	await expect(combobox(page, 'Briefing model')).toBeEnabled();
 	await choose(page, 'Briefing model', /· local\/fast$/);
-	await page.getByRole('button', { name: 'Save' }).click();
-	await expect(page.getByRole('status')).toHaveText('Saved');
+	await settingsSaved(page);
 	await page.getByRole('link', { name: 'Forgejo', exact: true }).click();
 	await page.getByLabel(/access token/).fill(TOKEN);
 	await page.getByRole('button', { name: 'Sign in' }).click();

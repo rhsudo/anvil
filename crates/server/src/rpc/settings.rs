@@ -259,4 +259,45 @@ impl SettingsService for SettingsSvc {
             ..Default::default()
         })
     }
+
+    async fn change_setting(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, ChangeSettingRequest>,
+    ) -> ServiceResult<ChangeSettingResponse> {
+        use crate::proto::anvil::v1::__buffa::oneof::change_setting_request::Change;
+        use crate::proto::anvil::v1::__buffa::oneof::change_setting_response::Outcome;
+        let change = request
+            .to_owned_message()
+            .change
+            .ok_or_else(|| app_error(AppError::Invalid("Say which setting to change.".into())))?;
+        let forgejo = matches!(
+            change,
+            Change::ForgejoAddress(_) | Change::WatchedRepos(_) | Change::PrInactivityDays(_)
+        );
+        let calls = matches!(change, Change::ModelCalls(_));
+        let outcome = match self
+            .actor
+            .send(ChangeSetting(change))
+            .await
+            .map_err(unavailable)?
+        {
+            Ok(Changed::Saved(s)) => {
+                if forgejo {
+                    let _ = self.queue.cast(Resync);
+                }
+                if calls && let Some(m) = s.model_calls.as_option() {
+                    self.agent.set_model_calls(m.at_once);
+                }
+                Outcome::Saved(s)
+            }
+            Ok(Changed::AgentsElsewhere(a)) => Outcome::AgentsChanged(a.into()),
+            Err(AppError::Invalid(why) | AppError::Precondition(why)) => Outcome::Refused(why),
+            Err(e) => return Err(app_error(e)),
+        };
+        Response::ok(ChangeSettingResponse {
+            outcome: Some(outcome),
+            ..Default::default()
+        })
+    }
 }

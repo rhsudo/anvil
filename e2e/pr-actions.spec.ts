@@ -2,6 +2,7 @@ import { expect, test } from './anvil.ts';
 import type { Page } from '@playwright/test';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { settingsSaved } from './goal.ts';
 
 // PR actions (G11) against a Forgejo that applies what it is sent: convert to draft and back (the WIP title), a label
 // and a reviewer from the pickers, then a merge from Summary that turns the state badge to merged.
@@ -149,8 +150,7 @@ test.afterAll(() => forgejo.close());
 async function signIn(page: Page) {
 	await page.goto('/?section=forgejo');
 	await page.getByLabel('Forgejo base URL').fill(base);
-	await page.getByRole('button', { name: 'Save' }).click();
-	await expect(page.getByRole('status')).toHaveText('Saved');
+	await settingsSaved(page);
 	await page.getByLabel(/access token/).fill(TOKEN);
 	await page.getByRole('button', { name: 'Sign in' }).click();
 	await expect(page.getByTestId('auth')).toContainText('Signed in as me');

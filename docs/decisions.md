@@ -117,7 +117,14 @@ The desktop redesign (`.ai/Anvil-desktop-UI-redesign`, local) is built as a pack
 
 **View state replays on the server.** Gap clicks, shown definitions (ordered among the clicks by `after_reveals`) and collapsed show-scope keys travel with each `GetFileParts`, as G3's clicks do. A pinned signature splits a gap, so later clicks name gaps after the split; replaying in order keeps them right.
 
-**Code intelligence settings** are one JSON row (`code_intelligence`) in the settings table, read with the donor's parser. An update without the field leaves it unchanged, so the existing Settings form does not reset it.
+**Code intelligence settings** are one JSON row (`code_intelligence`) in the settings table, read with the donor's parser. An update without the field leaves it unchanged, so a change to another setting does not reset it.
+
+**Settings save as they change** (the reader, 2026-12-26), one at a time, with no Save button.
+
+- *One call, one setting.* `SettingsService.ChangeSetting` carries one change as a `oneof`; `SettingsActor` applies it to what is stored, through `UpdateSettings`' checks and write. So a page left open elsewhere can't put an old value back. `UpdateSettings` stays for the tests that set several at once.
+- *Sent together:* a model with its thinking level, a review session's CLI with its model, and the agents with the point of contact. The agents also carry the list the page had: when others are stored, nothing is saved and the page shows those.
+- *When:* a switch or a pick at once, a text field on leaving it or on Enter (`packages/web/src/lib/settings-page/machine.ts`, one machine per setting). Refused text stays as typed, with the reason; a refused switch or pick goes back.
+- *Not by themselves:* the Forgejo token and the browser password, which keep their buttons. Another Forgejo address asks first while signed in, and the server refuses it unless the call says to sign out.
 
 ## Review progress (G4b)
 

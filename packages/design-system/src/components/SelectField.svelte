@@ -11,6 +11,8 @@
 		label,
 		options,
 		help,
+		error,
+		note,
 		disabled = false,
 		id,
 		ariaLabel,
@@ -24,6 +26,9 @@
 		/** `group` heads a run of options with a caption (as an optgroup); `title` is the option's tooltip; a `disabled` one shows but can't be chosen. */
 		options: { value: string; label: string; group?: string; title?: string; disabled?: boolean }[];
 		help?: string;
+		error?: string;
+		/** What its save does now ("Saving…", "Saved"), under the control. */
+		note?: string;
 		disabled?: boolean;
 		id?: string;
 		ariaLabel?: string;
@@ -135,7 +140,7 @@
 	});
 </script>
 
-<Field id={inputId} {label} {help} {layout}>
+<Field id={inputId} {label} {help} {error} {note} {layout}>
 	<button
 		bind:this={button}
 		id={inputId}
@@ -148,6 +153,7 @@
 		aria-controls={listId}
 		aria-activedescendant={open ? `${listId}-${active}` : undefined}
 		aria-label={ariaLabel}
+		aria-invalid={error ? 'true' : undefined}
 		{disabled}
 		onclick={() => (open ? (open = false) : show())}
 		onkeydown={keydown}

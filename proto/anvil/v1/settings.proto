@@ -4,7 +4,10 @@ package anvil.v1;
 
 service SettingsService {
   rpc GetSettings(GetSettingsRequest) returns (GetSettingsResponse);
+  // Sets several settings at once. No page calls it: a page changes one setting at a time, with ChangeSetting.
   rpc UpdateSettings(UpdateSettingsRequest) returns (UpdateSettingsResponse);
+  // Changes one setting, or one set of settings that belong together, and leaves every other as it is stored.
+  rpc ChangeSetting(ChangeSettingRequest) returns (ChangeSettingResponse);
   // The tools Anvil installs into its own Claude Code and pi directories for its sessions (i-have-adhd, ponytail,
   // pi-subagents): each one's state, then again on every change.
   rpc WatchSessionTools(WatchSessionToolsRequest) returns (stream WatchSessionToolsResponse);
@@ -207,6 +210,70 @@ message UpdateSettingsRequest {
 
 message UpdateSettingsResponse {
   Settings settings = 1;
+}
+
+message ChangeSettingRequest {
+  oneof change {
+    ForgejoAddress forgejo_address = 1;
+    WatchedRepos watched_repos = 2;
+    // Days; 0 keeps every PR in the queue.
+    uint32 pr_inactivity_days = 3;
+    // Days, then MB; 0 keeps every log.
+    uint32 job_log_days = 4;
+    uint32 job_log_mb = 5;
+    // A model with its thinking level: a new chat's, Pair's and the briefings'.
+    Ai ai = 6;
+    Ai pair = 7;
+    Ai briefings = 8;
+    uint32 pair_searches = 9;
+    uint32 pair_fetches = 10;
+    // 0 means the default, for these three.
+    uint32 model_calls = 11;
+    uint32 review_minutes = 12;
+    uint32 stall_minutes = 13;
+    Agent review_session = 14;
+    string claude_command = 15;
+    string pi_command = 16;
+    AgentsChange agents = 17;
+    bool code_structure = 18;
+    bool whole_function = 19;
+    LanguageSwitch language = 20;
+  }
+}
+
+message ForgejoAddress {
+  // Empty clears it.
+  string url = 1;
+  // The reader agreed to be signed out: a different address drops the stored token, and is refused without this.
+  bool sign_out = 2;
+}
+
+message WatchedRepos {
+  // As owner/name.
+  repeated string repos = 1;
+}
+
+message AgentsChange {
+  Agents agents = 1;
+  // The agents the page had: when others are stored by now, nothing is saved and the answer holds those.
+  Agents was = 2;
+}
+
+message LanguageSwitch {
+  // As in CodeIntelligence.disabled_languages.
+  string language = 1;
+  bool on = 2;
+}
+
+message ChangeSettingResponse {
+  oneof outcome {
+    // Every setting, after the change.
+    Settings saved = 1;
+    // Nothing was saved: why, for the reader.
+    string refused = 2;
+    // Nothing was saved: the agents were changed elsewhere meanwhile, to these.
+    Agents agents_changed = 3;
+  }
 }
 
 message WatchSessionToolsRequest {}

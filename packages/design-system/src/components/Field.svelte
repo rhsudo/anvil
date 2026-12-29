@@ -9,6 +9,7 @@
 		label,
 		help,
 		error,
+		note,
 		layout = 'stacked',
 		children
 	}: {
@@ -17,6 +18,8 @@
 		label?: string;
 		help?: string;
 		error?: string;
+		/** What its save does now ("Saving…", "Saved"), under the control. */
+		note?: string;
 		layout?: 'stacked' | 'row';
 		children: Snippet;
 	} = $props();
@@ -30,7 +33,7 @@
 		</div>
 		<div class="grid gap-1.5">
 			{@render children()}
-			{#if error}<p class={fieldError} role="alert">{error}</p>{/if}
+			{#if error}<p class={fieldError} role="alert">{error}</p>{:else if note}<p class={fieldHelp}>{note}</p>{/if}
 		</div>
 	</div>
 {:else}
@@ -39,8 +42,8 @@
 		{@render children()}
 		{#if error}
 			<p class={fieldError} role="alert">{error}</p>
-		{:else if help}
-			<p class={fieldHelp}>{help}</p>
+		{:else if note || help}
+			<p class={fieldHelp}>{note || help}</p>
 		{/if}
 	</div>
 {/if}

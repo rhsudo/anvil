@@ -2,7 +2,7 @@ import { expect, test } from './anvil.ts';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
-import { api, setCommands } from './goal.ts';
+import { api, setCommands, settingsSaved } from './goal.ts';
 import { scratch } from './scratch.ts';
 
 const TOKEN = 'e2e-token-3c9d';
@@ -33,8 +33,7 @@ test('sign in with a token, survive a reload, sign out', async ({ page }) => {
 	await expect(auth).toHaveText('Not signed in');
 
 	await page.getByLabel('Forgejo base URL').fill(forgejoUrl);
-	await page.getByRole('button', { name: 'Save' }).click();
-	await expect(page.getByRole('status')).toHaveText('Saved');
+	await settingsSaved(page);
 
 	const field = page.getByLabel(/access token/);
 	await field.fill('wrong');
@@ -64,13 +63,14 @@ test('saving a different base URL signs out', async ({ page }) => {
 	await page.goto('/?section=forgejo');
 	const auth = page.getByTestId('auth');
 	await page.getByLabel('Forgejo base URL').fill(forgejoUrl);
-	await page.getByRole('button', { name: 'Save' }).click();
+	await settingsSaved(page);
 	await page.getByLabel(/access token/).fill(TOKEN);
 	await page.getByRole('button', { name: 'Sign in' }).click();
 	await expect(auth).toHaveText('Signed in as reviewer · Forgejo 11.0.1');
 
 	await page.getByLabel('Forgejo base URL').fill(forgejoUrl.replace('127.0.0.1', 'localhost'));
-	await page.getByRole('button', { name: 'Save' }).click();
+	page.once('dialog', (d) => void d.accept());
+	await settingsSaved(page);
 	await expect(auth).toHaveText('Not signed in');
 });
 
@@ -96,8 +96,7 @@ test('Sign out asks first only while an agent session runs', async ({ page }) =>
 		void (accept ? d.accept() : d.dismiss());
 	});
 	await page.getByLabel('Forgejo base URL').fill(forgejoUrl);
-	await page.getByRole('button', { name: 'Save' }).click();
-	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
+	await settingsSaved(page);
 	await signIn();
 
 	// A shell is no agent: no question.
@@ -135,8 +134,7 @@ test('Sign out asks first only while an agent session runs', async ({ page }) =>
 test('a sign-out whose revoke fails says so and shows the reader signed out', async ({ page }) => {
 	await page.goto('/?section=forgejo');
 	await page.getByLabel('Forgejo base URL').fill(forgejoUrl);
-	await page.getByRole('button', { name: 'Save' }).click();
-	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
+	await settingsSaved(page);
 	await page.getByLabel(/access token/).fill(TOKEN);
 	await page.getByRole('button', { name: 'Sign in' }).click();
 	const auth = page.getByTestId('auth');

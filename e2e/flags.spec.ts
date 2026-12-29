@@ -27,7 +27,7 @@ test('Settings › Features switches a flag and keeps it', async ({ page }) => {
 	await expect(section(page)).toContainText('Not changed.');
 	await page.unroute('**/api/anvil.v1.SettingsService/SetFlag');
 
-	// Saved at once: nothing presses Save, and a reload keeps it. An edit elsewhere stays unsaved.
+	// Saved at once: nothing presses Save, and a reload keeps it. An edit elsewhere saves by itself.
 	await page.getByRole('link', { name: 'Forgejo', exact: true }).click();
 	await page.getByLabel('Forgejo base URL').fill('https://forge.example');
 	await page.getByRole('link', { name: 'Features', exact: true }).click();
@@ -35,8 +35,7 @@ test('Settings › Features switches a flag and keeps it', async ({ page }) => {
 	await expect(section(page)).not.toContainText('Not changed.');
 	await expect(github).toBeChecked();
 	await expect(page.getByRole('alert')).toHaveCount(0);
-	await expect(page.getByTestId('unsaved')).toBeVisible();
-	page.on('dialog', (d) => void d.accept());
+	await expect(page.getByTestId('saves')).toHaveText('Saved');
 	await page.reload();
 	github = await features(page);
 	await expect(github).toBeChecked();

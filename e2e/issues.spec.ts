@@ -9,6 +9,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { basename, join } from 'node:path';
 import { scratch } from './scratch.ts';
+import { settingsSaved } from './goal.ts';
 
 // New issue (goals/new-issue): the problem is written in Monaco on the Local tab and a New issue session starts. The
 // fake CLI proposes through Anvil's /mcp as a real one would; the proposal waits beside the terminal, and the
@@ -34,8 +35,7 @@ async function setCommands(page: Page, command: string) {
 	await page.goto('/?section=terminals');
 	await page.getByLabel('Claude Code command').fill(command);
 	await page.getByLabel('pi command').fill(command);
-	await page.getByRole('button', { name: 'Save' }).click();
-	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
+	await settingsSaved(page);
 }
 
 const screen = (page: Page) => page.getByTestId('terminal').locator('.xterm-rows');
@@ -255,8 +255,7 @@ test('an approved issue is saved beside the terminal and sent nowhere; its page 
 	await setCommands(page, fake);
 	await page.goto('/?section=forgejo');
 	await page.getByLabel('Forgejo base URL').fill(forge);
-	await page.getByRole('button', { name: 'Save' }).click();
-	await expect(page.getByRole('status')).toHaveText('Saved');
+	await settingsSaved(page);
 	await page.getByLabel(/access token/).fill(TOKEN);
 	await page.getByRole('button', { name: 'Sign in' }).click();
 	await expect(page.getByTestId('auth')).toContainText('Signed in as me');
@@ -469,8 +468,7 @@ test('a PR linked on the issue page closes the issue when it merges', async ({ p
 	await setCommands(page, fake);
 	await page.goto('/?section=forgejo');
 	await page.getByLabel('Forgejo base URL').fill(forge);
-	await page.getByRole('button', { name: 'Save' }).click();
-	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
+	await settingsSaved(page);
 	await page.getByLabel(/access token/).fill(TOKEN);
 	await page.getByRole('button', { name: 'Sign in' }).click();
 	await expect(page.getByTestId('auth')).toContainText('Signed in as me');

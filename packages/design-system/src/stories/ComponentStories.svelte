@@ -461,7 +461,7 @@
 				{#snippet children(section: SettingsSection)}
 					{#if section.title === 'Connection'}
 						<div>
-							<TextField layout="row" value="https://git.example.com" label="Forgejo base URL" />
+							<TextField layout="row" value="https://git.example.com" label="Forgejo base URL" note="Saved" />
 							<TextField layout="row" value="" type="password" label="Forgejo access token" help="Never logged, printed or returned." />
 							<CheckboxField layout="row" checked={true} label="Signed in as rh" />
 						</div>
@@ -472,7 +472,7 @@
 						</div>
 					{:else}
 						<div>
-							<CheckboxField layout="row" checked={true} label="Show code structure in diffs" />
+							<CheckboxField layout="row" checked={true} label="Show code structure in diffs" error="Not saved: the disk is full" />
 							<CheckboxField layout="row" checked={true} label="Show the whole function or class when it’s short" />
 						</div>
 					{/if}

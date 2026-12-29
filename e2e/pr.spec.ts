@@ -4,6 +4,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 // The donor's frozen fixture, used as is: `src/gaps.ts` (two hunks, three gaps) and `zz/huge.ts` (3,000 added lines).
 import { diffGapFiles, diffGapsAfter } from '../tests/fixtures/diff-gaps';
+import { settingsSaved } from './goal.ts';
 
 const TOKEN = 'e2e-pr-token-5c1d';
 
@@ -147,8 +148,7 @@ test.afterAll(() => forgejo.close());
 async function signIn(page: Page) {
 	await page.goto('/?section=forgejo');
 	await page.getByLabel('Forgejo base URL').fill(base);
-	await page.getByRole('button', { name: 'Save' }).click();
-	await expect(page.getByRole('status')).toHaveText('Saved');
+	await settingsSaved(page);
 	await page.getByLabel(/access token/).fill(TOKEN);
 	await page.getByRole('button', { name: 'Sign in' }).click();
 	await expect(page.getByTestId('auth')).toContainText('Signed in as me');

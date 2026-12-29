@@ -16,6 +16,7 @@ use crate::flags::{Flag, Flags};
 use crate::forge::Secret;
 use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
 use crate::otp::{Ctx, Flow, GenServer, Handle, HandleCall, HandleCast, INFINITY, Reply};
+use crate::proto::anvil::v1::__buffa::oneof::change_setting_request::Change as SettingChange;
 use crate::proto::anvil::v1::{
     Agent, AgentKind, Agents, Ai, AuthStatus, CodeIntelligence, JobLogs, ModelCalls, PairSettings,
     QueueSnapshot, ReviewLimit, Settings, StallLimit, Terminals,
@@ -199,6 +200,17 @@ pub struct DropToken;
 /// Boxed: `Settings` is large, and a message is as large as its server's largest.
 pub struct UpdateSettings(pub Box<Settings>);
 
+/// Changes one setting, or one set that belongs together; every other stays as stored.
+pub struct ChangeSetting(pub SettingChange);
+
+/// What became of a `ChangeSetting` that wasn't refused.
+pub enum Changed {
+    /// Every setting, after it.
+    Saved(Box<Settings>),
+    /// Nothing was saved: other agents were stored meanwhile, these.
+    AgentsElsewhere(Agents),
+}
+
 /// Settings › Agents' point of contact and its switches, read now (`contact_status`).
 pub struct GetContact;
 
@@ -211,6 +223,7 @@ pub mod settings {
         KeepToken => Result<(), AppError>;
         DropToken => Result<(), AppError>;
         UpdateSettings => Result<Settings, AppError>;
+        ChangeSetting => Result<Changed, AppError>;
         SetMode => Result<(Settings, Mode), AppError>;
         SetFlag => Result<Flags, AppError>;
         GetContact => Result<Option<Contact>, sqlx::Error>;
@@ -386,6 +399,16 @@ impl HandleCall<UpdateSettings> for SettingsActor {
         _: &Ctx<Self>,
     ) -> Reply<Self, UpdateSettings> {
         Reply::now(update(&self.pool, &self.token, *s).await)
+    }
+}
+
+impl HandleCall<ChangeSetting> for SettingsActor {
+    async fn handle_call(
+        &mut self,
+        ChangeSetting(c): ChangeSetting,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, ChangeSetting> {
+        Reply::now(change(&self.pool, &self.token, c).await)
     }
 }
 
@@ -730,12 +753,131 @@ fn watched_repos(raw: &[String]) -> Result<Vec<String>, AppError> {
     Ok(out)
 }
 
-async fn update(pool: &SqlitePool, token: &StateFile, s: Settings) -> Result<Settings, AppError> {
-    // Empty clears the setting; anything else must be an http(s) URL.
-    let url = match s.forgejo_base_url.trim() {
-        "" => String::new(),
-        raw => crate::forge::base_url(raw).map_err(AppError::Invalid)?,
+/// Empty clears the setting; anything else must be an http(s) URL.
+fn forgejo_url(raw: &str) -> Result<String, AppError> {
+    match raw.trim() {
+        "" => Ok(String::new()),
+        raw => crate::forge::base_url(raw).map_err(AppError::Invalid),
+    }
+}
+
+/// One change, through `update`'s checks and write: the stored settings it always writes, and the changed part alone.
+async fn change(
+    pool: &SqlitePool,
+    token: &StateFile,
+    change: SettingChange,
+) -> Result<Changed, AppError> {
+    let stored = load(pool).await?;
+    let mut code = stored.code_intelligence.into_option().unwrap_or_default();
+    let mut logs = stored.job_logs.into_option().unwrap_or_default();
+    let mut pair = stored.pair.into_option().unwrap_or_default();
+    let mut commands = stored.terminals.into_option().unwrap_or_default();
+    let mut s = Settings {
+        forgejo_base_url: stored.forgejo_base_url,
+        watched_repos: stored.watched_repos,
+        pr_inactivity_days: stored.pr_inactivity_days,
+        ..Default::default()
     };
+    match change {
+        SettingChange::ForgejoAddress(a) => {
+            let signs_out = forgejo_url(&a.url)? != s.forgejo_base_url
+                && token.read().map_err(sqlx::Error::from)?.is_some();
+            if signs_out && !a.sign_out {
+                return Err(AppError::Precondition(
+                    "A different address signs you out of Forgejo: agree to that first.".into(),
+                ));
+            }
+            s.forgejo_base_url = a.url;
+        }
+        SettingChange::WatchedRepos(w) => s.watched_repos = w.repos,
+        SettingChange::PrInactivityDays(days) => s.pr_inactivity_days = days,
+        SettingChange::JobLogDays(days) => {
+            logs.max_age_days = days;
+            s.job_logs = logs.into();
+        }
+        SettingChange::JobLogMb(mb) => {
+            logs.max_total_mb = mb;
+            s.job_logs = logs.into();
+        }
+        SettingChange::Ai(a) => s.ai = (*a).into(),
+        SettingChange::Briefings(a) => s.briefings = (*a).into(),
+        SettingChange::Pair(a) => {
+            pair.model = a.model;
+            pair.thinking = a.thinking;
+            s.pair = pair.into();
+        }
+        SettingChange::PairSearches(n) => {
+            pair.max_searches = n;
+            s.pair = pair.into();
+        }
+        SettingChange::PairFetches(n) => {
+            pair.max_fetches = n;
+            s.pair = pair.into();
+        }
+        SettingChange::ModelCalls(at_once) => {
+            s.model_calls = ModelCalls {
+                at_once,
+                ..Default::default()
+            }
+            .into();
+        }
+        SettingChange::ReviewMinutes(minutes) => {
+            s.review_limit = ReviewLimit {
+                minutes,
+                ..Default::default()
+            }
+            .into();
+        }
+        SettingChange::StallMinutes(minutes) => {
+            s.stall_limit = StallLimit {
+                minutes,
+                ..Default::default()
+            }
+            .into();
+        }
+        SettingChange::ReviewSession(a) => s.review_session = (*a).into(),
+        SettingChange::ClaudeCommand(c) => {
+            commands.claude_command = c;
+            s.terminals = commands.into();
+        }
+        SettingChange::PiCommand(c) => {
+            commands.pi_command = c;
+            s.terminals = commands.into();
+        }
+        SettingChange::Agents(c) => {
+            let now = stored.agents.into_option().unwrap_or_default();
+            if c.was.into_option().unwrap_or_default() != now {
+                return Ok(Changed::AgentsElsewhere(now));
+            }
+            s.agents = c.agents;
+        }
+        SettingChange::CodeStructure(on) => {
+            code.enabled = on;
+            s.code_intelligence = code.into();
+        }
+        SettingChange::WholeFunction(on) => {
+            code.show_scope = on;
+            s.code_intelligence = code.into();
+        }
+        SettingChange::Language(l) => {
+            let Some(language) = SyntaxLanguage::parse(&l.language) else {
+                return Err(AppError::Invalid(format!(
+                    "Anvil doesn't know the language {}.",
+                    l.language
+                )));
+            };
+            code.disabled_languages.retain(|d| d != language.as_str());
+            if !l.on {
+                code.disabled_languages.push(language.as_str().to_owned());
+            }
+            s.code_intelligence = code.into();
+        }
+    }
+    Ok(Changed::Saved(Box::new(update(pool, token, s).await?)))
+}
+
+async fn update(pool: &SqlitePool, token: &StateFile, s: Settings) -> Result<Settings, AppError> {
+    let url = forgejo_url(&s.forgejo_base_url)?;
     let watched =
         serde_json::to_string(&watched_repos(&s.watched_repos)?).expect("strings serialize");
     if s.pr_inactivity_days > pr_inactivity::MAX_PR_INACTIVITY_DAYS {

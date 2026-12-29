@@ -49,6 +49,7 @@ mod quiet_moves;
 mod repositories;
 mod search;
 mod session_tools;
+mod settings;
 mod socket;
 mod stalled_model;
 mod stats;

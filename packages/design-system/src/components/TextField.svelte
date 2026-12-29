@@ -9,6 +9,7 @@
 		type = 'text',
 		help,
 		error,
+		note,
 		disabled = false,
 		name,
 		id,
@@ -25,6 +26,8 @@
 		type?: 'text' | 'search' | 'url' | 'password' | 'email' | 'number';
 		help?: string;
 		error?: string;
+		/** What its save does now ("Saving…", "Saved"), under the control. */
+		note?: string;
 		disabled?: boolean;
 		name?: string;
 		id?: string;
@@ -43,6 +46,6 @@
 	const inputId = $derived(id ?? fallbackId);
 </script>
 
-<Field id={inputId} {label} {help} {error} {layout}>
+<Field id={inputId} {label} {help} {error} {note} {layout}>
 	<input id={inputId} {name} {type} {form} {min} {max} {autocomplete} class={input} bind:value {placeholder} {disabled} onchange={() => onchange?.(value)} aria-invalid={error ? 'true' : undefined} />
 </Field>

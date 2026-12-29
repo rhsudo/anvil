@@ -1,5 +1,6 @@
 import { expect, test } from './anvil.ts';
 import { choose, combobox } from './combobox.ts';
+import { settingsSaved } from './goal.ts';
 
 test('page talks to the service: unary call, event stream, saved setting', async ({ page }) => {
 	// Settings shows one section at a time; the server's readouts are in Diagnostics.
@@ -13,8 +14,7 @@ test('page talks to the service: unary call, event stream, saved setting', async
 
 	await page.getByRole('link', { name: 'Forgejo', exact: true }).click();
 	await page.getByLabel('Forgejo base URL').fill('https://forge.example');
-	await page.getByRole('button', { name: 'Save' }).click();
-	await expect(page.getByRole('status')).toHaveText('Saved');
+	await settingsSaved(page);
 
 	await page.reload();
 	await expect(page.getByLabel('Forgejo base URL')).toHaveValue('https://forge.example');
@@ -70,8 +70,7 @@ test('model and thinking save together, a model pi no longer has still shows, a 
 	await expect(combobox(page, 'Model')).toBeEnabled();
 	await choose(page, 'Model', /· local\/fast$/);
 	await choose(page, 'Thinking', 'high');
-	await page.getByRole('button', { name: 'Save' }).click();
-	await expect(page.getByRole('status')).toHaveText('Saved');
+	await settingsSaved(page);
 	await page.reload();
 	await expect(combobox(page, 'Model')).toContainText('local/fast');
 	await expect(combobox(page, 'Thinking')).toHaveText('high');
@@ -87,23 +86,22 @@ test('model and thinking save together, a model pi no longer has still shows, a 
 	await page.unroute('**/api/anvil.v1.SettingsService/GetSettings');
 
 	await page.reload();
-	await page.route('**/api/anvil.v1.SettingsService/UpdateSettings', (route) =>
+	await page.route('**/api/anvil.v1.SettingsService/ChangeSetting', (route) =>
 		route.fulfill({ status: 500, json: { code: 'internal', message: 'disk full' } })
 	);
 	await expect(combobox(page, 'Model')).toBeEnabled();
 	await page.getByRole('link', { name: 'Forgejo', exact: true }).click();
 	await page.getByLabel(/Hide PRs not updated for/).fill('7');
-	await page.getByRole('button', { name: 'Save' }).click();
+	await page.getByLabel(/Hide PRs not updated for/).blur();
 	await expect(page.getByRole('status')).toContainText('Not saved:');
 	await expect(page.getByRole('status')).toContainText('disk full');
 	await expect(page.getByLabel(/Hide PRs not updated for/)).toHaveValue('7');
-	await page.unroute('**/api/anvil.v1.SettingsService/UpdateSettings');
+	await page.unroute('**/api/anvil.v1.SettingsService/ChangeSetting');
 
 	// Back to the defaults the other specs expect.
 	await page.goto('/?section=ai');
 	await choose(page, 'Model', "pi's first model");
-	await page.getByRole('button', { name: 'Save' }).click();
-	await expect(page.getByRole('status')).toHaveText('Saved');
+	await settingsSaved(page);
 });
 
 test('review sessions run pi by default, and Claude Code with a model once saved', async ({ page }) => {
@@ -111,8 +109,7 @@ test('review sessions run pi by default, and Claude Code with a model once saved
 	await expect(combobox(page, 'Review sessions run')).toHaveText('pi');
 	await choose(page, 'Review sessions run', 'Claude Code');
 	await page.getByLabel('Review session model').fill('opus');
-	await page.getByRole('button', { name: 'Save' }).click();
-	await expect(page.getByRole('status')).toHaveText('Saved');
+	await settingsSaved(page);
 	await page.reload();
 	await expect(combobox(page, 'Review sessions run')).toHaveText('Claude Code');
 	await expect(page.getByLabel('Review session model')).toHaveValue('opus');
@@ -120,6 +117,5 @@ test('review sessions run pi by default, and Claude Code with a model once saved
 	// Back to the default the other specs expect.
 	await choose(page, 'Review sessions run', 'pi');
 	await page.getByLabel('Review session model').fill('');
-	await page.getByRole('button', { name: 'Save' }).click();
-	await expect(page.getByRole('status')).toHaveText('Saved');
+	await settingsSaved(page);
 });

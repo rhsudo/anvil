@@ -64,7 +64,7 @@ void test('every non-Pair AI surface reads the mode store, so Pair and Quiet mod
 		'lib/terminal/session.svelte.ts',
 		'lib/work-page/Desktop.svelte',
 		'lib/work-page/Phone.svelte',
-		'routes/+page.svelte'
+		'lib/settings-page/state.svelte.ts'
 	];
 	const missing = surfaces.filter((path) => {
 		const source = sources.find((s) => s.path.split('\\').join('/') === path);
@@ -99,7 +99,7 @@ void test('every page that offers pi offers its model', () => {
 	const all = sources.map((s) => ({ ...s, path: s.path.split('\\').join('/') }));
 	const svelte = all.filter((s) => s.path.endsWith('.svelte'));
 	// Settings lists agents, each with its own model field: it starts nothing.
-	const offers = svelte.filter((s) => /'pi'/.test(s.text) && s.path !== 'routes/+page.svelte');
+	const offers = svelte.filter((s) => /'pi'/.test(s.text) && s.path !== 'lib/settings-page/Desktop.svelte');
 	assert.ok(offers.some((s) => s.path === 'lib/NewTerminal.svelte'), 'the scan sees the pi choice');
 	assert.deepEqual(offers.filter((s) => !/<PiModel\b/.test(s.text)).map((s) => s.path), []);
 	// The phone's list of agents is made beside the call that starts one.
@@ -122,8 +122,10 @@ void test('every page that offers pi offers its model', () => {
  */
 const FLAG_DOORWAYS = [
 	'lib/flags.svelte.ts',
-	// Settings › Features switches them; Settings › Adapters shows GitHub.
-	'routes/+page.svelte'
+	// Settings › Features switches them.
+	'lib/settings-page/sections.svelte.ts',
+	// Settings › Adapters shows GitHub.
+	'lib/settings-page/state.svelte.ts'
 ];
 
 void test('feature flags are read only at doorways', () => {

@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { during, logPerf, observe, p90, wall } from './perf';
+import { settingsSaved } from './goal.ts';
 
 // G16c, run on request only: ANVIL_PERF=1 npx playwright test e2e/perf.spec.ts (playwright.config.ts skips it otherwise).
 // The donor's perf checks (interaction-perf, comment-typing, feedback-inline timeline, breadcrumb-nav,
@@ -164,9 +165,8 @@ test.use({ actionTimeout: 30_000 });
 async function signIn(page: Page) {
 	await page.goto('/?section=forgejo');
 	await page.getByLabel('Forgejo base URL').fill(base);
-	await page.getByRole('button', { name: 'Save' }).first().click();
 	// The token is checked against the saved base URL: wait for the save.
-	await expect(page.getByRole('status')).toHaveText('Saved');
+	await settingsSaved(page);
 	await page.getByLabel(/access token/).fill(TOKEN);
 	await page.getByRole('button', { name: 'Sign in' }).click();
 	await expect(page.getByTestId('auth')).toContainText('Signed in as me');

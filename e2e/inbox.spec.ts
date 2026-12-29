@@ -9,6 +9,7 @@ import type { AddressInfo } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import { basename, join } from 'node:path';
 import { scratch } from './scratch.ts';
+import { settingsSaved } from './goal.ts';
 
 // The inbox (goals/sessions-message-each-other-through-anvi): threads per repository where the reader and agent
 // sessions write (group 1), and what reaches a tagged session (group 2). The agent's side is the fake CLI calling Anvil's inbox tools through its MCP relay, as a real
@@ -27,8 +28,7 @@ async function setCommands(page: Page, command: string) {
 	await page.goto('/?section=terminals');
 	await page.getByLabel('Claude Code command').fill(command);
 	await page.getByLabel('pi command').fill(command);
-	await page.getByRole('button', { name: 'Save' }).click();
-	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
+	await settingsSaved(page);
 }
 
 /** Has session `id` call an Anvil tool from its terminal; resolves once the answer is on its screen. */
@@ -621,8 +621,7 @@ test('red CI on a live goal\'s main is a card: each failure with its mark, and R
 	await setCommands(page, fake);
 	await page.goto('/?section=forgejo');
 	await page.getByLabel('Forgejo base URL').fill(forge);
-	await page.getByRole('button', { name: 'Save' }).click();
-	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
+	await settingsSaved(page);
 	await page.getByLabel(/access token/).fill(TOKEN);
 	await page.getByRole('button', { name: 'Sign in' }).click();
 	await expect(page.getByTestId('auth')).toContainText('Signed in as me');

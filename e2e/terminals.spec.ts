@@ -17,6 +17,7 @@ import {
   sessionId,
   setCommands as goalSetCommands,
   setUpGoal,
+  settingsSaved,
   startGoal,
 } from "./goal.ts";
 
@@ -55,10 +56,7 @@ async function setCommands(page: Page, command: string) {
   await page.goto("/?section=terminals");
   await page.getByLabel("Claude Code command").fill(command);
   await page.getByLabel("pi command").fill(command);
-  await page.getByRole("button", { name: "Save" }).click();
-  await expect(
-    page.getByRole("status").filter({ hasText: "Saved" }),
-  ).toBeVisible();
+  await settingsSaved(page);
 }
 
 const screen = (page: Page) =>
@@ -610,10 +608,7 @@ esac
   await page.goto("/?section=terminals");
   await page.getByLabel("Claude Code command").fill(`'${bin}' claude`);
   await page.getByLabel("pi command").fill(`'${bin}' pi`);
-  await page.getByRole("button", { name: "Save" }).click();
-  await expect(
-    page.getByRole("status").filter({ hasText: "Saved" }),
-  ).toBeVisible();
+  await settingsSaved(page);
   await page.getByRole("link", { name: "Session tools", exact: true }).click();
   try {
     const rows = page
@@ -650,10 +645,7 @@ test("Settings keeps an ordered list of agents: add, set the CLI and model, move
   await page.getByRole("combobox", { name: "Agent 2 model" }).click();
   await page.getByRole("option", { name: "Fast · local/fast" }).click();
   await page.getByRole("button", { name: "Move agent 2 up" }).click();
-  await page.getByRole("button", { name: "Save" }).click();
-  await expect(
-    page.getByRole("status").filter({ hasText: "Saved" }),
-  ).toBeVisible();
+  await settingsSaved(page);
 
   // Saved in order: pi first now, then Claude Code.
   await page.reload();
@@ -673,10 +665,7 @@ test("Settings keeps an ordered list of agents: add, set the CLI and model, move
   await page.getByRole("button", { name: "Remove agent 1" }).click();
   await page.getByRole("button", { name: "Remove agent 1" }).click();
   await expect(rows).toHaveCount(0);
-  await page.getByRole("button", { name: "Save" }).click();
-  await expect(
-    page.getByRole("status").filter({ hasText: "Saved" }),
-  ).toBeVisible();
+  await settingsSaved(page);
   await page.reload();
   await expect(page.getByRole("button", { name: "Add agent" })).toBeVisible();
   await expect(rows).toHaveCount(0);
@@ -693,10 +682,7 @@ test("Settings keeps the point of contact, and it answers everything only once o
   await page.getByRole("combobox", { name: "Point of contact" }).click();
   await page.getByRole("option", { name: "Claude Code" }).click();
   await everything.check();
-  await page.getByRole("button", { name: "Save" }).click();
-  await expect(
-    page.getByRole("status").filter({ hasText: "Saved" }),
-  ).toBeVisible();
+  await settingsSaved(page);
   await page.reload();
   await expect(
     page.getByRole("combobox", { name: "Point of contact" }),
@@ -714,10 +700,7 @@ test("Settings keeps the point of contact, and it answers everything only once o
   await expect(everything).not.toBeChecked();
   await page.getByRole("combobox", { name: "Point of contact" }).click();
   await page.getByRole("option", { name: "None: I answer" }).click();
-  await page.getByRole("button", { name: "Save" }).click();
-  await expect(
-    page.getByRole("status").filter({ hasText: "Saved" }),
-  ).toBeVisible();
+  await settingsSaved(page);
   await page.reload();
   await expect(
     page.getByRole("combobox", { name: "Point of contact" }),

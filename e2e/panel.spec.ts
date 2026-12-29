@@ -4,6 +4,7 @@ import type { Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { basename, join } from 'node:path';
 import { scratch } from './scratch.ts';
+import { settingsSaved } from './goal.ts';
 
 // The console beside every page: the repository's session starts from New session, which follows the page's repository;
 // the console's tabs don't (the session stays, on the same socket, across pages). It resumes, offers Add repository for
@@ -31,8 +32,7 @@ async function settings(page: Page, command: string, base: string) {
 	await page.getByLabel('pi command').fill(command);
 	await page.getByRole('link', { name: 'Forgejo', exact: true }).click();
 	await page.getByLabel('Forgejo base URL').fill(base);
-	await page.getByRole('button', { name: 'Save', exact: true }).first().click();
-	await expect(page.getByRole('status').filter({ hasText: 'Saved' }).first()).toBeVisible();
+	await settingsSaved(page);
 }
 
 const panel = (page: Page) => page.getByTestId('repo-side-panel');

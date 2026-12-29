@@ -7,6 +7,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { basename, join } from 'node:path';
 import { scratch } from './scratch.ts';
+import { settingsSaved } from './goal.ts';
 
 // Comments and reviews (G10) against a Forgejo that keeps what is posted: a thread from ben on line 3, a comment
 // written as a draft from the gutter, kept over a reload, a reply, an approval carrying the draft, and a thread
@@ -143,8 +144,7 @@ test.afterAll(() => forgejo.close());
 async function signIn(page: Page) {
 	await page.goto('/?section=forgejo');
 	await page.getByLabel('Forgejo base URL').fill(base);
-	await page.getByRole('button', { name: 'Save' }).click();
-	await expect(page.getByRole('status')).toHaveText('Saved');
+	await settingsSaved(page);
 	await page.getByLabel(/access token/).fill(TOKEN);
 	await page.getByRole('button', { name: 'Sign in' }).click();
 	await expect(page.getByTestId('auth')).toContainText('Signed in as me');

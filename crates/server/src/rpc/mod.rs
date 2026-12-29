@@ -15,8 +15,8 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 use anvil_core::host_access::HostFailure;
 
 use crate::actors::{
-    AppError, AuthActor, ClearToken, Event, EventBus, GetAuth, GetSettings, SetToken,
-    SettingsActor, Subscribe, UpdateSettings,
+    AppError, AuthActor, ChangeSetting, Changed, ClearToken, Event, EventBus, GetAuth, GetSettings,
+    SetToken, SettingsActor, Subscribe, UpdateSettings,
 };
 use crate::forge::Secret;
 use crate::local;

@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/settings.proto.
  */
 export const file_anvil_v1_settings: GenFile = /*@__PURE__*/
-  fileDesc("ChdhbnZpbC92MS9zZXR0aW5ncy5wcm90bxIIYW52aWwudjEidgoJRmxhZ1N0YXRlEhwKBGZsYWcYASABKA4yDi5hbnZpbC52MS5GbGFnEgoKAmlkGAIgASgJEg0KBWFib3V0GAMgASgJEhIKCmRlZmF1bHRfb24YBCABKAgSCgoCb24YBSABKAgSEAoIc3dpdGNoZWQYBiABKAgiOgoOU2V0RmxhZ1JlcXVlc3QSHAoEZmxhZxgBIAEoDjIOLmFudmlsLnYxLkZsYWcSCgoCb24YAiABKAgiNQoPU2V0RmxhZ1Jlc3BvbnNlEiIKBWZsYWdzGAEgAygLMhMuYW52aWwudjEuRmxhZ1N0YXRlIjIKElByZXZpZXdNb2RlUmVxdWVzdBIcCgRtb2RlGAEgASgOMg4uYW52aWwudjEuTW9kZSJaChNQcmV2aWV3TW9kZVJlc3BvbnNlEiEKBXBhdXNlGAEgAygLMhIuYW52aWwudjEuTW9kZUl0ZW0SIAoEc3RvcBgCIAMoCzISLmFudmlsLnYxLk1vZGVJdGVtIiUKCE1vZGVJdGVtEgoKAmlkGAEgASgJEg0KBWxhYmVsGAIgASgJIi4KDlNldE1vZGVSZXF1ZXN0EhwKBG1vZGUYASABKA4yDi5hbnZpbC52MS5Nb2RlIjcKD1NldE1vZGVSZXNwb25zZRIkCghzZXR0aW5ncxgBIAEoCzISLmFudmlsLnYxLlNldHRpbmdzIqgECghTZXR0aW5ncxIYChBmb3JnZWpvX2Jhc2VfdXJsGAEgASgJEhUKDXdhdGNoZWRfcmVwb3MYAiADKAkSGgoScHJfaW5hY3Rpdml0eV9kYXlzGAMgASgNEjUKEWNvZGVfaW50ZWxsaWdlbmNlGAQgASgLMhouYW52aWwudjEuQ29kZUludGVsbGlnZW5jZRIjCghqb2JfbG9ncxgFIAEoCzIRLmFudmlsLnYxLkpvYkxvZ3MSGAoCYWkYBiABKAsyDC5hbnZpbC52MS5BaRIfCglicmllZmluZ3MYByABKAsyDC5hbnZpbC52MS5BaRIpCgttb2RlbF9jYWxscxgIIAEoCzIULmFudmlsLnYxLk1vZGVsQ2FsbHMSJgoJdGVybWluYWxzGAkgASgLMhMuYW52aWwudjEuVGVybWluYWxzEiAKBmFnZW50cxgKIAEoCzIQLmFudmlsLnYxLkFnZW50cxIrCgxyZXZpZXdfbGltaXQYCyABKAsyFS5hbnZpbC52MS5SZXZpZXdMaW1pdBInCg5yZXZpZXdfc2Vzc2lvbhgMIAEoCzIPLmFudmlsLnYxLkFnZW50EhwKBG1vZGUYDSABKA4yDi5hbnZpbC52MS5Nb2RlEiQKBHBhaXIYDiABKAsyFi5hbnZpbC52MS5QYWlyU2V0dGluZ3MSKQoLc3RhbGxfbGltaXQYDyABKAsyFC5hbnZpbC52MS5TdGFsbExpbWl0IloKDFBhaXJTZXR0aW5ncxINCgVtb2RlbBgBIAEoCRIQCgh0aGlua2luZxgCIAEoCRIUCgxtYXhfc2VhcmNoZXMYAyABKA0SEwoLbWF4X2ZldGNoZXMYBCABKA0iHgoLUmV2aWV3TGltaXQSDwoHbWludXRlcxgBIAEoDSIdCgpTdGFsbExpbWl0Eg8KB21pbnV0ZXMYASABKA0igAEKBkFnZW50cxIfCgZhZ2VudHMYASADKAsyDy5hbnZpbC52MS5BZ2VudBIkCgdjb250YWN0GAIgASgOMhMuYW52aWwudjEuQWdlbnRLaW5kEhcKD2NvbnRhY3RfZGVjaWRlcxgDIAEoCBIWCg5jb250YWN0X21lcmdlcxgEIAEoCCI5CgVBZ2VudBIhCgRraW5kGAEgASgOMhMuYW52aWwudjEuQWdlbnRLaW5kEg0KBW1vZGVsGAIgASgJIjcKCVRlcm1pbmFscxIWCg5jbGF1ZGVfY29tbWFuZBgBIAEoCRISCgpwaV9jb21tYW5kGAIgASgJIh0KCk1vZGVsQ2FsbHMSDwoHYXRfb25jZRgBIAEoDSIlCgJBaRINCgVtb2RlbBgBIAEoCRIQCgh0aGlua2luZxgCIAEoCSI1CgdKb2JMb2dzEhQKDG1heF9hZ2VfZGF5cxgBIAEoDRIUCgxtYXhfdG90YWxfbWIYAiABKA0iUwoQQ29kZUludGVsbGlnZW5jZRIPCgdlbmFibGVkGAEgASgIEhIKCnNob3dfc2NvcGUYAiABKAgSGgoSZGlzYWJsZWRfbGFuZ3VhZ2VzGAMgAygJIhQKEkdldFNldHRpbmdzUmVxdWVzdCI7ChNHZXRTZXR0aW5nc1Jlc3BvbnNlEiQKCHNldHRpbmdzGAEgASgLMhIuYW52aWwudjEuU2V0dGluZ3MiPQoVVXBkYXRlU2V0dGluZ3NSZXF1ZXN0EiQKCHNldHRpbmdzGAEgASgLMhIuYW52aWwudjEuU2V0dGluZ3MiPgoWVXBkYXRlU2V0dGluZ3NSZXNwb25zZRIkCghzZXR0aW5ncxgBIAEoCzISLmFudmlsLnYxLlNldHRpbmdzIhoKGFdhdGNoU2Vzc2lvblRvb2xzUmVxdWVzdCJHCgtTZXNzaW9uVG9vbBIMCgR0b29sGAEgASgJEgsKA2NsaRgCIAEoCRINCgVzdGF0ZRgDIAEoCRIOCgZvdXRwdXQYBCABKAkiUgoZV2F0Y2hTZXNzaW9uVG9vbHNSZXNwb25zZRIkCgV0b29scxgBIAMoCzIVLmFudmlsLnYxLlNlc3Npb25Ub29sEg8KB3J1bm5pbmcYAiABKAgiKAoWUnVuU2Vzc2lvblRvb2xzUmVxdWVzdBIOCgZ1cGRhdGUYASABKAgiGQoXUnVuU2Vzc2lvblRvb2xzUmVzcG9uc2UqLQoERmxhZxIUChBGTEFHX1VOU1BFQ0lGSUVEEAASDwoLRkxBR19HSVRIVUIQASpPCgRNb2RlEhQKEE1PREVfVU5TUEVDSUZJRUQQABISCg5NT0RFX0FTU0lTVEFOVBABEg4KCk1PREVfUVVJRVQQAhINCglNT0RFX1BBSVIQAypRCglBZ2VudEtpbmQSGgoWQUdFTlRfS0lORF9VTlNQRUNJRklFRBAAEhUKEUFHRU5UX0tJTkRfQ0xBVURFEAESEQoNQUdFTlRfS0lORF9QSRACMrYECg9TZXR0aW5nc1NlcnZpY2USSgoLR2V0U2V0dGluZ3MSHC5hbnZpbC52MS5HZXRTZXR0aW5nc1JlcXVlc3QaHS5hbnZpbC52MS5HZXRTZXR0aW5nc1Jlc3BvbnNlElMKDlVwZGF0ZVNldHRpbmdzEh8uYW52aWwudjEuVXBkYXRlU2V0dGluZ3NSZXF1ZXN0GiAuYW52aWwudjEuVXBkYXRlU2V0dGluZ3NSZXNwb25zZRJeChFXYXRjaFNlc3Npb25Ub29scxIiLmFudmlsLnYxLldhdGNoU2Vzc2lvblRvb2xzUmVxdWVzdBojLmFudmlsLnYxLldhdGNoU2Vzc2lvblRvb2xzUmVzcG9uc2UwARJWCg9SdW5TZXNzaW9uVG9vbHMSIC5hbnZpbC52MS5SdW5TZXNzaW9uVG9vbHNSZXF1ZXN0GiEuYW52aWwudjEuUnVuU2Vzc2lvblRvb2xzUmVzcG9uc2USPgoHU2V0TW9kZRIYLmFudmlsLnYxLlNldE1vZGVSZXF1ZXN0GhkuYW52aWwudjEuU2V0TW9kZVJlc3BvbnNlEkoKC1ByZXZpZXdNb2RlEhwuYW52aWwudjEuUHJldmlld01vZGVSZXF1ZXN0Gh0uYW52aWwudjEuUHJldmlld01vZGVSZXNwb25zZRI+CgdTZXRGbGFnEhguYW52aWwudjEuU2V0RmxhZ1JlcXVlc3QaGS5hbnZpbC52MS5TZXRGbGFnUmVzcG9uc2ViBnByb3RvMw");
+  fileDesc("ChdhbnZpbC92MS9zZXR0aW5ncy5wcm90bxIIYW52aWwudjEidgoJRmxhZ1N0YXRlEhwKBGZsYWcYASABKA4yDi5hbnZpbC52MS5GbGFnEgoKAmlkGAIgASgJEg0KBWFib3V0GAMgASgJEhIKCmRlZmF1bHRfb24YBCABKAgSCgoCb24YBSABKAgSEAoIc3dpdGNoZWQYBiABKAgiOgoOU2V0RmxhZ1JlcXVlc3QSHAoEZmxhZxgBIAEoDjIOLmFudmlsLnYxLkZsYWcSCgoCb24YAiABKAgiNQoPU2V0RmxhZ1Jlc3BvbnNlEiIKBWZsYWdzGAEgAygLMhMuYW52aWwudjEuRmxhZ1N0YXRlIjIKElByZXZpZXdNb2RlUmVxdWVzdBIcCgRtb2RlGAEgASgOMg4uYW52aWwudjEuTW9kZSJaChNQcmV2aWV3TW9kZVJlc3BvbnNlEiEKBXBhdXNlGAEgAygLMhIuYW52aWwudjEuTW9kZUl0ZW0SIAoEc3RvcBgCIAMoCzISLmFudmlsLnYxLk1vZGVJdGVtIiUKCE1vZGVJdGVtEgoKAmlkGAEgASgJEg0KBWxhYmVsGAIgASgJIi4KDlNldE1vZGVSZXF1ZXN0EhwKBG1vZGUYASABKA4yDi5hbnZpbC52MS5Nb2RlIjcKD1NldE1vZGVSZXNwb25zZRIkCghzZXR0aW5ncxgBIAEoCzISLmFudmlsLnYxLlNldHRpbmdzIqgECghTZXR0aW5ncxIYChBmb3JnZWpvX2Jhc2VfdXJsGAEgASgJEhUKDXdhdGNoZWRfcmVwb3MYAiADKAkSGgoScHJfaW5hY3Rpdml0eV9kYXlzGAMgASgNEjUKEWNvZGVfaW50ZWxsaWdlbmNlGAQgASgLMhouYW52aWwudjEuQ29kZUludGVsbGlnZW5jZRIjCghqb2JfbG9ncxgFIAEoCzIRLmFudmlsLnYxLkpvYkxvZ3MSGAoCYWkYBiABKAsyDC5hbnZpbC52MS5BaRIfCglicmllZmluZ3MYByABKAsyDC5hbnZpbC52MS5BaRIpCgttb2RlbF9jYWxscxgIIAEoCzIULmFudmlsLnYxLk1vZGVsQ2FsbHMSJgoJdGVybWluYWxzGAkgASgLMhMuYW52aWwudjEuVGVybWluYWxzEiAKBmFnZW50cxgKIAEoCzIQLmFudmlsLnYxLkFnZW50cxIrCgxyZXZpZXdfbGltaXQYCyABKAsyFS5hbnZpbC52MS5SZXZpZXdMaW1pdBInCg5yZXZpZXdfc2Vzc2lvbhgMIAEoCzIPLmFudmlsLnYxLkFnZW50EhwKBG1vZGUYDSABKA4yDi5hbnZpbC52MS5Nb2RlEiQKBHBhaXIYDiABKAsyFi5hbnZpbC52MS5QYWlyU2V0dGluZ3MSKQoLc3RhbGxfbGltaXQYDyABKAsyFC5hbnZpbC52MS5TdGFsbExpbWl0IloKDFBhaXJTZXR0aW5ncxINCgVtb2RlbBgBIAEoCRIQCgh0aGlua2luZxgCIAEoCRIUCgxtYXhfc2VhcmNoZXMYAyABKA0SEwoLbWF4X2ZldGNoZXMYBCABKA0iHgoLUmV2aWV3TGltaXQSDwoHbWludXRlcxgBIAEoDSIdCgpTdGFsbExpbWl0Eg8KB21pbnV0ZXMYASABKA0igAEKBkFnZW50cxIfCgZhZ2VudHMYASADKAsyDy5hbnZpbC52MS5BZ2VudBIkCgdjb250YWN0GAIgASgOMhMuYW52aWwudjEuQWdlbnRLaW5kEhcKD2NvbnRhY3RfZGVjaWRlcxgDIAEoCBIWCg5jb250YWN0X21lcmdlcxgEIAEoCCI5CgVBZ2VudBIhCgRraW5kGAEgASgOMhMuYW52aWwudjEuQWdlbnRLaW5kEg0KBW1vZGVsGAIgASgJIjcKCVRlcm1pbmFscxIWCg5jbGF1ZGVfY29tbWFuZBgBIAEoCRISCgpwaV9jb21tYW5kGAIgASgJIh0KCk1vZGVsQ2FsbHMSDwoHYXRfb25jZRgBIAEoDSIlCgJBaRINCgVtb2RlbBgBIAEoCRIQCgh0aGlua2luZxgCIAEoCSI1CgdKb2JMb2dzEhQKDG1heF9hZ2VfZGF5cxgBIAEoDRIUCgxtYXhfdG90YWxfbWIYAiABKA0iUwoQQ29kZUludGVsbGlnZW5jZRIPCgdlbmFibGVkGAEgASgIEhIKCnNob3dfc2NvcGUYAiABKAgSGgoSZGlzYWJsZWRfbGFuZ3VhZ2VzGAMgAygJIhQKEkdldFNldHRpbmdzUmVxdWVzdCI7ChNHZXRTZXR0aW5nc1Jlc3BvbnNlEiQKCHNldHRpbmdzGAEgASgLMhIuYW52aWwudjEuU2V0dGluZ3MiPQoVVXBkYXRlU2V0dGluZ3NSZXF1ZXN0EiQKCHNldHRpbmdzGAEgASgLMhIuYW52aWwudjEuU2V0dGluZ3MiPgoWVXBkYXRlU2V0dGluZ3NSZXNwb25zZRIkCghzZXR0aW5ncxgBIAEoCzISLmFudmlsLnYxLlNldHRpbmdzIpEFChRDaGFuZ2VTZXR0aW5nUmVxdWVzdBIzCg9mb3JnZWpvX2FkZHJlc3MYASABKAsyGC5hbnZpbC52MS5Gb3JnZWpvQWRkcmVzc0gAEi8KDXdhdGNoZWRfcmVwb3MYAiABKAsyFi5hbnZpbC52MS5XYXRjaGVkUmVwb3NIABIcChJwcl9pbmFjdGl2aXR5X2RheXMYAyABKA1IABIWCgxqb2JfbG9nX2RheXMYBCABKA1IABIUCgpqb2JfbG9nX21iGAUgASgNSAASGgoCYWkYBiABKAsyDC5hbnZpbC52MS5BaUgAEhwKBHBhaXIYByABKAsyDC5hbnZpbC52MS5BaUgAEiEKCWJyaWVmaW5ncxgIIAEoCzIMLmFudmlsLnYxLkFpSAASFwoNcGFpcl9zZWFyY2hlcxgJIAEoDUgAEhYKDHBhaXJfZmV0Y2hlcxgKIAEoDUgAEhUKC21vZGVsX2NhbGxzGAsgASgNSAASGAoOcmV2aWV3X21pbnV0ZXMYDCABKA1IABIXCg1zdGFsbF9taW51dGVzGA0gASgNSAASKQoOcmV2aWV3X3Nlc3Npb24YDiABKAsyDy5hbnZpbC52MS5BZ2VudEgAEhgKDmNsYXVkZV9jb21tYW5kGA8gASgJSAASFAoKcGlfY29tbWFuZBgQIAEoCUgAEigKBmFnZW50cxgRIAEoCzIWLmFudmlsLnYxLkFnZW50c0NoYW5nZUgAEhgKDmNvZGVfc3RydWN0dXJlGBIgASgISAASGAoOd2hvbGVfZnVuY3Rpb24YEyABKAhIABIsCghsYW5ndWFnZRgUIAEoCzIYLmFudmlsLnYxLkxhbmd1YWdlU3dpdGNoSABCCAoGY2hhbmdlIi8KDkZvcmdlam9BZGRyZXNzEgsKA3VybBgBIAEoCRIQCghzaWduX291dBgCIAEoCCIdCgxXYXRjaGVkUmVwb3MSDQoFcmVwb3MYASADKAkiTwoMQWdlbnRzQ2hhbmdlEiAKBmFnZW50cxgBIAEoCzIQLmFudmlsLnYxLkFnZW50cxIdCgN3YXMYAiABKAsyEC5hbnZpbC52MS5BZ2VudHMiLgoOTGFuZ3VhZ2VTd2l0Y2gSEAoIbGFuZ3VhZ2UYASABKAkSCgoCb24YAiABKAgihgEKFUNoYW5nZVNldHRpbmdSZXNwb25zZRIjCgVzYXZlZBgBIAEoCzISLmFudmlsLnYxLlNldHRpbmdzSAASEQoHcmVmdXNlZBgCIAEoCUgAEioKDmFnZW50c19jaGFuZ2VkGAMgASgLMhAuYW52aWwudjEuQWdlbnRzSABCCQoHb3V0Y29tZSIaChhXYXRjaFNlc3Npb25Ub29sc1JlcXVlc3QiRwoLU2Vzc2lvblRvb2wSDAoEdG9vbBgBIAEoCRILCgNjbGkYAiABKAkSDQoFc3RhdGUYAyABKAkSDgoGb3V0cHV0GAQgASgJIlIKGVdhdGNoU2Vzc2lvblRvb2xzUmVzcG9uc2USJAoFdG9vbHMYASADKAsyFS5hbnZpbC52MS5TZXNzaW9uVG9vbBIPCgdydW5uaW5nGAIgASgIIigKFlJ1blNlc3Npb25Ub29sc1JlcXVlc3QSDgoGdXBkYXRlGAEgASgIIhkKF1J1blNlc3Npb25Ub29sc1Jlc3BvbnNlKi0KBEZsYWcSFAoQRkxBR19VTlNQRUNJRklFRBAAEg8KC0ZMQUdfR0lUSFVCEAEqTwoETW9kZRIUChBNT0RFX1VOU1BFQ0lGSUVEEAASEgoOTU9ERV9BU1NJU1RBTlQQARIOCgpNT0RFX1FVSUVUEAISDQoJTU9ERV9QQUlSEAMqUQoJQWdlbnRLaW5kEhoKFkFHRU5UX0tJTkRfVU5TUEVDSUZJRUQQABIVChFBR0VOVF9LSU5EX0NMQVVERRABEhEKDUFHRU5UX0tJTkRfUEkQAjKIBQoPU2V0dGluZ3NTZXJ2aWNlEkoKC0dldFNldHRpbmdzEhwuYW52aWwudjEuR2V0U2V0dGluZ3NSZXF1ZXN0Gh0uYW52aWwudjEuR2V0U2V0dGluZ3NSZXNwb25zZRJTCg5VcGRhdGVTZXR0aW5ncxIfLmFudmlsLnYxLlVwZGF0ZVNldHRpbmdzUmVxdWVzdBogLmFudmlsLnYxLlVwZGF0ZVNldHRpbmdzUmVzcG9uc2USUAoNQ2hhbmdlU2V0dGluZxIeLmFudmlsLnYxLkNoYW5nZVNldHRpbmdSZXF1ZXN0Gh8uYW52aWwudjEuQ2hhbmdlU2V0dGluZ1Jlc3BvbnNlEl4KEVdhdGNoU2Vzc2lvblRvb2xzEiIuYW52aWwudjEuV2F0Y2hTZXNzaW9uVG9vbHNSZXF1ZXN0GiMuYW52aWwudjEuV2F0Y2hTZXNzaW9uVG9vbHNSZXNwb25zZTABElYKD1J1blNlc3Npb25Ub29scxIgLmFudmlsLnYxLlJ1blNlc3Npb25Ub29sc1JlcXVlc3QaIS5hbnZpbC52MS5SdW5TZXNzaW9uVG9vbHNSZXNwb25zZRI+CgdTZXRNb2RlEhguYW52aWwudjEuU2V0TW9kZVJlcXVlc3QaGS5hbnZpbC52MS5TZXRNb2RlUmVzcG9uc2USSgoLUHJldmlld01vZGUSHC5hbnZpbC52MS5QcmV2aWV3TW9kZVJlcXVlc3QaHS5hbnZpbC52MS5QcmV2aWV3TW9kZVJlc3BvbnNlEj4KB1NldEZsYWcSGC5hbnZpbC52MS5TZXRGbGFnUmVxdWVzdBoZLmFudmlsLnYxLlNldEZsYWdSZXNwb25zZWIGcHJvdG8z");
 
 /**
  * One flag, as Settings › Features shows it.
@@ -649,6 +649,285 @@ export const UpdateSettingsResponseSchema: GenMessage<UpdateSettingsResponse> = 
   messageDesc(file_anvil_v1_settings, 22);
 
 /**
+ * @generated from message anvil.v1.ChangeSettingRequest
+ */
+export type ChangeSettingRequest = Message<"anvil.v1.ChangeSettingRequest"> & {
+  /**
+   * @generated from oneof anvil.v1.ChangeSettingRequest.change
+   */
+  change: {
+    /**
+     * @generated from field: anvil.v1.ForgejoAddress forgejo_address = 1;
+     */
+    value: ForgejoAddress;
+    case: "forgejoAddress";
+  } | {
+    /**
+     * @generated from field: anvil.v1.WatchedRepos watched_repos = 2;
+     */
+    value: WatchedRepos;
+    case: "watchedRepos";
+  } | {
+    /**
+     * Days; 0 keeps every PR in the queue.
+     *
+     * @generated from field: uint32 pr_inactivity_days = 3;
+     */
+    value: number;
+    case: "prInactivityDays";
+  } | {
+    /**
+     * Days, then MB; 0 keeps every log.
+     *
+     * @generated from field: uint32 job_log_days = 4;
+     */
+    value: number;
+    case: "jobLogDays";
+  } | {
+    /**
+     * @generated from field: uint32 job_log_mb = 5;
+     */
+    value: number;
+    case: "jobLogMb";
+  } | {
+    /**
+     * A model with its thinking level: a new chat's, Pair's and the briefings'.
+     *
+     * @generated from field: anvil.v1.Ai ai = 6;
+     */
+    value: Ai;
+    case: "ai";
+  } | {
+    /**
+     * @generated from field: anvil.v1.Ai pair = 7;
+     */
+    value: Ai;
+    case: "pair";
+  } | {
+    /**
+     * @generated from field: anvil.v1.Ai briefings = 8;
+     */
+    value: Ai;
+    case: "briefings";
+  } | {
+    /**
+     * @generated from field: uint32 pair_searches = 9;
+     */
+    value: number;
+    case: "pairSearches";
+  } | {
+    /**
+     * @generated from field: uint32 pair_fetches = 10;
+     */
+    value: number;
+    case: "pairFetches";
+  } | {
+    /**
+     * 0 means the default, for these three.
+     *
+     * @generated from field: uint32 model_calls = 11;
+     */
+    value: number;
+    case: "modelCalls";
+  } | {
+    /**
+     * @generated from field: uint32 review_minutes = 12;
+     */
+    value: number;
+    case: "reviewMinutes";
+  } | {
+    /**
+     * @generated from field: uint32 stall_minutes = 13;
+     */
+    value: number;
+    case: "stallMinutes";
+  } | {
+    /**
+     * @generated from field: anvil.v1.Agent review_session = 14;
+     */
+    value: Agent;
+    case: "reviewSession";
+  } | {
+    /**
+     * @generated from field: string claude_command = 15;
+     */
+    value: string;
+    case: "claudeCommand";
+  } | {
+    /**
+     * @generated from field: string pi_command = 16;
+     */
+    value: string;
+    case: "piCommand";
+  } | {
+    /**
+     * @generated from field: anvil.v1.AgentsChange agents = 17;
+     */
+    value: AgentsChange;
+    case: "agents";
+  } | {
+    /**
+     * @generated from field: bool code_structure = 18;
+     */
+    value: boolean;
+    case: "codeStructure";
+  } | {
+    /**
+     * @generated from field: bool whole_function = 19;
+     */
+    value: boolean;
+    case: "wholeFunction";
+  } | {
+    /**
+     * @generated from field: anvil.v1.LanguageSwitch language = 20;
+     */
+    value: LanguageSwitch;
+    case: "language";
+  } | { case: undefined; value?: undefined };
+};
+
+/**
+ * Describes the message anvil.v1.ChangeSettingRequest.
+ * Use `create(ChangeSettingRequestSchema)` to create a new message.
+ */
+export const ChangeSettingRequestSchema: GenMessage<ChangeSettingRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_settings, 23);
+
+/**
+ * @generated from message anvil.v1.ForgejoAddress
+ */
+export type ForgejoAddress = Message<"anvil.v1.ForgejoAddress"> & {
+  /**
+   * Empty clears it.
+   *
+   * @generated from field: string url = 1;
+   */
+  url: string;
+
+  /**
+   * The reader agreed to be signed out: a different address drops the stored token, and is refused without this.
+   *
+   * @generated from field: bool sign_out = 2;
+   */
+  signOut: boolean;
+};
+
+/**
+ * Describes the message anvil.v1.ForgejoAddress.
+ * Use `create(ForgejoAddressSchema)` to create a new message.
+ */
+export const ForgejoAddressSchema: GenMessage<ForgejoAddress> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_settings, 24);
+
+/**
+ * @generated from message anvil.v1.WatchedRepos
+ */
+export type WatchedRepos = Message<"anvil.v1.WatchedRepos"> & {
+  /**
+   * As owner/name.
+   *
+   * @generated from field: repeated string repos = 1;
+   */
+  repos: string[];
+};
+
+/**
+ * Describes the message anvil.v1.WatchedRepos.
+ * Use `create(WatchedReposSchema)` to create a new message.
+ */
+export const WatchedReposSchema: GenMessage<WatchedRepos> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_settings, 25);
+
+/**
+ * @generated from message anvil.v1.AgentsChange
+ */
+export type AgentsChange = Message<"anvil.v1.AgentsChange"> & {
+  /**
+   * @generated from field: anvil.v1.Agents agents = 1;
+   */
+  agents?: Agents | undefined;
+
+  /**
+   * The agents the page had: when others are stored by now, nothing is saved and the answer holds those.
+   *
+   * @generated from field: anvil.v1.Agents was = 2;
+   */
+  was?: Agents | undefined;
+};
+
+/**
+ * Describes the message anvil.v1.AgentsChange.
+ * Use `create(AgentsChangeSchema)` to create a new message.
+ */
+export const AgentsChangeSchema: GenMessage<AgentsChange> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_settings, 26);
+
+/**
+ * @generated from message anvil.v1.LanguageSwitch
+ */
+export type LanguageSwitch = Message<"anvil.v1.LanguageSwitch"> & {
+  /**
+   * As in CodeIntelligence.disabled_languages.
+   *
+   * @generated from field: string language = 1;
+   */
+  language: string;
+
+  /**
+   * @generated from field: bool on = 2;
+   */
+  on: boolean;
+};
+
+/**
+ * Describes the message anvil.v1.LanguageSwitch.
+ * Use `create(LanguageSwitchSchema)` to create a new message.
+ */
+export const LanguageSwitchSchema: GenMessage<LanguageSwitch> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_settings, 27);
+
+/**
+ * @generated from message anvil.v1.ChangeSettingResponse
+ */
+export type ChangeSettingResponse = Message<"anvil.v1.ChangeSettingResponse"> & {
+  /**
+   * @generated from oneof anvil.v1.ChangeSettingResponse.outcome
+   */
+  outcome: {
+    /**
+     * Every setting, after the change.
+     *
+     * @generated from field: anvil.v1.Settings saved = 1;
+     */
+    value: Settings;
+    case: "saved";
+  } | {
+    /**
+     * Nothing was saved: why, for the reader.
+     *
+     * @generated from field: string refused = 2;
+     */
+    value: string;
+    case: "refused";
+  } | {
+    /**
+     * Nothing was saved: the agents were changed elsewhere meanwhile, to these.
+     *
+     * @generated from field: anvil.v1.Agents agents_changed = 3;
+     */
+    value: Agents;
+    case: "agentsChanged";
+  } | { case: undefined; value?: undefined };
+};
+
+/**
+ * Describes the message anvil.v1.ChangeSettingResponse.
+ * Use `create(ChangeSettingResponseSchema)` to create a new message.
+ */
+export const ChangeSettingResponseSchema: GenMessage<ChangeSettingResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_settings, 28);
+
+/**
  * @generated from message anvil.v1.WatchSessionToolsRequest
  */
 export type WatchSessionToolsRequest = Message<"anvil.v1.WatchSessionToolsRequest"> & {
@@ -659,7 +938,7 @@ export type WatchSessionToolsRequest = Message<"anvil.v1.WatchSessionToolsReques
  * Use `create(WatchSessionToolsRequestSchema)` to create a new message.
  */
 export const WatchSessionToolsRequestSchema: GenMessage<WatchSessionToolsRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_settings, 23);
+  messageDesc(file_anvil_v1_settings, 29);
 
 /**
  * One tool in one CLI's directory.
@@ -701,7 +980,7 @@ export type SessionTool = Message<"anvil.v1.SessionTool"> & {
  * Use `create(SessionToolSchema)` to create a new message.
  */
 export const SessionToolSchema: GenMessage<SessionTool> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_settings, 24);
+  messageDesc(file_anvil_v1_settings, 30);
 
 /**
  * @generated from message anvil.v1.WatchSessionToolsResponse
@@ -725,7 +1004,7 @@ export type WatchSessionToolsResponse = Message<"anvil.v1.WatchSessionToolsRespo
  * Use `create(WatchSessionToolsResponseSchema)` to create a new message.
  */
 export const WatchSessionToolsResponseSchema: GenMessage<WatchSessionToolsResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_settings, 25);
+  messageDesc(file_anvil_v1_settings, 31);
 
 /**
  * @generated from message anvil.v1.RunSessionToolsRequest
@@ -742,7 +1021,7 @@ export type RunSessionToolsRequest = Message<"anvil.v1.RunSessionToolsRequest"> 
  * Use `create(RunSessionToolsRequestSchema)` to create a new message.
  */
 export const RunSessionToolsRequestSchema: GenMessage<RunSessionToolsRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_settings, 26);
+  messageDesc(file_anvil_v1_settings, 32);
 
 /**
  * @generated from message anvil.v1.RunSessionToolsResponse
@@ -755,7 +1034,7 @@ export type RunSessionToolsResponse = Message<"anvil.v1.RunSessionToolsResponse"
  * Use `create(RunSessionToolsResponseSchema)` to create a new message.
  */
 export const RunSessionToolsResponseSchema: GenMessage<RunSessionToolsResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_settings, 27);
+  messageDesc(file_anvil_v1_settings, 33);
 
 /**
  * Anvil's feature flags (docs/adding-a-group.md): which code is wired in. The server's `Flag` matches it.
@@ -853,12 +1132,24 @@ export const SettingsService: GenService<{
     output: typeof GetSettingsResponseSchema;
   },
   /**
+   * Sets several settings at once. No page calls it: a page changes one setting at a time, with ChangeSetting.
+   *
    * @generated from rpc anvil.v1.SettingsService.UpdateSettings
    */
   updateSettings: {
     methodKind: "unary";
     input: typeof UpdateSettingsRequestSchema;
     output: typeof UpdateSettingsResponseSchema;
+  },
+  /**
+   * Changes one setting, or one set of settings that belong together, and leaves every other as it is stored.
+   *
+   * @generated from rpc anvil.v1.SettingsService.ChangeSetting
+   */
+  changeSetting: {
+    methodKind: "unary";
+    input: typeof ChangeSettingRequestSchema;
+    output: typeof ChangeSettingResponseSchema;
   },
   /**
    * The tools Anvil installs into its own Claude Code and pi directories for its sessions (i-have-adhd, ponytail,
