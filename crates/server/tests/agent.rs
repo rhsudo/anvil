@@ -462,11 +462,13 @@ async fn a_page_that_starts_watching_mid_reply_gets_the_reply_so_far_then_the_re
         .send(&chat, "What is a pull request?", false)
         .await
         .unwrap();
-    // Part of the reply is out.
-    next_matching(&mut first, |o| {
-        matches!(o, Out::Event(ChatEvent::TextDelta(_)))
-    })
-    .await;
+    // Part of the reply is out, in more than one piece.
+    for _ in 0..2 {
+        next_matching(&mut first, |o| {
+            matches!(o, Out::Event(ChatEvent::TextDelta(_)))
+        })
+        .await;
+    }
     let (history, running, mut late, mut rx) = f.agent.watch(&chat).await.unwrap();
     assert!(running);
     assert_eq!(
@@ -474,10 +476,11 @@ async fn a_page_that_starts_watching_mid_reply_gets_the_reply_so_far_then_the_re
         1,
         "the message is saved; the reply is not yet"
     );
-    assert!(
-        late.iter()
-            .any(|o| matches!(o, Out::Event(ChatEvent::TextDelta(_))))
-    );
+    // The reply so far is one piece per kind, not every delta again.
+    let count = |f: fn(&Out) -> bool| late.iter().filter(|o| f(o)).count();
+    let texts = count(|o| matches!(o, Out::Event(ChatEvent::TextDelta(_))));
+    let thinking = count(|o| matches!(o, Out::Event(ChatEvent::ThinkingDelta(_))));
+    assert_eq!((thinking, texts), (1, 1), "{late:?}");
     late.extend(until_settled(&mut rx).await);
     // Every piece of the reply once, none missing or doubled; the saved message is not replayed.
     let deltas: String = late

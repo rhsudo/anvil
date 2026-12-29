@@ -16,6 +16,8 @@
 //                       the folder pi runs in: separated by a line `=====`, the first, or one per prompt in
 //                       order across runs when FAKE_PI_REPLIES_N names a file to count in (the last repeats)
 //   FAKE_PI_PROMPTS     append {pid, prompt} here for each prompt
+// A guide, briefing, review or picture prompt with `long-reply:<chars>` first streams that much thinking: numbered pieces
+// of 10 characters, a thousand at a time.
 // A message containing "exit 1" makes it print to stderr and exit 1 mid-reply; one containing "slowly" replays slowly;
 // one containing "replay-tool" replays the recorded tool.jsonl (thinking, a tool call, a Markdown answer), a Pair
 // child's too. A Pair child's scripted calls show as tool calls, as pi shows its extension's tools.
@@ -188,6 +190,11 @@ async function takeIn(text, delay) {
 		return;
 	}
 	if (MARKER.test(text)) {
+		const pieces = Number(/long-reply:(\d+)/.exec(text)?.[1] ?? 0) / 10;
+		for (let i = 0; i < pieces; i++) {
+			send({ type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: `${String(i).padStart(9, '0')} ` } });
+			if (i % 1000 === 999) await sleep(100);
+		}
 		const records = textReply(scripted(text));
 		for (const r of records) {
 			if (delay) await sleep(delay);

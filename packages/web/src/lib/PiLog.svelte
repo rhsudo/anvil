@@ -7,6 +7,7 @@
 <script lang="ts">
 	import { ConnectError } from '@connectrpc/connect';
 	import { agent } from './api.ts';
+	import { perFrame } from './perFrame.ts';
 	import type { ChatEvent, Turn } from '../client/anvil/v1/agent_pb.ts';
 
 	/** `model`: reopen the saved session (pi has ended) with it before reading. `prompt`: what a long prompt is called. */
@@ -64,13 +65,16 @@
 
 	$effect(() => {
 		const abort = new AbortController();
+		const arriving = perFrame<ChatEvent>((events) => events.forEach(apply));
 		watchError = '';
 		void (async () => {
 			try {
 				if (model) await agent.openChat({ chatId, model, thinking: '' });
 				for await (const r of agent.watchChat({ chatId }, { signal: abort.signal })) {
-					if (r.event) apply(r.event);
+					if (abort.signal.aborted) return;
+					if (r.event) arriving.push(r.event);
 					else {
+						arriving.drop();
 						fromHistory(r.history);
 						read = true;
 					}
@@ -79,7 +83,10 @@
 				if (!abort.signal.aborted) watchError = ConnectError.from(e).rawMessage;
 			}
 		})();
-		return () => abort.abort();
+		return () => {
+			abort.abort();
+			arriving.drop();
+		};
 	});
 
 	// Follow the end while the reader is there.
@@ -96,15 +103,19 @@
 	};
 </script>
 
-<div
-	bind:this={box}
-	onscroll={() => box && (following = box.scrollHeight - box.scrollTop - box.clientHeight < 24)}
-	class="{fill ? 'min-h-0 flex-1' : 'h-64'} {flush ? 'min-h-24 resize-y border-t border-border/40 px-6' : 'rounded-md border px-3'} overflow-x-hidden overflow-y-auto bg-muted/30 py-2 font-code text-[11.5px] leading-relaxed"
-	data-testid="pi-log"
->
-	{#if watchError}<p role="alert" class="text-[var(--ds-danger)]">{watchError}</p>{/if}
-	{#if read && !entries.length}<p class="text-muted-foreground">pi's record of this guide is empty.</p>{/if}
-	{#each entries as e, i (i)}
-		<p class="whitespace-pre-wrap [overflow-wrap:anywhere] {style[e.kind]}">{e.text.trim()}</p>
-	{/each}
+<!-- The text scrolls in a box laid over this one: in the page's flow, each flex and grid box around it lays out the whole
+     text again for every line that comes in. -->
+<div class="relative overflow-hidden {fill ? 'min-h-0 flex-1' : 'h-64'} {flush ? 'min-h-24 resize-y border-t border-border/40' : 'rounded-md border'} bg-muted/30">
+	<div
+		bind:this={box}
+		onscroll={() => box && (following = box.scrollHeight - box.scrollTop - box.clientHeight < 24)}
+		class="absolute inset-0 {flush ? 'px-6' : 'px-3'} overflow-x-hidden overflow-y-auto py-2 font-code text-[11.5px] leading-relaxed"
+		data-testid="pi-log"
+	>
+		{#if watchError}<p role="alert" class="text-[var(--ds-danger)]">{watchError}</p>{/if}
+		{#if read && !entries.length}<p class="text-muted-foreground">pi's record of this guide is empty.</p>{/if}
+		{#each entries as e, i (i)}
+			<p class="whitespace-pre-wrap [overflow-wrap:anywhere] {style[e.kind]}">{e.text.trim()}</p>
+		{/each}
+	</div>
 </div>

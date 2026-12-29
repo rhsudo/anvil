@@ -7,6 +7,8 @@ import { apply, fromHistory, type Chat } from './chat.svelte.ts';
 import { draftFor, keepDraft } from './drafts.ts';
 import { onReturn } from './onReturn.ts';
 import { startRequest } from './optimistic.ts';
+import { perFrame } from './perFrame.ts';
+import type { ChatEvent } from '../client/anvil/v1/agent_pb.ts';
 
 export interface ChatOptions {
 	chatId: string;
@@ -58,7 +60,12 @@ export class ChatRun {
 		this.watchError = '';
 		const { chatId, model } = this.#options();
 		const abort = new AbortController();
-		this.#unwatch = () => abort.abort();
+		const take = (events: ChatEvent[]) => events.forEach((e) => this.chat && apply(this.chat, e));
+		const text = perFrame(take);
+		this.#unwatch = () => {
+			abort.abort();
+			text.drop();
+		};
 		void (async () => {
 			// The stream ends cleanly when the server reopens the chat (a new pi on the same id): watch again, and only
 			// after a few failed tries in a row say so, so a reply on the new pi still shows.
@@ -67,9 +74,18 @@ export class ChatRun {
 				try {
 					if (model) await agent.openChat({ chatId, model, thinking: '' });
 					for await (const r of agent.watchChat({ chatId }, { signal: abort.signal })) {
+						if (abort.signal.aborted) return;
 						failures = 0;
-						if (!r.event) this.chat = fromHistory(r.history, r.running);
-						else if (this.chat) apply(this.chat, r.event);
+						if (!r.event) {
+							// The history has what still waits from the stream before.
+							text.drop();
+							this.chat = fromHistory(r.history, r.running);
+						} else if (r.event.kind.case === 'textDelta' || r.event.kind.case === 'thinkingDelta') text.push(r.event);
+						else {
+							// Not held for a frame, which a hidden page has none of: Pair acts on a reply's end.
+							text.flush();
+							take([r.event]);
+						}
 					}
 				} catch (e) {
 					if (abort.signal.aborted) return;

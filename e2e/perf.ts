@@ -2,7 +2,8 @@ import { test, type Page } from '@playwright/test';
 
 // Perf measures for e2e/perf.spec.ts: reported, never enforced. CI runners are too noisy for timing budgets (the donor
 // found the same and enforced them only on a quiet machine), so a value over its budget is a line in the log and an
-// annotation on the test, not a failure. See docs/continuous-integration.md, Performance.
+// annotation on the test, not a failure. See docs/continuous-integration.md, Performance. One spec enforces a limit of
+// its own on what `observe` records: long-log.spec.ts, where the bug it guards against froze the page for good.
 
 const shown = (v: number) => Math.round(v * 10) / 10;
 

@@ -67,6 +67,20 @@ struct Replay {
     events: Vec<Out>,
 }
 
+impl Replay {
+    /// Keeps an event; a delta joins the one before it of its kind, so a late watcher gets one piece, not every token.
+    fn push(&mut self, o: &Out) {
+        use ChatEvent::{TextDelta, ThinkingDelta};
+        match (self.events.last_mut(), o) {
+            (Some(Out::Event(TextDelta(so_far))), Out::Event(TextDelta(d)))
+            | (Some(Out::Event(ThinkingDelta(so_far))), Out::Event(ThinkingDelta(d))) => {
+                so_far.push_str(d);
+            }
+            _ => self.events.push(o.clone()),
+        }
+    }
+}
+
 /// One isolated run (`Agent::quick`): the prompt, images pi sees with it (`{type: "image", data, mimeType}`), and
 /// how the model queue names it and where its work shows.
 pub struct Quick<'a> {
@@ -777,7 +791,7 @@ impl GenServer for ChatServer {
 impl ChatServer {
     /// Sends a chat event to its watchers and keeps it for one that starts watching mid-reply.
     fn emit(&mut self, o: Out) {
-        self.replay.events.push(o.clone());
+        self.replay.push(&o);
         // Fails only when nobody watches: the replay keeps it for the next one.
         let _ = self.out.send(o);
     }
