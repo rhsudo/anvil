@@ -624,11 +624,12 @@ fn repo_tools() -> Vec<Tool> {
                 "type": "object",
                 "properties": {
                     "session": { "type": "string", "description": "The proposing session's id." },
+                    "card": { "type": "string", "description": "The card you read, as inbox_read with `proposal` names it. Refused when another one waits by now: read that one first." },
                     "decision": { "type": "string", "enum": ["approve", "revise"] },
                     "feedback": { "type": "string", "description": "Markdown: why, and for revise what to change." },
                     "conditions": { "type": "array", "description": "An approved group plan (draft): conditions the builder must meet, each becoming a step; reasons and comments stay in feedback.", "items": { "type": "string" } }
                 },
-                "required": ["decision", "feedback"]
+                "required": ["session", "card", "decision", "feedback"]
             }),
         ),
         tool(
@@ -3510,6 +3511,7 @@ impl Mcp {
         let cwd = self.contact_cwd(session).await?;
         let target = args["session"].as_str().unwrap_or_default().trim();
         let p = self.contact_proposal(session, &cwd, target).await?;
+        let card = args["card"].as_str().unwrap_or_default().trim();
         let feedback = args["feedback"].as_str().unwrap_or_default().trim();
         // A malformed list is refused, never dropped: a plan approved without its conditions is the silent loss
         // conditions exist to stop.
@@ -3564,7 +3566,9 @@ impl Mcp {
         }
         // Only the contact-decidable kinds are left: an issue, a group plan, a verify correction.
         if kind == ProposalKind::Issue {
-            self.issues.decide(target, decision, feedback, by).await?;
+            self.issues
+                .decide(target, card, decision, feedback, by)
+                .await?;
             return Ok(format!(
                 "decided: the issue proposal, {}.",
                 args["decision"]
@@ -3573,6 +3577,7 @@ impl Mcp {
         self.goals
             .decide(crate::local::goals::goal::Decide {
                 session: target.to_owned(),
+                card: card.to_owned(),
                 decision,
                 feedback: feedback.to_owned(),
                 result: String::new(),
@@ -4253,13 +4258,14 @@ impl Mcp {
     }
 }
 
-/// A waiting proposal in full, for the point of contact that decides it: its kind, title and markdown, then an
-/// interview's questions or the facts, each with the id `decide` takes.
+/// A waiting proposal in full, for the point of contact that decides it: its kind, the card `decide` takes, its title
+/// and markdown, then an interview's questions or the facts, each with its id.
 fn proposal_text(p: &crate::proto::anvil::v1::Proposal) -> String {
     let mut out = format!(
-        "{} proposal from session {}, put up {}: {}\n\n{}\n",
+        "{} proposal from session {}, card {}, put up {}: {}\n\n{}\n",
         p.kind,
         p.session_id,
+        p.card,
         p.at,
         p.title,
         p.body.trim()

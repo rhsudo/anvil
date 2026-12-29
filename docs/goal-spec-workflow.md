@@ -91,6 +91,8 @@ stateDiagram-v2
      session gets the note and what was filled in as drafts, stops proposing and talks in its terminal, one question at a
      time. The goal shows "talking it through" and the session owes nothing, so it is never nudged, until its next
      proposal, which it makes once the reader says to go on.
+   - **An answer decides only the card it was given on.** One sent twice, or arriving once the next card waits, is
+     refused, and that card still waits. It holds for every card, a group's plan too, and for the point of contact.
    - **Each fact names the test that will prove it**: a test in any existing suite (Rust, Playwright, unit), by file
      and name, or "checked by hand" for what no test can show (how a screen feels, how a doc reads). The session
      writes the names; the reader approves the facts, not the names. Anvil and the reviews hold the names to account.

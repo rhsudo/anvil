@@ -6,7 +6,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, PASSWORD, test } from './anvil.ts';
 import { editorText } from './editor.ts';
-import { api, groupPlan, repo, say, screen } from './goal.ts';
+import { api, decision, groupPlan, repo, say, screen } from './goal.ts';
 import { agents, back, ok, onComputer, start, title } from './phone.ts';
 
 test.use({ ...devices['iPhone 15'] });
@@ -115,14 +115,17 @@ test('an interview is answered and facts are decided', async ({ page }) => {
 	await sheet(page, 'Fact 2').getByLabel('Comment').fill('Say where it shows');
 	await sheet(page, 'Fact 2').getByRole('button', { name: 'Done' }).tap();
 	await expect(fact.nth(1)).toContainText('Say where it shows');
-	await button(page, 'Send for revision').tap();
+	const again = await decision(page, () => button(page, 'Send for revision').tap());
 	await decided(page);
 	await tell(page, id, '', 'answer: revise', 'Say where it shows');
 
 	// Again, clean: one is edited and checked by a command, one removed, restored and accepted with the rest.
 	await tell(page, id, 'facts', 'proposed, waiting');
 	await open(page, id);
+	await expect(fact).toHaveCount(2);
 	await expect(facts.getByText('Say where it shows')).toHaveCount(0);
+	// The first card's answer, sent again, leaves the revised card waiting: it is edited and accepted below.
+	await again();
 	await button(page, 'Change fact 2').tap();
 	await sheet(page, 'Fact 2').getByLabel('The fact').fill('A progress bar shows above the diff.');
 	await sheet(page, 'Fact 2').getByRole('switch', { name: 'Auto-verify' }).tap();

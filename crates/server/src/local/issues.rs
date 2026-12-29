@@ -100,16 +100,23 @@ impl Issues {
         self.board.put(proposal).await
     }
 
-    /// The reader's decision on `session`'s waiting proposal (or the point of contact's, in their place: `by`):
+    /// The reader's decision on `session`'s waiting proposal, `card` (or the point of contact's, in their place: `by`):
     /// recorded with the proposal, and sent to the agent.
     pub async fn decide(
         &self,
         session: &str,
+        card: &str,
         decision: Decision,
         feedback: &str,
         by: Actor,
     ) -> Result<(), AppError> {
-        let msg = issue::Decide(session.to_owned(), decision, feedback.to_owned(), by);
+        let msg = issue::Decide(
+            session.to_owned(),
+            card.to_owned(),
+            decision,
+            feedback.to_owned(),
+            by,
+        );
         self.server.send(msg).await.map_err(down)?
     }
 
@@ -499,7 +506,7 @@ pub mod issue {
         pub title: String,
         pub body: String,
     }
-    pub struct Decide(pub String, pub Decision, pub String, pub Actor);
+    pub struct Decide(pub String, pub String, pub Decision, pub String, pub Actor);
     pub struct OfSession(pub String);
     pub struct Discard(pub String);
     pub struct List(pub bool);
@@ -669,10 +676,10 @@ impl HandleCall<issue::Propose> for IssuesServer {
 impl HandleCall<issue::Decide> for IssuesServer {
     async fn handle_call(
         &mut self,
-        issue::Decide(session, decision, feedback, by): issue::Decide,
+        issue::Decide(session, card, decision, feedback, by): issue::Decide,
         _: &Ctx<Self>,
     ) -> Reply<Self, issue::Decide> {
-        Reply::now(self.decide(&session, decision, &feedback, &by).await)
+        Reply::now(self.decide(&session, &card, decision, &feedback, &by).await)
     }
 }
 
@@ -1334,6 +1341,7 @@ impl IssuesServer {
     async fn decide(
         &self,
         session: &str,
+        card: &str,
         decision: Decision,
         feedback: &str,
         by: &Actor,
@@ -1347,7 +1355,7 @@ impl IssuesServer {
         // Read, not taken: a failed write below must leave the proposal waiting for another try.
         let Some(p) = self
             .board
-            .get(session)
+            .answered(session, card)
             .await?
             .filter(|p| ProposalKind::of(p) == Some(ProposalKind::Issue))
         else {
@@ -1392,7 +1400,7 @@ impl IssuesServer {
             feedback: feedback.trim().to_owned(),
             json: String::new(),
         };
-        if !self.board.answer(session, p.n, answer).await? {
+        if !self.board.answer(session, card, answer).await? {
             return Err(AppError::Precondition(
                 "No proposal is waiting in that session.".into(),
             ));

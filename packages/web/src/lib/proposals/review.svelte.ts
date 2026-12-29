@@ -79,15 +79,15 @@ export class Review extends Form<Draft> {
 	}
 
 	#submit(decision: Decision) {
-		const { kind, issueId, sessionId } = this.proposal;
+		const { kind, issueId, sessionId, card } = this.proposal;
 		const about: [string, string] = kind === 'issue' ? ['Issue Feedback', 'issue'] : kind === 'verify' ? ['Verify Feedback', 'verify correction'] : ['Plan Feedback', 'plan'];
 		const feedback = decision === Decision.APPROVE || (decision === Decision.TALK && !this.all.length) ? '' : exportAnnotations(this.all, ...about);
 		// The choice starts at two groups.
 		const prs = this.groups.length > 1 && decision !== Decision.DENY && decision !== Decision.TALK ? this.draft.prs : GoalPrs.UNSPECIFIED;
 		this.decide(async () => {
 			// Only an issue's proposal goes to the issues service.
-			if (kind !== 'issue') return void (await goal.decideGoalProposal({ sessionId, decision, feedback, prs }));
-			await issue.decideProposal({ sessionId, decision, feedback });
+			if (kind !== 'issue') return void (await goal.decideGoalProposal({ sessionId, card, decision, feedback, prs }));
+			await issue.decideProposal({ sessionId, card, decision, feedback });
 			if (decision !== Decision.DENY) this.#onapproved?.(issueId);
 		});
 	}

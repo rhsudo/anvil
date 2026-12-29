@@ -62,7 +62,7 @@ async fn choice(a: &Anvil, goal: &str) -> String {
 #[tokio::test]
 async fn the_choice_is_kept_with_the_plan() {
     let a = setup().await;
-    let decided = |session: &str, decision: &str, prs: &str| json!({ "sessionId": session, "decision": decision, "prs": prs });
+    let decided = async |session: &str, decision: &str, prs: &str| json!({ "sessionId": session, "card": card_of(&a, session).await, "decision": decision, "prs": prs });
     let (goal, session) = at_plan(&a).await;
     let p = a.tool(&session, "propose_plan", json!({ "markdown": PLAN }));
     waiting(&a, &session, "plan").await;
@@ -71,7 +71,7 @@ async fn the_choice_is_kept_with_the_plan() {
     let r = a
         .refused(
             "GoalService/DecideGoalProposal",
-            decided(&session, "DECISION_DENY", "GOAL_PRS_PER_GROUP"),
+            decided(&session, "DECISION_DENY", "GOAL_PRS_PER_GROUP").await,
         )
         .await;
     assert!(r.contains("only with an approved plan"), "{r}");
@@ -82,7 +82,7 @@ async fn the_choice_is_kept_with_the_plan() {
     assert!(r.contains("Only a goal being worked on"), "{r}");
     a.ok(
         "GoalService/DecideGoalProposal",
-        decided(&session, "DECISION_APPROVE", "GOAL_PRS_PER_GROUP"),
+        decided(&session, "DECISION_APPROVE", "GOAL_PRS_PER_GROUP").await,
     )
     .await;
     assert!(p.await.unwrap().starts_with("approved"));
@@ -137,7 +137,7 @@ async fn a_one_group_plan_has_no_choice() {
     let r = a
         .refused(
             "GoalService/DecideGoalProposal",
-            json!({ "sessionId": session, "decision": "DECISION_APPROVE", "prs": "GOAL_PRS_PER_GROUP" }),
+            json!({ "sessionId": session, "card": card_of(&a, &session).await, "decision": "DECISION_APPROVE", "prs": "GOAL_PRS_PER_GROUP" }),
         )
         .await;
     assert!(r.contains("two or more groups"), "{r}");
@@ -171,7 +171,7 @@ async fn a_choice_survives_a_close_after_the_approval() {
     purpose("").await;
     a.ok(
         "GoalService/DecideGoalProposal",
-        json!({ "sessionId": session, "decision": "DECISION_APPROVE", "prs": "GOAL_PRS_PER_GROUP" }),
+        json!({ "sessionId": session, "card": card_of(&a, &session).await, "decision": "DECISION_APPROVE", "prs": "GOAL_PRS_PER_GROUP" }),
     )
     .await;
     p.await.unwrap();
@@ -2064,7 +2064,7 @@ async fn per_group_is_the_default_for_two_or_more_groups() {
     let (goal, session) = at_plan(&a).await;
     let p = a.tool(&session, "propose_plan", json!({ "markdown": PLAN }));
     waiting(&a, &session, "plan").await;
-    let approve = json!({ "sessionId": session, "decision": "DECISION_APPROVE" });
+    let approve = json!({ "sessionId": session, "card": card_of(&a, &session).await, "decision": "DECISION_APPROVE" });
     a.ok("GoalService/DecideGoalProposal", approve).await;
     assert!(p.await.unwrap().starts_with("approved"));
     assert_eq!(choice(&a, &goal).await, "GOAL_PRS_PER_GROUP");

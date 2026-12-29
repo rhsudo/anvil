@@ -1615,7 +1615,7 @@ async fn an_evidence_step_keeps_the_test_run_behind_it() {
     waiting(&a, &session, "draft").await;
     a.ok(
         "GoalService/DecideGoalProposal",
-        json!({ "sessionId": session, "decision": "DECISION_APPROVE", "feedback": "",
+        json!({ "sessionId": session, "card": card_of(&a, &session).await, "decision": "DECISION_APPROVE", "feedback": "",
                 "json": "", "conditions": ["Look again."] }),
     )
     .await;
@@ -3195,7 +3195,7 @@ async fn a_talk_keeps_the_drafts_and_is_for_setup_cards_only() {
     let r = a
         .refused(
             "GoalService/DecideGoalProposal",
-            json!({ "sessionId": session, "decision": "DECISION_TALK" }),
+            json!({ "sessionId": session, "card": card_of(&a, &session).await, "decision": "DECISION_TALK" }),
         )
         .await;
     assert!(r.contains("can be talked through"), "{r}");
@@ -6331,7 +6331,7 @@ async fn the_orchestrator_queues_without_a_budget_and_no_other_session_can() {
     let got = call(
         orchestrator.clone(),
         "decide",
-        json!({ "session": asker, "decision": "approve" }),
+        json!({ "session": asker, "card": card_of(&a, &asker).await, "decision": "approve" }),
     )
     .await;
     assert!(got.starts_with("decided"), "{got}");
@@ -9628,8 +9628,7 @@ async fn the_point_of_contact_decides_a_waiting_proposal_only_when_it_answers_ev
         .replacen("Look at it", "Look at it closely", 1);
     let call = a.tool(&plan, "propose_steps", json!({ "markdown": markdown }));
     waiting(&a, &plan, "draft").await;
-    let approve =
-        json!({ "session": plan, "decision": "approve", "feedback": "Each step has its verify." });
+    let approve = json!({ "session": plan, "card": card_of(&a, &plan).await, "decision": "approve", "feedback": "Each step has its verify." });
     let refused = decide_as(contact.clone(), approve.clone()).await;
     assert!(refused.contains("Only the point of contact"), "{refused}");
     let read = |who: String| {
@@ -9693,7 +9692,7 @@ async fn the_point_of_contact_approves_a_groups_plan_and_the_group_is_built_from
         &a.token(),
         &contact,
         "decide",
-        json!({ "session": plan, "decision": "approve" }),
+        json!({ "session": plan, "card": card_of(&a, &plan).await, "decision": "approve" }),
     )
     .await;
     assert!(got.starts_with("decided"), "{got}");
@@ -9922,7 +9921,7 @@ async fn a_groups_stages_counts_proposals_and_sessions_are_timed() {
         &a.token(),
         &contact,
         "decide",
-        json!({ "session": session, "decision": "approve" }),
+        json!({ "session": session, "card": card_of(&a, &session).await, "decision": "approve" }),
     )
     .await;
     assert!(got.starts_with("decided"), "{got}");
@@ -11488,6 +11487,7 @@ async fn conditions_become_steps_and_reach_the_builder() {
         "decide",
         json!({
             "session": &plan,
+            "card": card_of(&a, &plan).await,
             "decision": "approve",
             "feedback": "Approved with two conditions.",
             "conditions": ["  Keep the proto names.  ", "Add an Unreachable bench reason."],
@@ -11631,7 +11631,7 @@ async fn conditions_are_only_accepted_on_approved_group_drafts() {
     let r = a
         .refused(
             "GoalService/DecideGoalProposal",
-            json!({ "sessionId": session, "decision": "DECISION_APPROVE",
+            json!({ "sessionId": session, "card": card_of(&a, &session).await, "decision": "DECISION_APPROVE",
                     "feedback": "The issue says Changes.", "json": answer.to_string(),
                     "conditions": ["Use proto enums."] }),
         )
@@ -11642,7 +11642,7 @@ async fn conditions_are_only_accepted_on_approved_group_drafts() {
     );
     a.ok(
         "GoalService/DecideGoalProposal",
-        json!({ "sessionId": session, "decision": "DECISION_APPROVE", "feedback": "",
+        json!({ "sessionId": session, "card": card_of(&a, &session).await, "decision": "DECISION_APPROVE", "feedback": "",
                 "json": answer.to_string() }),
     )
     .await;
@@ -11656,7 +11656,7 @@ async fn conditions_are_only_accepted_on_approved_group_drafts() {
         &a.token(),
         &contact,
         "decide",
-        json!({ "session": &session, "decision": "approve", "feedback": "",
+        json!({ "session": &session, "card": card_of(&a, &session).await, "decision": "approve", "feedback": "",
                 "conditions": ["Use proto enums."] }),
     )
     .await;
@@ -11671,7 +11671,7 @@ async fn conditions_are_only_accepted_on_approved_group_drafts() {
             &a.token(),
             &contact,
             "decide",
-            json!({ "session": &session, "decision": "approve", "feedback": "",
+            json!({ "session": &session, "card": card_of(&a, &session).await, "decision": "approve", "feedback": "",
                     "conditions": conditions }),
         )
         .await;
@@ -11679,7 +11679,7 @@ async fn conditions_are_only_accepted_on_approved_group_drafts() {
     }
     a.ok(
         "GoalService/DecideGoalProposal",
-        json!({ "sessionId": session, "decision": "DECISION_APPROVE", "feedback": "",
+        json!({ "sessionId": session, "card": card_of(&a, &session).await, "decision": "DECISION_APPROVE", "feedback": "",
                 "json": accepted().to_string() }),
     )
     .await;
@@ -11691,7 +11691,7 @@ async fn conditions_are_only_accepted_on_approved_group_drafts() {
     let r = a
         .refused(
             "GoalService/DecideGoalProposal",
-            json!({ "sessionId": session, "decision": "DECISION_APPROVE", "feedback": "",
+            json!({ "sessionId": session, "card": card_of(&a, &session).await, "decision": "DECISION_APPROVE", "feedback": "",
                     "json": "", "conditions": ["Keep it."] }),
         )
         .await;
@@ -11701,7 +11701,7 @@ async fn conditions_are_only_accepted_on_approved_group_drafts() {
     );
     a.ok(
         "GoalService/DecideGoalProposal",
-        json!({ "sessionId": session, "decision": "DECISION_APPROVE", "feedback": "", "json": "" }),
+        json!({ "sessionId": session, "card": card_of(&a, &session).await, "decision": "DECISION_APPROVE", "feedback": "", "json": "" }),
     )
     .await;
     assert!(p.await.unwrap().starts_with("approved"));
@@ -11718,7 +11718,7 @@ async fn conditions_are_only_accepted_on_approved_group_drafts() {
     let r = a
         .refused(
             "GoalService/DecideGoalProposal",
-            json!({ "sessionId": plan, "decision": "DECISION_DENY", "feedback": "Revise it.",
+            json!({ "sessionId": plan, "card": card_of(&a, &plan).await, "decision": "DECISION_DENY", "feedback": "Revise it.",
                     "json": "", "conditions": ["Keep it."] }),
         )
         .await;
@@ -11729,7 +11729,7 @@ async fn conditions_are_only_accepted_on_approved_group_drafts() {
     let r = a
         .refused(
             "GoalService/DecideGoalProposal",
-            json!({ "sessionId": plan, "decision": "DECISION_APPROVE", "feedback": "",
+            json!({ "sessionId": plan, "card": card_of(&a, &plan).await, "decision": "DECISION_APPROVE", "feedback": "",
                     "json": "", "conditions": ["  "] }),
         )
         .await;
@@ -11737,7 +11737,7 @@ async fn conditions_are_only_accepted_on_approved_group_drafts() {
     let r = a
         .refused(
             "GoalService/DecideGoalProposal",
-            json!({ "sessionId": plan, "decision": "DECISION_APPROVE", "feedback": "",
+            json!({ "sessionId": plan, "card": card_of(&a, &plan).await, "decision": "DECISION_APPROVE", "feedback": "",
                     "json": "", "conditions": ["Keep it.", "   "] }),
         )
         .await;
@@ -11747,7 +11747,7 @@ async fn conditions_are_only_accepted_on_approved_group_drafts() {
         &a.token(),
         &contact,
         "decide",
-        json!({ "session": &plan, "decision": "revise", "feedback": "Revise it.",
+        json!({ "session": &plan, "card": card_of(&a, &plan).await, "decision": "revise", "feedback": "Revise it.",
                 "conditions": ["Keep it."] }),
     )
     .await;
@@ -11759,7 +11759,7 @@ async fn conditions_are_only_accepted_on_approved_group_drafts() {
     // Approved through the RPC with a condition: it becomes the next step after the planned ones.
     a.ok(
         "GoalService/DecideGoalProposal",
-        json!({ "sessionId": plan, "decision": "DECISION_APPROVE", "feedback": "Approved.",
+        json!({ "sessionId": plan, "card": card_of(&a, &plan).await, "decision": "DECISION_APPROVE", "feedback": "Approved.",
                 "json": "", "conditions": ["  Use proto enums.  "] }),
     )
     .await;
@@ -11813,7 +11813,7 @@ async fn conditions_are_only_accepted_on_approved_group_drafts() {
     let r = a
         .refused(
             "GoalService/DecideGoalProposal",
-            json!({ "sessionId": act, "decision": "DECISION_APPROVE", "feedback": "",
+            json!({ "sessionId": act, "card": card_of(&a, &act).await, "decision": "DECISION_APPROVE", "feedback": "",
                     "json": "", "conditions": ["No."] }),
         )
         .await;
@@ -11823,7 +11823,7 @@ async fn conditions_are_only_accepted_on_approved_group_drafts() {
     );
     a.ok(
         "GoalService/DecideGoalProposal",
-        json!({ "sessionId": act, "decision": "DECISION_APPROVE", "feedback": "", "json": "" }),
+        json!({ "sessionId": act, "card": card_of(&a, &act).await, "decision": "DECISION_APPROVE", "feedback": "", "json": "" }),
     )
     .await;
     let got = correcting.await.unwrap();
@@ -11846,7 +11846,7 @@ async fn open_condition_blocks_finish_until_done_or_deviated() {
     waiting(&a, &plan, "draft").await;
     a.ok(
         "GoalService/DecideGoalProposal",
-        json!({ "sessionId": plan, "decision": "DECISION_APPROVE", "feedback": "",
+        json!({ "sessionId": plan, "card": card_of(&a, &plan).await, "decision": "DECISION_APPROVE", "feedback": "",
                 "json": "", "conditions": ["Keep the proto names.", "Add an Unreachable bench reason."] }),
     )
     .await;
@@ -11958,7 +11958,7 @@ async fn review_session_checks_approval_conditions_like_steps() {
     waiting(&a, &plan, "draft").await;
     a.ok(
         "GoalService/DecideGoalProposal",
-        json!({ "sessionId": plan, "decision": "DECISION_APPROVE", "feedback": "",
+        json!({ "sessionId": plan, "card": card_of(&a, &plan).await, "decision": "DECISION_APPROVE", "feedback": "",
                 "json": "", "conditions": ["Keep the proto names.", "Add an Unreachable bench reason."] }),
     )
     .await;
@@ -12715,7 +12715,7 @@ async fn a_group_plan_waits_only_when_it_departs() {
             &a.token(),
             &contact,
             "decide",
-            json!({ "session": session, "decision": "approve" }),
+            json!({ "session": session, "card": card_of(&a, &session).await, "decision": "approve" }),
         )
         .await;
         assert!(got.starts_with("decided"), "{got}");
@@ -12744,7 +12744,7 @@ async fn a_group_plan_waits_only_when_it_departs() {
         &a.token(),
         &contact,
         "decide",
-        json!({ "session": session, "decision": "approve" }),
+        json!({ "session": session, "card": card_of(&a, &session).await, "decision": "approve" }),
     )
     .await;
     assert!(got.contains("reader's"), "{got}");
@@ -14767,4 +14767,114 @@ async fn repo_agent_starts_no_review_and_no_council() {
         assert_eq!(kind, "claude", "{purpose}");
         assert!(argv.contains(r#""--model","r1""#), "{purpose}: {argv}");
     }
+}
+
+/// ANVIL-494: an answer decides only the card it was given on. Sent again, or arriving late, once the session's next
+/// card waits, it is refused and that card still waits, whatever the two cards' kinds and numbers.
+#[tokio::test]
+async fn a_repeated_answer_never_decides_the_next_card() {
+    let a = setup().await;
+    let issue = issue(&a, true).await;
+    let (_, session) = start_setup(&a, &issue).await;
+    // The answer to the card that waits now, to send again later.
+    let answer = async |decision: &str, feedback: &str, result: Value| {
+        json!({ "sessionId": session, "decision": decision, "feedback": feedback,
+                "json": result.to_string(), "card": card_of(&a, &session).await })
+    };
+    let give = |m: &Value| a.ok("GoalService/DecideGoalProposal", m.clone());
+    // Every answer so far, refused while `kind`'s card number `n` waits.
+    let refused = async |old: &[&Value], kind: &str, n: i32| {
+        for m in old {
+            let r = a
+                .refused("GoalService/DecideGoalProposal", (*m).clone())
+                .await;
+            assert!(r.contains("The card has changed"), "{r}");
+            assert_eq!(waiting(&a, &session, kind).await["n"], n);
+        }
+    };
+
+    let q = a.tool(
+        &session,
+        "propose_interview",
+        json!({ "questions": [{ "id": "q1", "prompt": "Which tab?", "options": [{ "id": "c", "label": "Changes" }],
+                                "recommended": ["c"] }] }),
+    );
+    waiting(&a, &session, "interview").await;
+    let answers = json!({ "answers": [{ "questionId": "q1", "prompt": "Which tab?", "answer": "Changes", "note": "" }] });
+    let interview = answer("DECISION_APPROVE", "", answers).await;
+    give(&interview).await;
+    assert!(q.await.unwrap().contains("Changes"));
+
+    // Facts 1 follow interview 1: the number is the same, the card is not.
+    let f = a.tool(&session, "propose_facts", json!({ "facts": facts() }));
+    waiting(&a, &session, "facts").await;
+    refused(&[&interview], "facts", 1).await;
+    let sent_back = answer("DECISION_DENY", "Say where it shows.", Value::Null).await;
+    give(&sent_back).await;
+    assert!(f.await.unwrap().contains("Say where it shows."));
+
+    // The reported case: the revised facts wait when the first card's answer comes again.
+    let mut revised = facts();
+    revised[1]["text"] = json!("A bar shows above the diff.");
+    let f = a.tool(&session, "propose_facts", json!({ "facts": revised }));
+    waiting(&a, &session, "facts").await;
+    let mut late_approval = sent_back.clone();
+    late_approval["decision"] = json!("DECISION_APPROVE");
+    let mut unnamed = late_approval.clone();
+    unnamed["card"] = json!("");
+    refused(
+        &[&interview, &sent_back, &late_approval, &unnamed],
+        "facts",
+        2,
+    )
+    .await;
+    assert!(!f.is_finished(), "the agent still waits for the reader");
+    let accept = answer("DECISION_APPROVE", "", accepted()).await;
+    give(&accept).await;
+    assert!(f.await.unwrap().starts_with("accepted"));
+
+    // A repeated Accept on the facts never approves the plan.
+    let p = a.tool(&session, "propose_plan", json!({ "markdown": PLAN }));
+    waiting(&a, &session, "plan").await;
+    refused(&[&sent_back, &late_approval, &accept], "plan", 1).await;
+    decide(&a, &session, "DECISION_APPROVE", "", Value::Null).await;
+    assert!(p.await.unwrap().starts_with("approved"));
+}
+
+/// ANVIL-494, for a group's plan: neither the point of contact's `decide` nor the reader's answer, given on a plan sent
+/// back since, decides the revised one.
+#[tokio::test]
+async fn a_late_decision_never_decides_the_next_group_plan() {
+    let a = setup().await;
+    let (_, session, outline) = planning_group_one(&a).await;
+    let contact = contact(&a).await;
+    let plan = |step: &str| json!({ "markdown": outline.replacen("Look at it", step, 1) });
+    // `decide` with the card the contact read in the inbox.
+    let decision = |card: &str| json!({ "session": session, "decision": "approve", "feedback": "Fine.", "card": card });
+
+    let call = a.tool(&session, "propose_steps", plan("Look at it closely"));
+    waiting(&a, &session, "draft").await;
+    let old = card_of(&a, &session).await;
+    let read = mcp_call(&a, &contact, "inbox_read", json!({ "proposal": session })).await;
+    assert!(
+        !old.is_empty() && read.contains(&format!("card {old}")),
+        "{read}"
+    );
+    let approve = json!({ "sessionId": session, "decision": "DECISION_APPROVE", "card": old });
+    decide(&a, &session, "DECISION_DENY", "Look twice.", Value::Null).await;
+    assert!(call.await.unwrap().contains("Look twice."));
+
+    let call = a.tool(&session, "propose_steps", plan("Look at it twice"));
+    waiting(&a, &session, "draft").await;
+    let r = a.refused("GoalService/DecideGoalProposal", approve).await;
+    assert!(r.contains("The card has changed"), "{r}");
+    for card in [old.as_str(), ""] {
+        let r = mcp_call(&a, &contact, "decide", decision(card)).await;
+        assert!(r.contains("The card has changed"), "{r}");
+    }
+    assert_eq!(waiting(&a, &session, "draft").await["n"], 2);
+    let now = card_of(&a, &session).await;
+    let r = mcp_call(&a, &contact, "decide", decision(&now)).await;
+    assert!(r.starts_with("decided"), "{r}");
+    assert!(call.await.unwrap().starts_with("approved"));
 }

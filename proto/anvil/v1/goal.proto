@@ -347,6 +347,8 @@ message DecideGoalProposalRequest {
   repeated string conditions = 5;
   // For an approved plan of several groups only. Unset: one per group.
   GoalPrs prs = 6;
+  // The card it was given on (Proposal.card): refused when another one waits now.
+  string card = 7;
 }
 
 message DecideGoalProposalResponse {}

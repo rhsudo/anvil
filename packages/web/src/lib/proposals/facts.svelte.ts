@@ -67,8 +67,8 @@ export class Facts extends Form<Draft> {
 		const feedback = [about, this.draft.overall.trim()].filter(Boolean).join('\n\n');
 		const decision = talk ? Decision.TALK : this.revise ? Decision.DENY : Decision.APPROVE;
 		const facts = this.draft.items.map(({ id, text, test, automated, accepted, removed, comment }) => ({ id, text, test, automated, accepted, removed, comment }));
-		const { sessionId } = this.#proposal;
-		this.decide(() => goal.decideGoalProposal({ sessionId, decision, feedback, json: JSON.stringify({ facts }) }));
+		const { sessionId, card } = this.#proposal;
+		this.decide(() => goal.decideGoalProposal({ sessionId, card, decision, feedback, json: JSON.stringify({ facts }) }));
 	}
 	send = () => this.#submit(false);
 	talk = () => this.#submit(true);

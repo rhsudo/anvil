@@ -369,7 +369,7 @@ pub async fn issue(a: &Anvil, save: bool) -> String {
         .to_owned();
     a.ok(
         "IssueService/DecideProposal",
-        json!({ "sessionId": session, "decision": "DECISION_APPROVE" }),
+        json!({ "sessionId": session, "decision": "DECISION_APPROVE", "card": card_of(a, &session).await }),
     )
     .await;
     assert!(waiting.await.unwrap().starts_with("approved"));
@@ -451,11 +451,23 @@ pub async fn waiting(a: &Anvil, session: &str, kind: &str) -> Value {
     p.into_iter().find(|p| p["sessionId"] == session).unwrap()
 }
 
+/// The card `session` waits on now, as an answer names it; empty when none waits.
+pub async fn card_of(a: &Anvil, session: &str) -> String {
+    let p = proposals_until(&a.base, |_| true).await;
+    let p = p.iter().find(|p| p["sessionId"] == session);
+    p.and_then(|p| p["card"].as_str())
+        .unwrap_or_default()
+        .to_owned()
+}
+
 /// The reader's decision on what `session` proposed. A plan of two or more groups is approved with one pull request for
 /// the goal, not Anvil's default: `group_prs` tests the other choice.
 pub async fn decide(a: &Anvil, session: &str, decision: &str, feedback: &str, result: Value) {
     let mut call = json!({ "sessionId": session, "decision": decision, "feedback": feedback });
     let proposed = proposals_until(&a.base, |_| true).await;
+    if let Some(p) = proposed.iter().find(|p| p["sessionId"] == session) {
+        call["card"] = p["card"].clone();
+    }
     let groups = |p: &Value| -> usize {
         let plan: Value = serde_json::from_str(p["json"].as_str().unwrap_or("null")).unwrap();
         plan["groups"].as_array().map_or(0, Vec::len)

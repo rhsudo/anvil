@@ -3748,7 +3748,7 @@ async fn the_contact_decides_a_one_shots_plan_that_names_facts() {
         &a.token(),
         &contact,
         "decide",
-        json!({ "session": session, "decision": "approve", "feedback": "Fixes the cause." }),
+        json!({ "session": session, "card": card_of(&a, &session).await, "decision": "approve", "feedback": "Fixes the cause." }),
     )
     .await;
     assert!(said.starts_with("decided"), "{said}");

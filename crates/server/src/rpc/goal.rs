@@ -75,6 +75,7 @@ impl GoalService for GoalSvc {
         self.goals
             .decide(crate::local::goals::goal::Decide {
                 session: r.session_id,
+                card: r.card,
                 decision,
                 feedback: r.feedback,
                 result: r.json,

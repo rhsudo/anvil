@@ -506,7 +506,7 @@ async fn a_proposal_waits_for_the_readers_decision_and_the_agent_gets_it() {
     let (status, _) = call(
         &a.base,
         "IssueService/DecideProposal",
-        json!({ "sessionId": session, "decision": "DECISION_DENY", "feedback": "Only the Changes tab." }),
+        json!({ "sessionId": session, "card": card_of(&a.base, &session).await, "decision": "DECISION_DENY", "feedback": "Only the Changes tab." }),
     )
     .await;
     assert_eq!(status, 200);
@@ -533,7 +533,7 @@ async fn a_proposal_waits_for_the_readers_decision_and_the_agent_gets_it() {
     call(
         &a.base,
         "IssueService/DecideProposal",
-        json!({ "sessionId": session, "decision": "DECISION_APPROVE_WITH_FEEDBACK", "feedback": "Mention big diffs." }),
+        json!({ "sessionId": session, "card": card_of(&a.base, &session).await, "decision": "DECISION_APPROVE_WITH_FEEDBACK", "feedback": "Mention big diffs." }),
     )
     .await;
     let text = answer(&second.await.unwrap());
@@ -573,10 +573,50 @@ async fn a_proposal_waits_for_the_readers_decision_and_the_agent_gets_it() {
     call(
         &a.base,
         "IssueService/DecideProposal",
-        json!({ "sessionId": pi, "decision": "DECISION_APPROVE" }),
+        json!({ "sessionId": pi, "card": card_of(&a.base, &pi).await, "decision": "DECISION_APPROVE" }),
     )
     .await;
     assert!(answer(&third.await.unwrap()).starts_with("approved:"));
+}
+
+/// The card `session` waits on now, as an answer names it.
+async fn card_of(base: &str, session: &str) -> String {
+    let p = proposals_until(base, |p| p.iter().any(|p| p["sessionId"] == session)).await;
+    let p = p.iter().find(|p| p["sessionId"] == session).unwrap();
+    p["card"].as_str().unwrap_or_default().to_owned()
+}
+
+/// ANVIL-494: an approval sent again, once the session proposed the issue anew, is refused, and the new card waits.
+#[tokio::test]
+async fn a_repeated_approval_never_decides_the_next_issue() {
+    let a = setup().await;
+    let work = tempfile::tempdir().unwrap();
+    let session = start(&a.base, "claude", work.path(), "issue").await;
+    let proposing = |title: &'static str| {
+        let (socket, t, s) = (a.socket(), a.token(), session.clone());
+        tokio::spawn(async move { mcp(&socket, Some(&t), &s, propose(title)).await })
+    };
+    let first = proposing("Speed up reviews");
+    let card = card_of(&a.base, &session).await;
+    let approve =
+        |card: &str| json!({ "sessionId": session, "decision": "DECISION_APPROVE", "card": card });
+    let decide = |m: Value| call(&a.base, "IssueService/DecideProposal", m);
+    let (status, r) = decide(approve(&card)).await;
+    assert_eq!(status, 200, "{r}");
+    assert!(answer(&first.await.unwrap()).starts_with("approved:"));
+
+    let second = proposing("Speed up everything");
+    let now = card_of(&a.base, &session).await;
+    for old in [card.as_str(), ""] {
+        let (status, r) = decide(approve(old)).await;
+        assert_ne!(status, 200, "{r}");
+        assert!(r.to_string().contains("The card has changed"), "{r}");
+    }
+    assert_eq!(card_of(&a.base, &session).await, now);
+    assert!(!second.is_finished(), "the agent still waits");
+    let (status, r) = decide(approve(&now)).await;
+    assert_eq!(status, 200, "{r}");
+    assert!(answer(&second.await.unwrap()).starts_with("approved:"));
 }
 
 #[tokio::test]
@@ -592,7 +632,7 @@ async fn a_decision_that_fails_to_save_leaves_the_proposal_waiting() {
         .execute(&pool)
         .await
         .unwrap();
-    let decide = json!({ "sessionId": session, "decision": "DECISION_APPROVE" });
+    let decide = json!({ "sessionId": session, "card": card_of(&a.base, &session).await, "decision": "DECISION_APPROVE" });
     let (status, _) = call(&a.base, "IssueService/DecideProposal", decide.clone()).await;
     assert_ne!(status, 200);
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -990,7 +1030,7 @@ async fn approved(a: &Anvil, kind: &str, cwd: &Path) -> (String, String) {
     call(
         &a.base,
         "IssueService/DecideProposal",
-        json!({ "sessionId": session, "decision": "DECISION_APPROVE_WITH_FEEDBACK", "feedback": "Mention big diffs." }),
+        json!({ "sessionId": session, "card": card_of(&a.base, &session).await, "decision": "DECISION_APPROVE_WITH_FEEDBACK", "feedback": "Mention big diffs." }),
     )
     .await;
     waiting.await.unwrap();
@@ -1019,7 +1059,7 @@ async fn save_keeps_the_conversation_from_the_transcript_and_the_readers_feedbac
     call(
         &a.base,
         "IssueService/DecideProposal",
-        json!({ "sessionId": session, "decision": "DECISION_APPROVE_WITH_FEEDBACK", "feedback": "Mention big diffs." }),
+        json!({ "sessionId": session, "card": card_of(&a.base, &session).await, "decision": "DECISION_APPROVE_WITH_FEEDBACK", "feedback": "Mention big diffs." }),
     )
     .await;
     waiting.await.unwrap();
@@ -1360,7 +1400,7 @@ async fn a_saved_issue_proposed_again_has_no_state_until_saved_again() {
     call(
         &a.base,
         "IssueService/DecideProposal",
-        json!({ "sessionId": session, "decision": "DECISION_APPROVE" }),
+        json!({ "sessionId": session, "card": card_of(&a.base, &session).await, "decision": "DECISION_APPROVE" }),
     )
     .await;
     waiting.await.unwrap();

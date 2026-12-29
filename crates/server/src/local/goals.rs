@@ -2121,6 +2121,8 @@ pub mod goal {
     }
     pub struct Decide {
         pub session: String,
+        /// The card it was given on (`Proposal::card`).
+        pub card: String,
         pub decision: Decision,
         pub feedback: String,
         pub result: String,
@@ -4682,6 +4684,7 @@ impl GoalsServer {
     async fn decide(&self, m: &goal::Decide) -> Result<Option<String>, AppError> {
         let goal::Decide {
             session,
+            card,
             feedback,
             result,
             conditions,
@@ -4692,7 +4695,7 @@ impl GoalsServer {
         let w = word(decision).ok_or_else(|| AppError::Invalid("Choose a decision.".into()))?;
         let Some(p) = self
             .board
-            .get(session)
+            .answered(session, card)
             .await?
             .filter(|p| !matches!(ProposalKind::of(p), None | Some(ProposalKind::Issue)))
         else {
@@ -4762,7 +4765,7 @@ impl GoalsServer {
             feedback: feedback.trim().to_owned(),
             json: result.to_string(),
         };
-        if !self.board.answer(session, p.n, answer).await? {
+        if !self.board.answer(session, card, answer).await? {
             return Err(AppError::Precondition(
                 "No goal proposal is waiting in that session.".into(),
             ));

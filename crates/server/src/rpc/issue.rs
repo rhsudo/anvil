@@ -49,6 +49,7 @@ impl IssueService for IssueSvc {
         self.issues
             .decide(
                 &r.session_id,
+                &r.card,
                 decision,
                 &r.feedback,
                 crate::local::ledger::Actor::Reader,

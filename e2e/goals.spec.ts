@@ -9,7 +9,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { basename, join } from 'node:path';
 import { scratch } from './scratch.ts';
-import { acceptedFacts, api, buildApprovedPlan, fake, FACT_TESTS, finishThroughAnvil, goalOf, groupPlan, repo, say, screen, sessionId, setCommands, setUpGoal, startGoal, VERDICTS, settingsSaved } from './goal.ts';
+import { acceptedFacts, api, buildApprovedPlan, decision, fake, FACT_TESTS, finishThroughAnvil, goalOf, groupPlan, repo, say, screen, sessionId, setCommands, setUpGoal, startGoal, VERDICTS, settingsSaved } from './goal.ts';
 
 /** Group k (0 first) picked on the goal page's Progress tab: its detail, the only group shown. */
 async function pickGroup(page: Page, k: number) {
@@ -94,10 +94,13 @@ test('a saved issue is set up as a goal: interview, facts and plan beside the te
 		await facts.getByRole('button', { name: 'Comment on fact 2' }).click();
 		await expect(editor(facts, 'Comment')).toBeVisible();
 		await facts.getByRole('button', { name: 'Cancel', exact: true }).click();
-		await facts.getByRole('button', { name: 'Send for revision' }).click();
+		const again = await decision(page, () => facts.getByRole('button', { name: 'Send for revision' }).click());
 		await expect(screen(page)).toContainText('answer: revise');
 		await say(page, 'facts');
+		await expect(facts.getByTestId('fact')).toHaveCount(2);
 		await expect(facts.getByText('Say where it shows')).toHaveCount(0);
+		// The first card's answer, sent again, leaves the revised card waiting: it is edited and accepted below.
+		await again();
 		await facts.getByRole('button', { name: 'Edit fact 2' }).click();
 		await typeIn(page, facts, 'Fact 2', 'A progress bar shows above the diff while it loads.');
 		await facts.getByRole('button', { name: 'Save', exact: true }).click();
@@ -524,7 +527,7 @@ test('the plan card offers one pull request per group or one for the goal', asyn
 		const step = page.getByTestId('step');
 		await expect(step.locator('code')).toHaveText(['a.b: c', 'README.md', 'npm test']);
 		await expect(step.getByText('the app never builds it. It has a')).toHaveText('the app never builds it. It has a README.md');
-		await page.unrouteAll();
+		await page.unrouteAll({ behavior: 'wait' });
 		// Every group closed: the choice is only shown. Each says what its pull request waits on, and that it is large.
 		const large = 'This pull request has 5,001 changed lines, over 5,000.';
 		await changeGoal(page, (goal) => {

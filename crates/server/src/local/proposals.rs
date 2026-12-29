@@ -139,10 +139,28 @@ impl Board {
             .map_err(down)
     }
 
-    /// Answers `session`'s proposal number `n`, if it still waits (not withdrawn or replaced meanwhile).
-    pub async fn answer(&self, session: &str, n: i32, answer: Answer) -> Result<bool, AppError> {
+    /// The proposal waiting in `session`, for an answer given on `card`: refused when another card waits, one the
+    /// decider may never have seen (a second tap, a request that arrives late).
+    pub async fn answered(&self, session: &str, card: &str) -> Result<Option<Proposal>, AppError> {
+        match self.get(session).await? {
+            Some(p) if p.card != card => Err(AppError::Precondition(
+                "The card has changed: this answer is not for the one that waits now, and decided nothing. Read that \
+                 one, then answer it."
+                    .into(),
+            )),
+            p => Ok(p),
+        }
+    }
+
+    /// Answers `session`'s proposal `card`, if it still waits (not withdrawn or replaced meanwhile).
+    pub async fn answer(
+        &self,
+        session: &str,
+        card: &str,
+        answer: Answer,
+    ) -> Result<bool, AppError> {
         self.server
-            .send(board::Give(session.to_owned(), n, answer))
+            .send(board::Give(session.to_owned(), card.to_owned(), answer))
             .await
             .map_err(down)
     }
@@ -162,7 +180,7 @@ pub mod board {
 
     pub struct Put(pub Proposal);
     pub struct Get(pub String);
-    pub struct Give(pub String, pub i32, pub Answer);
+    pub struct Give(pub String, pub String, pub Answer);
     pub struct Withdraw(pub String);
 
     requests!(BoardServer, Call {
@@ -219,6 +237,13 @@ impl HandleCall<board::Put> for BoardServer {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as i64),
         );
+        // A number counts one kind of one goal, or one issue: alone, it names no card.
+        let of = if p.goal_id.is_empty() {
+            &p.issue_id
+        } else {
+            &p.goal_id
+        };
+        p.card = format!("{}-{}-{of}", p.kind, p.n);
         Reply::hold(move |s: &mut BoardServer, from| {
             if let Some((_, old)) = s.pending.insert(p.session_id.clone(), (p, from)) {
                 old.reply(Answer::Cancelled);
@@ -241,10 +266,10 @@ impl HandleCall<board::Get> for BoardServer {
 impl HandleCall<board::Give> for BoardServer {
     async fn handle_call(
         &mut self,
-        board::Give(session, n, answer): board::Give,
+        board::Give(session, card, answer): board::Give,
         _: &Ctx<Self>,
     ) -> Reply<Self, board::Give> {
-        if self.pending.get(&session).is_none_or(|w| w.0.n != n) {
+        if self.pending.get(&session).is_none_or(|w| w.0.card != card) {
             return Reply::now(false);
         }
         if let Some((_, from)) = self.pending.remove(&session) {
@@ -273,30 +298,32 @@ impl HandleCall<board::Withdraw> for BoardServer {
 mod tests {
     use super::*;
 
-    fn proposal(session: &str, n: i32) -> Proposal {
+    fn proposal(session: &str, goal: &str) -> Proposal {
         Proposal {
             session_id: session.into(),
-            n,
+            goal_id: goal.into(),
+            kind: "facts".into(),
+            n: 1,
             ..Default::default()
         }
     }
 
     #[tokio::test]
-    async fn an_answer_reaches_the_waiting_proposal_of_its_number_only() {
+    async fn an_answer_reaches_the_waiting_proposal_of_its_card_only() {
         let board = Board::default();
         let _root = crate::otp::Root::start(crate::ROOT_FLAGS, vec![board.child_spec()])
             .await
             .unwrap();
         let first = tokio::spawn({
             let b = board.clone();
-            async move { b.put(proposal("s", 1)).await }
+            async move { b.put(proposal("s", "a")).await }
         });
         let mut list = board.watch();
         list.wait_for(|l| l.proposals.len() == 1).await.unwrap();
-        // A newer proposal replaces it: its agent hears Cancelled.
+        // A newer proposal replaces it, another goal's of the same kind and number: its agent hears Cancelled.
         let second = tokio::spawn({
             let b = board.clone();
-            async move { b.put(proposal("s", 2)).await }
+            async move { b.put(proposal("s", "b")).await }
         });
         assert_eq!(first.await.unwrap(), Answer::Cancelled);
         let decided = Answer::Decided {
@@ -305,11 +332,21 @@ mod tests {
             json: String::new(),
         };
         assert!(
-            !board.answer("s", 1, decided.clone()).await.unwrap(),
-            "proposal 1 is gone"
+            !board
+                .answer("s", "facts-1-a", decided.clone())
+                .await
+                .unwrap(),
+            "the first card is gone"
         );
-        assert_eq!(board.get("s").await.unwrap().map(|p| p.n), Some(2));
-        assert!(board.answer("s", 2, decided.clone()).await.unwrap());
+        assert!(board.answered("s", "facts-1-a").await.is_err());
+        let now = board.answered("s", "facts-1-b").await.unwrap();
+        assert_eq!(now.map(|p| p.goal_id), Some("b".into()));
+        assert!(
+            board
+                .answer("s", "facts-1-b", decided.clone())
+                .await
+                .unwrap()
+        );
         assert_eq!(second.await.unwrap(), decided);
         assert!(board.watch().borrow().proposals.is_empty());
     }

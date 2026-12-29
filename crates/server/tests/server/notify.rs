@@ -708,9 +708,10 @@ async fn the_point_of_contact_is_told_what_waits_on_the_reader() {
     assert!(!again.contains("[Anvil]"), "{again:?}");
     // Decided, the session's next proposal can carry the same number: a goal numbers each stage from 1, so its group
     // plan follows another proposal as n = 1 again. It is a new proposal, so the contact is told of it too.
+    let card = t.a.actors.issues.watch().borrow().proposals[0].card.clone();
     t.a.call(
         "IssueService/DecideProposal",
-        json!({ "sessionId": asker, "decision": "DECISION_APPROVE" }),
+        json!({ "sessionId": asker, "card": card, "decision": "DECISION_APPROVE" }),
     )
     .await;
     proposing.await.unwrap();

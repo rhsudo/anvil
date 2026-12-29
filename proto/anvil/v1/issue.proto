@@ -573,6 +573,8 @@ message Proposal {
   string json = 9;
   // When it was put up for the reader (ISO-8601).
   string at = 10;
+  // This card, told from every other its session puts up: an answer sends it back, and decides no other card.
+  string card = 11;
 }
 
 message WatchProposalsRequest {}
@@ -595,6 +597,8 @@ message DecideProposalRequest {
   Decision decision = 2;
   // The reader's annotations as markdown; empty for a plain approve.
   string feedback = 3;
+  // The card it was given on (Proposal.card): refused when another one waits now.
+  string card = 4;
 }
 
 message DecideProposalResponse {}

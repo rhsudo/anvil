@@ -72,6 +72,16 @@ export async function say(page: Page, text: string) {
 export const api = (page: Page, method: string, data: object) => page.request.post(`/api/anvil.v1.${method}`, { data });
 export const sessionId = (page: Page) => new URL(page.url()).searchParams.get('id')!;
 
+/** What `act` sends to decide a goal's card, to send again later as a repeated or late request would: it must be refused. */
+export async function decision(page: Page, act: () => Promise<void>) {
+	const [sent] = await Promise.all([page.waitForRequest('**/anvil.v1.GoalService/DecideGoalProposal'), act()]);
+	return async () => {
+		const r = await page.request.post(sent.url(), { headers: { 'content-type': sent.headers()['content-type'] }, data: sent.postDataBuffer()! });
+		expect(r.ok()).toBe(false);
+		expect(await r.text()).toContain('The card has changed');
+	};
+}
+
 /** The fake CLI's facts' tests, in order. */
 export const FACT_TESTS = ['e2e/diff.spec.ts › a 2,000 line diff scrolls smoothly', 'checked by hand'];
 
