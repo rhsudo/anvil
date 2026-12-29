@@ -45,7 +45,8 @@ void test('every non-Pair AI surface reads the mode store, so Pair and Quiet mod
 		'lib/new-issue/state.svelte.ts',
 		'lib/new-issue/Desktop.svelte',
 		'lib/new-issue/Phone.svelte',
-		'routes/goals/+page.svelte',
+		'lib/goals-page/Desktop.svelte',
+		'lib/goals-page/Phone.svelte',
 		'lib/goal-page/Desktop.svelte',
 		'lib/goal-page/Phone.svelte',
 		'lib/issue-page/Desktop.svelte',
@@ -61,7 +62,8 @@ void test('every non-Pair AI surface reads the mode store, so Pair and Quiet mod
 		'lib/inbox/Desktop.svelte',
 		'lib/inbox/Phone.svelte',
 		'lib/terminal/session.svelte.ts',
-		'routes/work/+page.svelte',
+		'lib/work-page/Desktop.svelte',
+		'lib/work-page/Phone.svelte',
 		'routes/+page.svelte'
 	];
 	const missing = surfaces.filter((path) => {

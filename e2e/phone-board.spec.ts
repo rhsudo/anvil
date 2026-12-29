@@ -479,3 +479,46 @@ test('a card moves as its work does, with no reload', async ({ page, baseURL, st
 	await ok(page, 'TerminalService/CancelSession', { id: session });
 	await gone(page, dir);
 });
+
+test('the Work tab switches between Issues, Goals and Queue and remembers the last', async ({ page }) => {
+	const tab = (name: string) => page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: new RegExp(`^${name}`) });
+	const sections = page.getByRole('navigation', { name: 'Sections' });
+	const to = async (name: string, url: string) => {
+		await sections.getByRole('link', { name, exact: true }).tap();
+		await expect(page).toHaveURL(url);
+		await expect(sections.locator('[aria-current=page]')).toHaveText(name);
+	};
+	/** Away, then to the tab again. */
+	const opensOn = async (url: string) => {
+		await tab('Inbox').tap();
+		await expect(page).toHaveURL('/inbox');
+		await tab('Work').tap();
+		await expect(page).toHaveURL(url);
+	};
+	await page.goto('/inbox');
+	await tab('Work').tap();
+	await expect(page).toHaveURL('/issues');
+	await expect(sections.getByRole('link')).toHaveText(['Issues', 'Goals', 'Queue']);
+	await to('Queue', '/work');
+	await opensOn('/work');
+	await to('Goals', '/goals');
+	await opensOn('/goals');
+	// Kept by the browser, not only by this page load; and a page opened from the tab with nothing before it goes back there.
+	await page.goto('/new-issue');
+	await expect(back(page)).toHaveAttribute('href', '/goals');
+	await back(page).tap();
+	await expect(page).toHaveURL('/goals');
+
+	for (const [mode, says] of [['MODE_QUIET', 'Goals are hidden in Quiet mode.'], ['MODE_PAIR', 'Goals are hidden in Pair mode.']]) {
+		// The last section was Goals, which the mode hides: Issues opens instead. By its address, Goals says why it is empty.
+		await ok(page, 'SettingsService/SetMode', { mode });
+		await page.goto('/goals');
+		await expect(page.getByText(says)).toBeVisible();
+		await expect(sections.getByRole('link')).toHaveText(['Issues', 'Queue']);
+		await opensOn('/issues');
+		await to('Queue', '/work');
+		await opensOn('/work');
+		await ok(page, 'SettingsService/SetMode', { mode: 'MODE_ASSISTANT' });
+		await to('Goals', '/goals');
+	}
+});

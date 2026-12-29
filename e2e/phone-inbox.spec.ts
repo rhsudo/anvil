@@ -5,7 +5,7 @@ import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, test } from './anvil.ts';
 import { api, buildApprovedPlan, PLAN, repo, say, screen, setUpGoal, startGoal } from './goal.ts';
-import { agents, back, fits, ok, onComputer, start, title } from './phone.ts';
+import { agents, back, fits, keyboard, ok, onComputer, start, title } from './phone.ts';
 
 test.use({ ...devices['iPhone 15'] });
 
@@ -103,14 +103,6 @@ test('what waits comes first, then threads, with the repository filter and close
 	await ok(page, 'TerminalService/CancelSession', { id: proposer });
 	for (const path of [one, two]) await api(page, 'LocalService/RemoveRepo', { path });
 });
-
-/** The phone's keyboard, which no Playwright browser has: `covered` pixels of the window's end. It resizes only what is visible. */
-const keyboard = (page: Page, covered: number) =>
-	page.evaluate((covered) => {
-		const seen = window.visualViewport!;
-		Object.defineProperty(seen, 'height', { configurable: true, get: () => window.innerHeight - covered });
-		seen.dispatchEvent(new Event('resize'));
-	}, covered);
 
 test('a thread is read, answered, replied to with a tag, released, closed and reopened', async ({ page }) => {
 	test.setTimeout(120_000);

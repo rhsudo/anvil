@@ -36,16 +36,25 @@
 	const desktop = $derived(on && opened === place);
 	const note = $derived(on && here.layout.startsWith('ANVIL-') && !desktop);
 	const drawn = $derived(!note || kept === path);
-	const root = $derived(here.root && !desktop);
-	const tabs = $derived(TABS.map((t) => (t.id === 'inbox' ? { ...t, count: inboxWaiting() } : t)));
-	/** The page this one was opened from, as the desktop's back links know it, else the tab's own. */
-	const back = $derived(here.back ?? openTabs.list.find((t) => t.id === openTabs.active)?.trail?.at(-1)?.url ?? TABS.find((t) => t.id === here.tab)?.href);
+	const root = $derived(here.root);
 	// Goals are AI work: Pair and Quiet modes leave them out, as the desktop's sidebar does.
 	const sections = $derived([
 		{ id: '/issues', label: 'Issues', href: '/issues' },
 		...(assistant() ? [{ id: '/goals', label: 'Goals', href: '/goals' }] : []),
 		{ id: '/work', label: 'Queue', href: '/work' }
 	]);
+	/** Work's section used last, kept in the browser. */
+	const SECTION = 'anvil.phone.work';
+	let last = $state(localStorage.getItem(SECTION));
+	$effect(() => {
+		const id = page.route.id;
+		if (on && sections.some((s) => s.id === id)) localStorage.setItem(SECTION, (last = id!));
+	});
+	// One the mode hides is not opened: Issues is.
+	const work = $derived((sections.find((s) => s.id === last) ?? sections[0]).href);
+	const tabs = $derived(TABS.map((t) => (t.id === 'inbox' ? { ...t, count: inboxWaiting() } : t.id === 'work' ? { ...t, href: work } : t)));
+	/** The page this one was opened from, as the desktop's back links know it, else the tab's own. */
+	const back = $derived(here.back ?? openTabs.list.find((t) => t.id === openTabs.active)?.trail?.at(-1)?.url ?? tabs.find((t) => t.id === here.tab)?.href);
 </script>
 
 <!-- A page's own foot leaves room for the home bar, and so do the tabs: a page with neither gets it here. -->
@@ -55,12 +64,6 @@
 			title={here.root ? here.name : pageTitle.now || here.name}
 			sub={topBar.now.sub}
 			back={root ? undefined : (topBar.now.back ?? back)}
-			onback={(event: MouseEvent) => {
-				// A tab's own page: back to its note, which has the tabs.
-				if (!here.root) return;
-				event.preventDefault();
-				opened = '';
-			}}
 		>
 			{#snippet actions()}<RunningAi />{@render topBar.now.actions?.()}{#if root && here.tab === 'work'}<a class={phone.iconBtn} href={resolve('/new-issue')} aria-label="New issue"><Icon name="plus" size={22} /></a>{/if}{/snippet}
 		</PhoneTopBar>

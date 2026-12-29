@@ -164,6 +164,7 @@
 					<div class={phone.fields}>
 						<div class={phone.row(true)}><span class={phone.rowText}>State</span><span class={phone.tag()} data-testid="goal-state">{goalWords(g.state)}</span></div>
 						<PhoneRow title={g.issueTitle} sub={['Issue', view.issueKey].filter(Boolean).join(' · ')} href="{resolve('/local/issue')}?id={encodeURIComponent(g.issueId)}" />
+						{#if view.setupSession}<PhoneRow one title="Open the {view.byRepository ? 'repository' : 'setup'} session" icon="terminal" onclick={() => openSession(view.setupSession!)} />{/if}
 						{#if got.groups.length > 1}
 							{#if view.canPickPrs}<PhoneSelect label="Pull requests" help="Applies from the next group not started." options={PRS.map((p) => ({ value: p.id, label: p.label }))} disabled={busy} value={String(g.prs)} onchange={view.setPrs} />
 							{:else}<div class={phone.row(true)}><span class={phone.rowText}>Pull requests</span><span class={quiet}>{PRS.find((p) => p.id === String(g.prs))?.label}</span></div>{/if}

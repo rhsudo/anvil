@@ -313,9 +313,14 @@ the example, `packages/web/src/lib/inbox/`:
   unedited and passing. Then draw `Phone.svelte`. The class is made in the page, so a resize keeps what was typed; keep it
   over a sign-in that ends with `keepTyped` / `takeTyped` (`packages/web/src/lib/signIn.ts`).
 - **The phone's controls** are the design system's mobile domain (`packages/design-system/README.md`): `PhoneRow`,
-  `PhoneSheet`, `PhoneSelect` and the class strings under `phone.`. A phone page puts its buttons in the top bar with
-  `TopBar.svelte`. It loads no Monaco, terminal or VS Code: a text is a `PhoneTextField`. Only a
+  `PhoneSheet`, `PhoneSelect` and the class strings under `phone.`. Pages side by side, as the board's columns, are a
+  `PhonePager`: the one box `fits` lets scroll sideways, beside a table, code and a diagram. A phone page puts its buttons
+  in the top bar with `TopBar.svelte`. It loads no Monaco, terminal or VS Code: a text is a `PhoneTextField`. Only a
   session's own page loads the terminal.
+- **The keyboard** covers the end of the window and resizes nothing. The page's frame and every `PhoneSheet` stay above it
+  by themselves (`aboveKeyboard`, `packages/web/src/lib/phone.svelte.ts`); a test raises it with `keyboard` (`e2e/phone.ts`).
+- **The Work tab's pages** are `issues-page/`, `lane-page/`, `issue-page/`, `goal-page/`, `goals-page/` and `work-page/` in
+  `packages/web/src/lib/`, each with the files above. The tab opens on the section used last (`shell/Phone.svelte`).
 - **The sessions' classes** are in `packages/web/src/lib/terminal/`: `session.svelte.ts` is a session's page, `list.svelte.ts` the
   Sessions tab, `newSession.svelte.ts` starting one, and `view.svelte.ts` the terminal itself, which `PhoneTerminal.svelte`
   draws. `typing.ts` turns what a phone's keyboard does into what the program is sent (`docs/decisions.md`, "A phone types

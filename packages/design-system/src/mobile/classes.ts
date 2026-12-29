@@ -56,7 +56,8 @@ const tagTone: Record<PhoneTone, string> = {
 	info: 'bg-[var(--ds-info)] text-background',
 	muted: 'bg-secondary text-foreground'
 };
-export const tag = (tone: PhoneTone = 'muted') => `inline-block flex-none rounded-[var(--ds-radius)] px-2 py-[3px] font-sans text-[12px] font-[550] leading-[1.3] ${tagTone[tone]}`;
+/** A long one wraps inside its row, never wider than it. */
+export const tag = (tone: PhoneTone = 'muted') => `inline-block max-w-full flex-none [overflow-wrap:anywhere] rounded-[var(--ds-radius)] px-2 py-[3px] font-sans text-[12px] font-[550] leading-[1.3] ${tagTone[tone]}`;
 
 /* Buttons */
 const btnVariant = {
@@ -98,8 +99,9 @@ export const composerInput = 'h-11 min-h-11 max-h-[140px] min-w-0 flex-1 resize-
 export const composerSend = `grid size-11 flex-none place-items-center rounded-[var(--ds-phone-radius-lg)] bg-primary text-primary-foreground disabled:pointer-events-none disabled:opacity-45 ${tap}`;
 
 /* The bottom sheet: its panel, and what a native <dialog> needs to be one */
-export const sheet = 'max-h-[86%] flex-col pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] rounded-t-[var(--ds-phone-radius-sheet)] border-t border-border bg-popover font-sans text-[15px] leading-[1.5] text-foreground transition-[translate,opacity] duration-[var(--ds-motion-slow)] ease-[var(--ds-ease)] starting:translate-y-[40%] starting:opacity-20';
-export const sheetDialog = 'mt-auto w-full max-w-none overflow-hidden backdrop:bg-black/67 open:flex';
+export const sheet = 'max-h-[calc((100%-var(--phone-hidden-above,0px)-var(--phone-hidden-below,0px))*0.86)] flex-col pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] rounded-t-[var(--ds-phone-radius-sheet)] border-t border-border bg-popover font-sans text-[15px] leading-[1.5] text-foreground transition-[translate,opacity] duration-[var(--ds-motion-slow)] ease-[var(--ds-ease)] starting:translate-y-[40%] starting:opacity-20';
+/** The variables are what the phone's keyboard hides of the window, set by the page around it (lib/phone.svelte.ts). */
+export const sheetDialog = 'top-[var(--phone-hidden-above,0px)] bottom-[var(--phone-hidden-below,0px)] mt-auto w-full max-w-none overflow-hidden backdrop:bg-black/67 open:flex';
 export const sheetHead = 'flex flex-none items-center gap-2 pb-1 pl-4 pr-1.5 pt-2';
 export const sheetTitle = 'min-w-0 flex-1 text-[17px] font-[650] leading-[1.3]';
 /** `flush`: its rows run edge to edge. */

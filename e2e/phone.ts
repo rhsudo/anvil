@@ -42,6 +42,14 @@ export async function onComputer<T>(page: Page, what: () => Promise<T>): Promise
 	}
 }
 
+/** The phone's keyboard, which no Playwright browser has: `covered` pixels of the window's end. It resizes only what is visible. */
+export const keyboard = (page: Page, covered: number) =>
+	page.evaluate((covered) => {
+		const seen = window.visualViewport!;
+		Object.defineProperty(seen, 'height', { configurable: true, get: () => window.innerHeight - covered });
+		seen.dispatchEvent(new Event('resize'));
+	}, covered);
+
 /** A small phone, a large one, and one on its side. */
 const SIZES = [{ width: 375, height: 667 }, { width: 430, height: 932 }, { width: 844, height: 390 }];
 

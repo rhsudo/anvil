@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { expect, test } from './anvil.ts';
 import { editorText, typeIn } from './editor.ts';
 import { api, fake, PLAN, repo, say, screen, setCommands } from './goal.ts';
-import { agents, fits, onComputer, start } from './phone.ts';
+import { agents, fits, keyboard, onComputer, start } from './phone.ts';
 
 test.use({ ...devices['iPhone 15'] });
 
@@ -271,16 +271,16 @@ test('a page without a phone layout says so and opens its desktop version; VS Co
 	const dir = repo();
 	await ok(page, 'LocalService/AddRepo', { path: dir });
 	await agents(page);
-	const session = await setUp(page, dir, 'Sort the notes');
+	const { issue } = await ok(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Sort the notes', body: 'x' });
 	const note = page.getByTestId('no-phone-layout');
 	const open = note.getByRole('button', { name: 'Open the desktop version' });
 
-	// A tab's own page: the note, with the tabs. Nothing of the page is asked of Anvil before its desktop version opens.
+	// The note, with Back to its tab. Nothing of the page is asked of Anvil before its desktop version opens.
 	const asked: string[] = [];
-	page.on('request', (r) => r.url().includes('GoalService/') && asked.push(r.url()));
-	await page.goto('/goals');
+	page.on('request', (r) => r.url().includes('OverviewService/') && asked.push(r.url()));
+	await page.goto('/overview');
 	await expect(note).toContainText('This page has no phone layout yet');
-	await expect(tabs(page)).toBeVisible();
+	await expect(back(page)).toHaveAttribute('href', '/more');
 	await page.waitForTimeout(1000);
 	expect(asked).toEqual([]);
 
@@ -289,8 +289,8 @@ test('a page without a phone layout says so and opens its desktop version; VS Co
 	await expect(note).toHaveCount(0);
 	const card = page.getByRole('link', { name: /Sort the notes/ }).first();
 	await expect(card).toBeVisible();
-	await expect(title(page)).toHaveText('Work');
-	await expect(tabs(page)).toHaveCount(0);
+	await expect(title(page)).toHaveText('Overview');
+	expect(asked).not.toEqual([]);
 	const scrolled = await card.evaluate((e) => {
 		for (let box = e.parentElement; box; box = box.parentElement) {
 			if (box.scrollWidth < 980 || box.clientWidth > innerWidth || getComputedStyle(box).overflowX !== 'auto') continue;
@@ -303,33 +303,27 @@ test('a page without a phone layout says so and opens its desktop version; VS Co
 	// The reader may zoom it: nothing holds the page's scale.
 	expect(await page.locator('meta[name=viewport]').getAttribute('content')).not.toMatch(/maximum-scale|user-scalable/);
 
-	// Back: the note again, with the tabs.
-	await back(page).click();
-	await expect(open).toBeVisible();
-	await expect(page).toHaveURL('/goals');
-	await expect(tabs(page)).toBeVisible();
-
 	// A page opened from there shows its phone layout, and Back returns to the note.
-	await open.click();
 	await card.click();
-	await expect(page).toHaveURL(/\/local\/goal\?id=/);
+	await expect(page).toHaveURL(`/local/issue?id=${issue.id}`);
 	await expect(title(page)).toHaveText('Sort the notes');
-	await expect(page.getByTestId('goal-waits')).toBeVisible();
+	await expect(page.getByTestId('issue-body')).toBeVisible();
 	await expect(open).toHaveCount(0);
 	await back(page).click();
-	await expect(page).toHaveURL('/goals');
+	await expect(page).toHaveURL('/overview');
 	await expect(open).toBeVisible();
 
-	// No tab, and nothing under More, leads to a broken page.
-	for (const url of ['/work', '/overview', '/local', '/']) {
+	// Nothing under More leads to a broken page.
+	for (const url of ['/overview', '/local', '/']) {
 		await page.goto(url);
 		await expect(open, url).toBeVisible();
 	}
 
 	// A computer's window made small keeps the page behind the note: what was typed in it stays, either way.
 	await page.setViewportSize(computer);
-	await page.goto('/goals');
-	const find = page.getByRole('searchbox').or(page.getByPlaceholder(/find|search/i)).first();
+	await page.goto('/local');
+	await page.getByRole('button', { name: '+ Repository' }).click();
+	const find = page.getByLabel('Repository folder');
 	await find.fill('notes to sort');
 	await page.setViewportSize(phone);
 	await expect(open).toBeVisible();
@@ -344,7 +338,6 @@ test('a page without a phone layout says so and opens its desktop version; VS Co
 	await page.goto(`/workbench?path=${encodeURIComponent(dir)}`);
 	await expect(page.getByTestId('open-on-computer')).toContainText('Open VS Code on a computer');
 	await expect(page.getByRole('button')).toHaveCount(0);
-	await ok(page, 'TerminalService/CancelSession', { id: session });
 	await api(page, 'LocalService/RemoveRepo', { path: dir });
 });
 
@@ -361,7 +354,7 @@ test('the frame downloads no terminal on a phone, and Sessions and More show in 
 		await page.goto(url);
 		await expect(content).toBeVisible();
 	}
-	await page.goto('/goals');
+	await page.goto('/overview');
 	await expect(page.getByTestId('no-phone-layout')).toBeVisible();
 	await page.waitForTimeout(1000);
 	expect(terminals).toEqual([]);
@@ -532,6 +525,122 @@ test("targets are 44 px, nothing scrolls sideways and fields don't zoom, at thre
 
 	for (const id of [planner, asker, writer, agent]) await ok(page, 'TerminalService/CancelSession', { id });
 	for (const path of [dir, other]) await api(page, 'LocalService/RemoveRepo', { path });
+});
+
+test('every Work page fits the phone', async ({ page }) => {
+	test.setTimeout(300_000);
+	const dir = repo();
+	await ok(page, 'LocalService/AddRepo', { path: dir });
+	await agents(page);
+	const heavy: string[] = [];
+	const watch = async (r: { url(): string; text(): Promise<string> }) => {
+		if (!/\.js(\?|$)/.test(r.url())) return;
+		const code = await r.text().catch(() => '');
+		heavy.push(...['xterm-helper-textarea', 'monaco-editor', 'monaco-workbench'].filter((word) => code.includes(word)));
+	};
+	const button = (name: string | RegExp) => page.getByRole('button', { name, exact: true });
+	const sheet = (name: string) => page.getByRole('dialog', { name, exact: true });
+
+	// What is long: titles, a word with no break, a path, a table.
+	const long = `Sort ${'the notes by the day they were written '.repeat(4)}`.trim();
+	const word = 'without-a-break'.repeat(12);
+	const body = `In \`packages/${word}/state.svelte.ts\` and /Users/${word}.\n\n| Size | A long heading | Another long heading | And one more |\n| --- | --- | --- | --- |\n| Big | ${word} | Slow | Slow |\n\n\`\`\`\n${word}\n\`\`\`\n`;
+	const lane = (await ok(page, 'IssueService/CreateLane', { cwd: dir, name: `Finding ${word}` })).lane.id as string;
+	await ok(page, 'IssueService/SetLaneGoal', { id: lane, goal: body });
+	const issue = async (title: string, type: string) => {
+		const id = (await ok(page, 'IssueService/CreateIssue', { cwd: dir, type, title, body })).issue.id as string;
+		await ok(page, 'IssueService/SetIssueLane', { id, laneId: lane });
+		return id;
+	};
+	const work = await issue(long, 'work');
+	for (const title of [`Fix ${word}`, `Fix ${long}`]) {
+		const id = await issue(title, 'bug');
+		await ok(page, 'IssueService/SetIssueReady', { id, ready: true });
+		await ok(page, 'WorkService/AddWork', { issueId: id, oneShot: true });
+	}
+	const session = (await ok(page, 'GoalService/StartSetup', { issueId: work, kind: 'claude' })).sessionId as string;
+	const goals = (await ok(page, 'GoalService/ListGoals', {})).goals as { id: string; issueId: string }[];
+	const goal = goals.find((g) => g.issueId === work)!.id;
+	// Its plan, with a diagram and a wide table, waits.
+	const planner = await plan(page, dir);
+	const planned = ((await ok(page, 'GoalService/ListGoals', {})).goals as { id: string; sessionId: string }[]).find((g) => g.sessionId === planner)!.id;
+
+	page.on('response', watch);
+	const issuePage = `/local/issue?id=${work}`;
+	const goalPage = `/local/goal?id=${goal}`;
+	const pages: Record<string, Locator> = {
+		'/issues': page.getByTestId('board-card').first(),
+		'/goals': page.getByTestId('goal-row').first(),
+		'/work': page.getByTestId('work-item').first(),
+		'/new-issue': page.getByRole('textbox', { name: 'The problem' }),
+		[issuePage]: page.getByTestId('issue-body'),
+		[goalPage]: page.getByTestId('goal-waits'),
+		[`${goalPage}&tab=decisions`]: button('Add a correction'),
+		[`/local/goal?id=${planned}`]: page.getByRole('link', { name: 'Read it' }),
+		[`/lane?id=${lane}`]: page.getByTestId('lane-goal'),
+		[`/lane?id=${lane}&tab=issues`]: button('Add an issue'),
+		[`/lane?id=${lane}&tab=progress`]: page.getByTestId('lane-section'),
+		[`/lane?id=${lane}&tab=activity`]: page.getByTestId('lane-section')
+	};
+	for (const [url, shows] of Object.entries(pages)) {
+		await page.goto(url);
+		await expect(shows, url).toBeVisible();
+		await fits(page, url);
+	}
+	await page.goto(`/local/goal?id=${planned}`);
+	await page.getByRole('link', { name: 'Read it' }).tap();
+	await expect(page.getByTestId('goal-card')).toBeVisible();
+	await fits(page, "a goal's plan");
+	await page.goto('/issues');
+	await button('View and filters').tap();
+	await sheet('View and filters').getByLabel('Show as').selectOption({ label: 'Board' });
+	await sheet('View and filters').getByRole('button', { name: 'Done' }).tap();
+	await expect(page.locator('[data-pager]')).toBeVisible();
+	await fits(page, 'the board');
+
+	// Each form, with the keyboard up: its field and its button can be reached above it.
+	const above = async (form: string, field: Locator, go: Locator) => {
+		await field.focus();
+		await keyboard(page, 300);
+		// The sheet's slide.
+		await page.waitForTimeout(350);
+		const line = page.viewportSize()!.height - 300;
+		for (const [what, at] of [['field', field], ['button', go]] as const) {
+			await at.scrollIntoViewIfNeeded();
+			const { y, height } = (await at.boundingBox())!;
+			expect.soft(y, `${form}: its ${what} is under the top`).toBeGreaterThanOrEqual(0);
+			// A tall text box: its first lines.
+			expect.soft(y + Math.min(height, 96), `${form}: its ${what} is above the keyboard`).toBeLessThanOrEqual(line);
+		}
+		await keyboard(page, 0);
+	};
+	/** The form in the sheet that `open` leads to. */
+	const inSheet = async (url: string, open: Locator[], name: string, field: string, go: string) => {
+		await page.goto(url);
+		for (const tapped of open) await tapped.tap();
+		await above(name, sheet(name).getByLabel(field, { exact: true }), sheet(name).getByRole('button', { name: go, exact: true }));
+	};
+	await page.goto('/new-issue');
+	await above('New issue', page.getByRole('textbox', { name: 'The problem' }), button('Save as written'));
+	await page.goto(issuePage);
+	await above('a comment', page.getByRole('textbox', { name: 'Write a comment' }), button('Send'));
+	await page.goto(`/lane?id=${lane}`);
+	await button('Edit').tap();
+	await above("a lane's goal", page.getByLabel('Lane goal (markdown)'), button('Save'));
+	const issueMenu = button('Issue actions');
+	await inSheet(issuePage, [issueMenu, button('Edit title and text')], 'Edit issue', 'Title', 'Save');
+	await inSheet(issuePage, [issueMenu, button('Park…')], 'Park issue', 'Reason', 'Park');
+	await inSheet(issuePage, [button('Link a pull request')], 'Link a pull request', 'Pull request url', 'Link');
+	await inSheet(issuePage, [button(/^Lane/)], 'Lane', 'New lane', 'Add lane');
+	await inSheet('/issues', [button(`Repository actions: ${basename(dir)}`).first(), button('New lane')], 'New lane', 'Name', 'Save');
+	await inSheet(`${goalPage}&tab=decisions`, [button('Add a correction')], 'Add a correction', 'Correction', 'Add');
+	// A goal in setup is ended in its session; once cancelled, on its page.
+	await ok(page, 'TerminalService/CancelSession', { id: session });
+	await inSheet(goalPage, [button('Goal actions'), button('End goal here…')], 'End goal here', 'Why it ends here', 'End goal');
+
+	expect(heavy, 'no terminal, editor or VS Code code').toEqual([]);
+	await ok(page, 'TerminalService/CancelSession', { id: planner });
+	await api(page, 'LocalService/RemoveRepo', { path: dir });
 });
 
 test("the phone's pages load no VS Code, editor or terminal code", async ({ page }) => {

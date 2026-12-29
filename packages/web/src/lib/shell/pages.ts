@@ -6,7 +6,7 @@ import { openOf } from '#lib/inbox/machine.ts';
 
 export type PhoneTab = 'inbox' | 'work' | 'review' | 'sessions' | 'more';
 
-/** The five tabs, each with its own page. */
+/** The five tabs, each with its own page. Work opens on its section used last (Phone.svelte). */
 export const TABS = [
 	{ id: 'inbox', label: 'Inbox', icon: 'inbox', href: '/inbox' },
 	{ id: 'work', label: 'Work', icon: 'target', href: '/issues' },
@@ -30,8 +30,8 @@ export interface PhonePage {
 const PAGES: Record<RouteId, PhonePage> = {
 	'/inbox': { tab: 'inbox', name: 'Inbox', root: true, layout: 'ready' },
 	'/issues': { tab: 'work', name: 'Work', root: true, layout: 'ready' },
-	'/goals': { tab: 'work', name: 'Work', root: true, layout: 'ANVIL-445' },
-	'/work': { tab: 'work', name: 'Work', root: true, layout: 'ANVIL-445' },
+	'/goals': { tab: 'work', name: 'Work', root: true, layout: 'ready' },
+	'/work': { tab: 'work', name: 'Work', root: true, layout: 'ready' },
 	'/new-issue': { tab: 'work', name: 'New issue', layout: 'ready' },
 	'/lane': { tab: 'work', name: 'Lane', layout: 'ready' },
 	'/local/issue': { tab: 'work', name: 'Issue', layout: 'ready' },

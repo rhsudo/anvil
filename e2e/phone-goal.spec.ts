@@ -187,10 +187,12 @@ test('what the goal waits for comes first with its button', async ({ page }) => 
 	await changed(page, (got) => Object.assign(got.goal, { progress: 'done', state: 'done' }));
 	await says('Done', 'Every group is in.', 'Continue as new goal');
 
-	// Quiet mode says why there is nothing.
-	await ok(page, 'SettingsService/SetMode', { mode: 'MODE_QUIET' });
-	await expect(page.getByText('Goals are hidden in Quiet mode.')).toBeVisible();
-	await expect(waits(page)).toHaveCount(0);
+	// Quiet and Pair modes say why there is nothing.
+	for (const mode of ['Quiet', 'Pair']) {
+		await ok(page, 'SettingsService/SetMode', { mode: `MODE_${mode.toUpperCase()}` });
+		await expect(page.getByText(`Goals are hidden in ${mode} mode.`)).toBeVisible();
+		await expect(waits(page)).toHaveCount(0);
+	}
 	await ok(page, 'SettingsService/SetMode', { mode: 'MODE_ASSISTANT' });
 	await end(page, dir);
 });
@@ -443,4 +445,76 @@ test('a step that finishes shows without a reload', async ({ page, browser, base
 	expect(await page.evaluate(() => 'same' in window)).toBe(true);
 	await computer.close();
 	await end(page, dir);
+});
+
+test('goals are listed by tab and searched', async ({ page }) => {
+	test.setTimeout(150_000);
+	// One ended, one whose setup was cancelled, then two in setup.
+	const ended = await ready(page);
+	await expect.poll(async () => (await api(page, 'GoalService/EndGoal', { id: ended.goal, reason: 'Not needed.' })).ok(), { timeout: 30_000 }).toBe(true);
+	// In a project, so the next issues have keys.
+	const { project } = await ok(page, 'IssueService/CreateProject', { name: 'Notes', prefix: 'NOTE' });
+	await ok(page, 'IssueService/LinkProjectRepo', { projectId: project.id, path: ended.dir });
+	const setUp = async (title: string) => {
+		const { issue } = await ok(page, 'IssueService/CreateIssue', { cwd: ended.dir, type: 'work', title, body: 'x' });
+		const { sessionId } = await ok(page, 'GoalService/StartSetup', { issueId: issue.id, kind: 'claude' });
+		return { key: issue.key as string, issue: issue.id as string, session: sessionId as string };
+	};
+	const cancelled = await setUp('Print the notes');
+	await ok(page, 'TerminalService/CancelSession', { id: cancelled.session });
+	await expect.poll(async () => (await get(page, (await goalFor(page, cancelled.issue))!)).goal.progress).toBe('setup_cancelled');
+	const older = await setUp('Sort the notes');
+	await setUp('Colour the notes');
+
+	await page.goto('/goals');
+	const tabs = page.getByRole('navigation', { name: 'Goals', exact: true });
+	const tab = (name: string) => tabs.getByRole('button', { name: new RegExp(`^${name}`) });
+	const rows = page.getByTestId('goal-row');
+	// The counts are of every goal, the other tests' too.
+	const counted = async (name: string, holds: string[]) => {
+		const { goals } = await ok(page, 'GoalService/ListGoals', {});
+		await expect(tab(name)).toHaveText(new RegExp(`${name}\\s*${goals.filter((g: { progress: string }) => holds.includes(g.progress)).length}$`));
+	};
+	await counted('Active', ['setup', 'ready']);
+	await counted('Finished', ['done', 'ended']);
+	await counted('Cancelled', ['setup_cancelled']);
+	await expect(tab('Active')).toHaveAttribute('aria-current', 'page');
+	// Newest first.
+	await expect(rows.first()).toContainText('Colour the notes');
+	await expect(rows.nth(1)).toContainText('Sort the notes');
+	await fits(page, 'the goals');
+	await tab('Cancelled').tap();
+	await expect(rows).toHaveText([/Print the notes/]);
+	await tab('Finished').tap();
+	await expect(rows.first()).toContainText('ended');
+
+	// A search by title, by issue key, and with no match; closed, it filters nothing.
+	await tab('Active').tap();
+	const all = await rows.count();
+	await button(page, 'Search').tap();
+	const search = page.getByRole('searchbox', { name: 'Search goals' });
+	await expect(search).toBeFocused();
+	await search.fill('colour');
+	await expect(rows).toHaveText([/Colour the notes/]);
+	await expect(tab('Active')).toHaveText(/Active\s*1$/);
+	await search.fill(older.key.toLowerCase());
+	await expect(rows).toHaveText([/Sort the notes/]);
+	await search.fill('no such goal');
+	await expect(rows).toHaveCount(0);
+	await expect(page.getByText('No goal matches “no such goal”.')).toBeVisible();
+	await fits(page, 'a search with no match');
+	await button(page, 'Search').tap();
+	await expect(search).toHaveCount(0);
+	await expect(rows).toHaveCount(all);
+
+	await rows.filter({ hasText: 'Sort the notes' }).tap();
+	await expect(page).toHaveURL(/\/local\/goal\?id=/);
+	await expect(title(page)).toHaveText('Sort the notes');
+	// In setup with nothing to decide yet, its session is one tap away.
+	await region(page, 'Properties').getByRole('button', { name: 'Open the setup session' }).tap();
+	await expect(page).toHaveURL(`/local/terminal?id=${older.session}`);
+	await back(page).tap();
+	await back(page).tap();
+	await expect(page).toHaveURL('/goals');
+	await end(page, ended.dir);
 });

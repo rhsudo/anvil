@@ -404,13 +404,15 @@ test('a goal is set up and a pull request linked', async ({ page }) => {
 	await expect(state(page)).toHaveText('in progress');
 	await api(page, 'TerminalService/CancelSession', { id: shell });
 
-	// Quiet mode: no goal, no agent; work by hand stays.
-	await ok(page, 'SettingsService/SetMode', { mode: 'MODE_QUIET' });
+	// Quiet and Pair modes: no goal, no agent; work by hand stays.
 	try {
-		await page.reload();
-		await expect(button(page, 'Start work in a worktree')).toBeVisible();
-		await expect(region(page, 'Goal')).toHaveCount(0);
-		await expect(region(page, 'Queue').getByLabel('Agent', { exact: true })).toHaveCount(0);
+		for (const mode of ['MODE_QUIET', 'MODE_PAIR']) {
+			await ok(page, 'SettingsService/SetMode', { mode });
+			await page.reload();
+			await expect(button(page, 'Start work in a worktree')).toBeVisible();
+			await expect(region(page, 'Goal')).toHaveCount(0);
+			await expect(region(page, 'Queue').getByLabel('Agent', { exact: true })).toHaveCount(0);
+		}
 	} finally {
 		await ok(page, 'SettingsService/SetMode', { mode: 'MODE_ASSISTANT' });
 	}

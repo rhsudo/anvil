@@ -23,11 +23,13 @@ const moved = createSubscriber((update) => {
 
 /**
  * Where the phone's keyboard leaves the page visible, as a style: opening, it covers the window's end and may move the
- * page, and resizes neither. Nothing without a keyboard, or on a page the reader zoomed.
+ * page, and resizes neither. A sheet lies over the page, so it gets what is hidden above and below as two variables
+ * (`sheetDialog`, the design system's). Nothing without a keyboard, or on a page the reader zoomed.
  */
 export function aboveKeyboard(): string | undefined {
 	moved();
 	const seen = window.visualViewport;
 	if (!seen || Math.abs(seen.scale - 1) > 0.01 || window.innerHeight - seen.height < 1) return undefined;
-	return `height: ${seen.height}px; top: ${seen.offsetTop}px`;
+	const below = Math.max(0, window.innerHeight - seen.height - seen.offsetTop);
+	return `height: ${seen.height}px; top: ${seen.offsetTop}px; --phone-hidden-above: ${seen.offsetTop}px; --phone-hidden-below: ${below}px`;
 }

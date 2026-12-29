@@ -105,6 +105,8 @@ export class GoalPage {
 			? this.proposedBy((this.got?.stages ?? []).findLast((s) => ['interview', 'facts', 'plan'].includes(s.stage))?.json ?? '')
 			: undefined
 	);
+	/** The session that sets it up, while one does: its own, or the repository's. */
+	readonly setupSession = $derived(this.g?.progress === 'setup' ? this.g.sessionId || this.card?.sessionId || this.talksWith?.id : undefined);
 	/** The goal's issue's Anvil key, read once per issue (not on each poll): a key, once set, never changes. */
 	issueKey = $state('');
 	readonly #issueId = $derived(this.g?.issueId ?? '');
