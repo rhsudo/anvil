@@ -4,7 +4,6 @@ import { choose, combobox } from "./combobox.ts";
 import type { Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { chmodSync, writeFileSync } from "node:fs";
-import { createConnection } from "node:net";
 import { basename, join } from "node:path";
 import { scratch } from "./scratch.ts";
 import { toSessionPage } from "./dock.ts";
@@ -514,26 +513,7 @@ test("a tab says that Anvil's messages wait on unsent text", async ({
   }
 });
 
-/** The `anvil pty` helper's PID, asked over its socket beside this run's database (playwright.config.ts). */
-function helperPid(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const sock = createConnection(
-      join(process.env.ANVIL_E2E_DATA!, "pty.sock"),
-    );
-    let got = "";
-    sock.on("connect", () => sock.write('{"op":"hello"}\n'));
-    sock.on("data", (d) => {
-      got += d.toString();
-      if (got.includes("\n")) {
-        sock.end();
-        resolve((JSON.parse(got) as { hello: { pid: number } }).hello.pid);
-      }
-    });
-    sock.on("error", reject);
-  });
-}
-
-test("after the terminal helper crashes, an agent session shows its last screen and resumes its conversation", async ({
+test("once stopped, an agent session shows its last screen and resumes its conversation", async ({
   page,
 }) => {
   await setCommands(page, fake);
@@ -564,7 +544,7 @@ test("after the terminal helper crashes, an agent session shows its last screen 
       .click();
     await page.goto(expand);
 
-    process.kill(await helperPid(), "SIGKILL");
+    await page.getByRole("button", { name: "Stop" }).click();
     await expect(page.getByTestId("last-screen")).toContainText(
       "you said: remember me",
     );

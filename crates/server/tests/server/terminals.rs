@@ -613,11 +613,18 @@ async fn the_helper_leaves_when_no_session_is_left() {
     assert_ne!(helper_pid(dir.path()).await, pid);
 }
 
-#[tokio::test]
-async fn a_crashed_helper_ends_its_sessions_and_resume_reopens_the_conversation() {
+/// ANVIL-476: a helper that dies under a running Anvil. Its agents reopen, one cut off mid-turn goes on; a shell has no
+/// conversation; an agent that had only just started ends, so one that kills the helper isn't started again and again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_helper_reopens_its_agents_while_anvil_runs() {
     pty_or_skip!();
     let (dir, base) = setup().await;
     let agent = start(&base, dir.path(), "first").await;
+    let fresh = start(&base, dir.path(), "second").await;
+    let issue = start_issue(&base, dir.path()).await;
+    for id in [&agent, &fresh, &issue] {
+        read_until(&mut view(&base, id).await, "ready").await;
+    }
     let (_, r) = call(
         &base,
         "TerminalService/StartTerminal",
@@ -625,62 +632,49 @@ async fn a_crashed_helper_ends_its_sessions_and_resume_reopens_the_conversation(
     )
     .await;
     let shell = r["session"]["id"].as_str().unwrap().to_owned();
-    let mut s = view(&base, &agent).await;
-    read_until(&mut s, "ready").await;
-    type_in(&mut s, "on screen when it died\r").await;
-    read_until(&mut s, "on screen when it died").await;
+    let mut s = view(&base, &shell).await;
+    type_in(&mut s, "echo died-$((40 + 2))\r").await;
+    read_until(&mut s, "died-42").await;
+    log_turn(&dir.path().join(ANVILS_LOGS), &issue, true);
+    let pool = anvil_server::open_db(&dir.path().join("anvil.db"))
+        .await
+        .unwrap();
+    let ahead = chrono::Utc::now().timestamp_millis() + 60_000;
+    for (id, started) in [(&agent, 1), (&issue, 1), (&fresh, ahead)] {
+        sqlx::query("UPDATE terminals SET started_ms = ? WHERE id = ?")
+            .bind(started)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
     // The screen is saved on the next list (every 2 s) before the crash.
     tokio::time::sleep(Duration::from_millis(2500)).await;
 
     let pid = helper_pid(dir.path()).await;
     // SAFETY: kills the test's own helper.
     unsafe { libc::kill(pid as i32, libc::SIGKILL) };
-    let l = list_until(&base, |l| {
-        l.len() == 2 && l.iter().all(|s| s["endedAt"].is_string())
-    })
-    .await;
-    let by_id = |id: &str| l.iter().find(|s| s["id"] == id).unwrap().clone();
-    let a = by_id(&agent);
-    assert_eq!(a["resumable"], true);
+    for id in [&agent, &issue] {
+        until_resumed(&base, id).await;
+    }
+    rounds().await;
+    assert!(!screen(&base, &agent).await.contains("continue"));
+    assert!(screen(&base, &issue).await.contains("continue"));
+    let s = session_until(&base, &fresh, |_| true).await;
+    assert!(s["endedAt"].is_string() && s["resumable"] == true, "{s}");
+    let s = session_until(&base, &shell, |_| true).await;
     assert!(
-        a["lastScreen"]
-            .as_str()
-            .unwrap()
-            .contains("on screen when it died"),
-        "{a}"
+        s["endedAt"].is_string() && s.get("resumable").is_none(),
+        "{s}"
     );
-    assert!(
-        by_id(&shell).get("resumable").is_none(),
-        "a shell has no conversation"
-    );
+    assert!(s["lastScreen"].as_str().unwrap().contains("died-42"), "{s}");
     let (status, _) = call(
         &base,
         "TerminalService/ResumeTerminal",
         json!({ "id": shell }),
     )
     .await;
-    assert_ne!(status, 200);
-
-    // Resume relaunches the CLI with its resume flag and the same id, in the same row.
-    let (status, r) = call(
-        &base,
-        "TerminalService/ResumeTerminal",
-        json!({ "id": agent }),
-    )
-    .await;
-    assert_eq!(status, 200, "{r}");
-    list_until(&base, |l| {
-        l.iter().any(|s| s["id"] == agent && s["running"] == true)
-    })
-    .await;
-    let mut s = view(&base, &agent).await;
-    let out = read_until(&mut s, "ready").await;
-    assert!(
-        out.replace("\r\n", "").contains(&format!(
-            "/terminal/claude-repo-settings.json|--resume|{agent}|"
-        )),
-        "{out:?}"
-    );
+    assert_ne!(status, 200, "a shell has no conversation");
 }
 
 #[tokio::test]
@@ -2144,16 +2138,242 @@ async fn rounds() {
 /// Everything session `id` was typed since it started, `rounds` later.
 async fn typed(a: &support::goals::Anvil, id: &str) -> String {
     rounds().await;
-    let mut s = view(&a.base, id).await;
+    screen(&a.base, id).await
+}
+
+/// Everything on session `id`'s screen now.
+async fn screen(base: &str, id: &str) -> String {
+    let mut s = view(base, id).await;
     type_in(&mut s, "the-end\r").await;
     read_until(&mut s, "the-end").await
+}
+
+/// Where a purpose session's Claude Code keeps its logs, beside the database.
+const ANVILS_LOGS: &str = "cli/claude/projects/test";
+
+/// A folder of its own among the reader's Claude Code logs, where an ordinary session writes: it runs their setup.
+/// Removed when dropped.
+fn readers_logs() -> tempfile::TempDir {
+    let config = match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(dir) if !dir.is_empty() => dir.into(),
+        _ => dirs::home_dir().unwrap().join(".claude"),
+    };
+    let projects = config.join("projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    tempfile::Builder::new()
+        .prefix("anvil-test-")
+        .tempdir_in(projects)
+        .unwrap()
+}
+
+/// Claude Code's log of session `id` in `folder`: cut off in a tool call when `mid_turn`, else its turn over.
+fn log_turn(folder: &std::path::Path, id: &str, mid_turn: bool) {
+    let (stop, part) = match mid_turn {
+        true => (
+            "tool_use",
+            json!({ "type": "tool_use", "name": "Read", "input": {} }),
+        ),
+        false => ("end_turn", json!({ "type": "text", "text": "Done." })),
+    };
+    let entry = json!({ "type": "assistant", "timestamp": "2026-12-29T10:00:00.000Z",
+        "message": { "role": "assistant", "stop_reason": stop, "content": [part] } });
+    std::fs::create_dir_all(folder).unwrap();
+    std::fs::write(folder.join(format!("{id}.jsonl")), format!("{entry}\n")).unwrap();
+}
+
+/// What the last Anvil left as the Mac went down: its database, in `mode`, and the socket file of a helper that is gone.
+async fn after_a_restart(mode: &str) -> (tempfile::TempDir, sqlx::SqlitePool) {
+    anvil_server::local::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
+    let dir = tempfile::tempdir().unwrap();
+    // Dropped, a listener leaves its file, and connecting to it is refused.
+    drop(std::os::unix::net::UnixListener::bind(dir.path().join("pty.sock")).unwrap());
+    let pool = anvil_server::open_db(&dir.path().join("anvil.db"))
+        .await
+        .unwrap();
+    let commands = json!({ "claude": FAKE, "pi": FAKE }).to_string();
+    for (key, value) in [("terminals", commands.as_str()), ("mode", mode)] {
+        sqlx::query("INSERT INTO settings (key, value) VALUES (?, ?)")
+            .bind(key)
+            .bind(value)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    (dir, pool)
+}
+
+/// A session's row, still open: nothing recorded its end.
+async fn left_open(
+    pool: &sqlx::SqlitePool,
+    cwd: &std::path::Path,
+    id: &str,
+    kind: &str,
+    purpose: &str,
+    state: Option<&str>,
+) {
+    sqlx::query(
+        "INSERT INTO terminals (id, kind, cwd, argv, agent_session_id, started_ms, purpose, state) \
+         VALUES (?, ?, ?, '[]', ?, 1, ?, ?)",
+    )
+    .bind(id)
+    .bind(kind)
+    .bind(cwd.to_str().unwrap())
+    .bind(if kind == "shell" { "" } else { id })
+    .bind(purpose)
+    .bind(state)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// ANVIL-476: the Mac restarted. What ran reopens, and only what was mid-turn is told to continue, never the repository
+/// session. A shell, and what the reader had stopped or paused, stay down.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_helper_reopens_what_ran_when_anvil_starts() {
+    pty_or_skip!();
+    let (dir, pool) = after_a_restart("assistant").await;
+    let (anvils, readers) = (dir.path().join(ANVILS_LOGS), readers_logs());
+    let running = Some("running");
+    for (id, kind, purpose, state) in [
+        ("work-busy", "claude", "work", running),
+        ("work-idle", "claude", "work", running),
+        ("repo-busy", "claude", "repo", running),
+        ("own-busy", "claude", "", None),
+        ("own-idle", "claude", "", None),
+        ("pi-busy", "pi", "", None),
+        ("shell", "shell", "", None),
+        ("stopped", "claude", "", None),
+        ("paused", "claude", "work", Some("paused")),
+    ] {
+        left_open(&pool, dir.path(), id, kind, purpose, state).await;
+    }
+    for (folder, id, mid_turn) in [
+        (anvils.as_path(), "work-busy", true),
+        (&anvils, "work-idle", false),
+        (&anvils, "paused", true),
+        (readers.path(), "repo-busy", true),
+        (readers.path(), "own-busy", true),
+        (readers.path(), "own-idle", false),
+        (readers.path(), "stopped", true),
+    ] {
+        log_turn(folder, id, mid_turn);
+    }
+    // pi told Anvil where its conversation is.
+    let pi = dir.path().join("elsewhere_pi-busy.jsonl");
+    let header = json!({ "type": "session", "version": 3, "id": "pi-busy" });
+    let user = json!({ "type": "message", "timestamp": "2026-12-29T10:00:00.000Z",
+        "message": { "role": "user", "content": [{ "type": "text", "text": "Go on." }] } });
+    std::fs::write(&pi, format!("{header}\n{user}\n")).unwrap();
+    sqlx::query("UPDATE terminals SET agent_session_file = ? WHERE id = 'pi-busy'")
+        .bind(pi.to_str().unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Still to be typed as the Mac went down, for a turn that has ended since.
+    sqlx::query("UPDATE terminals SET wake = 'continue' WHERE id = 'own-idle'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE terminals SET ended_ms = 2 WHERE id = 'stopped'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let base = serve(&dir.path().join("anvil.db")).await;
+    let ran = [
+        ("work-busy", true),
+        ("work-idle", false),
+        ("repo-busy", false),
+        ("own-busy", true),
+        ("own-idle", false),
+        ("pi-busy", true),
+    ];
+    for (id, _) in ran {
+        // Not the open row as it was left, which shows running until the first round.
+        session_until(&base, id, |s| {
+            s["running"] == true && s["startedAt"] != "1970-01-01T00:00:00.001Z"
+        })
+        .await;
+    }
+    rounds().await;
+    for (id, told) in ran {
+        let got = screen(&base, id).await;
+        assert_eq!(got.contains("continue"), told, "{id}: {got}");
+    }
+    for id in ["shell", "stopped", "paused"] {
+        let s = session_until(&base, id, |_| true).await;
+        assert!(
+            s["endedAt"].is_string() && s.get("running").is_none(),
+            "{s}"
+        );
+    }
+    let s = session_until(&base, "paused", |_| true).await;
+    assert_eq!(s["state"], "paused");
+}
+
+/// ANVIL-476: the Mac restarted in Quiet mode, with another session paused by the queue's Stop: each stays down until
+/// what holds it lets go, then goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_helper_reopens_nothing_until_quiet_mode_and_the_queue_let_go() {
+    pty_or_skip!();
+    let (dir, pool) = after_a_restart("quiet").await;
+    let (anvils, readers) = (dir.path().join(ANVILS_LOGS), readers_logs());
+    for (id, purpose, state) in [
+        ("quiet-work", "work", Some("running")),
+        ("quiet-own", "", None),
+        ("held", "work", Some("paused")),
+    ] {
+        left_open(&pool, dir.path(), id, "claude", purpose, state).await;
+    }
+    log_turn(&anvils, "quiet-work", true);
+    log_turn(readers.path(), "quiet-own", true);
+    // Stop's marks; the Mac went down before its exit was recorded.
+    sqlx::query(
+        "UPDATE terminals SET reopen = 1, queue_held = 1, was_working = 1 WHERE id = 'held'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (base, _, terminals, _) = support::serve_with(&dir.path().join("anvil.db"), None).await;
+    let down = async |id: &str| {
+        let s = session_until(&base, id, |_| true).await;
+        assert!(
+            s["endedAt"].is_string() && s.get("running").is_none(),
+            "{s}"
+        );
+    };
+    rounds().await;
+    for id in ["quiet-work", "quiet-own", "held"] {
+        down(id).await;
+    }
+    let (status, r) = call(
+        &base,
+        "SettingsService/SetMode",
+        json!({ "mode": "MODE_ASSISTANT" }),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    for id in ["quiet-work", "quiet-own"] {
+        until_resumed(&base, id).await;
+    }
+    rounds().await;
+    for id in ["quiet-work", "quiet-own"] {
+        let got = screen(&base, id).await;
+        assert!(got.contains("continue"), "{id}: {got}");
+    }
+    down("held").await;
+    terminals.queue_resume(vec!["held".into()]).await.unwrap();
+    until_resumed(&base, "held").await;
+    rounds().await;
+    assert!(screen(&base, "held").await.contains("continue"));
 }
 
 /// ANVIL-318: back from Quiet mode, only a session that was mid-turn is told to continue, purpose or ordinary, and never
 /// the reader's repository session. A line that waited for a session already is still typed, with `continue` or without.
 #[tokio::test(flavor = "multi_thread")]
 async fn anvil_pause_types_continue_only_into_a_session_that_was_working() {
-    use crate::stalled_model::{claude_awaiting, claude_tool_running};
+    use crate::stalled_model::claude_tool_running;
     pty_or_skip!();
     let a = paused_setup().await;
     let cwd = a.work.path();
@@ -2174,8 +2394,9 @@ async fn anvil_pause_types_continue_only_into_a_session_that_was_working() {
     }
     let now = chrono::Utc::now().timestamp_millis();
     claude_tool_running(&a, &working, now);
-    claude_awaiting(&a, &ordinary, now);
-    claude_awaiting(&a, &repo, now);
+    let readers = readers_logs();
+    log_turn(readers.path(), &ordinary, true);
+    log_turn(readers.path(), &repo, true);
 
     // Unsent text holds the line back, so it is still waiting when the pause comes.
     for id in [&working, &idle] {

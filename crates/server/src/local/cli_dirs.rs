@@ -883,7 +883,7 @@ fn reader_memory(cwd: &Path) -> Option<PathBuf> {
 }
 
 /// The reader's own Claude Code folder.
-fn reader_config() -> Option<PathBuf> {
+pub(crate) fn reader_config() -> Option<PathBuf> {
     match std::env::var_os("CLAUDE_CONFIG_DIR") {
         Some(dir) if !dir.is_empty() => Some(dir.into()),
         _ => Some(dirs::home_dir()?.join(".claude")),

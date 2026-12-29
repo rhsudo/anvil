@@ -3,8 +3,8 @@
 //! The sessions themselves live in the `anvil pty` helper (`pty.rs`), so they outlive an Anvil restart. This side
 //! starts the helper on the first session, keeps the rows (`terminals`), lists them to pages on a watch channel, and
 //! proxies each browser view (the WebSocket, `socket`) to the helper. Every 2 s it asks the helper what runs, saves
-//! changed screens, and records sessions that ended. A helper that is gone (crashed, machine rebooted) ends its
-//! sessions; Claude Code and pi ones can be resumed by their conversation id.
+//! changed screens, and records sessions that ended. A lost helper (crashed, machine rebooted) takes its sessions with
+//! it: the Claude Code and pi ones reopen by their conversation id, as after Anvil's own pause (`reopen_due`).
 
 use crate::local::cli_dirs::CliDirs;
 use std::collections::HashMap;
@@ -2286,19 +2286,30 @@ impl TerminalsServer {
 
     /// Marks a running session Anvil is about to pause: reopened later, held by the queue's Stop when `queue`, and told
     /// to continue then if it is mid-turn now. The reader's own repository session is never told.
-    async fn mark_paused(&self, id: &str, queue: bool) -> Result<(), AppError> {
+    async fn mark_paused(&self, id: &str, queue: bool) -> Result<(), sqlx::Error> {
+        use crate::local::session_log;
         use anvil_core::local::transcript::LastEntry;
         let pool = &self.shared.pool;
-        let (kind, purpose, conversation): (String, String, String) =
-            sqlx::query_as("SELECT kind, purpose, agent_session_id FROM terminals WHERE id = ?")
-                .bind(id)
-                .fetch_one(pool)
-                .await?;
-        let working = Purpose::parse(&purpose) != Some(Purpose::Repo)
-            && matches!(
-                crate::local::session_log::last_entry(pool, &kind, &conversation),
-                Some(LastEntry::ToolRunning { .. } | LastEntry::AwaitingModel { .. })
-            );
+        let (kind, purpose, conversation, file): (String, String, String, String) = sqlx::query_as(
+            "SELECT kind, purpose, agent_session_id, agent_session_file FROM terminals WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_one(pool)
+        .await?;
+        let last = match (Purpose::parse(&purpose), Kind::parse(&kind)) {
+            (Some(Purpose::Repo), _) => None,
+            // It runs the reader's own setup, so its log is theirs too; pi says where.
+            (Some(Purpose::Ordinary), Some(Kind::Claude)) => {
+                crate::local::cli_dirs::reader_config()
+                    .and_then(|config| session_log::readers_last_entry(&config, &conversation))
+            }
+            (Some(Purpose::Ordinary), _) => session_log::last_entry_at(Path::new(saved(&file))),
+            _ => session_log::last_entry(pool, &kind, &conversation),
+        };
+        let working = matches!(
+            last,
+            Some(LastEntry::ToolRunning { .. } | LastEntry::AwaitingModel { .. })
+        );
         sqlx::query(
             "UPDATE terminals SET reopen = 1, queue_held = ?, was_working = ? WHERE id = ?",
         )
@@ -2480,7 +2491,11 @@ impl TerminalsServer {
 
     /// Whether the helper was listed: `false` when a live helper's answer was slow or garbled.
     async fn sync_rows(&mut self) -> Result<bool, sqlx::Error> {
-        let pool = &self.shared.pool;
+        let shared = self.shared.clone();
+        let pool = &shared.pool;
+        // Nothing listens on the socket file: the helper was killed (a crash, a reboot). One that left on its own, its
+        // sessions over, or for the reader's Restart helper, took the file with it.
+        let mut lost = false;
         // Only a helper that is gone (no socket file, or nothing listening on it) ends rows. A slow or garbled answer
         // from a live one skips this round: ending its rows would be wrong, and permanent.
         let listed = if !self.shared.socket.exists() {
@@ -2494,6 +2509,7 @@ impl TerminalsServer {
                         std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
                     ) =>
                 {
+                    lost = e.kind() == std::io::ErrorKind::ConnectionRefused;
                     Default::default()
                 }
                 Ok(_) => return Ok(false),
@@ -2508,12 +2524,32 @@ impl TerminalsServer {
         };
         self.save_screens(&listed, None).await?;
         // Rows still open that the helper does not run died with it (a crash, a reboot, an Anvil before the helper).
-        let open: Vec<String> =
-            sqlx::query_scalar("SELECT id FROM terminals WHERE ended_ms IS NULL")
-                .fetch_all(pool)
-                .await?;
-        for id in open {
+        let open: Vec<(String, String, String, String, i64, bool)> = sqlx::query_as(
+            "SELECT id, kind, purpose, COALESCE(state, ''), started_ms, reopen FROM terminals \
+             WHERE ended_ms IS NULL",
+        )
+        .fetch_all(pool)
+        .await?;
+        for (id, kind, purpose, state, started, reopen) in open {
             if !listed.running.iter().any(|l| l.id == id) {
+                let ran = matches!(Kind::parse(&kind), Some(Kind::Claude | Kind::Pi))
+                    && (purpose.is_empty()
+                        || SessionState::parse(&state) == Some(SessionState::Running));
+                // One that had only just started may be what kills the helper: its supervisor counts that as a crash.
+                let settled = now_ms() - started >= CRASH_PERIOD.as_millis() as i64;
+                // Marked before it is ended, so an Anvil that stops here still reopens it.
+                if lost && ran && settled && !reopen {
+                    self.mark_paused(&id, false).await?;
+                    self.drop_continue(&id).await?;
+                    self.live.remove(&id);
+                    if !purpose.is_empty()
+                        && let Err(e) = self.end(&id, SessionState::Paused.as_str()).await
+                    {
+                        eprintln!(
+                            "anvil: pausing session {id}, lost with the helper, failed: {e:?}"
+                        );
+                    }
+                }
                 sqlx::query("UPDATE terminals SET ended_ms = ?, exit_code = -1 WHERE id = ?")
                     .bind(now_ms())
                     .bind(&id)

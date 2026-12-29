@@ -1,6 +1,8 @@
-//! A session's CLI transcript file in Anvil's own CLI directory: the shared lookup for issue conversations (read in
-//! full) and model-stall detection (the tail, parsed by `transcript::last_entry`). Safe: a session id never escapes
-//! the CLI root, and a missing or unreadable file is simply `None`.
+//! A session's CLI transcript file: the shared lookup for issue conversations (read in full), model-stall detection and
+//! whether a paused session was mid-turn (the tail, parsed by `transcript::last_entry`). A purpose session's is in Anvil's
+//! own CLI directory; an ordinary one runs the reader's setup, so its file is theirs (their Claude Code folder, or the
+//! file pi reported): only its tail is read, never written, logged or shown. Safe: a session id never escapes the folder
+//! searched, and a missing or unreadable file is simply `None`.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -17,10 +19,20 @@ fn cli_root(pool: &SqlitePool) -> PathBuf {
     db.parent().unwrap_or(Path::new(".")).join("cli")
 }
 
-/// The transcript file of `kind`'s `session` under the CLI root, if the CLI wrote one. Claude Code names it
+/// Where `kind` keeps its logs under Anvil's CLI directory.
+fn logs(pool: &SqlitePool, kind: &str) -> Option<PathBuf> {
+    let root = cli_root(pool);
+    match kind {
+        "claude" => Some(root.join("claude/projects")),
+        "pi" => Some(root.join("pi/sessions")),
+        _ => None,
+    }
+}
+
+/// The transcript file of `kind`'s `session` under `dir`, if the CLI wrote one. Claude Code names it
 /// `<session>.jsonl`, pi `<timestamp>_<session>.jsonl`; one folder per working directory, searched rather than
 /// re-derived. A session id with a path separator or `..` is refused.
-fn find_file(root: &Path, kind: &str, session: &str) -> Option<PathBuf> {
+fn find_file(dir: &Path, kind: &str, session: &str) -> Option<PathBuf> {
     if session.is_empty()
         || session.contains(['/', '\\'])
         || session.contains("..")
@@ -28,11 +40,6 @@ fn find_file(root: &Path, kind: &str, session: &str) -> Option<PathBuf> {
     {
         return None;
     }
-    let dir = match kind {
-        "claude" => root.join("claude/projects"),
-        "pi" => root.join("pi/sessions"),
-        _ => return None,
-    };
     let name = format!("{session}.jsonl");
     let pi_suffix = format!("_{session}.jsonl");
     for project in std::fs::read_dir(dir).ok()?.flatten() {
@@ -58,16 +65,24 @@ fn find_file(root: &Path, kind: &str, session: &str) -> Option<PathBuf> {
 
 /// A session's whole transcript, for issue conversations. `None` when the CLI wrote none.
 pub fn transcript(pool: &SqlitePool, kind: &str, session: &str) -> Option<String> {
-    let path = find_file(&cli_root(pool), kind, session)?;
+    let path = find_file(&logs(pool, kind)?, kind, session)?;
     std::fs::read_to_string(path).ok()
 }
 
 /// The last entry of a session's log, reading only its tail. `None` when the log is missing, unreadable, or its last
 /// entry has no timestamp (never a stall).
 pub fn last_entry(pool: &SqlitePool, kind: &str, session: &str) -> Option<LastEntry> {
-    let path = find_file(&cli_root(pool), kind, session)?;
-    let text = read_tail(&path, TAIL_BYTES)?;
-    transcript::last_entry(&text)
+    last_entry_at(&find_file(&logs(pool, kind)?, kind, session)?)
+}
+
+/// `last_entry` of a Claude Code session that runs the reader's own setup: its log is under their config folder.
+pub fn readers_last_entry(config: &Path, session: &str) -> Option<LastEntry> {
+    last_entry_at(&find_file(&config.join("projects"), "claude", session)?)
+}
+
+/// `last_entry` of the log at `path`.
+pub fn last_entry_at(path: &Path) -> Option<LastEntry> {
+    transcript::last_entry(&read_tail(path, TAIL_BYTES)?)
 }
 
 /// Reads at most `max` bytes from the end of `path`; when it starts mid-file, drops the partial first line.
