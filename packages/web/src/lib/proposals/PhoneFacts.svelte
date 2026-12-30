@@ -68,9 +68,15 @@
 	<div class={phone.foot}>
 		{#if form.error}<p role="alert" class="pb-2.5 text-[14px] text-[var(--ds-danger)]">{form.error}</p>{/if}
 		<p class="pb-2.5 {quiet}" data-testid="outcome">{form.outcome}</p>
+		<!-- Three buttons don't fit a row: accepting with feedback has its own. -->
+		{#if form.remarked}<button type="button" class="mb-2.5 w-full {phone.btn('primary')}" disabled={form.busy} onclick={press(form.accept)}>Accept with feedback</button>{/if}
 		<div class={phone.btns}>
 			<button type="button" class={phone.btn()} disabled={form.busy} onclick={press(form.talk)}>Talk it through</button>
-			<button type="button" class={phone.btn('primary')} disabled={form.busy} onclick={press(form.send)}>{form.revise ? 'Send for revision' : 'Accept facts'}</button>
+			{#if form.revise || form.remarked}
+				<button type="button" class={phone.btn(form.revise ? 'primary' : 'default')} disabled={form.busy} onclick={press(form.sendBack)}>Send for revision</button>
+			{:else}
+				<button type="button" class={phone.btn('primary')} disabled={form.busy} onclick={press(form.accept)}>Accept facts</button>
+			{/if}
 		</div>
 	</div>
 </div>
@@ -79,7 +85,7 @@
 <PhoneSheet title="Fact {open?.id ?? ''}" flush bind:open={() => !!open, (to) => !to && open && form.keep(open)}>
 	{#if open}
 		<PhoneTextField label="The fact" multiline bind:value={open.draft} />
-		<PhoneTextField label="Comment" help="For the agent. Any comment sends the facts back for revision." multiline bind:value={open.comment} />
+		<PhoneTextField label="Comment" help="For the agent. With every fact decided, accept them with it or send them back." multiline bind:value={open.comment} />
 		<PhoneSwitch label="Auto-verify" help="A command checks it: the plan must give it a real test." bind:checked={open.automated} />
 		<div class="px-4 pt-3 {phone.btns}">
 			<button type="button" class={phone.btn('danger')} onclick={() => form.remove(open)}>Remove</button>

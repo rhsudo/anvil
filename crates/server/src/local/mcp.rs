@@ -439,7 +439,7 @@ fn setup_tools() -> Vec<Tool> {
         ),
         tool(
             "propose_facts",
-            "Propose the goal's facts: what is true when it is done, one per fact, each marked whether a command can              check it. Waits for the reader to accept, edit or remove them; returns the accepted facts, or comments              to revise.",
+            "Propose the goal's facts: what is true when it is done, one per fact, each marked whether a command can              check it. Waits for the reader to accept, edit or remove them; returns the accepted facts, with any remarks to follow in the plan (never change an accepted fact's wording because of one), or comments              to revise.",
             json!({
                 "type": "object",
                 "properties": { "facts": { "type": "array", "items": {

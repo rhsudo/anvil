@@ -49,6 +49,7 @@
 									</li>
 								{/each}
 							</ol>
+							{#if list.feedback}<p class="mt-3 whitespace-pre-wrap [overflow-wrap:anywhere]" data-testid="facts-feedback">{list.feedback}</p>{/if}
 						{:else if list.challenges.length}
 							<Challenges challenges={list.challenges} />
 						{:else if list.groups.length}

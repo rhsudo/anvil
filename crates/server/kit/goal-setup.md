@@ -80,7 +80,7 @@ A fact is one simple, checkable outcome of the goal: a behaviour, a screen, a ru
 - `test`: each fact names the test that proves it, as `<file> › <test name>`, or exactly `checked by hand`. A fact without one is refused.
 
 The tool returns one of three answers:
-- **accepted**: the final facts, with the reader's edits, by id. Use those ids from here on.
+- **accepted**: the final facts, with the reader's edits, by id. Use those ids from here on. They may come with remarks: follow them in the plan, and never change an accepted fact's wording because of one.
 - **revise**: the reader's comments. Revise the facts and call `propose_facts` again.
 - **talk**: talk it through first (above).
 

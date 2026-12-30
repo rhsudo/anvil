@@ -9819,6 +9819,58 @@ async fn a_proposal_made_again_after_a_restart_reattaches_and_returns_its_decisi
     assert_eq!(stages().await, 1);
 }
 
+/// ANVIL-485: facts accepted with a remark end the facts stage. The session gets both, and what to do with the remark.
+#[tokio::test]
+async fn facts_accepted_with_feedback_carry_it_to_the_plan() {
+    let a = setup().await;
+    let issue = issue(&a, true).await;
+    let (goal, session) = start_setup(&a, &issue).await;
+    let f = a.tool(&session, "propose_facts", json!({ "facts": facts() }));
+    waiting(&a, &session, "facts").await;
+    decide(
+        &a,
+        &session,
+        "DECISION_APPROVE_WITH_FEEDBACK",
+        "Fact 2: keep the bar thin.",
+        accepted(),
+    )
+    .await;
+    let got = f.await.unwrap();
+    assert!(got.starts_with("accepted"), "{got}");
+    assert!(
+        got.contains("- 2: The reader sees a progress bar."),
+        "{got}"
+    );
+    assert!(
+        got.contains("follow them in the plan, and never change an accepted fact's wording")
+            && got.ends_with("Fact 2: keep the bar thin."),
+        "{got}"
+    );
+
+    // Its answer lost, the same call gets both again.
+    let again = a
+        .tool(&session, "propose_facts", json!({ "facts": facts() }))
+        .await
+        .unwrap();
+    assert_eq!(again, got);
+
+    // Kept with the facts in the goal's history, and the plan is next.
+    let page = get_goal(&a, &goal).await;
+    let stages = page["stages"].as_array().unwrap();
+    let stage = stages.iter().find(|s| s["stage"] == "facts").unwrap();
+    assert!(
+        stage["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("Fact 2: keep the bar thin."),
+        "{stage}"
+    );
+    let p = a.tool(&session, "propose_plan", json!({ "markdown": PLAN }));
+    waiting(&a, &session, "plan").await;
+    decide(&a, &session, "DECISION_APPROVE", "", Value::Null).await;
+    assert!(p.await.unwrap().starts_with("approved"));
+}
+
 /// Fact 5 (goal "Queued goals: interview and facts ahead"): facts proposed again wait for their decision before the
 /// plan can be proposed.
 #[tokio::test]

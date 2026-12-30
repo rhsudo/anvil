@@ -1,8 +1,8 @@
 <!--
 	A goal setup's facts (goals/group-sessions) on a computer, after Plannotator's fact review (GoalSetupSurface.tsx, FactsSurface):
 	one row each with its status dot and icon actions (accept, edit, comment, auto-verify, remove), Accept all and a
-	count in the header. Removed facts fold into a line at the end, each with Restore. Every fact accepted or removed with no comment accepts them; anything else sends the comments back for the
-	agent to revise. When the goal continues another, each fact is marked new, changed or kept, and kept ones arrive
+	count in the header. Removed facts fold into a line at the end, each with Restore. Every fact accepted or removed accepts them, with the comments if any; those can go back for the
+	agent to revise instead, and always do while a fact is not decided. When the goal continues another, each fact is marked new, changed or kept, and kept ones arrive
 	accepted. After Plannotator's setup-goal fact sheet. Talk it through sends the facts as they stand, as drafts, and
 	moves the talk to the terminal.
 -->
@@ -25,7 +25,7 @@
 	const HELP: { icon: IconName; label: string; text: string }[] = [
 		{ icon: 'check', label: 'Accept', text: 'Accepted facts become part of the goal’s fact sheet.' },
 		{ icon: 'edit', label: 'Edit', text: 'Change the fact’s words before accepting. Click again to finish.' },
-		{ icon: 'comment', label: 'Comment', text: 'A note for the agent on this fact; any comment sends the facts back for revision.' },
+		{ icon: 'comment', label: 'Comment', text: 'A note for the agent on this fact; with every fact decided, accept them with it or send them back.' },
 		{ icon: 'flask', label: 'Auto-verify', text: 'A command can check it: the plan must give it a real test command, not a manual check.' },
 		{ icon: 'trash', label: 'Remove', text: 'Drop the fact; it is not in the fact sheet or the plan. Restore brings it back.' }
 	];
@@ -152,7 +152,8 @@
 		{#if form.error}<p role="alert" class="m-0 text-[var(--ds-danger)]">{form.error}</p>{/if}
 		<NoteField bind:value={draft.overall} label="Overall note" placeholder="Anything about the facts as a whole" />
 		<div class="flex flex-wrap gap-2">
-			<button type="button" class={btn('primary')} disabled={form.busy} onclick={press(form.send)}>{form.revise ? 'Send for revision' : 'Accept facts'}</button>
+			{#if !form.revise}<button type="button" class={btn('primary')} disabled={form.busy} onclick={press(form.accept)}>{form.remarked ? 'Accept with feedback' : 'Accept facts'}</button>{/if}
+			{#if form.revise || form.remarked}<button type="button" class={btn(form.revise ? 'primary' : 'default')} disabled={form.busy} onclick={press(form.sendBack)}>Send for revision</button>{/if}
 			<button type="button" class={btn()} disabled={form.busy} title={TALK_HINT} onclick={press(form.talk)}>Talk it through</button>
 			{#if form.busy}<span class="self-center text-[length:var(--type-caption)] text-muted-foreground" role="status">Sending…</span>{/if}
 		</div>

@@ -29,7 +29,7 @@ const tell = (page: Page, id: string, line: string, ...answers: string[]) =>
 	onComputer(page, async () => {
 		await page.goto(`/local/terminal?id=${encodeURIComponent(id)}`);
 		await expect(screen(page)).toHaveText(/\S/);
-		await say(page, line);
+		if (line) await say(page, line);
 		for (const answer of answers) await expect(screen(page)).toContainText(answer);
 	});
 
@@ -351,6 +351,42 @@ test('a group starts with the chosen agent and is marked done', async ({ page })
 	await region(page, 'Group 1').getByRole('button', { name: 'Group done' }).tap();
 	await expect(row(page, 1)).toContainText('done ·');
 	expect((await get(page, goal)).groups[0].state).toBe('done');
+	await end(page, dir);
+});
+
+// ANVIL-485, as on the computer (goals.spec.ts).
+test('facts are accepted with feedback', async ({ page }) => {
+	test.setTimeout(150_000);
+	const { dir, session, goal } = await inSetup(page);
+	await tell(page, session, 'facts', 'proposed, waiting');
+	await open(page, goal);
+	await waits(page).getByRole('link', { name: 'Read it' }).tap();
+	await button(page, 'Change fact 2').tap();
+	await sheet(page, 'Fact 2').getByLabel('Comment').fill('Keep the bar thin');
+	await sheet(page, 'Fact 2').getByRole('button', { name: 'Done' }).tap();
+	// A fact not decided yet: only back.
+	await button(page, 'Accept fact 1').tap();
+	await expect(page.getByTestId('accepted')).toHaveText('1/2 accepted');
+	await expect(button(page, 'Send for revision')).toBeVisible();
+	await expect(button(page, 'Accept with feedback')).toHaveCount(0);
+
+	await button(page, 'Accept fact 2').tap();
+	await expect(button(page, 'Send for revision')).toBeVisible();
+	await expect(button(page, 'Accept with feedback')).toBeVisible();
+	await fits(page, 'the facts with a remark');
+	await button(page, 'Accept with feedback').tap();
+	await expect(waits(page)).toBeVisible();
+	await tell(page, session, '', 'answer: accepted', 'Keep the bar thin');
+
+	// The facts are done: the plan is taken, and the remark stays with them.
+	await tell(page, session, 'plan plan.md', 'proposed, waiting');
+	await open(page, goal);
+	await page.getByRole('navigation', { name: 'Goal sections' }).getByRole('link', { name: /^Decisions/ }).tap();
+	const version = region(page, 'Facts').getByTestId('stage');
+	await expect(version).toContainText(/approved with feedback by you/);
+	await version.getByText('Version 1').tap();
+	await expect(version.getByTestId('facts-feedback')).toContainText('Keep the bar thin');
+	await fits(page, 'the facts with their feedback');
 	await end(page, dir);
 });
 

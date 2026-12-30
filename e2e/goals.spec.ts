@@ -1298,6 +1298,60 @@ test('a repository session\'s PR updates (history typed into it) can be turned o
 	}
 });
 
+// ANVIL-485: one remark doesn't send accepted facts back. They are accepted with it, the plan is next, and Decisions
+// shows the remark under them. The phone's is phone-goal.spec.ts.
+test('facts are accepted with feedback', async ({ page }) => {
+	test.setTimeout(120_000);
+	await setCommands(page, fake);
+	const dir = repo();
+	const json = async (method: string, data: object) => {
+		const r = await api(page, method, data);
+		expect(r.ok(), `${method}: ${await r.text()}`).toBe(true);
+		return r.json();
+	};
+	await json('LocalService/AddRepo', { path: dir });
+	const { issue } = await json('IssueService/CreateIssue', { cwd: dir, title: 'Faster reviews', body: 'Reviews of big PRs are slow.', type: 'work' });
+	const id = (await json('GoalService/StartSetup', { issueId: issue.id, kind: 'claude' })).sessionId as string;
+	try {
+		await page.goto(`/local/terminal?id=${encodeURIComponent(id)}`);
+		await expect(screen(page)).toContainText('ready');
+		await say(page, 'facts');
+		const facts = page.getByRole('region', { name: 'Facts' });
+		const accept = facts.getByRole('button', { name: 'Accept with feedback' });
+		const sendBack = facts.getByRole('button', { name: 'Send for revision' });
+		await facts.getByRole('button', { name: 'Comment on fact 2' }).click();
+		await typeIn(page, facts, 'Comment', 'Keep the bar thin');
+		await facts.getByRole('button', { name: 'Save', exact: true }).click();
+		// A fact not decided yet: only back.
+		await facts.getByRole('button', { name: 'Accept fact 1', exact: true }).last().click();
+		await expect(facts.getByTestId('accepted')).toHaveText('1/2 accepted');
+		await expect(sendBack).toBeVisible();
+		await expect(accept).toHaveCount(0);
+
+		await facts.getByRole('button', { name: 'Accept all' }).click();
+		await expect(sendBack).toBeVisible();
+		await expect(accept).toBeVisible();
+		await accept.click();
+		await expect(facts).toHaveCount(0);
+		await expect(screen(page)).toContainText('answer: accepted');
+		await expect(screen(page)).toContainText('Keep the bar thin');
+
+		// The facts are done: the plan is taken, and the remark stays with them.
+		await say(page, 'plan plan.md');
+		await expect(page.getByRole('region', { name: 'Proposed plan' })).toBeVisible();
+		const goal = ((await json('GoalService/ListGoals', {})).goals as { id: string; issueId: string }[]).find((g) => g.issueId === issue.id)!;
+		await page.goto(`/local/goal?id=${goal.id}`);
+		await page.getByRole('tab', { name: /^Decisions/ }).click();
+		await page.getByRole('button', { name: 'Facts 1', exact: true }).click();
+		await expect(page.getByTestId('stage')).toContainText('approved with feedback');
+		await expect(page.getByTestId('facts-feedback')).toContainText('Keep the bar thin');
+	} finally {
+		await api(page, 'TerminalService/CancelSession', { id });
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+		await setCommands(page, '');
+	}
+});
+
 // ANVIL-451: a goal the repository session sets up. No work session starts; its card is decided on the goal page or
 // beside the terminal, and End goal takes a second one away with its card.
 test('the repository session sets a goal up', async ({ page }) => {

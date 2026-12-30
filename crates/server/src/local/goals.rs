@@ -5890,6 +5890,10 @@ pub fn reply(kind: ProposalKind, answer: &Answer, by: SetupBy) -> String {
                     );
                 }
             }
+            if !feedback.is_empty() {
+                out += "\nThe reader's remarks on them are below: follow them in the plan, and never change an \
+                        accepted fact's wording because of one.";
+            }
             with_feedback(out)
         }
         (ProposalKind::Facts, _) => with_feedback(

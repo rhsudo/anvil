@@ -1,7 +1,8 @@
 // A goal setup's facts, written once for both layouts (DesktopFacts.svelte, PhoneFacts.svelte). Every fact accepted or
-// removed with no comment accepts them; anything else sends the comments back for the agent to revise. When the goal
-// continues another, each fact is marked new, changed or kept, and kept ones arrive accepted. Talk it through sends the
-// facts as they stand, as drafts, and moves the talk to the terminal.
+// removed with no remark accepts them; with one, they are accepted with it or sent back to revise, as the reader
+// chooses; one not decided sends them back. When the goal continues another, each fact is marked new, changed or kept,
+// and kept ones arrive accepted. Talk it through sends the facts as they stand, as drafts, and moves the talk to the
+// terminal.
 import { goal } from '../api.ts';
 import { Decision, type Proposal } from '../../client/anvil/v1/issue_pb.ts';
 import { Form } from './drafts.svelte.ts';
@@ -27,10 +28,15 @@ export class Facts extends Form<Draft> {
 	readonly accepted = $derived.by(() => this.live.filter((i) => i.accepted).length);
 	readonly #open = $derived.by(() => this.live.length - this.accepted);
 	readonly #commented = $derived.by(() => this.draft.items.filter((i) => i.comment.trim()).length);
-	/** Sending asks the agent to revise, instead of accepting them. */
-	readonly revise = $derived.by(() => this.#open > 0 || this.#commented > 0);
+	/** A fact is not decided: they can only be sent back to revise. */
+	readonly revise = $derived.by(() => this.#open > 0);
+	/** All decided, with something said: a fact's comment or the overall note. Accepted with it, or sent back. */
+	readonly remarked = $derived.by(() => !this.revise && (this.#commented > 0 || !!this.draft.overall.trim()));
 	/** What sending will do. */
-	readonly outcome = $derived.by(() => (this.revise ? `${this.#open} not decided, ${this.#commented} commented: sending asks the agent to revise.` : 'All decided: sending accepts them.'));
+	readonly outcome = $derived.by(() => {
+		if (this.revise) return `${this.#open} not decided, ${this.#commented} commented: sending asks the agent to revise.`;
+		return this.remarked ? 'All decided: accept them and the agent follows your feedback in the plan, or send them back to revise.' : 'All decided: sending accepts them.';
+	});
 
 	constructor(proposal: Proposal) {
 		super(proposal, { items: itemsOf(proposal), overall: '' });
@@ -55,21 +61,18 @@ export class Facts extends Form<Draft> {
 		f.editing = false;
 	}
 
-	#submit(talk: boolean) {
+	#submit(decision: Decision) {
 		// Talked through, each fact's comment goes with its draft.
-		const about =
-			this.revise && !talk
-				? `# Facts Feedback\n\n${this.draft.items
-						.filter((i) => i.comment.trim() || (!i.accepted && !i.removed))
-						.map((i) => `- Fact ${i.id} (“${i.text}”): ${i.comment.trim() || 'not accepted yet'}`)
-						.join('\n')}`
-				: '';
+		const said = decision === Decision.TALK ? [] : this.draft.items.filter((i) => i.comment.trim() || (!i.accepted && !i.removed));
+		const about = said.length
+			? `# Facts Feedback\n\n${said.map((i) => `- Fact ${i.id}${i.removed ? ', removed' : ''} (“${i.text}”): ${i.comment.trim() || 'not accepted yet'}`).join('\n')}`
+			: '';
 		const feedback = [about, this.draft.overall.trim()].filter(Boolean).join('\n\n');
-		const decision = talk ? Decision.TALK : this.revise ? Decision.DENY : Decision.APPROVE;
 		const facts = this.draft.items.map(({ id, text, test, automated, accepted, removed, comment }) => ({ id, text, test, automated, accepted, removed, comment }));
 		const { sessionId, card } = this.#proposal;
 		return this.decide(() => goal.decideGoalProposal({ sessionId, card, decision, feedback, json: JSON.stringify({ facts }) }));
 	}
-	send = () => this.#submit(false);
-	talk = () => this.#submit(true);
+	accept = () => this.#submit(this.remarked ? Decision.APPROVE_WITH_FEEDBACK : Decision.APPROVE);
+	sendBack = () => this.#submit(Decision.DENY);
+	talk = () => this.#submit(Decision.TALK);
 }

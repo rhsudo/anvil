@@ -59,6 +59,7 @@ export function decision(stage: string, json: string) {
 
 /** What a stage holds as a list, drawn as cards; any other stage shows its markdown. */
 type Listed = {
+	feedback?: string;
 	proposal?: { facts?: { id: string; text: string; test?: string }[] };
 	challenges?: { id: string; text: string; resolution: string }[] | null;
 	groups?: { n: number; title: string; facts: string[]; steps: unknown[] }[];
@@ -67,6 +68,8 @@ export function listOf(stage: string, json: string) {
 	const j = JSON.parse(json || '{}') as Listed;
 	return {
 		facts: (stage === 'facts' && j.proposal?.facts) || [],
+		/** The reader's words on them, which the cards would leave out. */
+		feedback: j.feedback ?? '',
 		challenges: (stage === 'council' && j.challenges) || [],
 		groups: (stage === 'groups' && j.groups) || []
 	};

@@ -91,6 +91,9 @@ stateDiagram-v2
      session gets the note and what was filled in as drafts, stops proposing and talks in its terminal, one question at a
      time. The goal shows "talking it through" and the session owes nothing, so it is never nudged, until its next
      proposal, which it makes once the reader says to go on.
+   - **Facts can be accepted with feedback.** With every fact decided, a remark (a comment on a fact, or the overall note)
+     offers both: accept, and the session follows the remarks in the plan without rewording a fact, or send the facts
+     back for revision. A fact not decided yet always sends them back.
    - **An answer decides only the card it was given on.** One sent twice, or arriving once the next card waits, is
      refused, and that card still waits. It holds for every card, a group's plan too, and for the point of contact.
    - **Each fact names the test that will prove it**: a test in any existing suite (Rust, Playwright, unit), by file
