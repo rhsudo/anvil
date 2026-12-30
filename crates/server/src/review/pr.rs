@@ -6,7 +6,7 @@
 //! merge base when a hunk only deletes, with tree-sitter off the actor's thread.
 
 use anvil_core::pr::forgejo_timeline::PrPhase;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -39,7 +39,9 @@ use anvil_core::diff::hunk_scopes::{
     HunkScope, ScopeCrumb, SideDefinitions, definition_noun, hunk_scopes, jump_label,
     provisional_scopes, reveal_label, spoken_chain,
 };
+use anvil_core::diff::lock_summary::lock_summary;
 use anvil_core::diff::quiet_changes::quiet_header;
+use anvil_core::diff::safety::always_shown;
 use anvil_core::diff::show_scope::{
     SCOPE_CONTEXT_BUDGET, SCOPE_JOIN_LINES, ShownScope, show_scope_plan,
 };
@@ -70,6 +72,7 @@ use crate::review::viewed::{self, FileOutline, file_outline, symbol_rows, viewed
 use crate::{casts, requests};
 use anvil_core::code::moved_marks::{MoveMark, move_marks};
 use anvil_core::code::moved_symbols_view::moved_line_keys;
+use anvil_core::code::symbol_outline::line_key;
 use anvil_core::code::tree_symbol_review::{FileMark, file_after_tick, review_stops};
 use anvil_core::diff::files::is_unchanged_move;
 use anvil_core::diff::viewed::{content_key, file_mark, symbol_mark};
@@ -377,8 +380,32 @@ fn file_proto(f: &ChangedFile) -> pb::PrFile {
         binary: f.binary,
         has_patch: f.patch.is_some(),
         unchanged_move: is_unchanged_move(f),
+        lock: lock_summary(&f.filename, f.patch.as_deref().unwrap_or_default())
+            .map(|s| pb::LockSummary {
+                line: s.line,
+                risks: s.risks,
+                ..Default::default()
+            })
+            .into(),
         ..Default::default()
     }
+}
+
+/// The files as the page lists them, each with its mark. Off the runtime: a lock file's diff can be long.
+async fn files_proto(
+    loaded: &Arc<Loaded>,
+    viewed: impl Fn(&ChangedFile) -> bool + Send + 'static,
+) -> Result<Vec<pb::PrFile>, AppError> {
+    let loaded = loaded.clone();
+    tokio::task::spawn_blocking(move || {
+        let file = |f| pb::PrFile {
+            viewed: viewed(f),
+            ..file_proto(f)
+        };
+        loaded.files.iter().map(file).collect()
+    })
+    .await
+    .map_err(|e| AppError::Precondition(format!("Listing the files failed: {e}")))
 }
 
 /// A diff that lost changes (cut off by the host) has fewer files, or a different net change, than the PR's counts.
@@ -561,7 +588,7 @@ fn noise_proto(
         "Whitespace only" => "Spaces",
         "Formatting only" | "Reformatted" => "Format",
         "Comments only" => "Comments",
-        "Imports only" => "Imports",
+        "Imports only" | "Sorted imports only" => "Imports",
         _ => "Quiet",
     };
     Some(pb::FileNoise {
@@ -657,7 +684,12 @@ pub fn file_parts(
         .iter()
         .map(|b| (block_key(b.old_start, b.new_start), b.kind))
         .collect();
-    let moved = moved_line_keys(marks);
+    let shown: HashSet<String> = always_shown(&file.filename, &base)
+        .into_iter()
+        .map(|(side, n)| line_key(side, n))
+        .collect();
+    let mut moved = moved_line_keys(marks);
+    moved.retain(|key| !shown.contains(key));
     let (since_here, _) = view
         .since
         .map(|s| since::split(file, s))
@@ -1262,13 +1294,17 @@ impl HandleCall<GetPr> for PrActor {
                 (Src::Forge(f), true) => merged_base_ci(f, &pool, &msg.repo, msg.number).await,
                 _ => None,
             };
-            Ok::<_, AppError>((loaded, marks, base_ci))
+            let files = files_proto(&loaded, move |f| {
+                marks.contains(&file_mark(&content_key(f)))
+            })
+            .await?;
+            Ok::<_, AppError>((loaded, files, base_ci))
         };
 
         Reply::then(async move {
             let result = job.await;
             move |act: &mut PrActor| -> Result<_, AppError> {
-                let (loaded, marks, base_ci) = result?;
+                let (loaded, files, base_ci) = result?;
                 act.diffs.insert(key, loaded.clone());
                 // The queue is restarting: the PR stays unread until the next open.
                 if let Err(e) = act.queue.cast(MarkRead {
@@ -1279,14 +1315,7 @@ impl HandleCall<GetPr> for PrActor {
                 Ok(pb::GetPrResponse {
                     pr: convert::<pb::PullRequest>(&loaded.member).into(),
                     description: loaded.member.description.clone(),
-                    files: loaded
-                        .files
-                        .iter()
-                        .map(|f| pb::PrFile {
-                            viewed: marks.contains(&file_mark(&content_key(f))),
-                            ..file_proto(f)
-                        })
-                        .collect(),
+                    files,
                     diff_warning: diff_warning(&loaded),
                     base_ci: base_ci.into(),
                     updated: iso_ms(&loaded.member.updated_at)
@@ -2168,26 +2197,27 @@ impl HandleCall<GetCommit> for PrActor {
                 .map_err(AppError::Invalid)?
                 .clone();
             let (_, marks) = marks_of(&queue, &pool, &loaded.member.url).await?;
-            Ok::<_, AppError>((repo, sha, loaded, commit, marks))
+            let commit = PrCommit {
+                viewed: marks.contains(&commit_viewed_mark(&sha)),
+                ..commit
+            };
+            let at = sha.clone();
+            let files = files_proto(&loaded, move |f| {
+                marks.contains(&commit_mark(&at, &content_key(f)))
+            })
+            .await?;
+            Ok::<_, AppError>((repo, sha, loaded, commit, files))
         };
 
         Reply::then(async move {
             let result = job.await;
             move |act: &mut PrActor| -> Result<_, AppError> {
-                let (repo, sha, loaded, commit, marks) = result?;
+                let (repo, sha, loaded, commit, files) = result?;
                 act.commits
                     .insert((repo, number, sha.clone()), loaded.clone());
-                let viewed = marks.contains(&commit_viewed_mark(&sha));
                 Ok(pb::GetCommitResponse {
-                    commit: convert::<pb::PrCommit>(&PrCommit { viewed, ..commit }).into(),
-                    files: loaded
-                        .files
-                        .iter()
-                        .map(|f| pb::PrFile {
-                            viewed: marks.contains(&commit_mark(&sha, &content_key(f))),
-                            ..file_proto(f)
-                        })
-                        .collect(),
+                    commit: convert::<pb::PrCommit>(&commit).into(),
+                    files,
                     parent: loaded.merge_base.clone(),
                     ..Default::default()
                 })

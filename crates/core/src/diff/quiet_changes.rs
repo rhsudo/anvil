@@ -29,6 +29,9 @@ pub struct QuietToggles {
     /// it is the one kind that is not about layout or prose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hide_imports: Option<bool>,
+    /// Hides imports that only changed order, in Rust, Java, C# and Go. Off by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hide_sorted_imports: Option<bool>,
 }
 
 /// The donor's `DEFAULT_DIFF_APPEARANCE`, for its four Quiet changes toggles.
@@ -37,6 +40,7 @@ pub const DEFAULT_QUIET_TOGGLES: QuietToggles = QuietToggles {
     hide_formatting: Some(true),
     hide_comments: Some(false),
     hide_imports: Some(false),
+    hide_sorted_imports: Some(false),
 };
 
 /// What a diff hides as noise (`semantic_noise.rs`). Whitespace is hidden by default: the tokens and tree are the same.
@@ -52,6 +56,9 @@ pub fn noise_filter_of(appearance: Option<&QuietToggles>) -> NoiseFilter {
             .unwrap_or(whitespace),
         comments: appearance.and_then(|a| a.hide_comments).unwrap_or(false),
         imports: appearance.and_then(|a| a.hide_imports).unwrap_or(false),
+        sorted_imports: appearance
+            .and_then(|a| a.hide_sorted_imports)
+            .unwrap_or(false),
     }
 }
 
@@ -66,6 +73,7 @@ pub fn toggled_quiet_changes(
             hide_formatting: Some(false),
             hide_comments: Some(false),
             hide_imports: Some(false),
+            hide_sorted_imports: Some(false),
         };
     }
     last.unwrap_or(DEFAULT_QUIET_TOGGLES)
@@ -79,7 +87,7 @@ pub struct QuietKindInfo {
     pub label: &'static str,
     pub detail: &'static str,
 }
-pub const QUIET_KINDS: [QuietKindInfo; 4] = [
+pub const QUIET_KINDS: [QuietKindInfo; 5] = [
     QuietKindInfo {
         key: QuietPart::Whitespace,
         label: "Whitespace",
@@ -99,6 +107,11 @@ pub const QUIET_KINDS: [QuietKindInfo; 4] = [
         key: QuietPart::Imports,
         label: "Imports",
         detail: "Names added from modules the file already imports. A new module or package always shows.",
+    },
+    QuietKindInfo {
+        key: QuietPart::SortedImports,
+        label: "Sorted imports",
+        detail: "The same imports in another order, in Rust, Java, C# and Go, where order never matters.",
     },
 ];
 pub fn quiet_kind_info(key: QuietPart) -> QuietKindInfo {

@@ -2,6 +2,7 @@
 
 pub mod import_nodes;
 pub mod import_noise;
+pub mod import_order;
 pub mod index;
 pub mod intelligence;
 pub mod moved_marks;

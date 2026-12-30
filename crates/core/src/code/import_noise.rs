@@ -20,9 +20,10 @@ use std::sync::OnceLock;
 use regex::Regex;
 
 use crate::code::import_nodes::{ImportNode, import_bindings, import_nodes};
+use crate::code::import_order::{SideImports, sort_candidate, sorted_hunks};
 use crate::code::semantic_noise::{
     NOISE_MAX_CHARACTERS, NoiseBlock, NoiseKind, block_key, change_blocks, classify_noise,
-    noise_parser,
+    kept_open, noise_parser,
 };
 use crate::code::syntax_scope::{SyntaxLanguage, syntax_language};
 use crate::diff::gaps::{GapHunk, RowKind};
@@ -623,16 +624,23 @@ pub fn import_blocks(
         return blocks.to_vec();
     };
     let mut old: Option<OldFile> = None;
-    let mut quiet: HashSet<String> = HashSet::new();
-    for hunk in patch {
-        if only_widens(path, language, &numbered(hunk), imports, before, &mut old) {
-            quiet.extend(
-                change_blocks(std::slice::from_ref(hunk))
-                    .iter()
-                    .map(|b| block_key(b.old_start, b.new_start)),
-            );
-        }
-    }
+    let quiet =
+        keys_of(patch.iter().filter(|hunk| {
+            only_widens(path, language, &numbered(hunk), imports, before, &mut old)
+        }));
+    quieted(blocks, &quiet, NoiseKind::Imports)
+}
+
+/// The change blocks of these patch hunks, by key.
+fn keys_of<'a>(hunks: impl Iterator<Item = &'a GapHunk>) -> HashSet<String> {
+    hunks
+        .flat_map(|hunk| change_blocks(std::slice::from_ref(hunk)))
+        .map(|b| block_key(b.old_start, b.new_start))
+        .collect()
+}
+
+/// `blocks`, with the code among `quiet` made `kind`.
+fn quieted(blocks: &[NoiseBlock], quiet: &HashSet<String>, kind: NoiseKind) -> Vec<NoiseBlock> {
     blocks
         .iter()
         .map(|block| {
@@ -640,7 +648,7 @@ pub fn import_blocks(
             if block.kind == NoiseKind::Code
                 && quiet.contains(&block_key(block.old_start, block.new_start))
             {
-                block.kind = NoiseKind::Imports;
+                block.kind = kind;
             }
             block
         })
@@ -662,6 +670,7 @@ pub struct NoiseImports {
     pub before: Option<Vec<ImportNode>>,
     pub after: Vec<ImportNode>,
     pub before_text: String,
+    pub after_text: String,
 }
 
 /// A comparison's blocks, with the import nodes it read when asked.
@@ -703,6 +712,7 @@ pub fn noise(
                 before: before_nodes,
                 after: after_nodes,
                 before_text: texts.before.clone(),
+                after_text: texts.after.clone(),
             });
         }
     };
@@ -749,28 +759,34 @@ pub fn with_import_blocks(
     let Some(found) = &result.imports else {
         return result.blocks.clone();
     };
-    match before {
-        None => {
-            let imports = found.before.as_ref().map(|b| FileImports {
-                before: b.clone(),
-                after: found.after.clone(),
-            });
-            import_blocks(
-                path,
-                patch,
-                &result.blocks,
-                imports.as_ref(),
-                Some(&found.before_text),
-            )
-        }
-        Some(text) => {
-            let imports = self::imports(language, text).map(|b| FileImports {
-                before: b,
-                after: found.after.clone(),
-            });
-            import_blocks(path, patch, &result.blocks, imports.as_ref(), Some(text))
-        }
-    }
+    let old = match before {
+        None => found.before.clone(),
+        Some(text) => self::imports(language, text),
+    };
+    let Some(old) = old else {
+        return result.blocks.clone();
+    };
+    let imports = FileImports {
+        before: old,
+        after: found.after.clone(),
+    };
+    let before = before.unwrap_or(&found.before_text);
+    let blocks = import_blocks(path, patch, &result.blocks, Some(&imports), Some(before));
+    let sorted = sorted_hunks(
+        language,
+        patch,
+        SideImports {
+            text: before,
+            nodes: &imports.before,
+        },
+        SideImports {
+            text: &found.after_text,
+            nodes: &imports.after,
+        },
+    );
+    let hunks = patch.iter().zip(sorted).filter(|(_, sorted)| *sorted);
+    let quiet = keys_of(hunks.map(|(hunk, _)| hunk));
+    quieted(&blocks, &quiet, NoiseKind::SortedImports)
 }
 
 /// What a comparison is asked about a file's imports: its path, its patch hunks (the host's), and for a topic's few
@@ -784,7 +800,7 @@ pub struct ImportsRequest<'a> {
 
 /// One file's Quiet changes, as the donor's syntax worker answers a `noise` job: each change block of `hunks` (the
 /// view's) classified from the new side's text, with Imports by the rule when `imports` is given and a patch hunk could
-/// be import-only. None for a file the comparison skips: larger than `NOISE_MAX_CHARACTERS`.
+/// be import-only or only reorder them, and what must always show kept as code. None for a file the comparison skips: larger than `NOISE_MAX_CHARACTERS`.
 pub fn file_noise_blocks(
     language: SyntaxLanguage,
     after: &str,
@@ -794,15 +810,18 @@ pub fn file_noise_blocks(
     if after.len() > NOISE_MAX_CHARACTERS {
         return None;
     }
-    let imports = imports.filter(|r| import_candidates(r.path, r.patch));
+    let path = imports.map_or("", |r| r.path);
+    let imports =
+        imports.filter(|r| import_candidates(r.path, r.patch) || sort_candidate(r.path, r.patch));
     let with = match imports {
         None => WithImports::None,
         Some(r) if r.before.is_none() => WithImports::Both,
         Some(_) => WithImports::After,
     };
     let result = noise(language, after, hunks, with);
-    Some(match imports {
+    let blocks = match imports {
         Some(r) => with_import_blocks(language, r.path, r.patch, r.before, &result),
         None => result.blocks,
-    })
+    };
+    Some(kept_open(path, hunks, blocks))
 }

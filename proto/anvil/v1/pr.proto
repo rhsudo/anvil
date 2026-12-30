@@ -95,6 +95,15 @@ message PrFile {
   bool has_patch = 7; // false for binary files, mode changes and pure renames
   bool viewed = 8;
   bool unchanged_move = 9; // renamed with its contents unchanged (the diff's similarity index 100%)
+  // A lock file, for its bar: what changed in it. Unset for any other file, and one that can't be read whole.
+  LockSummary lock = 10;
+}
+
+// What changed in a lock file, read from its diff.
+message LockSummary {
+  string line = 1; // react 18.2.0 → 18.3.1 · 3 others updated · 1 new package: left-pad
+  // What to look at, gravest first: a changed source or hash, an install script, a Git, URL or folder package.
+  repeated string risks = 2; // Hash changed for the same version: react 18.2.0
 }
 
 message GetPrRequest {
@@ -164,6 +173,7 @@ message QuietFilter {
   bool formatting = 2;
   bool comments = 3;
   bool imports = 4;
+  bool sorted_imports = 5; // imports that only changed order: Rust, Java, C# and Go
 }
 
 // A note above a moved symbol's first line: where it went or came from.

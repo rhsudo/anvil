@@ -7,13 +7,16 @@ export interface Quiet {
 	formatting: boolean;
 	comments: boolean;
 	imports: boolean;
+	/** Imports that only changed order, in the languages where it never matters. */
+	sortedImports: boolean;
 }
 /** Each quiet choice's words, in the order they show. */
 export const QUIET_KINDS: { key: keyof Quiet; label: string }[] = [
 	{ key: 'whitespace', label: 'Hide whitespace-only changes' },
 	{ key: 'formatting', label: 'Hide formatting-only changes' },
 	{ key: 'comments', label: 'Hide comment-only changes' },
-	{ key: 'imports', label: 'Hide import-only changes' }
+	{ key: 'imports', label: 'Hide import-only changes' },
+	{ key: 'sortedImports', label: 'Hide reordered imports (Rust, Java, C#, Go)' }
 ];
 export interface Appearance {
 	layout: Layout;
@@ -22,7 +25,7 @@ export interface Appearance {
 }
 
 /** The donor's defaults: whitespace and formatting hidden; comments and imports shown, a reviewer may need them. */
-export const QUIET_DEFAULT: Quiet = { whitespace: true, formatting: true, comments: false, imports: false };
+export const QUIET_DEFAULT: Quiet = { whitespace: true, formatting: true, comments: false, imports: false, sortedImports: false };
 
 export const KEYS = { desktop: 'anvil-diff-appearance', phone: 'anvil-diff-appearance-phone' };
 

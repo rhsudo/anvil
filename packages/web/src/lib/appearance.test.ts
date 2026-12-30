@@ -9,6 +9,7 @@ void test('the phone is always unified and wraps until told not to; the desktop 
 	const saved = JSON.stringify({ layout: 'split', wrap: false, quiet: { comments: true, whitespace: 'no' } });
 	assert.deepEqual(readAppearance(saved, 'phone'), { layout: 'unified', wrap: false, quiet: { ...QUIET_DEFAULT, comments: true } });
 	assert.deepEqual(readAppearance(saved, 'desktop'), { layout: 'split', wrap: false, quiet: { ...QUIET_DEFAULT, comments: true } });
+	assert.equal(readAppearance(saved, 'desktop').quiet.sortedImports, false, 'a choice saved before a switch existed has it off');
 });
 
 void test('settings that cannot be read are the defaults', () => {

@@ -14,12 +14,14 @@ use crate::code::import_noise::hunk_lines;
 use crate::code::semantic_noise::{NoiseBlock, NoiseFilter, block_key, hunk_noise, noise_label};
 use crate::diff::gaps::{RowKind, parse_patch};
 
-/// Every kind of noise counts.
+/// Every kind of noise counts, but sorted imports: off until the reader switches them on in a diff, so a guide keeps
+/// them.
 const ALL: NoiseFilter = NoiseFilter {
     whitespace: true,
     formatting: true,
     comments: true,
     imports: true,
+    sorted_imports: false,
 };
 
 /// A changed file as the guide reads it: its path, its patch, and its blocks classified by G3's rules (none when the

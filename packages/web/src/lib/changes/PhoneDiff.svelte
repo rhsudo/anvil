@@ -6,6 +6,7 @@
 	import type { PrFile } from '../../client/anvil/v1/pr_pb.ts';
 	import { changesRead, crumbWords, FileDiff, lines, STEP } from './file.svelte.ts';
 	import HunkCode from './HunkCode.svelte';
+	import LockWords from './LockWords.svelte';
 	import PhoneLineComments from './PhoneLineComments.svelte';
 	import TakenBack from './TakenBack.svelte';
 
@@ -46,7 +47,7 @@
 	{/if}
 	{#if lockHidden}
 		<div class={bar} data-testid="quiet-lock">
-			<span class="flex-1">Lock file · {lines(file.additions + file.deletions)} changed</span>
+			<div class="min-w-0 flex-1 py-2">Lock file · <LockWords {file} /></div>
 			<button type="button" class={control} onclick={() => (diff.lockShown = true)}>Show changes</button>
 		</div>
 	{:else if loading && !parts.length && code}

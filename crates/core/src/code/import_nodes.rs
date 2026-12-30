@@ -25,6 +25,10 @@ pub struct ImportNode {
     /// import, `from __future__`), a re-export (`pub use`), or one with a tool directive in or after it
     /// (`// eslint-disable-line`, `// @ts-ignore`, `# noqa`): adding the line changes what a tool reports.
     pub blocked: bool,
+    /// A tool directive in or after it.
+    pub directive: bool,
+    /// At the file's top level, not inside a function, a module or a namespace. A Go spec counts with its declaration.
+    pub top: bool,
     /// The import statement (or Go spec) as written.
     pub text: String,
 }
@@ -85,7 +89,7 @@ fn lint() -> &'static Regex {
     )
 }
 /// Whether any comment in `text` is a directive a tool reads.
-fn directed(text: &str, language: SyntaxLanguage) -> bool {
+pub(crate) fn directed(text: &str, language: SyntaxLanguage) -> bool {
     static HASH: OnceLock<Regex> = OnceLock::new();
     static SLASH: OnceLock<Regex> = OnceLock::new();
     let comments = if language == SyntaxLanguage::Python {
@@ -96,6 +100,19 @@ fn directed(text: &str, language: SyntaxLanguage) -> bool {
     comments
         .find_iter(text)
         .any(|c| directive().is_match(c.as_str().trim()) || lint().is_match(c.as_str()))
+}
+
+/// Whether only import nodes (a Go declaration and its spec list) sit between a node and the file.
+fn top_level(node: Node, types: &[&str]) -> bool {
+    let mut above = node.parent();
+    while let Some(parent) = above {
+        above = parent.parent();
+        if above.is_some() && !types.contains(&parent.kind()) && parent.kind() != "import_spec_list"
+        {
+            return false;
+        }
+    }
+    true
 }
 
 /// Every import node of a parsed text, or none when the tree has errors.
@@ -138,6 +155,8 @@ pub fn import_nodes(tree: &Tree, language: SyntaxLanguage, text: &str) -> Option
                 end_row: end.row,
                 alone,
                 blocked: directive || blocked(node, node_text, language),
+                directive,
+                top: top_level(node, types),
                 text: node_text.to_string(),
             });
             // Go specs sit inside their declaration; other imports hold no imports.

@@ -23,7 +23,7 @@ import { commentable, open as openComposer, type Spot } from '#lib/comments.svel
 export const appearance = $state(readAppearance(localStorage.getItem(KEYS.desktop), 'desktop'));
 export const phoneAppearance = $state(readAppearance(localStorage.getItem(KEYS.phone), 'phone'));
 
-const QUIET_OFF: Quiet = { whitespace: false, formatting: false, comments: false, imports: false };
+const QUIET_OFF: Quiet = { whitespace: false, formatting: false, comments: false, imports: false, sortedImports: false };
 const hiding = (q: Quiet) => Object.values(q).some(Boolean);
 let lastQuiet: Quiet | undefined;
 /** The donor's `w`: with any quiet change hidden, show them all (remembering the choice); else restore it, or the

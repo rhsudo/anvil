@@ -70,7 +70,7 @@ pub struct ChangedSymbol {
 }
 
 /// A line's key: `a12` for line 12 of the new file, `b7` for line 7 of the old one.
-pub(crate) fn line_key(side: Side, line: i64) -> String {
+pub fn line_key(side: Side, line: i64) -> String {
     format!("{}{line}", if side == Side::After { 'a' } else { 'b' })
 }
 

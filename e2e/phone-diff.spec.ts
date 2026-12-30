@@ -254,7 +254,7 @@ test('hidden lines, quiet changes, moves and lock files open as on the desktop',
 	await expect(page.getByTestId('quiet-file')).toBeVisible();
 	await button(page, 'Diff options').tap();
 	const options = page.getByRole('dialog', { name: 'Diff options' });
-	await expect(options.getByRole('switch')).toHaveCount(5);
+	await expect(options.getByRole('switch')).toHaveCount(6);
 	await fits(page, 'the diff options');
 	await options.getByRole('switch', { name: 'Hide formatting-only changes' }).tap();
 	await options.getByRole('switch', { name: 'Hide whitespace-only changes' }).tap();

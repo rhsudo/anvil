@@ -4,6 +4,7 @@
 	import { Skeleton } from '@anvil/design-system';
 	import { changesRead, crumbWords, FileDiff, lines, STEP } from '#lib/changes/file.svelte.ts';
 	import HunkCode from '#lib/changes/HunkCode.svelte';
+	import LockWords from '#lib/changes/LockWords.svelte';
 	import TakenBack from '#lib/changes/TakenBack.svelte';
 	import { spotsIn } from '#lib/comments.svelte.ts';
 	import { appearance } from '#lib/diff.svelte.ts';
@@ -62,10 +63,10 @@
 		</p>
 	{/if}
 	{#if lockHidden}
-		<div class="{bar} pl-3" data-testid="quiet-lock">
-			<span>Lock file</span>
-			<span class="tabular-nums">{lines(file.additions + file.deletions)} changed</span>
-			<button type="button" class={control} onclick={() => (diff.lockShown = true)}>Show changes</button>
+		<div class="{bar} py-1 pl-3" data-testid="quiet-lock">
+			<span class="flex-none">Lock file</span>
+			<LockWords {file} />
+			<button type="button" class="{control} flex-none" onclick={() => (diff.lockShown = true)}>Show changes</button>
 		</div>
 	{:else if (file.hasPatch || whole) && !error && !file.binary && !(file.unchangedMove && !whole) && !structured}
 		<!-- The outline's place, kept until the structure pass fills it (two files at a time), so the code doesn't jump. -->

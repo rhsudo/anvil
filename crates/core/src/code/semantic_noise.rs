@@ -58,7 +58,7 @@ use serde::Serialize;
 use tree_sitter::{InputEdit, Node, Parser, Point, Tree};
 
 use crate::code::syntax_scope::SyntaxLanguage;
-use crate::diff::gaps::{DiffRow, GapHunk, RowKind};
+use crate::diff::gaps::{DiffRow, GapHunk, RowKind, Side};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -69,6 +69,8 @@ pub enum NoiseKind {
     WhitespaceComments,
     FormattingComments,
     Imports,
+    /// Imports that only changed order (`import_order.rs`).
+    SortedImports,
     Code,
 }
 
@@ -81,6 +83,7 @@ impl NoiseKind {
             Self::WhitespaceComments => "whitespace-comments",
             Self::FormattingComments => "formatting-comments",
             Self::Imports => "imports",
+            Self::SortedImports => "sorted-imports",
             Self::Code => "code",
         }
     }
@@ -104,7 +107,7 @@ pub struct NoiseBlock {
     pub new_start: i64,
     pub new_count: i64,
     pub kind: NoiseKind,
-    /// Why a block is code, for tests and diagnostics: `tokens`, `context`, `edge`, `parse-error`, `mismatch`.
+    /// Why a block is code, for tests and diagnostics: `tokens`, `context`, `edge`, `parse-error`, `mismatch`, `safety`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
 }
@@ -1849,6 +1852,22 @@ pub fn classify_noise(
         .collect()
 }
 
+/// The blocks with the safety rules applied (`diff/safety.rs`): one that holds a line that always shows is code, so no
+/// filter hides or dims it. It comes after every pass that makes a block quiet.
+pub fn kept_open(path: &str, hunks: &[GapHunk], mut blocks: Vec<NoiseBlock>) -> Vec<NoiseBlock> {
+    let shown = crate::diff::safety::always_shown(path, hunks);
+    for block in &mut blocks {
+        if shown.iter().any(|&(side, line)| match side {
+            Side::Before => (block.old_start..block.old_start + block.old_count).contains(&line),
+            Side::After => (block.new_start..block.new_start + block.new_count).contains(&line),
+        }) {
+            block.kind = NoiseKind::Code;
+            block.reason = Some("safety");
+        }
+    }
+    blocks
+}
+
 // ── Views ───────────────────────────────────────────────────────────────────
 
 /// What the reader chose to hide (Diff appearance). Hiding formatting hides whitespace too: a formatter's change is
@@ -1860,15 +1879,22 @@ pub struct NoiseFilter {
     pub comments: bool,
     /// Hunks that only add names from modules the file already imports.
     pub imports: bool,
+    /// Hunks that only reorder imports, where order never matters.
+    pub sorted_imports: bool,
 }
 pub const NO_NOISE_FILTER: NoiseFilter = NoiseFilter {
     whitespace: false,
     formatting: false,
     comments: false,
     imports: false,
+    sorted_imports: false,
 };
 pub fn noise_filter_on(filter: &NoiseFilter) -> bool {
-    filter.whitespace || filter.formatting || filter.comments || filter.imports
+    filter.whitespace
+        || filter.formatting
+        || filter.comments
+        || filter.imports
+        || filter.sorted_imports
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
@@ -1882,6 +1908,7 @@ struct Parts {
     layout: Option<Layout>,
     comments: bool,
     imports: bool,
+    sorted_imports: bool,
 }
 fn parts(kind: NoiseKind) -> Parts {
     let (layout, comments, imports) = match kind {
@@ -1891,12 +1918,13 @@ fn parts(kind: NoiseKind) -> Parts {
         NoiseKind::Comments => (None, true, false),
         NoiseKind::WhitespaceComments => (Some(Layout::Whitespace), true, false),
         NoiseKind::FormattingComments => (Some(Layout::Formatting), true, false),
-        NoiseKind::Code => (None, false, false),
+        NoiseKind::Code | NoiseKind::SortedImports => (None, false, false),
     };
     Parts {
         layout,
         comments,
         imports,
+        sorted_imports: kind == NoiseKind::SortedImports,
     }
 }
 
@@ -1907,6 +1935,9 @@ pub fn hidden(kind: Option<NoiseKind>, filter: &NoiseFilter) -> bool {
     };
     if kind == NoiseKind::Imports {
         return filter.imports;
+    }
+    if kind == NoiseKind::SortedImports {
+        return filter.sorted_imports;
     }
     let Parts {
         layout, comments, ..
@@ -1927,6 +1958,7 @@ pub enum QuietPart {
     Formatting,
     Comments,
     Imports,
+    SortedImports,
 }
 impl QuietPart {
     pub fn as_str(self) -> &'static str {
@@ -1935,17 +1967,20 @@ impl QuietPart {
             Self::Formatting => "formatting",
             Self::Comments => "comments",
             Self::Imports => "imports",
+            Self::SortedImports => "sorted imports",
         }
     }
 }
 pub fn quiet_parts(kinds: impl IntoIterator<Item = NoiseKind>) -> Vec<QuietPart> {
-    let (mut whitespace, mut formatting, mut comments, mut imports) = (false, false, false, false);
+    let (mut whitespace, mut formatting, mut comments) = (false, false, false);
+    let (mut imports, mut sorted_imports) = (false, false);
     for kind in kinds {
         let p = parts(kind);
         whitespace |= p.layout == Some(Layout::Whitespace);
         formatting |= p.layout == Some(Layout::Formatting);
         comments |= p.comments;
         imports |= p.imports;
+        sorted_imports |= p.sorted_imports;
     }
     let layout = if formatting {
         Some(QuietPart::Formatting)
@@ -1958,6 +1993,7 @@ pub fn quiet_parts(kinds: impl IntoIterator<Item = NoiseKind>) -> Vec<QuietPart>
         layout,
         comments.then_some(QuietPart::Comments),
         imports.then_some(QuietPart::Imports),
+        sorted_imports.then_some(QuietPart::SortedImports),
     ]
     .into_iter()
     .flatten()
@@ -2005,7 +2041,7 @@ pub struct HunkNoise {
     pub added: i64,
     pub deleted: i64,
     /// New lines of hidden blocks, for dimming them in a hunk that also changes code.
-    pub lines: Vec<(crate::diff::gaps::Side, i64)>,
+    pub lines: Vec<(Side, i64)>,
 }
 
 /// How the filter treats a hunk the view shows: its change blocks are looked up by where they start (`block_key`). A
@@ -2015,7 +2051,6 @@ pub fn hunk_noise(
     kinds: &HashMap<String, NoiseKind>,
     filter: &NoiseFilter,
 ) -> HunkNoise {
-    use crate::diff::gaps::Side;
     let mut result = HunkNoise::default();
     let (mut changed, mut quiet) = (0, 0);
     for block in change_blocks(std::slice::from_ref(hunk)) {
@@ -2048,6 +2083,7 @@ pub struct NoiseLines {
     pub formatting: i64,
     pub comments: i64,
     pub imports: i64,
+    pub sorted_imports: i64,
 }
 
 /// A file as the filter sees it: whether all its changes are hidden, and how many of its lines are.
@@ -2088,6 +2124,7 @@ pub fn file_noise(blocks: &[NoiseBlock], filter: &NoiseFilter) -> FileNoise {
             Some(Layout::Whitespace) => &mut result.lines.whitespace,
             Some(Layout::Formatting) => &mut result.lines.formatting,
             None if p.imports => &mut result.lines.imports,
+            None if p.sorted_imports => &mut result.lines.sorted_imports,
             None => &mut result.lines.comments,
         } += lines;
     }
@@ -2122,6 +2159,7 @@ pub fn noise_stat(lines: &NoiseLines) -> Option<String> {
         ("whitespace", lines.whitespace),
         ("comments", lines.comments),
         ("imports", lines.imports),
+        ("sorted imports", lines.sorted_imports),
     ]
     .into_iter()
     .filter(|(_, n)| *n > 0)

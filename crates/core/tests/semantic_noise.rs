@@ -417,7 +417,7 @@ fn f(whitespace: bool, formatting: bool, comments: bool) -> NoiseFilter {
         whitespace,
         formatting,
         comments,
-        imports: false,
+        ..NO_NOISE_FILTER
     }
 }
 
@@ -459,10 +459,8 @@ fn a_hunk_is_hidden_only_when_every_block_in_it_is() {
     );
     let mut both = HashMap::from([(block_key(1, 1), Formatting), (block_key(3, 3), Code)]);
     let filter = NoiseFilter {
-        whitespace: false,
         formatting: true,
-        comments: false,
-        imports: false,
+        ..NO_NOISE_FILTER
     };
     let mixed = hunk_noise(&h, &both, &filter);
     assert!(!mixed.hidden);
@@ -493,6 +491,7 @@ const ALL: NoiseFilter = NoiseFilter {
     formatting: true,
     comments: true,
     imports: true,
+    sorted_imports: true,
 };
 
 #[test]
@@ -558,6 +557,7 @@ fn imports_hide_only_by_their_own_toggle_and_are_never_layout_or_comments() {
         formatting: true,
         comments: true,
         imports,
+        sorted_imports: true,
     };
     assert!(
         !hidden(Some(Imports), &f(false)),
@@ -566,12 +566,27 @@ fn imports_hide_only_by_their_own_toggle_and_are_never_layout_or_comments() {
     assert!(hidden(
         Some(Imports),
         &NoiseFilter {
-            whitespace: false,
-            formatting: false,
-            comments: false,
-            imports: true
+            imports: true,
+            ..NO_NOISE_FILTER
         }
     ));
+    // Sorted imports have a switch of their own.
+    let sorted = NoiseFilter {
+        sorted_imports: true,
+        ..NO_NOISE_FILTER
+    };
+    assert!(hidden(Some(SortedImports), &sorted) && !hidden(Some(Imports), &sorted));
+    assert!(!hidden(
+        Some(SortedImports),
+        &NoiseFilter {
+            sorted_imports: false,
+            ..ALL
+        }
+    ));
+    assert_eq!(
+        noise_label([Imports, SortedImports]),
+        "Imports and sorted imports"
+    );
     assert_eq!(noise_label([Imports]), "Imports only");
     assert_eq!(noise_label([Formatting, Imports]), "Formatting and imports");
     assert_eq!(
@@ -586,7 +601,8 @@ fn imports_hide_only_by_their_own_toggle_and_are_never_layout_or_comments() {
             whitespace: 2,
             formatting: 0,
             comments: 0,
-            imports: 2
+            imports: 2,
+            sorted_imports: 0,
         }
     );
     assert!(!noise.reformatted, "Imports are not a formatter run");
@@ -638,6 +654,7 @@ fn toggles(
         hide_formatting: formatting,
         hide_comments: comments,
         hide_imports: imports,
+        hide_sorted_imports: Some(false),
     }
 }
 fn filter(whitespace: bool, formatting: bool, comments: bool, imports: bool) -> NoiseFilter {
@@ -646,6 +663,7 @@ fn filter(whitespace: bool, formatting: bool, comments: bool, imports: bool) -> 
         formatting,
         comments,
         imports,
+        sorted_imports: false,
     }
 }
 

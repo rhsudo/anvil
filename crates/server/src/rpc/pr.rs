@@ -633,6 +633,7 @@ impl PrService for PrSvc {
                         formatting: q.formatting,
                         comments: q.comments,
                         imports: q.imports,
+                        sorted_imports: q.sorted_imports,
                     }),
                 shown_noise: r.shown_noise,
                 whole: r.whole,
