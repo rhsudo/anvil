@@ -2,8 +2,10 @@
 	// One file's diff on the desktop, in a pull request, a local review, a commit and the guide. Its behaviour is
 	// changes/file.svelte.ts's.
 	import { Skeleton } from '@anvil/design-system';
-	import { crumbWords, FileDiff, lines, partKey, STEP } from '#lib/changes/file.svelte.ts';
+	import { changesRead, crumbWords, FileDiff, lines, STEP } from '#lib/changes/file.svelte.ts';
 	import HunkCode from '#lib/changes/HunkCode.svelte';
+	import TakenBack from '#lib/changes/TakenBack.svelte';
+	import { spotsIn } from '#lib/comments.svelte.ts';
 	import { appearance } from '#lib/diff.svelte.ts';
 	import type { PrFile } from '../client/anvil/v1/pr_pb.ts';
 	import type { Place, PrRef } from '#lib/review.svelte.ts';
@@ -13,6 +15,7 @@
 		file,
 		moves = false,
 		commit = '',
+		cameBack = false,
 		onjump
 	}: {
 		prRef: PrRef;
@@ -21,11 +24,13 @@
 		moves?: boolean;
 		/** One of the PR's commits: the file in that commit. Its outline stays here, apart from the PR's review state. */
 		commit?: string;
+		/** The reader had read the file when the page opened: what they read is folded. */
+		cameBack?: boolean;
 		onjump?: (path: string, place?: Place) => void;
 	} = $props();
 
-	const diff = new FileDiff(() => ({ prRef, file, moves, commit, quiet: appearance.quiet, onjump }));
-	const { items, summary, structured, whole, noise, quietHidden, lockHidden, parts, shown, status, error, loading, reveal, show, jump, go } = $derived(diff);
+	const diff = new FileDiff(() => ({ prRef, file, moves, commit, quiet: appearance.quiet, cameBack, spots: () => spotsIn(file.path, true), onjump }));
+	const { items, summary, structured, whole, noise, quietHidden, lockHidden, parts, rows, since, status, error, loading, reveal, show, jump, go } = $derived(diff);
 
 	/** The outline's height: the hunk headers stick below it. */
 	let outlineHeight = $state(0);
@@ -96,9 +101,18 @@
 			{/each}
 		</div>
 	{/if}
-	{#each shown as part (partKey(part))}
-		{#if part.part.case === 'hunk'}
-			{@const hunk = part.part.value}
+	{#if since?.why && diff.code}
+		<p class="px-3 py-2 text-[length:var(--type-caption)] text-[#a9b4c2]" role="status" data-testid="not-compared">Can’t tell what changed since you read this file, so all of it shows. {since.why}</p>
+	{/if}
+	{#if since}<TakenBack list={since.takenBack} class="text-[length:var(--type-caption)]" />{/if}
+	{#each rows as row (row.key)}
+		{#if row.read}
+			<div class="{bar} pl-3" data-testid="read-before">
+				<span class="tabular-nums">{changesRead(row.read.length)}</span>
+				<button type="button" class={control} onclick={() => diff.showRead(row.read)}>Show</button>
+			</div>
+		{:else if row.part.part.case === 'hunk'}
+			{@const hunk = row.part.part.value}
 			<div class="diff-hunk" data-testid="diff-hunk">
 				<div class="{bar} sticky top-[calc(var(--diff-top,0px)+var(--type-diff-file)*1.5+1rem+var(--outline-h,0px))] z-10 pl-3" data-hunk-header>
 					{#if hunk.crumbs.length}
@@ -169,6 +183,7 @@
 						>
 					</div>
 				{:else}
+				<TakenBack list={hunk.takenBack} class="text-[length:var(--type-caption)]" />
 				{#each hunk.moveNotes.filter((n) => n.line === 0) as n (n.text)}
 					<div class="px-3 py-0.5 text-[length:var(--type-caption)] text-[#a9b4c2]" title={n.title} data-testid="move-note">
 						{#if n.otherPath}
@@ -179,8 +194,8 @@
 				<HunkCode {hunk} {file} {commit} view={appearance} {go} />
 				{/if}
 			</div>
-		{:else if part.part.case === 'gap'}
-			{@const gap = part.part.value}
+		{:else if row.part.part.case === 'gap'}
+			{@const gap = row.part.part.value}
 			{@const known = gap.hidden !== undefined}
 			{@const blocked = status === 'mismatch'}
 			<div class="{bar} pl-3" data-testid="gap-bar">

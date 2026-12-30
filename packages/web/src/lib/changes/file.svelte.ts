@@ -3,15 +3,15 @@
 // view state, sent back with each request. The first request is the patch alone (crumbs from hunk headers); the second
 // asks for the file's structure, so crumbs resolve in place.
 import { ConnectError } from '@connectrpc/connect';
-import { tick, untrack } from 'svelte';
+import { tick as rendered, untrack } from 'svelte';
 import { pr } from '#lib/api.ts';
 import type { Quiet } from '#lib/appearance.ts';
-import type { SliceNote } from '#lib/diff.svelte.ts';
+import { sliceLines, type SliceNote } from '#lib/diff.svelte.ts';
 import { markJump } from '#lib/here.ts';
 import { isLockFile } from '#lib/lockFiles.ts';
-import { answersFor, review, setNoise, setSymbols, type Place, type PrRef } from '#lib/review.svelte.ts';
+import { answersFor, review, setNoise, setSymbols, unticking, type Place, type PrRef } from '#lib/review.svelte.ts';
 import { distanceOf, queued } from '#lib/structureQueue.ts';
-import type { Crumb, DefinitionReveal, DiffPart, FileNoise, GapReveal, PrFile, SymbolRow } from '../../client/anvil/v1/pr_pb.ts';
+import type { Crumb, DefinitionReveal, DiffHunk, DiffPart, FileNoise, GapReveal, PrFile, SinceRead, SymbolRow } from '../../client/anvil/v1/pr_pb.ts';
 
 /** How many hidden lines one tap on a gap's arrow shows. */
 export const STEP = 20;
@@ -25,8 +25,15 @@ export interface FileDiffOf {
 	commit: string;
 	/** The quiet changes this layout hides. */
 	quiet: Quiet;
+	/** The reader had read the file when the page opened: ask what changed since. */
+	cameBack?: boolean;
+	/** The lines with a comment, as `spotsIn` lists them: their hunks don't fold. Read as it draws, never to ask. */
+	spots: () => string;
 	onjump?: (path: string, place?: Place) => void;
 }
+
+/** What the diff draws, in order: a part, or a run of hunks read before, folded to one bar. */
+export type Row = { key: string; part: DiffPart; read?: undefined } | { key: string; read: DiffHunk[] };
 
 /** Create it as the file's component starts: it asks for the file, and again as the reader changes what shows. */
 export class FileDiff {
@@ -56,6 +63,26 @@ export class FileDiff {
 	parts = $state<DiffPart[]>([]);
 	/** The parts that show: none while the whole file is quiet and hidden. */
 	readonly shown = $derived.by(() => (this.quietHidden ? [] : this.parts));
+	/** The file against what the reader last read of it, when it was asked for. */
+	since = $state<SinceRead>();
+	/** Derived, so that a mark on any other file, or on this one, doesn't ask for it again. */
+	readonly #unticking = $derived.by(() => !!this.#of().cameBack && unticking(this.file.path));
+	/** Hunks read before that the reader opened, by key. */
+	#openedRead = $state<string[]>([]);
+	/** `shown`, each run of hunks read before as one row, with the gaps no hunk that shows is beside. */
+	readonly rows = $derived.by(() => {
+		const parts = this.shown;
+		const folds = parts.map(({ part }) => part.case === 'hunk' && this.#folds(part.value));
+		const rows: Row[] = [];
+		for (const [i, p] of parts.entries()) {
+			if (p.part.case === 'hunk' && folds[i]) {
+				const run = rows.at(-1)?.read;
+				if (run) run.push(p.part.value);
+				else rows.push({ key: `r${p.part.value.key}`, read: [p.part.value] });
+			} else if (p.part.case === 'hunk' || parts.length === 1 || folds[i - 1] === false || folds[i + 1] === false) rows.push({ key: partKey(p), part: p });
+		}
+		return rows;
+	});
 	status = $state('');
 	error = $state('');
 	loading = $state(true);
@@ -71,12 +98,25 @@ export class FileDiff {
 		$effect(() => this.#ask());
 	}
 
+	/** A hunk read before folds, unless the reader opened it, jumped into it, or it holds a comment. */
+	#folds(hunk: DiffHunk): boolean {
+		if (!hunk.readBefore || this.whole || this.#openedRead.includes(hunk.key)) return false;
+		const kept = this.#of().spots().split(' ');
+		const aim = review.aims[this.file.path];
+		const aimed = (l: string) => aim && l.startsWith('after:') && Number(l.slice(6)) >= aim.start && Number(l.slice(6)) <= aim.end;
+		return !hunk.slices.some((s) => sliceLines(s.patch).some((l) => kept.includes(l) || aimed(l)));
+	}
+
 	#ask() {
 		if (this.lockHidden) {
 			this.loading = false;
 			return;
 		}
-		const { prRef, file, moves, commit, quiet } = this.#of();
+		const { prRef, file, moves, commit, quiet, cameBack } = this.#of();
+		if (this.#unticking) {
+			this.loading = true;
+			return;
+		}
 		const request = {
 			pr: prRef,
 			path: file.path,
@@ -88,6 +128,7 @@ export class FileDiff {
 			shownNoise: [...this.#shownNoise],
 			moves,
 			whole: this.whole,
+			sinceRead: cameBack,
 			commit
 		};
 		let current = true;
@@ -100,7 +141,10 @@ export class FileDiff {
 		(turn?.answer ?? send())
 			.then(async (r) => {
 				if (!current) return;
+				// What showed as new stays open once it is marked read.
+				if (this.since) this.showRead(this.parts.flatMap(({ part }) => (part.case === 'hunk' && !part.value.readBefore ? [part.value] : [])));
 				this.parts = r.parts;
+				this.since = r.since;
 				this.status = r.gapStatus;
 				this.error = '';
 				if (request.structure && commit) this.#own = { symbols: r.symbols, summary: r.outlineSummary };
@@ -115,7 +159,7 @@ export class FileDiff {
 					const { start, end } = this.#here;
 					this.#here = undefined;
 					// Once the new slices are attached: unchanged ones have their rows, new ones mark as they draw.
-					await tick();
+					await rendered();
 					markJump(this.host, start, end);
 				}
 			})
@@ -137,12 +181,18 @@ export class FileDiff {
 	readonly collapse = (scope: string) => (this.#collapsed = [...this.#collapsed, scope]);
 	/** Opens a quiet hunk by its key, or the whole quiet file (`file`), for the rest of the visit. */
 	readonly showQuiet = (key: string) => (this.#shownNoise = [...this.#shownNoise, key]);
+	/** Opens a run of hunks read before, for the rest of the visit. */
+	readonly showRead = (run: DiffHunk[]) => (this.#openedRead = [...this.#openedRead, ...run.map((h) => h.key)]);
 	/** A crumb's jump: show its definition if part of it is hidden, then mark it where it is. */
-	readonly jump = (crumb: Crumb) => {
+	readonly jump = async (crumb: Crumb) => {
+		review.aims[this.file.path] = { start: crumb.start, end: crumb.start };
 		if (crumb.reveal) {
 			this.#here = { start: crumb.start, end: crumb.end };
 			this.show(crumb.reveal);
-		} else if (this.host) markJump(this.host, crumb.start, crumb.end);
+			return;
+		}
+		await rendered();
+		if (this.host) markJump(this.host, crumb.start, crumb.end);
 	};
 	/** A move note's link: the other end, in this file or another. */
 	readonly go = (note: Pick<SliceNote, 'otherPath' | 'otherSide' | 'otherLine'>) =>
@@ -153,4 +203,5 @@ export const partKey = ({ part }: DiffPart) => (part.case === 'hunk' ? part.valu
 /** The crumb's text, its kind word split off so it can take the keyword tint. */
 export const crumbWords = (c: Crumb) =>
 	c.keyword && c.crumb.startsWith(`${c.keyword} `) ? [c.keyword, c.crumb.slice(c.keyword.length + 1)] : ['', c.crumb];
+export const changesRead = (n: number) => `${n.toLocaleString()} ${n === 1 ? 'change' : 'changes'} read before`;
 export const lines = (n: number) => `${n.toLocaleString()} ${n === 1 ? 'line' : 'lines'}`;

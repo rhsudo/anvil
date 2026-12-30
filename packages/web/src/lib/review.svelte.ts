@@ -46,7 +46,9 @@ export const review: {
 	folded: Record<string, boolean>;
 	/** Per file, how many Viewed answers have landed: a structure response sent before one keeps the newer state. */
 	answers: Record<string, number>;
-} = $state({ files: {}, ticks: [], folded: {}, answers: {} });
+	/** Per file, the new lines last jumped to: a hunk read before that has one of them opens. */
+	aims: Record<string, { start: number; end: number }>;
+} = $state({ files: {}, ticks: [], folded: {}, answers: {}, aims: {} });
 
 let nextId = 0;
 
@@ -56,6 +58,7 @@ export function resetReview() {
 	review.ticks = [];
 	review.folded = {};
 	review.answers = {};
+	review.aims = {};
 }
 
 /** Whether a file's diff is folded to its header: a file ticked Viewed as a whole folds, unticked it opens again; a
@@ -124,6 +127,9 @@ export function tick(prRef: PrRef, paths: string[], ids: string[], viewed: boole
 }
 
 const inFlight = (path: string) => review.ticks.filter((t) => t.path === path && t.state === 'pending');
+
+/** Its Viewed mark is being taken back: until that is saved, the server still counts it as read. */
+export const unticking = (path: string) => inFlight(path).some((t) => !t.viewed);
 
 /** Whether the file reads Viewed, with ticks in flight applied. */
 export function fileViewed(path: string, initial = false): boolean {

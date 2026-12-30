@@ -64,7 +64,7 @@ pub(crate) type ReviewAt = (String, String, Option<Reviewed>);
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Since {
     NeverRead,
-    /// Never read, and not in the PR when the reader last read any of it.
+    /// Never read, and not in the PR when the reader first read any of it.
     New,
     Unchanged,
     Changed(Arc<Vec<Change>>),
@@ -87,7 +87,7 @@ pub(crate) type ComparedFiles = HashMap<String, Compared>;
 /// What was read of a PR.
 pub(crate) struct ReadState {
     rows: Vec<FileRead>,
-    /// The files it had when the reader last read any of it by a mark.
+    /// The files it had when the reader first read any of it by a mark.
     paths: Option<Vec<String>>,
     review: Option<Reviewed>,
 }
@@ -149,8 +149,9 @@ pub(super) async fn write(
         .await?;
     }
     if !reading.reads.is_empty() {
+        // The first mark's list stays: a file added since is new until it is read, whatever else is marked meanwhile.
         sqlx::query(
-            "INSERT OR REPLACE INTO pr_files_read (account, pr_url, paths) VALUES (?, ?, ?)",
+            "INSERT OR IGNORE INTO pr_files_read (account, pr_url, paths) VALUES (?, ?, ?)",
         )
         .bind(account)
         .bind(pr_url)
@@ -182,7 +183,7 @@ type Row = (
     Option<String>,
 );
 
-/// The rows of a PR's files, newest first, and the files it had at the last of them.
+/// The rows of a PR's files, newest first, and the files it had at the first of them.
 async fn reads(
     pool: &SqlitePool,
     account: &str,

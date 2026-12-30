@@ -13,6 +13,8 @@ export class Finish {
 	event = $state('comment');
 	#body = $state('');
 	notice = $state('');
+	/** How many reviews were posted from this page. */
+	posted = $state(0);
 	/** The review's text, kept on this device as it is typed. */
 	get body() {
 		return this.#body;
@@ -57,6 +59,7 @@ export class Finish {
 		// Another PR may be open by now: its text stays.
 		if (!r || comments.ref !== ref) return false;
 		this.notice = r.folded ? `Review posted. ${r.folded} ${r.folded === 1 ? 'comment' : 'comments'} not on the diff went into its text.` : 'Review posted.';
+		this.posted++;
 		this.body = '';
 		this.open = false;
 		return true;

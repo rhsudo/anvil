@@ -79,10 +79,10 @@
      review and the layout. Below the titles, the tree and the diffs scroll apart. -->
 <div class="grid min-h-0 flex-1" style:grid-template-columns={treeHidden ? 'minmax(0,1fr)' : `${treeW}px 1px minmax(0,1fr)`}>
 	<aside class="flex min-h-0 flex-col {treeHidden ? 'hidden' : ''}" aria-label="Files">
-		<!-- While a filter is set, how many of the files show ("1/4"). -->
+		<!-- While a filter is set or only what changed is listed, how many of the files show ("1/4"). -->
 		<!-- Both titles 36px, so the Diff title's buttons clear its lines and the two stay level. -->
 		<div class="contents [&>*]:h-9">
-		<PaneTitle title="Files" count={changes.filter.trim() ? `${shown.length}/${files.length}` : files.length}>
+		<PaneTitle title="Files" count={changes.filter.trim() || changes.only ? `${shown.length}/${files.length}` : files.length}>
 			<button type="button" class="ml-auto grid size-5 place-content-center rounded text-muted-foreground hover:bg-muted hover:text-foreground" aria-label="Hide files" title="Hide files" onclick={() => setTreeHidden(true)}>
 				<svg class="size-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m10 4-4 4 4 4" /></svg>
 			</button>
@@ -141,6 +141,12 @@
 					>{/each}
 			</div>
 		{/if}
+		{#if changes.since}
+			<div class="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-[length:var(--type-caption)] text-muted-foreground" data-testid="since-read">
+				<span role="status">{changes.since.text}</span>
+				{#if changes.only || changes.since.paths.length}<button type="button" class={btn('ghost')} aria-pressed={!!changes.only} onclick={changes.toggleOnly}>Show only these</button>{/if}
+			</div>
+		{/if}
 		{#if strayed()}<div class="shrink-0 border-b border-border p-3"><CommentComposer /></div>{/if}
 		{#if comments.showOutdated && outdatedThreads().length}
 			<div class="flex max-h-[40vh] shrink-0 flex-col gap-2 overflow-y-auto border-b border-border p-3" data-testid="outdated-threads">
@@ -152,7 +158,7 @@
 				<section id={anchor(f.path)} class="scroll-mt-3 overflow-clip border border-black/40" aria-label={f.path}>
 					<DiffFileHeader {prRef} file={f} />
 					{#if !folded(f.path, f.viewed)}
-						<ChangesDiff {prRef} file={f} moves={moved} onjump={jump} />
+						<ChangesDiff {prRef} file={f} moves={moved} cameBack={changes.cameBack(f.path)} onjump={jump} />
 					{/if}
 				</section>
 			{/each}

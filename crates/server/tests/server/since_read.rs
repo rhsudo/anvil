@@ -530,6 +530,11 @@ async fn each_file_is_never_read_new_unchanged_changed_or_not_known() {
             ("s.txt", "unchanged")
         ]
     );
+    // Another file read meanwhile doesn't make the new one old.
+    api.mark("b.txt", true).await;
+    let r = api.call("PrService/GetSinceRead", json!({})).await;
+    assert_eq!(r["files"][2]["status"], "new", "{r}");
+    api.mark("b.txt", false).await;
     let parts = api.parts("a.txt").await;
     let since = &parts["since"];
     assert_eq!((&since["added"], &since["deleted"]), (&json!(1), &json!(2)));

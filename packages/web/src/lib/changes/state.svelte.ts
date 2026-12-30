@@ -54,9 +54,12 @@ export class Changes {
 	readonly finish = new Finish();
 
 	filter = $state('');
-	readonly shown = $derived.by(() => this.files.filter((f) => f.path.toLowerCase().includes(this.filter.trim().toLowerCase())));
-	/** The files in the order they are read: those that show; on a phone all of them, as its list has them. */
-	readonly order = $derived.by(() => (this.#paged ? filesUnder(folderTree(this.files)) : this.shown));
+	/** Only these files are listed: those that changed since they were read or are new, as they were when that was chosen. */
+	only = $state.raw<string[]>();
+	readonly #among = $derived.by(() => (this.only ? this.files.filter((f) => this.only?.includes(f.path)) : this.files));
+	readonly shown = $derived.by(() => this.#among.filter((f) => f.path.toLowerCase().includes(this.filter.trim().toLowerCase())));
+	/** The files in the order they are read: those that show; on a phone also those its search leaves out. */
+	readonly order = $derived.by(() => (this.#paged ? filesUnder(folderTree(this.#among)) : this.shown));
 	/** The file last gone to. */
 	#cursor = $state<string>();
 	/** A phone's open file; none: its list shows. */
@@ -75,8 +78,51 @@ export class Changes {
 	/** The files whose symbols a phone's list asked for: on their way, read, or why not. */
 	readonly #outlines = $state<Record<string, { read?: boolean; error?: string; symbols?: SymbolRow[] }>>({});
 
+	/** How each file stands against what the reader last read of it, by path: the server's `SinceRead.status`. */
+	#since = $state.raw<Record<string, string>>({});
+	/** The files that had been read when `files` were first compared: only those ask what changed, so that one marked during
+	 * this visit doesn't fold while it is read. */
+	#came = $state.raw<{ files: PrFile[]; paths: string[] }>();
+	readonly cameBack = (path: string) => !!this.#came?.paths.includes(path);
+
+	/** The line above the files, once some of them had been read when the page opened: what it says, and the files it counts. */
+	readonly since = $derived.by(() => {
+		if (this.commit || !this.#came?.paths.length) return undefined;
+		const at = (status: string) => this.files.filter((f) => this.#since[f.path] === status).map((f) => f.path);
+		const [changed, fresh, unknown] = [at('changed'), at('new'), at('not-known')];
+		const files = (n: number, word = '') => `${n} ${word}${n === 1 ? 'file' : 'files'}`;
+		const says = [
+			changed.length && `${files(changed.length)} changed since you read ${changed.length === 1 ? 'it' : 'them'}`,
+			fresh.length && files(fresh.length, 'new '),
+			unknown.length && `${files(unknown.length)} can’t be compared with what you read`
+		].filter(Boolean);
+		return { text: says.join(', ') || 'No files changed since you read them', paths: [...changed, ...fresh, ...unknown] };
+	});
+	/** Lists only the files the line counts, or all of them again. */
+	readonly toggleOnly = () => (this.only = this.only ? undefined : this.since?.paths);
+
 	constructor(of: () => ChangesOf) {
 		this.#of = of;
+		$effect(() => this.#compare());
+	}
+
+	/** Asks what changed since the reader read the files, and again after each mark and review: the server decides. */
+	#compare() {
+		const { prRef, files } = this;
+		if (this.commit || !files.length) return;
+		void [Object.values(review.answers), this.finish.posted];
+		let current = true;
+		pr.getSinceRead({ pr: prRef })
+			.then((r) => {
+				if (!current) return;
+				this.#since = Object.fromEntries(r.files.map((f) => [f.path, f.status]));
+				if (this.#came?.files === files) return;
+				this.only = undefined;
+				this.#came = { files, paths: r.files.filter((f) => f.status !== 'never-read' && f.status !== 'new').map((f) => f.path) };
+			})
+			// Not known: every file shows whole, as one never read.
+			.catch(() => {});
+		return () => void (current = false);
 	}
 
 	setOneFile(on: boolean) {
@@ -105,7 +151,9 @@ export class Changes {
 
 	/** Goes to a file, or to one of its symbols (a folded file opens first), and marks the place. */
 	readonly jump = async (path: string, row?: Place) => {
+		if (this.only && !this.only.includes(path)) this.only = undefined;
 		this.#cursor = path;
+		if (row?.side === 'after') review.aims[path] = { start: row.line, end: Math.max(row.line, row.end) };
 		if (this.#paged) {
 			if (path !== this.open?.path) await this.#show(path);
 			else if (!row) return;
@@ -114,6 +162,8 @@ export class Changes {
 			unfold(path);
 			await rendered();
 		}
+		// A hunk read before opens for the line.
+		await rendered();
 		const section = document.getElementById(anchor(path));
 		if (!section) return;
 		// shortcut: a removed symbol (old side) or one inside a hidden gap scrolls to its file; revealing it comes later.
@@ -125,6 +175,9 @@ export class Changes {
 	reset() {
 		this.#cursor = undefined;
 		this.#marked = [];
+		this.#since = {};
+		this.#came = undefined;
+		this.only = undefined;
 		for (const path of Object.keys(this.#outlines)) delete this.#outlines[path];
 		this.place = 0;
 		this.finish.reset();

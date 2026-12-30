@@ -119,6 +119,12 @@
 				<input class={phone.searchInput} type="search" placeholder="Find a file" aria-label="Find a file" autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={changes.filter} />
 			</label>
 			<p class={quiet} data-testid="viewed-count">{done} of {s(files.length, 'file')} viewed{finish.drafts && !changes.commit ? ` · ${s(finish.drafts, 'unsent comment')}` : ''}</p>
+			{#if changes.since}
+				<div class="flex items-center gap-2" data-testid="since-read">
+					<p class="{quiet} min-w-0 flex-1" role="status">{changes.since.text}</p>
+					{#if changes.only || changes.since.paths.length}<button type="button" class="{phone.btn()} flex-none aria-pressed:bg-muted" aria-pressed={!!changes.only} onclick={changes.toggleOnly}>Show only these</button>{/if}
+				</div>
+			{/if}
 			{#if finish.notice}<p role="status">{finish.notice}</p>{/if}
 			{#each changes.failed as t, i (i)}<p role="alert" class={alert}>Viewed not saved: {t.error}</p>{/each}
 		</div>

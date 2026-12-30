@@ -234,7 +234,7 @@ message TakenBack {
 // One file against what the reader last read of it.
 message SinceRead {
   string path = 1;
-  // never-read | new (never read, and not in the PR when the reader last read any of it) | unchanged | changed |
+  // never-read | new (never read, and not in the PR when the reader first read any of it) | unchanged | changed |
   // not-known (every hunk counts as new)
   string status = 2;
   string why = 3; // with not-known: the reason, in words

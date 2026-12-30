@@ -811,7 +811,7 @@ export type SinceRead = Message<"anvil.v1.SinceRead"> & {
   path: string;
 
   /**
-   * never-read | new (never read, and not in the PR when the reader last read any of it) | unchanged | changed |
+   * never-read | new (never read, and not in the PR when the reader first read any of it) | unchanged | changed |
    * not-known (every hunk counts as new)
    *
    * @generated from field: string status = 2;

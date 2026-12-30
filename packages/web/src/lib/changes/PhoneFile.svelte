@@ -53,7 +53,7 @@
 
 {#key file.path}
 	<div class="min-h-0 flex-1 overflow-y-auto bg-[#22272e]" data-testid="diff-scroller" bind:this={changes.scroller}>
-		<section id={anchor(file.path)} aria-label={file.path}><PhoneDiff prRef={changes.prRef} {file} commit={changes.commit?.sha ?? ''} moves={changes.moved} onjump={changes.jump} /></section>
+		<section id={anchor(file.path)} aria-label={file.path}><PhoneDiff prRef={changes.prRef} {file} commit={changes.commit?.sha ?? ''} moves={changes.moved} cameBack={changes.cameBack(file.path)} onjump={changes.jump} /></section>
 	</div>
 {/key}
 
