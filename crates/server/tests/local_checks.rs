@@ -927,6 +927,97 @@ async fn tools_ci_status_and_job_log_read_a_local_only_repository() {
     assert!(log.contains("lint broke"), "{log}");
 }
 
+/// A folder with no Forgejo origin, Anvil on it, and a session's id: `main` and a branch per `(name, act script)`.
+async fn local_only(branches: &[(&str, &str)]) -> (support::goals::Anvil, String) {
+    fakes();
+    let a = support::goals::setup().await;
+    let work = a.work.path();
+    git(work, &["init", "-q"]);
+    git(work, &["config", "user.name", "T"]);
+    git(work, &["config", "user.email", "t@example.com"]);
+    git(work, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    for (name, script) in branches {
+        git(work, &["checkout", "-qb", name, "main"]);
+        for (path, body) in [WORKFLOW, (".fake-act", script)] {
+            let p = work.join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        }
+        git(work, &["add", "."]);
+        git(work, &["commit", "-qm", name]);
+    }
+    git(work, &["checkout", "-q", "main"]);
+    let session = support::goals::start(&a, work, "repo").await;
+    (a, session)
+}
+
+/// Opens a Local PR from `head`.
+async fn open_pr(a: &support::goals::Anvil, head: &str) {
+    a.ok(
+        "LocalService/CreateLocalPr",
+        serde_json::json!({"path": a.work.path(), "head": head, "base": "main", "title": head}),
+    )
+    .await;
+}
+
+/// Waits until PR `number`'s newest run is in `state`.
+async fn run_is(a: &support::goals::Anvil, number: u64, state: &str) {
+    let start = Instant::now();
+    loop {
+        let pr = serde_json::json!({"local": {"path": a.work.path()}, "index": number});
+        let v = a
+            .ok("PrService/GetChecks", serde_json::json!({ "pr": pr }))
+            .await;
+        if v["runState"] == state {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(40), "{state}: {v}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// The run ahead outlasts the 20 s `ci_status` gives a run to be listed: the queued one is still waited for.
+#[tokio::test]
+async fn tools_ci_status_waits_for_a_queued_run() {
+    let slow = SLOW.replace("sleep 30", "sleep 45");
+    let (a, session) = local_only(&[("slow", &slow), ("waits", BUILD_PASSES)]).await;
+    open_pr(&a, "slow").await;
+    run_is(&a, 1, "LOCAL_RUN_STATE_RUNNING").await;
+    open_pr(&a, "waits").await;
+    run_is(&a, 2, "LOCAL_RUN_STATE_QUEUED").await;
+
+    let args = serde_json::json!({ "pr": 2, "wait": true });
+    let r = a.tool(&session, "ci_status", args).await.unwrap();
+    assert!(r.starts_with("head ") && r.contains("CI/build"), "{r}");
+    assert!(!r.contains("Running"), "{r}");
+}
+
+/// The jobs of an earlier run at the same commit don't end the wait while the new run is queued.
+#[tokio::test]
+async fn tools_ci_status_waits_for_a_queued_rerun() {
+    let (a, session) = local_only(&[("again", BUILD_PASSES), ("slow", SLOW)]).await;
+    let status = |args: Value| a.tool(&session, "ci_status", args);
+    open_pr(&a, "again").await;
+    run_is(&a, 1, "LOCAL_RUN_STATE_FINISHED").await;
+    let before = status(serde_json::json!({ "pr": 1 })).await.unwrap();
+    assert!(before.contains("CI/build"), "{before}");
+    open_pr(&a, "slow").await;
+    run_is(&a, 2, "LOCAL_RUN_STATE_RUNNING").await;
+    let at = |n: u64| serde_json::json!({"path": a.work.path(), "number": n});
+    a.ok("LocalService/RunLocalChecks", at(1)).await;
+    run_is(&a, 1, "LOCAL_RUN_STATE_QUEUED").await;
+
+    let mut wait = status(serde_json::json!({ "pr": 1, "wait": true }));
+    // Longer than the 5 s between two reads.
+    if let Ok(r) = tokio::time::timeout(Duration::from_secs(8), &mut wait).await {
+        panic!("answered while the new run was queued: {r:?}");
+    }
+    a.ok("LocalService/StopLocalChecks", at(2)).await;
+    let after = wait.await.unwrap();
+    assert!(after.contains("CI/build"), "{after}");
+    assert_ne!(after, before, "the earlier run's jobs");
+}
+
 #[tokio::test]
 async fn api_run_then_stop_through_local_service() {
     let s = setup().await;

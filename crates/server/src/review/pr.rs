@@ -1017,8 +1017,8 @@ const NO_RUN_GRACE: Duration = Duration::from_secs(20);
 /// How long `wait_checks` waits for a run to end before answering with it still running.
 const WAIT_AT_MOST: Duration = Duration::from_secs(60 * 60);
 
-/// The checks at `sha` (or the PR's head) once none runs: with `wait`, read again until every check ended, no run
-/// came within the grace (`gave_up` says so), or an hour passed. Without `wait`, read once.
+/// The checks at `sha` (or the PR's head) once none runs: with `wait`, read again until every check ended and no
+/// local run is live, no run came within the grace (`gave_up` says so), or an hour passed. Without `wait`, read once.
 pub async fn wait_checks(
     pr: &Handle<PrActor>,
     msg: GetChecks,
@@ -1034,12 +1034,13 @@ pub async fn wait_checks(
             })
             .await
             .map_err(|e| AppError::Precondition(format!("Anvil's PR server: {e:?}")))??;
-        if !wait || (!got.checks.is_empty() && got.running == 0) {
+        let live = run_live(&got);
+        if !wait || (!got.checks.is_empty() && got.running == 0 && !live) {
             return Ok((got, ""));
         }
         // A run is listed as soon as Forgejo takes the push; none by then means none is coming (a branch with no PR,
         // a commit never pushed).
-        if got.checks.is_empty() && began.elapsed() >= NO_RUN_GRACE {
+        if got.checks.is_empty() && !live && began.elapsed() >= NO_RUN_GRACE {
             return Ok((got, "No CI run for this commit: nothing to wait for.\n"));
         }
         if began.elapsed() >= WAIT_AT_MOST {
@@ -2111,6 +2112,16 @@ fn run_state_wire(s: Option<RunState>) -> pb::LocalRunState {
         Some(RunState::Interrupted) => pb::LocalRunState::LOCAL_RUN_STATE_INTERRUPTED,
         Some(RunState::NoJobs) => pb::LocalRunState::LOCAL_RUN_STATE_NO_JOBS,
     }
+}
+
+/// Whether the newest local run is still to end: queued behind another it has no job yet, so `running` alone misses it.
+pub(crate) fn run_live(got: &pb::GetChecksResponse) -> bool {
+    matches!(
+        got.run_state.as_known(),
+        Some(
+            pb::LocalRunState::LOCAL_RUN_STATE_QUEUED | pb::LocalRunState::LOCAL_RUN_STATE_RUNNING
+        )
+    )
 }
 
 /// The PR's head checks, read fresh each time: the tab re-reads while jobs run, as the donor's list does.

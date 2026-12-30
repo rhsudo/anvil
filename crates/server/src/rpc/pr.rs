@@ -451,15 +451,7 @@ impl PrService for PrSvc {
                 };
                 Some(match read {
                     Ok(checks) => {
-                        // A local run queued behind another has no job yet, and is live all the same.
-                        let live = checks.run_state.as_known().is_some_and(|s| {
-                            matches!(
-                                s,
-                                LocalRunState::LOCAL_RUN_STATE_QUEUED
-                                    | LocalRunState::LOCAL_RUN_STATE_RUNNING
-                            )
-                        });
-                        let next = if checks.running > 0 || live {
+                        let next = if checks.running > 0 || crate::review::pr::run_live(&checks) {
                             LIVE_EVERY
                         } else {
                             IDLE_EVERY

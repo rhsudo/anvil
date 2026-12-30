@@ -7,7 +7,7 @@ use anvil_core::workbench::{PrState, Role};
 use super::group::group_change;
 use super::*;
 use crate::proto::anvil::v1::{GetChecksResponse, LocalRunState};
-use crate::review::pr::{GetChecks, PrActor};
+use crate::review::pr::{GetChecks, PrActor, run_live};
 
 /// What a step waits on: with both, both must hold.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -52,7 +52,7 @@ impl Ci {
         let run = got.run_state.as_known().unwrap_or_default();
         if got.checks.is_empty() && run == LocalRunState::LOCAL_RUN_STATE_UNSPECIFIED {
             Ci::Unseen
-        } else if got.running > 0 {
+        } else if got.running > 0 || run_live(got) {
             Ci::Pending
         } else if got.attention > got.cancelled {
             Ci::Failed
@@ -61,7 +61,7 @@ impl Ci {
         } else if got.checks.iter().any(|c| c.group == "passed") {
             Ci::Passed
         } else {
-            // A local run still to start, or all skipped: no result.
+            // No job ran, or all skipped: no result.
             Ci::Pending
         }
     }
@@ -477,5 +477,36 @@ impl HandleCall<goal::WaitOver> for GoalsServer {
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::WaitOver> {
         Reply::now(self.wait_over(&m.waiting, &m.said).await)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An earlier run's result at the same commit is not the queued run's.
+    #[test]
+    fn a_queued_rerun_is_pending() {
+        let at = |run: LocalRunState, attention: u32, group: &str| {
+            Ci::of(&GetChecksResponse {
+                attention,
+                run_state: run.into(),
+                checks: vec![crate::proto::anvil::v1::PrCheck {
+                    group: group.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+        };
+        for (attention, group, ended) in [(0, "passed", Ci::Passed), (1, "attention", Ci::Failed)] {
+            for live in [
+                LocalRunState::LOCAL_RUN_STATE_QUEUED,
+                LocalRunState::LOCAL_RUN_STATE_RUNNING,
+            ] {
+                assert_eq!(at(live, attention, group), Ci::Pending);
+            }
+            let done = LocalRunState::LOCAL_RUN_STATE_FINISHED;
+            assert_eq!(at(done, attention, group), ended);
+        }
     }
 }
