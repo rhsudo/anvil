@@ -4440,7 +4440,8 @@ mod work_queue_tests {
         held.status = Some(WorkStatus {
             kind: WorkStatusKind::WORK_STATUS_KIND_MAIN_CI_FAILED.into(),
             text: "Waiting for main's CI (failed): its fix is queued".into(),
-            url: "http://forge/o/r/commit/m1".into(),
+            url: "http://forge/o/r/actions/runs/1".into(),
+            url_is_run: true,
             issue_id: "fix".into(),
             ..Default::default()
         })
@@ -4467,7 +4468,7 @@ mod work_queue_tests {
             work_queue(&list, &Default::default()),
             "## r (/w/r): started\n\
              status: Waiting for main's CI (failed): its fix is queued\n  \
-             - main's CI: http://forge/o/r/commit/m1\n  \
+             - main's CI: http://forge/o/r/actions/runs/1\n  \
              - fix issue: fix\n\
              - queued · goal · a \"T a\" · agent: the pool's turn\n\
              ## s (/w/s): started\n\

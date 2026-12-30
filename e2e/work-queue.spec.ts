@@ -629,12 +629,13 @@ test("the Work queue page's status: nothing queued, main's red CI holding the he
 	// shortcut: main's CI is the Forgejo watcher's record; with no forge here, this spec's own database (never the
 	// reader's) gets it directly.
 	const url = (sha: string) => `http://forge.test/o/r/commit/${sha}`;
-	const mainCi = (state: string, sha: string) => {
+	const runUrl = 'http://forge.test/o/r/actions/runs/1/jobs/0';
+	const mainCi = (state: string, sha: string, run = false) => {
 		const db = new DatabaseSync(join(process.env.ANVIL_E2E_DATA!, 'anvil.db'), { timeout: 5000 });
 		try {
 			db.prepare("INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) VALUES (?, 'system', 'forgejo', 'ci', 'o/r:main', 'base_ci', 'null', ?)").run(
 				Date.now(),
-				JSON.stringify({ cwd: created.cwd, sha, state, url: url(sha) })
+				JSON.stringify({ cwd: created.cwd, sha, state, url: run ? runUrl : url(sha), run })
 			);
 		} finally {
 			db.close();
@@ -642,18 +643,18 @@ test("the Work queue page's status: nothing queued, main's red CI holding the he
 	};
 	await agents([{ kind: 'AGENT_KIND_CLAUDE', model: '' }]);
 	try {
-		mainCi('failed', 'm1');
+		mainCi('failed', 'm1', true);
 		await ready(page, id);
 		await api(page, 'WorkService/AddWork', { issueId: id, oneShot: true });
 		await section.getByRole('button', { name: 'Start', exact: true }).click();
 		await expect(status).toContainText("Waiting for main's CI (failed)");
-		await expect(status.getByRole('link', { name: "main's run" })).toHaveAttribute('href', url('m1'));
+		await expect(status.getByRole('link', { name: "main's run" })).toHaveAttribute('href', runUrl);
 
-		// A run going after the red one still holds it.
+		// A new head still holds it: its commit while it has no run.
 		mainCi('pending', 'm2');
 		await api(page, 'IssueService/AddIssueComment', { id, body: 'main runs again' });
 		await expect(status).toContainText("Waiting for main's CI (pending)");
-		await expect(status.getByRole('link', { name: "main's run" })).toHaveAttribute('href', url('m2'));
+		await expect(status.getByRole('link', { name: "main's commit" })).toHaveAttribute('href', url('m2'));
 
 		// Green, then any recorded change runs the queue: the head starts, and the status names it.
 		mainCi('passed', 'm2');

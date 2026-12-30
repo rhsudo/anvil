@@ -618,7 +618,7 @@ impl Pass {
     }
 
     /// Main's CI as the work queue reads it: `base_ci` (pending, passed or failed at its head), recorded when it
-    /// changes.
+    /// changes, its address too: the check that decides the state (`run`), else the commit.
     async fn base_state(
         &self,
         t: &Target,
@@ -657,10 +657,24 @@ impl Pass {
         } else {
             "passed"
         };
+        let group = match state {
+            "failed" => "attention",
+            _ => "running",
+        };
+        // One going before one waiting, one that failed before one cancelled.
+        let run = got
+            .checks
+            .iter()
+            .filter(|c| c.group == group && !c.url.is_empty())
+            .min_by_key(|c| matches!(c.label.as_str(), "Queued" | "Cancelled"));
+        let url = run.map_or_else(|| format!("{}{sha}", t.url), |c| c.url.clone());
         if last.as_ref().is_none_or(|j| {
-            j["sha"] != sha || j["state"] != state || j["empty"].as_i64().unwrap_or(0) != empty
+            j["sha"] != sha
+                || j["state"] != state
+                || j["url"] != url
+                || j["empty"].as_i64().unwrap_or(0) != empty
         }) {
-            let mut to = json!({ "cwd": t.cwd, "sha": sha, "state": state, "url": format!("{}{sha}", t.url) });
+            let mut to = json!({ "cwd": t.cwd, "sha": sha, "state": state, "url": url, "run": run.is_some() });
             if empty > 0 && state == "pending" {
                 to["empty"] = json!(empty);
             }

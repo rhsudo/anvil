@@ -136,8 +136,8 @@
 					<div data-testid="work-status" class="px-4 pb-2 text-[14px] [overflow-wrap:anywhere]">
 						<p class={toneText(statusTone(st.kind))}>{st.text}</p>
 						<div class="flex flex-wrap gap-x-4">
-							<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- main's commit on Forgejo, not an app route -->
-							{#if st.url}<a class={link} href={st.url} target="_blank" rel="noreferrer">main's run</a>{/if}
+							<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- main's run or commit on Forgejo, not an app route -->
+							{#if st.url}<a class={link} href={st.url} target="_blank" rel="noreferrer">{st.urlIsRun ? "main's run" : "main's commit"}</a>{/if}
 							{#if st.issueId}<a class={link} href="{resolve('/local/issue')}?id={encodeURIComponent(st.issueId)}">its fix</a>{/if}
 							{#each st.prUrls as url (url)}{@render pr(url)}{/each}
 							{#if st.goalId}<a class={link} href="{resolve('/local/goal')}?id={encodeURIComponent(st.goalId)}">Goal</a>{/if}

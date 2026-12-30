@@ -181,7 +181,9 @@ pub(super) enum Hold {
     /// queued.
     MainCi {
         failed: bool,
+        /// The run's address, or main's commit while it has none (`url_is_run` false).
         url: String,
+        url_is_run: bool,
         fix: Option<String>,
     },
     /// The open-PR limit is reached: the open PRs' urls.
@@ -259,8 +261,14 @@ impl Status {
                     }
                 ),
             ),
-            Self::Held(Hold::MainCi { failed, url, fix }) => {
+            Self::Held(Hold::MainCi {
+                failed,
+                url,
+                url_is_run,
+                fix,
+            }) => {
                 out.url = url.clone();
+                out.url_is_run = *url_is_run;
                 out.issue_id = fix.clone().unwrap_or_default();
                 let state = if *failed { "failed" } else { "pending" };
                 let mut text = format!("Waiting for main's CI ({state})");
@@ -2347,12 +2355,13 @@ impl GoalsServer {
                 .await?;
             if held {
                 let fix = self.queued_fix(&cwd).await?;
-                let (failed, url) = self.base_ci(&cwd).await?;
+                let (failed, url, url_is_run) = self.base_ci(&cwd).await?;
                 self.hold(
                     &cwd,
                     Hold::MainCi {
                         failed,
                         url,
+                        url_is_run,
                         fix: fix.clone(),
                     },
                 );
@@ -2728,11 +2737,14 @@ impl GoalsServer {
     }
 
     /// What the status of a queue main holds says: whether it waits on red itself, not on a run still going after it,
-    /// and main's commit page (empty in an event older than the url).
-    async fn base_ci(&self, cwd: &str) -> Result<(bool, String), sqlx::Error> {
-        let row: Option<(bool, String)> = sqlx::query_as(
-            "SELECT COALESCE(json_extract(to_json, '$.state') != 'pending', 0), COALESCE(json_extract(to_json, '$.url'), '') \
-             FROM events WHERE subject = 'ci' AND action = 'base_ci' AND json_extract(to_json, '$.cwd') = ? \
+    /// and the address of the run that holds it, or of main's commit while none exists (`false`; empty in an event older
+    /// than the url). Past a commit with no run (`none`), that is the last finished run.
+    async fn base_ci(&self, cwd: &str) -> Result<(bool, String, bool), sqlx::Error> {
+        let row: Option<(bool, String, bool)> = sqlx::query_as(
+            "WITH ci AS (SELECT id, to_json AS j, json_extract(to_json, '$.state') AS state FROM events \
+               WHERE subject = 'ci' AND action = 'base_ci' AND json_extract(to_json, '$.cwd') = ?) \
+             SELECT state != 'pending', COALESCE(json_extract(j, '$.url'), ''), COALESCE(json_extract(j, '$.run'), 0) \
+             FROM ci WHERE state IN ('passed', 'failed') OR (state = 'pending' AND id = (SELECT MAX(id) FROM ci)) \
              ORDER BY id DESC LIMIT 1",
         )
         .bind(cwd)

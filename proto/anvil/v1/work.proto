@@ -199,7 +199,7 @@ message WorkStatus {
   WorkStatusKind kind = 1;
   // The line the page and the work_queue tool show.
   string text = 2;
-  // main's commit page, when main's CI holds the head.
+  // When main's CI holds the head: the run that holds it, or main's commit while it has no run.
   string url = 3;
   // main's queued fix issue.
   string issue_id = 4;
@@ -209,6 +209,8 @@ message WorkStatus {
   string session_id = 6;
   // The open PRs at the limit.
   repeated string pr_urls = 7;
+  // Whether `url` is a run's, not main's commit's.
+  bool url_is_run = 8;
 }
 
 // A repository's queue control. A repository the reader never started is stopped.

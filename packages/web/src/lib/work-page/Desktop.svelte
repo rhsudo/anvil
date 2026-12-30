@@ -119,8 +119,8 @@
 				<div data-testid="work-status" class="border-b border-border">
 					<Banner tone={statusTone(st.kind)}>
 						<span>{st.text}</span>
-						<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- main's commit on Forgejo, not an app route -->
-						{#if st.url}<a class="underline-offset-2 hover:underline" href={st.url} target="_blank" rel="noreferrer">main's run</a>{/if}
+						<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- main's run or commit on Forgejo, not an app route -->
+						{#if st.url}<a class="underline-offset-2 hover:underline" href={st.url} target="_blank" rel="noreferrer">{st.urlIsRun ? "main's run" : "main's commit"}</a>{/if}
 						{#if st.issueId}<a class="underline-offset-2 hover:underline" href="{resolve('/local/issue')}?id={encodeURIComponent(st.issueId)}">its fix</a>{/if}
 						<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- a PR on Forgejo, or the resolved Local PR page -->
 						{#each st.prUrls as url (url)}<a class="underline-offset-2 hover:underline" href={prHref(url, resolve('/local/pr'))}>{prLabel(url)}</a>{/each}

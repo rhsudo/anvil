@@ -1452,16 +1452,29 @@ async fn base_ci(a: &Anvil, dir: &std::path::Path, issue: &str, state: &str) {
     base_ci_at(a, dir, issue, state, "m1").await;
 }
 
-/// `base_ci` at main's commit `sha`.
+/// `base_ci` at main's commit `sha`, with no run's address.
 async fn base_ci_at(a: &Anvil, dir: &std::path::Path, issue: &str, state: &str, sha: &str) {
+    let url = format!("http://forge/o/r/commit/{sha}");
+    base_ci_link(a, dir, issue, state, sha, &url, false).await;
+}
+
+/// `base_ci` at main's commit `sha`, linking `url`: a run's (`run`) or the commit's.
+async fn base_ci_link(
+    a: &Anvil,
+    dir: &std::path::Path,
+    issue: &str,
+    state: &str,
+    sha: &str,
+    url: &str,
+    run: bool,
+) {
     sqlx::query(
         "INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) \
          VALUES (0, 'system', 'forgejo', 'ci', 'o/r:main', 'base_ci', 'null', ?)",
     )
     .bind(
-        json!({ "cwd": dir.to_string_lossy(), "sha": sha, "state": state,
-                "url": format!("http://forge/o/r/commit/{sha}") })
-        .to_string(),
+        json!({ "cwd": dir.to_string_lossy(), "sha": sha, "state": state, "url": url, "run": run })
+            .to_string(),
     )
     .execute(&a.pool().await)
     .await
@@ -3240,12 +3253,37 @@ async fn status_main_ci_failed_then_pending_then_green() {
     let st = status_of(&a, repo.path(), "MAIN_CI_PENDING").await;
     assert_eq!(st["text"], "Waiting for main's CI (pending)", "{st}");
     assert_eq!(st["url"], "http://forge/o/r/commit/m2", "{st}");
+    assert!(st.get("urlIsRun").is_none(), "no run yet: {st}");
+    // Its run starts: the state is the same, the link is the run's.
+    let run = "http://forge/o/r/actions/runs/2";
+    base_ci_link(&a, repo.path(), &next, "pending", "m2", run, true).await;
+    let st = status_until(&a, repo.path(), |s| s["urlIsRun"] == true).await;
+    assert_eq!(st["url"], run, "{st}");
+    assert_eq!(st["kind"], "WORK_STATUS_KIND_MAIN_CI_PENDING", "{st}");
     // No run is coming at this commit: nothing is pending, and main is still red.
     base_ci_at(&a, repo.path(), &next, "none", "m2").await;
     status_of(&a, repo.path(), "MAIN_CI_FAILED").await;
     base_ci_at(&a, repo.path(), &next, "passed", "m3").await;
     item_until(&a, &next, |i| i.0 == "running").await;
     status_of(&a, repo.path(), "RUNNING").await;
+}
+
+/// Main moved to a commit no workflow runs on: the red run before it still holds the queue, so the link stays on it.
+#[tokio::test]
+async fn status_main_ci_links_the_red_run_past_a_commit_with_none() {
+    let a = setup().await;
+    let repo = tempfile::tempdir().unwrap();
+    let next = issue_in(&a, repo.path()).await;
+    let run = "http://forge/o/r/actions/runs/1";
+    base_ci_link(&a, repo.path(), &next, "failed", "m1", run, true).await;
+    queue(&a, &next).await;
+    status_of(&a, repo.path(), "MAIN_CI_FAILED").await;
+    base_ci_at(&a, repo.path(), &next, "pending", "m2").await;
+    status_of(&a, repo.path(), "MAIN_CI_PENDING").await;
+    base_ci_at(&a, repo.path(), &next, "none", "m2").await;
+    let st = status_of(&a, repo.path(), "MAIN_CI_FAILED").await;
+    assert_eq!(st["url"], run, "{st}");
+    assert_eq!(st["urlIsRun"], true, "{st}");
 }
 
 #[tokio::test]

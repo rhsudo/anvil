@@ -1,7 +1,8 @@
 // The work queue on a phone, in WebKit, the engine an iPhone uses. The desktop's is work-queue.spec.ts; both layouts share
 // their behaviour (packages/web/src/lib/work-page/state.svelte.ts).
 import { devices, type Page } from '@playwright/test';
-import { basename } from 'node:path';
+import { basename, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { expect, test } from './anvil.ts';
 import { api, repo, say, screen } from './goal.ts';
 import { agents, fits, ok, onComputer } from './phone.ts';
@@ -101,6 +102,34 @@ test('the queue shows since you left, running and next', async ({ page }) => {
 
 	await wait.tap();
 	await expect(page).toHaveURL(/\/inbox\?/);
+	await over(page, dir, ids);
+});
+
+test("main's CI links its run on a phone", async ({ page }) => {
+	// No agents, so the queue starts nothing.
+	const { dir, ids } = await queued(page, { 'Held by main': {} });
+	const cwd = (await ok(page, 'IssueService/GetIssue', { id: ids[0] })).issue.cwd as string;
+	const status = page.getByRole('region', { name: basename(dir), exact: true }).getByTestId('work-status');
+	// shortcut: the Forgejo watcher's record, put in this spec's own database, as in work-queue.spec.ts.
+	const mainCi = async (state: string, sha: string, url: string, run: boolean) => {
+		const db = new DatabaseSync(join(process.env.ANVIL_E2E_DATA!, 'anvil.db'), { timeout: 5000 });
+		try {
+			db.prepare("INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) VALUES (?, 'system', 'forgejo', 'ci', 'o/r:main', 'base_ci', 'null', ?)").run(Date.now(), JSON.stringify({ cwd, sha, state, url, run }));
+		} finally {
+			db.close();
+		}
+		// Any recorded change runs the queue.
+		await ok(page, 'IssueService/AddIssueComment', { id: ids[0], body: state });
+	};
+	await mainCi('failed', 'm1', 'http://forge.test/o/r/actions/runs/1/jobs/0', true);
+	await ok(page, 'WorkService/SetWorkControl', { cwd: dir, control: 'WORK_CONTROL_STARTED' });
+	await page.goto('/work');
+	await expect(status).toContainText("Waiting for main's CI (failed)");
+	await expect(status.getByRole('link', { name: "main's run" })).toHaveAttribute('href', 'http://forge.test/o/r/actions/runs/1/jobs/0');
+	await mainCi('pending', 'm2', 'http://forge.test/o/r/commit/m2', false);
+	await expect(status).toContainText("Waiting for main's CI (pending)");
+	await expect(status.getByRole('link', { name: "main's commit" })).toHaveAttribute('href', 'http://forge.test/o/r/commit/m2');
+	await fits(page, 'the held queue');
 	await over(page, dir, ids);
 });
 

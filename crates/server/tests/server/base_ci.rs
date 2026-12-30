@@ -679,6 +679,63 @@ async fn a_red_mains_card_names_the_test_of_the_attempt_that_failed() {
     );
 }
 
+/// The Work queue page's link: the run that holds the queue, followed as it goes on; the commit while none exists.
+#[tokio::test]
+async fn mains_ci_links_the_run_that_holds_the_queue() {
+    let q = queue_setup().await;
+    let jobs = |jobs: &[(&str, &str)]| {
+        let of = |(i, (name, status)): (usize, &(&str, &str))| {
+            json!({"id": 80 + i, "run_id": 8, "name": name, "status": status, "attempt": 1, "steps": [],
+                    "html_url": format!("http://forge/o/r/actions/runs/8/jobs/{name}")})
+        };
+        let jobs = jobs.iter().enumerate().map(of).collect();
+        q.forge.lock().unwrap().jobs.insert(8, jobs);
+    };
+    let link = async || {
+        q.check().await;
+        let last = q.events("base_ci").await.pop().unwrap();
+        let url = last["url"].as_str().unwrap().to_owned();
+        (
+            last["state"].as_str().unwrap().to_owned(),
+            url,
+            last["run"] == true,
+        )
+    };
+    let run = |state: &str, name: &str| {
+        (
+            state.to_owned(),
+            format!("http://forge/o/r/actions/runs/8/jobs/{name}"),
+            true,
+        )
+    };
+    q.main_run("success", 1);
+    q.check().await;
+
+    // A new head with no run yet.
+    q.main_at("mq2", 8, "waiting", 1);
+    let runs = q.forge.lock().unwrap().runs.remove("mq2").unwrap();
+    let (state, url, is_run) = link().await;
+    assert_eq!((state.as_str(), is_run), ("pending", false));
+    assert!(url.ends_with("/o/r/commit/mq2"), "{url}");
+
+    // Its run, waiting, then going: still pending, each time at its own address.
+    q.forge.lock().unwrap().runs.insert("mq2".into(), runs);
+    jobs(&[("a", "waiting"), ("b", "waiting")]);
+    assert_eq!(link().await, run("pending", "a"));
+    jobs(&[("a", "waiting"), ("b", "running")]);
+    assert_eq!(link().await, run("pending", "b"), "the one going first");
+    let recorded = q.events("base_ci").await.len();
+    q.check().await;
+    assert_eq!(q.events("base_ci").await.len(), recorded, "nothing changed");
+    // One red while another goes on: still pending, at the one going.
+    jobs(&[("a", "failure"), ("b", "running")]);
+    assert_eq!(link().await, run("pending", "b"));
+
+    // Red: the job that failed, not the cancelled or the passed one.
+    jobs(&[("a", "cancelled"), ("b", "success"), ("c", "failure")]);
+    assert_eq!(link().await, run("failed", "c"));
+}
+
 #[tokio::test]
 async fn a_red_main_is_rerun_once_then_a_fix_is_filed_once_for_the_reader_and_green_releases_the_queue()
  {
@@ -686,11 +743,11 @@ async fn a_red_main_is_rerun_once_then_a_fix_is_filed_once_for_the_reader_and_gr
     q.main_run("running", 1);
     q.check().await;
     assert_eq!(q.state().await, "pending");
-    let url = q.events("base_ci").await[0]["url"].clone();
-    assert!(
-        url.as_str().is_some_and(|u| u.ends_with("/o/r/commit/mq1")),
-        "main's commit page, for the Work queue page's link: {url}"
-    );
+    // A run whose jobs have no address links the commit, and says so.
+    let first = q.events("base_ci").await.remove(0);
+    let url = first["url"].as_str().unwrap();
+    assert!(url.ends_with("/o/r/commit/mq1"), "{first}");
+    assert_eq!(first["run"], false, "{first}");
 
     // Red: rerun once, nothing queued yet; the same red run again reruns nothing.
     q.main_run("failure", 1);
