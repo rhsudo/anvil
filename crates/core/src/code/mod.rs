@@ -5,6 +5,7 @@ pub mod import_noise;
 pub mod import_order;
 pub mod index;
 pub mod intelligence;
+pub mod moved_blocks;
 pub mod moved_marks;
 pub mod moved_symbols;
 pub mod moved_symbols_plan;

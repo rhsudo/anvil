@@ -3,7 +3,6 @@
 
 use anvil_core::code::moved_marks::{MarkEdits, MoveMark};
 use anvil_core::code::moved_symbols::MoveEnd;
-use anvil_core::code::syntax_scope::DefinitionKind;
 use anvil_core::diff::gaps::Side;
 
 /// One end of a move: a function `name` at `start` (ten lines) in `file`, shown under `path`.
@@ -13,7 +12,6 @@ pub fn end(file: &str, path: &str, side: Side, name: &str, start: i64) -> MoveEn
         path: path.into(),
         diff_path: path.into(),
         side,
-        kind: DefinitionKind::Function,
         name: name.into(),
         label: format!("{name}()"),
         start,
@@ -26,7 +24,6 @@ pub fn end(file: &str, path: &str, side: Side, name: &str, start: i64) -> MoveEn
 pub fn mark(side: Side, name: &str, start: i64, other: MoveEnd) -> MoveMark {
     MoveMark {
         side,
-        kind: DefinitionKind::Function,
         name: name.into(),
         label: format!("{name}()"),
         start,
@@ -42,5 +39,6 @@ pub fn mark(side: Side, name: &str, start: i64, other: MoveEnd) -> MoveMark {
             changed: vec![],
             kept: vec![],
         }),
+        block: None,
     }
 }

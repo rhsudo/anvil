@@ -10,6 +10,7 @@ use std::collections::HashSet;
 
 use serde::Serialize;
 
+use crate::code::moved_blocks::BlockKind;
 use crate::code::moved_marks::MoveMark;
 use crate::code::symbol_outline::line_key;
 use crate::diff::gaps::{GapHunk, GapPart, RowKind, Side};
@@ -132,13 +133,53 @@ pub struct MoveWords {
 
 /// A move's words, for its note: "Moved from src/a.ts:12" for another file's, and within the file, which way it went:
 /// "Moved up from line 22", "Moved down to line 40". The way is by order in the new file, the old line placed among
-/// the new ones through the diff's hunks, so lines added or removed above either end do not turn it around.
+/// the new ones through the diff's hunks, so lines added or removed above either end do not turn it around. A moved block
+/// says it is lines, and an extract or inline names the other end's function: "Extracted from flush(), line 7".
 pub fn move_words(mark: &MoveMark, parts: &[GapPart]) -> MoveWords {
     let into = mark.side == Side::After;
     let other = &mark.other;
+    let pulled = match (mark.block, into) {
+        (Some(BlockKind::Extract), true) => Some("Extracted from"),
+        (Some(BlockKind::Extract), false) => Some("Extracted to"),
+        (Some(BlockKind::Inline), true) => Some("Inlined from"),
+        (Some(BlockKind::Inline), false) => Some("Inlined into"),
+        (Some(BlockKind::Move) | None, _) => None,
+    };
+    let old_side = if other.side == Side::Before {
+        ", old side"
+    } else {
+        ""
+    };
+    if let Some(verb) = pulled {
+        let (place, r#where) = if mark.same_file {
+            (
+                format!("{}, line {}", other.label, other.start),
+                format!(
+                    "{}, line {} of this file{old_side}",
+                    other.label, other.start
+                ),
+            )
+        } else {
+            (
+                format!("{} in {}:{}", other.label, other.path, other.start),
+                format!("{} in {}, line {}", other.label, other.path, other.start),
+            )
+        };
+        return MoveWords {
+            verb: verb.into(),
+            place,
+            r#where,
+        };
+    }
+    let moved = if mark.block.is_some() {
+        "Lines moved"
+    } else {
+        "Moved"
+    };
+    let direction = if into { "from" } else { "to" };
     if !mark.same_file {
         return MoveWords {
-            verb: (if into { "Moved from" } else { "Moved to" }).into(),
+            verb: format!("{moved} {direction}"),
             place: format!("{}:{}", other.path, other.start),
             r#where: format!("{}, line {}", other.path, other.start),
         };
@@ -157,17 +198,9 @@ pub fn move_words(mark: &MoveMark, parts: &[GapPart]) -> MoveWords {
         ""
     };
     MoveWords {
-        verb: format!("Moved {way}{}", if into { "from" } else { "to" }),
+        verb: format!("{moved} {way}{direction}"),
         place: format!("line {}", other.start),
-        r#where: format!(
-            "line {} of this file{}",
-            other.start,
-            if other.side == Side::Before {
-                ", old side"
-            } else {
-                ""
-            }
-        ),
+        r#where: format!("line {} of this file{old_side}", other.start),
     }
 }
 

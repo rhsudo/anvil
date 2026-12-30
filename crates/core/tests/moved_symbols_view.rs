@@ -342,6 +342,7 @@ fn fake_move() -> SymbolMove {
             before: vec![1, 2, 3, 4],
             after: vec![1, 2, 3, 4],
         },
+        block: None,
     }
 }
 

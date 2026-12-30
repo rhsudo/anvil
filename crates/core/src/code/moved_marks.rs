@@ -11,9 +11,9 @@
 
 use serde::Serialize;
 
+use crate::code::moved_blocks::BlockKind;
 use crate::code::moved_symbols::{MoveEnd, SymbolMove, SymbolsInput, move_edits};
 use crate::code::syntax_contents::whole_file_text;
-use crate::code::syntax_scope::DefinitionKind;
 use crate::diff::files::{ChangedFile, FileStatus};
 use crate::diff::gaps::{Side, parse_patch};
 
@@ -31,7 +31,7 @@ pub struct MarkEdits {
 pub struct MoveMark {
     /// The side of this file the symbol is on: `after` for a symbol that came here, `before` for one that left.
     pub side: Side,
-    pub kind: DefinitionKind,
+    /// Empty for a moved block, which is no symbol.
     pub name: String,
     pub label: String,
     pub start: i64,
@@ -49,6 +49,9 @@ pub struct MoveMark {
     /// None when the bodies are too long to diff: nothing dims or counts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edits: Option<MarkEdits>,
+    /// A moved block of lines (`moved_blocks`), not a symbol.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block: Option<BlockKind>,
 }
 
 /// A file's marks from its PR's matched moves (`match_moves`): each end of a move in `file` (a `MoveFile::file` key),
@@ -69,7 +72,6 @@ pub fn move_marks(moves: &[SymbolMove], file: &str) -> Vec<MoveMark> {
             }
             marks.push(MoveMark {
                 side,
-                kind: here.kind,
                 name: here.name.clone(),
                 label: here.label.clone(),
                 start: here.start,
@@ -91,6 +93,7 @@ pub fn move_marks(moves: &[SymbolMove], file: &str) -> Vec<MoveMark> {
                         kept: e.kept.before.clone(),
                     },
                 }),
+                block: m.block,
             });
         }
     }

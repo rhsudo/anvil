@@ -180,7 +180,8 @@ pub fn symbol_tree(
             }
         }
         let mark = moves.iter().find(|mark| {
-            mark.side == symbol.side
+            mark.block.is_none()
+                && mark.side == symbol.side
                 && mark.start == symbol.definition.start
                 && mark.name == symbol.definition.name
         });
@@ -278,7 +279,8 @@ pub fn moved_away_ids(symbols: &[ChangedSymbol], marks: &[MoveMark]) -> HashSet<
         .iter()
         .filter(|symbol| {
             marks.iter().any(|mark| {
-                mark.side == Side::Before
+                mark.block.is_none()
+                    && mark.side == Side::Before
                     && symbol.side == Side::Before
                     && mark.start == symbol.definition.start
                     && mark.name == symbol.definition.name

@@ -1,10 +1,12 @@
-//! The PR's moved symbols (#398), matched across all its files at once, as the donor's moves store
+//! The PR's moved symbols (#398), then the moved blocks of lines they left, matched across all its files at once, as
+//! the donor's moves store
 //! (`lib/moved-symbols-core.ts`): each file that can hold a move is fingerprinted, then each language family is matched.
 //! A family with a file that could not be read gives no moves: that file could hold a rival, and a wrong "moved from" is
 //! worse than none. Not ported: the store's queue, holds and LRU (the actor caches one result per PR revision).
 
 use std::collections::HashMap;
 
+use anvil_core::code::moved_blocks::match_blocks;
 use anvil_core::code::moved_marks::{MoveMark, move_input};
 use anvil_core::code::moved_symbols::{
     MoveFile, MoveLimits, SymbolMove, file_prints, language_family, match_moves,
@@ -89,8 +91,14 @@ pub fn match_pr(
     let mut moves = Vec::new();
     let mut incomplete = false;
     for files in families.into_values() {
-        match files.map(|f| match_moves(&f, MoveLimits::default())) {
-            Some(result) if !result.capped => moves.extend(result.moves),
+        let matched = files.map(|f| (match_moves(&f, MoveLimits::default()), f));
+        match matched {
+            Some((result, files)) if !result.capped => {
+                let (blocks, capped) = match_blocks(&files, &result.moves);
+                incomplete |= capped;
+                moves.extend(result.moves);
+                moves.extend(blocks);
+            }
             _ => incomplete = true,
         }
     }
@@ -125,6 +133,11 @@ pub fn hunk_notes(parts: &[GapPart], marks: &[MoveMark]) -> HashMap<String, Vec<
         } else {
             String::new()
         };
+        let by = if mark.block.is_some() {
+            "their text"
+        } else {
+            "structure"
+        };
         let how = if mark.exact {
             "the same code".to_owned()
         } else {
@@ -147,7 +160,7 @@ pub fn hunk_notes(parts: &[GapPart], marks: &[MoveMark]) -> HashMap<String, Vec<
                 move_edits_label(mark)
             ),
             title: format!(
-                "{} {}{rename}. Matched by structure: {how}.",
+                "{} {}{rename}. Matched by {by}: {how}.",
                 words.verb, words.r#where
             ),
             other_path: mark.other.diff_path.clone(),

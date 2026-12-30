@@ -300,3 +300,213 @@ async fn a_lock_files_bar_says_what_changed() {
     assert_eq!(status, 200, "{r}");
     check(&r);
 }
+
+/// Six statements long enough to compare, told apart by `seed`.
+fn statements(seed: &str, indent: &str) -> Vec<String> {
+    (0..6)
+        .map(|i| format!("{indent}totals.{seed}{i} = readings[{i}].value * scale{seed} - offsets.get(\"{seed}{i}\");"))
+        .collect()
+}
+
+/// A function that holds the lines.
+fn holds(name: &str, lines: &[String]) -> String {
+    let lines: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    format!(
+        "export function {name}(readings, totals) {{\n  start(totals);\n{lines}  report(totals);\n}}\n"
+    )
+}
+
+fn notes(file: &Value) -> Vec<Value> {
+    let notes = hunks(file)
+        .into_iter()
+        .filter_map(|h| h["moveNotes"].as_array().cloned());
+    notes.flatten().collect()
+}
+
+fn lines(side: &str, range: std::ops::RangeInclusive<usize>) -> Vec<String> {
+    let mut lines: Vec<String> = range.map(|n| format!("{side}{n}")).collect();
+    lines.sort();
+    lines
+}
+
+#[tokio::test]
+async fn moved_lines_are_dimmed_and_their_edits_stand_out() {
+    let moved = statements("m", "  ");
+    let mut edited = moved.clone();
+    edited[2] = edited[2].replace("scalem", "scaleNext");
+    let gap: String = (0..12).map(|i| format!("const gap{i} = {i};\n")).collect();
+    let own = statements("w", "");
+    let own: String = own.iter().map(|l| format!("{l}\n")).collect();
+    let p = Pr::of(&[
+        (
+            "src/from.ts",
+            Some(&holds("first", &moved)),
+            Some(&holds("first", &[])),
+        ),
+        (
+            "src/to.ts",
+            Some(&holds("second", &[])),
+            Some(&holds("second", &edited)),
+        ),
+        // Within one file.
+        (
+            "src/order.ts",
+            Some(&format!("{own}\n{gap}")),
+            Some(&format!("{gap}\n{own}")),
+        ),
+        // The same lines, but one end is a file nothing is dimmed in.
+        (
+            "src/plain.ts",
+            Some(&holds("third", &statements("s", "  "))),
+            Some(&holds("third", &[])),
+        ),
+        (
+            "src/auth/session.ts",
+            Some(&holds("fourth", &[])),
+            Some(&holds("fourth", &statements("s", "  "))),
+        ),
+    ])
+    .await;
+    p.call("PrService/GetPr", json!({})).await;
+    let r = p.call("PrService/GetMoves", json!({})).await;
+    assert_eq!(r["status"], "done", "{r}");
+    assert_eq!(
+        r["paths"],
+        json!(["src/from.ts", "src/order.ts", "src/to.ts"])
+    );
+
+    // The line that was edited keeps its colour at both ends; the note leads from each to the other.
+    let without = |side: &str, edit: usize| {
+        let mut lines = lines(side, 3..=8);
+        lines.retain(|l| *l != format!("{side}{edit}"));
+        lines
+    };
+    for (path, side, text, other) in [
+        (
+            "src/to.ts",
+            "a",
+            "Lines moved from src/from.ts:3 · 1 line edited",
+            ("src/from.ts", "before", 3),
+        ),
+        (
+            "src/from.ts",
+            "b",
+            "Lines moved to src/to.ts:3 · 1 line edited",
+            ("src/to.ts", "after", 3),
+        ),
+    ] {
+        let r = p.file(path).await;
+        assert_eq!(dimmed(&r, "movedLines"), without(side, 5), "{path}: {r}");
+        let notes = notes(&r);
+        assert_eq!(notes.len(), 1, "{path}: {r}");
+        assert_eq!(notes[0]["text"], text);
+        let end = |k: &str| notes[0][k].clone();
+        assert_eq!(
+            (end("otherPath"), end("otherSide"), end("otherLine")),
+            (json!(other.0), json!(other.1), json!(other.2))
+        );
+    }
+
+    let r = p.file("src/order.ts").await;
+    let both = [lines("a", 14..=19), lines("b", 1..=6)].concat();
+    assert_eq!(dimmed(&r, "movedLines"), both, "{r}");
+    let texts: Vec<Value> = notes(&r).iter().map(|n| n["text"].clone()).collect();
+    assert_eq!(
+        texts,
+        [
+            "Lines moved down to line 14 · unchanged",
+            "Lines moved down from line 1 · unchanged"
+        ]
+    );
+
+    for path in ["src/plain.ts", "src/auth/session.ts"] {
+        let r = p.file(path).await;
+        assert!(dimmed(&r, "movedLines").is_empty(), "{path}: {r}");
+        assert!(notes(&r).is_empty(), "{path}: {r}");
+    }
+}
+
+#[tokio::test]
+async fn extracted_and_inlined_code_names_its_other_end() {
+    // `flush` with the lines in its loop, and `applyBatch`, which holds them, less deep.
+    let flush = |inside: &[String]| {
+        let inside: String = inside.iter().map(|l| format!("{l}\n")).collect();
+        format!(
+            "export function flush(readings, totals) {{\n  for (const batch of readings) {{\n{inside}  }}\n  report(totals);\n}}\n"
+        )
+    };
+    let call = ["    applyBatch(readings, totals);".to_owned()];
+    let one = |seed: &str| flush(&statements(seed, "    "));
+    let two = |seed: &str| {
+        let lines: String = statements(seed, "  ")
+            .iter()
+            .map(|l| format!("{l}\n"))
+            .collect();
+        format!(
+            "{}\nfunction applyBatch(readings, totals) {{\n{lines}}}\n",
+            flush(&call)
+        )
+    };
+    let p = Pr::of(&[
+        ("src/pull.ts", Some(&one("e")), Some(&two("e"))),
+        ("src/put.js", Some(&two("p")), Some(&one("p"))),
+        ("lib/flush.py", Some("def flush(readings, totals):\n    totals.first = readings[0].value * scale\n    totals.second = readings[1].value * scale\n    totals.third = readings[2].value * scale\n    report(totals)\n"), Some("def flush(readings, totals):\n    apply_batch(readings, totals)\n    report(totals)\n")),
+        ("lib/batch.py", Some("import os\n"), Some("import os\n\n\ndef apply_batch(readings, totals):\n    totals.first = readings[0].value * scale\n    totals.second = readings[1].value * scale\n    totals.third = readings[2].value * scale\n")),
+    ])
+    .await;
+    p.call("PrService/GetPr", json!({})).await;
+    p.call("PrService/GetMoves", json!({})).await;
+    for (path, expected) in [
+        (
+            "src/pull.ts",
+            vec![
+                (
+                    "Extracted to applyBatch(), line 9 · unchanged",
+                    "src/pull.ts",
+                    9,
+                ),
+                (
+                    "Extracted from flush(), line 3 · unchanged",
+                    "src/pull.ts",
+                    3,
+                ),
+            ],
+        ),
+        (
+            "src/put.js",
+            vec![
+                (
+                    "Inlined from applyBatch(), line 9 · unchanged",
+                    "src/put.js",
+                    9,
+                ),
+                ("Inlined into flush(), line 3 · unchanged", "src/put.js", 3),
+            ],
+        ),
+        (
+            "lib/flush.py",
+            vec![(
+                "Extracted to apply_batch() in lib/batch.py:5 · unchanged",
+                "lib/batch.py",
+                5,
+            )],
+        ),
+        (
+            "lib/batch.py",
+            vec![(
+                "Extracted from flush() in lib/flush.py:2 · unchanged",
+                "lib/flush.py",
+                2,
+            )],
+        ),
+    ] {
+        let r = p.file(path).await;
+        let found: Vec<Value> = notes(&r)
+            .iter()
+            .map(|n| json!([n["text"], n["otherPath"], n["otherLine"]]))
+            .collect();
+        let expected: Vec<Value> = expected.iter().map(|e| json!([e.0, e.1, e.2])).collect();
+        assert_eq!(found, expected, "{path}: {r}");
+        assert!(!dimmed(&r, "movedLines").is_empty(), "{path}: {r}");
+    }
+}

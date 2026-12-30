@@ -33,6 +33,8 @@
 //!   optimisation for large files) is not ported: every definition is collected.
 //! - `MoveFile`'s and `MoveEnd`'s `url` and `headSha` are not ported: the server matches one PR head at a time and
 //!   knows both.
+//! - A Python line's hash, and the body's, hold how deep the line is in the function: the donor called a function whose
+//!   last line left its loop unchanged.
 //! - Hashes use the donor's functions over UTF-16 code units, but no test asserts a value; the `hash` string is hex.
 
 use std::collections::HashMap;
@@ -41,8 +43,9 @@ use std::time::Instant;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use tree_sitter::{Parser, Tree};
+use tree_sitter::{Node, Parser, Tree};
 
+use crate::code::moved_blocks::{BlockKind, BlockScope, FileChanges, change_runs};
 use crate::code::semantic_noise::{COMMENTS, ComparisonTexts, SideBlock, comparison_texts};
 use crate::code::syntax_scope::{
     DefinitionKind, SyntaxDefinition, SyntaxLanguage, collect_definitions, query,
@@ -142,18 +145,21 @@ pub struct FilePrints {
     /// A side held more than `MAX_FILE_CANDIDATES` candidates: the ones past it went unseen, so its family is refused.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub capped: bool,
+    /// The file's change blocks, for the blocks matched after the symbols (`moved_blocks`).
+    #[serde(skip)]
+    pub changes: FileChanges,
 }
 
 // ── Hashing ─────────────────────────────────────────────────────────────────
 
-fn fnv(text: &str) -> u32 {
+pub(crate) fn fnv(text: &str) -> u32 {
     let mut h: u32 = 0x811c9dc5;
     for unit in text.encode_utf16() {
         h = (h ^ unit as u32).wrapping_mul(0x01000193);
     }
     h
 }
-fn mix(mut h: u32) -> u32 {
+pub(crate) fn mix(mut h: u32) -> u32 {
     h ^= h >> 16;
     h = h.wrapping_mul(0x85ebca6b);
     h ^= h >> 13;
@@ -171,6 +177,8 @@ fn word() -> &'static Regex {
 pub struct Tokens {
     pub hash: Vec<u32>,
     pub row: Vec<usize>,
+    /// In Python, the blocks around each token: nothing else in the stream says a line left its loop. 0 elsewhere.
+    pub depth: Vec<u32>,
     /// Rows with a word token: lines with code.
     pub word_rows: Vec<u8>,
     /// Each comment's row and the hash of its text, in order: an exact move whose comments changed is not unchanged.
@@ -178,17 +186,20 @@ pub struct Tokens {
 }
 
 /// Every token of a tree, comments left out. One walk with a cursor.
-pub fn tree_tokens(tree: &Tree, text: &str) -> Tokens {
+pub fn tree_tokens(tree: &Tree, text: &str, language: SyntaxLanguage) -> Tokens {
     let rows = text.split('\n').count();
     let mut tokens = Tokens {
         word_rows: vec![0; rows + 1],
         ..Tokens::default()
     };
+    let block = |node: Node| language == SyntaxLanguage::Python && node.kind() == "block";
+    let mut depth = 0;
     let mut cursor = tree.walk();
     'outer: loop {
         let node = cursor.node();
         let comment = COMMENTS.contains(&node.kind());
         if !comment && cursor.goto_first_child() {
+            depth += block(node) as u32;
             continue;
         }
         let row = node.start_position().row;
@@ -202,6 +213,7 @@ pub fn tree_tokens(tree: &Tree, text: &str) -> Tokens {
             let value = value.trim();
             tokens.hash.push(fnv(value));
             tokens.row.push(row);
+            tokens.depth.push(depth);
             if word().is_match(value)
                 && let Some(w) = tokens.word_rows.get_mut(row)
             {
@@ -215,6 +227,7 @@ pub fn tree_tokens(tree: &Tree, text: &str) -> Tokens {
             if !cursor.goto_parent() {
                 break 'outer;
             }
+            depth -= block(cursor.node()) as u32;
         }
     }
     tokens
@@ -251,10 +264,18 @@ pub fn symbol_print(definition: &SyntaxDefinition, tokens: &Tokens) -> Option<Sy
     };
     const NAME: u32 = 0x6e616d65;
     let (mut h1, mut h2): (u32, u32) = (0x811c9dc5, 0x9747b28c);
+    // How deep a token is in the definition's own blocks: another depth is another meaning.
+    let deeper = |i: usize| {
+        tokens.depth[i]
+            .wrapping_sub(tokens.depth[from])
+            .wrapping_mul(0x9e3779b1)
+    };
     let mut stream = Vec::with_capacity(count);
-    for &hash in &tokens.hash[from..to] {
+    for i in from..to {
+        let hash = tokens.hash[i];
         let t = if masked.contains(&hash) { NAME } else { hash };
         stream.push(t);
+        let t = t.wrapping_add(deeper(i));
         h1 = (h1 ^ t).wrapping_mul(0x01000193);
         h2 = mix(h2.wrapping_add(t));
     }
@@ -276,7 +297,7 @@ pub fn symbol_print(definition: &SyntaxDefinition, tokens: &Tokens) -> Option<Sy
     let mut line_hashes = vec![0u32; line_count];
     for i in from..to {
         if let Some(h) = line_hashes.get_mut(tokens.row[i] - start_row) {
-            *h = ((*h ^ tokens.hash[i]).wrapping_mul(0x01000193)) | 1;
+            *h = ((*h ^ tokens.hash[i].wrapping_add(deeper(i))).wrapping_mul(0x01000193)) | 1;
         }
     }
     let end_row = definition.end.max(0) as usize;
@@ -380,7 +401,8 @@ pub struct MoveEnd {
     /// The path the diff shows the file under: the new path.
     pub diff_path: String,
     pub side: Side,
-    pub kind: DefinitionKind,
+    /// Empty for a moved block's end. Its label is the function an extract or inline took it from or put it in, else
+    /// empty.
     pub name: String,
     pub label: String,
     pub start: i64,
@@ -409,6 +431,9 @@ pub struct SymbolMove {
     /// The two bodies' comments differ: an exact move whose comments changed is not unchanged.
     pub comments_changed: bool,
     pub lines: MoveLines,
+    /// A moved block of lines (`moved_blocks`), not a symbol.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<BlockKind>,
 }
 
 /// Lines the line diff matched between the two bodies, on each side.
@@ -776,7 +801,6 @@ pub fn match_moves(files: &[MoveFile], limits: MoveLimits) -> MovesResult {
             },
             diff_path: file.path.clone(),
             side: candidate.side,
-            kind: candidate.print.kind,
             name: candidate.print.name.clone(),
             label: candidate.print.label.clone(),
             start: candidate.print.start,
@@ -804,6 +828,7 @@ pub fn match_moves(files: &[MoveFile], limits: MoveLimits) -> MovesResult {
                 before: all[from].print.line_hashes.clone(),
                 after: all[to].print.line_hashes.clone(),
             },
+            block: None,
         })
         .collect();
     moves.sort_by(|x, y| x.to.file.cmp(&y.to.file).then(x.to.start.cmp(&y.to.start)));
@@ -964,16 +989,34 @@ impl ModifiedSides {
     }
 }
 
-/// A side's moved-symbol candidates from its tree: none read unless some definition could be one.
-fn side_candidates_of(
-    tree: &Tree,
-    side: &SideText,
-    language: SyntaxLanguage,
-) -> (Vec<SymbolPrint>, bool) {
+/// What a side's tree gives: its moved-symbol candidates (none read unless some definition could be one), whether some
+/// went unseen, and the functions that reach a changed row, for the blocks' extracts and inlines (`moved_blocks`).
+#[derive(Default)]
+struct SideFound {
+    prints: Vec<SymbolPrint>,
+    capped: bool,
+    scopes: Vec<BlockScope>,
+}
+
+fn side_candidates_of(tree: &Tree, side: &SideText, language: SyntaxLanguage) -> SideFound {
     if !side.changed.iter().any(|&c| c != 0) {
-        return (Vec::new(), false);
+        return SideFound::default();
     }
     let definitions = collect_definitions(tree, query(language), language, &side.text);
+    let scopes: Vec<BlockScope> = definitions
+        .iter()
+        .filter(|d| {
+            move_group(d.kind) == Some(MoveGroup::Callable)
+                && (row_of(d.start)..d.end.max(0) as usize).any(|r| changed_at(&side.changed, r))
+        })
+        .map(|d| BlockScope {
+            name: d.name.clone(),
+            label: d.label.clone(),
+            start: d.start,
+            end: d.end,
+            signature_end: d.signature_end,
+        })
+        .collect();
     // Most files change no whole definition: their tokens are never read.
     let worth = definitions.iter().any(|d| {
         if move_group(d.kind).is_none() || ((d.end - d.start + 1) as usize) < MIN_LINES {
@@ -991,10 +1034,20 @@ fn side_candidates_of(
             .count();
         touched >= MIN_LINES
     });
-    if !worth {
-        return (Vec::new(), false);
+    let (prints, capped) = if worth {
+        side_candidates(
+            &definitions,
+            &tree_tokens(tree, &side.text, language),
+            &side.changed,
+        )
+    } else {
+        (Vec::new(), false)
+    };
+    SideFound {
+        prints,
+        capped,
+        scopes,
     }
-    side_candidates(&definitions, &tree_tokens(tree, &side.text), &side.changed)
 }
 
 /// Moved and renamed symbols: the fingerprints of a file's candidates, the definitions most of whose lines its diff
@@ -1018,12 +1071,21 @@ pub fn file_prints(language: SyntaxLanguage, input: &SymbolsInput) -> Result<Fil
                 else {
                     return Err("The file did not parse".into());
                 };
-                let (before, before_capped) =
-                    side_candidates_of(&old_tree, &sides.before, language);
-                let (after, after_capped) = side_candidates_of(&new_tree, &sides.after, language);
-                prints.before = place_before(before, |row| sides.at(row));
-                prints.after = after;
-                prints.capped = before_capped || after_capped;
+                let before = side_candidates_of(&old_tree, &sides.before, language);
+                let after = side_candidates_of(&new_tree, &sides.after, language);
+                prints.changes = FileChanges {
+                    before_scopes: before.scopes,
+                    after_scopes: after.scopes,
+                    ..change_runs(
+                        &sides.before.text,
+                        &sides.after.text,
+                        &sides.blocks,
+                        Some(&|row| sides.at(row)),
+                    )
+                };
+                prints.before = place_before(before.prints, |row| sides.at(row));
+                prints.after = after.prints;
+                prints.capped = before.capped || after.capped;
             }
             return Ok(prints);
         }
@@ -1035,17 +1097,32 @@ pub fn file_prints(language: SyntaxLanguage, input: &SymbolsInput) -> Result<Fil
         changed: vec![1; text.split('\n').count() + 1],
     };
     let tree = parse(text).ok_or("The file did not parse")?;
-    let (found, capped) = side_candidates_of(&tree, &whole, language);
+    let found = side_candidates_of(&tree, &whole, language);
+    let rows = text.lines().count();
+    let block = |old_count: usize, new_count: usize| SideBlock {
+        old_row: 0,
+        old_count,
+        new_row: 0,
+        new_count,
+    };
     Ok(match side {
         Side::After => FilePrints {
             before: Vec::new(),
-            after: found,
-            capped,
+            after: found.prints,
+            capped: found.capped,
+            changes: FileChanges {
+                after_scopes: found.scopes,
+                ..change_runs("", text, &[block(0, rows)], None)
+            },
         },
         Side::Before => FilePrints {
-            before: found,
+            before: found.prints,
             after: Vec::new(),
-            capped,
+            capped: found.capped,
+            changes: FileChanges {
+                before_scopes: found.scopes,
+                ..change_runs(text, "", &[block(rows, 0)], None)
+            },
         },
     })
 }

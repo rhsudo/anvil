@@ -25,7 +25,7 @@ pub fn has_hidden_characters(text: &str) -> bool {
 
 /// Files that decide what runs, who gets in, or where packages come from: CI, containers, registries, keys, and code
 /// for sign-in, permissions and secrets.
-fn sensitive_path(path: &str) -> bool {
+pub fn sensitive_path(path: &str) -> bool {
     static CI: OnceLock<Regex> = OnceLock::new();
     static NAME: OnceLock<Regex> = OnceLock::new();
     static WORD: OnceLock<Regex> = OnceLock::new();

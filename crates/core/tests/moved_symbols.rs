@@ -825,3 +825,45 @@ fn sketch_similarity_is_exact_for_small_sets_and_symmetric() {
     assert_eq!(sketch_similarity(&a, &b), 3.0 / 5.0);
     assert_eq!(sketch_similarity(&b, &a), 3.0 / 5.0);
 }
+
+#[test]
+fn python_a_line_that_left_its_loop_is_an_edit() {
+    // `pad` is how far a level is indented, `last` how deep the last line is.
+    let score = |pad: usize, last: usize| -> Vec<String> {
+        [
+            (0, "def score(items, weights):"),
+            (1, "for item in items:"),
+            (2, "total = compute_total(item, weights, scale=2)"),
+            (2, "record_value(item.name, total, weights[item.kind])"),
+            (2, "notify_listeners(item, total, \"done\", retries=3)"),
+            (last, "archive_item(item, total, \"archived\", keep=True)"),
+        ]
+        .iter()
+        .map(|(depth, line)| format!("{}{line}", " ".repeat(pad * depth)))
+        .collect()
+    };
+    let moved = |after: Vec<String>| {
+        let mut found = moves(vec![
+            FixtureFile {
+                path: "a.py",
+                before: Some(score(4, 2)),
+                ..Default::default()
+            },
+            FixtureFile {
+                path: "b.py",
+                after: Some(after),
+                ..Default::default()
+            },
+        ])
+        .moves;
+        assert_eq!(found.len(), 1);
+        let m = found.remove(0);
+        (m.exact, edits(&m).unwrap().1)
+    };
+    assert_eq!(moved(score(4, 1)), (false, vec![6]));
+    // The same code at another width, or in a class, is the same code.
+    assert_eq!(moved(score(2, 2)), (true, vec![]));
+    let mut method = vec!["class Scorer:".to_string()];
+    method.extend(score(4, 2).iter().map(|l| format!("    {l}")));
+    assert_eq!(moved(method), (true, vec![]));
+}

@@ -20,6 +20,7 @@ mod slid_hunks;
 
 use std::collections::HashSet;
 
+use anvil_core::code::moved_blocks::BlockKind;
 use anvil_core::code::symbol_outline::*;
 use anvil_core::code::syntax_scope::{
     DefinitionKind, SyntaxDefinition, SyntaxLanguage, definitions,
@@ -332,7 +333,6 @@ fn an_added_class_folds_its_methods_quiet_and_moved_symbols_say_so() {
     .unwrap_or_default();
     let fresh = &all[0].definition;
     let moved = anvil_core::code::moved_marks::MoveMark {
-        kind: DefinitionKind::Class,
         label: "Fresh".into(),
         end: fresh.end,
         ..move_marks::mark(
@@ -370,6 +370,28 @@ fn an_added_class_folds_its_methods_quiet_and_moved_symbols_say_so() {
         move_words(&renamed),
         "Renamed from old, line 4 of this file"
     );
+}
+
+#[test]
+fn a_moved_block_marks_no_symbol() {
+    let f = file();
+    for symbol in &f.all {
+        let (name, start) = (&symbol.definition.name, symbol.definition.start);
+        let other = move_marks::end("x", "lib/old.ts", Side::Before, name, 12);
+        let symbol_mark = move_marks::mark(symbol.side, name, start, other);
+        let block = anvil_core::code::moved_marks::MoveMark {
+            block: Some(BlockKind::Move),
+            ..symbol_mark.clone()
+        };
+        let listed = |marks: &[_]| symbol_tree(&f.all, None, marks, None, &none());
+        // The same mark on a symbol shows, so the block's is left out for being a block.
+        assert_ne!(listed(std::slice::from_ref(&symbol_mark)), listed(&[]));
+        assert_eq!(listed(std::slice::from_ref(&block)), listed(&[]));
+        let away = |mark| moved_away_ids(&f.all, &[mark]).len();
+        assert_eq!(away(symbol_mark), usize::from(symbol.side == Side::Before));
+        assert_eq!(away(block), 0);
+    }
+    assert!(f.all.iter().any(|s| s.side == Side::Before));
 }
 
 #[test]

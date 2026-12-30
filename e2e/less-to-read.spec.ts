@@ -89,3 +89,43 @@ test('a lock file stays collapsed and its bar says what changed, on a computer a
 		await expect(file.locator('[data-line]').first()).toBeVisible();
 	});
 });
+
+test('a moved block goes to its other end, on a computer and a phone', async ({ page }) => {
+	const block = Array.from({ length: 6 }, (_, i) => `  totals.m${i} = readings[${i}].value * scale - offsets.get("m${i}");`);
+	const edited = block.map((l, i) => (i === 2 ? l.replace('scale', 'other') : l));
+	// The block sits below more code than a window holds, so a jump to it is seen.
+	const above = Array.from({ length: 80 }, (_, i) => `export const n${i} = ${i};`);
+	const file = (name: string, lines: string[]) => [...above, `export function ${name}(readings, totals) {`, '  start(totals);', ...lines, '  report(totals);', '}', ''].join('\n');
+	const url = await localPr(page, {
+		'src/from.ts': [file('first', block), file('first', [])],
+		'src/to.ts': [file('second', []), file('second', edited)]
+	});
+	const to = 'Lines moved from src/from.ts:83 · 1 line edited';
+	const from = 'Lines moved to src/to.ts:83 · 1 line edited';
+
+	// On a phone the other end is another file's screen.
+	const diff = page.getByTestId('changes-diff');
+	const note = page.getByTestId('move-note');
+	const dimmed = '[data-line][data-moved-line]';
+	await page.goto(`${url}&file=${encodeURIComponent('src/to.ts')}`);
+	await expect(note).toContainText(to);
+	await expect(diff.locator(dimmed)).toHaveCount(5);
+	await expect(diff.locator('[data-line="85"]:not([data-moved-line])')).toContainText('other');
+	await fits(page, 'a moved block');
+	await note.getByRole('button').tap();
+	await expect(diff).toHaveAttribute('data-path', 'src/from.ts');
+	await expect(note).toContainText(from);
+	await expect(note).toBeInViewport();
+	await expect(diff.locator(dimmed)).toHaveCount(5);
+
+	// On a computer, another file of the same page.
+	await onComputer(page, async () => {
+		await page.goto(url);
+		const at = (path: string) => page.getByRole('region', { name: path });
+		await expect(at('src/to.ts').getByTestId('move-note')).toContainText(to);
+		await expect(at('src/to.ts').locator(dimmed)).toHaveCount(5);
+		await at('src/to.ts').getByTestId('move-note').getByRole('button').click();
+		await expect(at('src/from.ts').getByTestId('move-note')).toContainText(from);
+		await expect(at('src/from.ts').getByTestId('move-note')).toBeInViewport();
+	});
+});
