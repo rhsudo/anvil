@@ -210,7 +210,7 @@ process.stdin.on('data', (chunk) => {
 						: line.startsWith('deviation ')
 							? ['record_deviation', { text: line.slice(10) }]
 							: line.startsWith('verdicts ')
-								? ['record_verdicts', { report: line.slice(9) }]
+								? ['record_verdicts', { report: line.slice(9), accepted: 0 }]
 								: ['finish_group', { notes: line.slice(7) }];
 			void call(name, args).then(
 				(a) => process.stdout.write(`answer: ${a.replaceAll('\n', '\r\n')}\r\n`),

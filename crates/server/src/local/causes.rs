@@ -1,6 +1,7 @@
 //! The hint a session gets when it names what caused a bug (the `bug_cause` tool, finish_group's refusal): which merged
 //! changes last touched the lines its fix changes, by `git blame`, with no AI run. And the check of its answer: a pull
-//! request or a commit counts only once it is on the default branch. It holds no state and runs in its caller's task,
+//! request or a commit counts only once it is on the default branch. The commits that revert a pull request are read here
+//! too (`reverts`). It holds no state and runs in its caller's task,
 //! never on an actor's loop; the causes themselves are the issues actor's (`local/issues/causes.rs`).
 
 use std::collections::{BTreeMap, HashSet};
@@ -16,6 +17,7 @@ use crate::local::issues::{PrHome, StoredPr, pr_home, sign_in_for, stored_pr};
 use crate::local::prs::{self, LocalPr, LocalPrs, main_checkout};
 use crate::local::{commit_of, default_branch, git, git_text};
 use crate::otp::Handle;
+use crate::proto::anvil::v1::HeldUpRevert;
 
 /// At most this many candidates, the most lines first.
 const CANDIDATES: usize = 10;
@@ -123,13 +125,81 @@ impl Causes {
         self.prs.send(list).await.map_err(prs::down)?
     }
 
-    /// The start of the pages of `cwd`'s pull requests on the signed-in Forgejo (`<base>/<repo>/pulls/`), if there.
-    async fn forge_pages(&self, cwd: &str) -> Result<Option<String>, AppError> {
+    /// `cwd`'s repository's page on the signed-in Forgejo (`<base>/<repo>`), if it is there.
+    async fn forge_page(&self, cwd: &str) -> Result<Option<String>, AppError> {
         let PrHome::Forgejo(repo) = pr_home(&self.forges, cwd).await? else {
             return Ok(None);
         };
         let base = forgejo_signed_in(&self.forges).await?;
-        Ok(base.map(|b| format!("{}/{repo}/pulls/", b.trim_end_matches('/'))))
+        Ok(base.map(|b| format!("{}/{repo}", b.trim_end_matches('/'))))
+    }
+
+    /// The start of the pages of its pull requests there.
+    async fn forge_pages(&self, cwd: &str) -> Result<Option<String>, AppError> {
+        Ok(self.forge_page(cwd).await?.map(|p| format!("{p}/pulls/")))
+    }
+
+    /// Commit `sha`'s page on the forge; empty without one.
+    pub async fn commit_page(&self, cwd: &str, sha: &str) -> Result<String, AppError> {
+        let page = self.forge_page(cwd).await?;
+        Ok(page.map_or_else(String::new, |p| format!("{p}/commit/{sha}")))
+    }
+
+    /// The commits on the default branch of the repository at `cwd` that revert one of these pull requests, newest
+    /// first. Each links the Local PR it came through, else its page on the forge.
+    pub async fn reverts(&self, cwd: &str, prs: &[String]) -> Result<Vec<HeldUpRevert>, AppError> {
+        let prs: HashSet<&str> = prs.iter().map(|u| cause::pr_page(u)).collect();
+        let (_, heads) = mains(cwd).await?;
+        let mut args = vec![
+            "log",
+            "--format=%H%x00%cs%x00%B%x01",
+            "--grep=^Revert \"",
+            "--grep=This reverts commit",
+        ];
+        args.extend(heads.iter().map(String::as_str));
+        let log = git_text(cwd, &args).await?;
+        if log.is_empty() {
+            return Ok(vec![]);
+        }
+        let (local, page) = (self.local_prs(cwd).await?, self.forge_page(cwd).await?);
+        let pages = page.as_ref().map(|p| format!("{p}/pulls/"));
+        let mut out = vec![];
+        for entry in log.split('\u{1}') {
+            let mut parts = entry.trim_start().splitn(3, '\0');
+            let (Some(sha), Some(date), Some(message)) = (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let Some(reverted) = cause::reverted(message) else {
+                continue;
+            };
+            let mut of = vec![];
+            for named in &reverted.shas {
+                let Some(found) = commit_of(cwd, named).await else {
+                    continue;
+                };
+                let title = git_text(cwd, &["show", "-s", "--format=%s", &found]).await?;
+                of.extend(pr_of(&found, &title, &local, pages.as_deref()));
+            }
+            if of.is_empty()
+                && let (Some(pages), Some(n)) = (&pages, reverted.number)
+            {
+                of.push(format!("{pages}{n}"));
+            }
+            if !of.iter().any(|u| prs.contains(cause::pr_page(u))) {
+                continue;
+            }
+            let own = pr_of(sha, "", &local, None);
+            let page = page.as_ref().map(|p| format!("{p}/commit/{sha}"));
+            out.push(HeldUpRevert {
+                sha: sha.to_owned(),
+                title: message.lines().next().unwrap_or_default().to_owned(),
+                date: date.to_owned(),
+                url: own.or(page).unwrap_or_default(),
+                ..Default::default()
+            });
+        }
+        Ok(out)
     }
 
     /// The merged changes that last touched the lines `fix` changes, in the repository at `cwd`.

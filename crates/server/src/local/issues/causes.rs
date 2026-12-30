@@ -1,10 +1,13 @@
 //! What caused each bug (`issue_causes`), read and written only by the issues actor. The candidates a session picks
 //! from are git's (`local/causes.rs`).
 
-use anvil_core::local::cause::Cause;
+use std::collections::HashSet;
+
+use anvil_core::local::cause::{Cause, pr_page};
 use sqlx::SqliteConnection;
 
 use super::*;
+use crate::proto::anvil::v1::{BugCause, CauseKind, HeldUpBug};
 
 /// A bug's cause as recorded.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,6 +123,77 @@ impl Db {
         Ok(rows.into_iter().filter_map(caused).collect())
     }
 
+    /// What caused bug `id`, as recorded: where it links is for the caller to find (`local/held_up.rs`).
+    pub(super) async fn cause(&self, id: &str) -> Result<Option<BugCause>, AppError> {
+        let row: Option<CauseRow> = sqlx::query_as(&format!(
+            "SELECT {CAUSE} FROM issue_causes c WHERE c.issue_id = ?"
+        ))
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.and_then(caused).map(|c| {
+            let mut out = BugCause::default();
+            match c.cause {
+                Cause::Pr(url) => {
+                    out.kind = CauseKind::CAUSE_KIND_PR.into();
+                    out.pr_url = url;
+                }
+                Cause::Commit(sha) => {
+                    out.kind = CauseKind::CAUSE_KIND_COMMIT.into();
+                    out.sha = sha;
+                }
+                Cause::None(why) => {
+                    out.kind = CauseKind::CAUSE_KIND_NONE.into();
+                    out.reason = why;
+                }
+            }
+            out
+        }))
+    }
+
+    /// The bugs whose cause is one of these pull requests, oldest answer first.
+    async fn caused_by(&self, prs: &[String]) -> Result<Vec<HeldUpBug>, AppError> {
+        let prs: HashSet<&str> = prs.iter().map(|u| pr_page(u)).collect();
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT c.issue_id, c.pr_url FROM issue_causes c JOIN issues i ON i.id = c.issue_id \
+             WHERE c.kind = 'pr' AND i.type = ? ORDER BY c.at_ms, c.issue_id",
+        )
+        .bind(Type::Bug.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = vec![];
+        for (id, _) in rows.iter().filter(|(_, url)| prs.contains(pr_page(url))) {
+            let i = self.issue(id).await?;
+            out.push(HeldUpBug {
+                id: i.id,
+                key: i.key,
+                title: i.title,
+                ..Default::default()
+            });
+        }
+        Ok(out)
+    }
+
+    /// The bug a pull request is linked to, other than `except`: its id and title.
+    async fn bug_of_pr(
+        &self,
+        url: &str,
+        except: &str,
+    ) -> Result<Option<(String, String)>, AppError> {
+        let rows: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT i.id, i.title, l.url FROM issue_links l JOIN issues i ON i.id = l.issue_id \
+             WHERE i.type = ? AND i.id != ? ORDER BY l.added_ms, i.id",
+        )
+        .bind(Type::Bug.as_str())
+        .bind(except)
+        .fetch_all(&self.pool)
+        .await?;
+        let found = rows
+            .into_iter()
+            .find(|(_, _, linked)| pr_page(linked) == pr_page(url));
+        Ok(found.map(|(id, title, _)| (id, title)))
+    }
+
     /// Which of `ids` are bugs with no cause, in their order.
     pub(super) async fn uncaused(&self, ids: &[String]) -> Result<Vec<Uncaused>, AppError> {
         let mut named = vec![];
@@ -136,5 +210,25 @@ impl Db {
             });
         }
         Ok(named)
+    }
+}
+
+impl HandleCall<issue::CausedBy> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::CausedBy(prs): issue::CausedBy,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::CausedBy> {
+        Reply::now(self.db.caused_by(&prs).await)
+    }
+}
+
+impl HandleCall<issue::BugOfPr> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::BugOfPr { url, except }: issue::BugOfPr,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::BugOfPr> {
+        Reply::now(self.db.bug_of_pr(&url, &except).await)
     }
 }

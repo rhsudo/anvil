@@ -8,6 +8,7 @@ pub struct IssueSvc {
     pub terminals: crate::local::terminals::Terminals,
     /// Anvil's data folder (beside the database): Start work's worktrees go in it.
     pub data: std::path::PathBuf,
+    pub held_ups: crate::local::held_up::HeldUps,
 }
 
 impl IssueSvc {
@@ -78,7 +79,9 @@ impl IssueService for IssueSvc {
         request: ServiceRequest<'_, GetIssueRequest>,
     ) -> ServiceResult<GetIssueResponse> {
         let r = request.to_owned_message();
-        Response::ok(self.issues.get(&r.id).await.map_err(app_error)?)
+        let mut got = self.issues.get(&r.id).await.map_err(app_error)?;
+        self.held_ups.fill(&mut got).await;
+        Response::ok(got)
     }
 
     async fn save_issue(
@@ -478,23 +481,26 @@ impl IssueService for IssueSvc {
                 eprintln!("anvil: checking an issue's linked PRs failed: {e:?}");
             }
         });
-        let issues = self.issues.clone();
+        let of = (self.issues.clone(), self.held_ups.clone());
         let reads = futures::stream::unfold(
-            (issues, rx, id, Some(first)),
-            |(issues, mut rx, id, first)| async move {
-                let got = match first {
+            (of, rx, id, Some(first)),
+            |(of, mut rx, id, first)| async move {
+                let mut got = match first {
                     Some(g) => Ok(g),
                     None => {
                         rx.changed().await.ok()?;
                         rx.borrow_and_update();
-                        issues.get(&id).await.map_err(app_error)
+                        of.0.get(&id).await.map_err(app_error)
                     }
                 };
+                if let Ok(got) = &mut got {
+                    of.1.fill(got).await;
+                }
                 let item = got.map(|g| WatchIssueResponse {
                     issue: Some(g).into(),
                     ..Default::default()
                 });
-                Some((item, (issues, rx, id, None)))
+                Some((item, (of, rx, id, None)))
             },
         );
         Response::stream_ok(reads)

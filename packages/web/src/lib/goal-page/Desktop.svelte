@@ -14,6 +14,7 @@
 	import { PRS } from '#lib/goalPrs.ts';
 	import { STAGE_TONES, STAGE_WORDS } from '#lib/goalStages.ts';
 	import GroupSteps from '#lib/GroupSteps.svelte';
+	import HeldUp from '#lib/HeldUp.svelte';
 	import { assistant, mode } from '#lib/mode.svelte.ts';
 	import PhaseRow from '#lib/PhaseRow.svelte';
 	import PiModel from '#lib/PiModel.svelte';
@@ -188,6 +189,7 @@
 					{#if got.stats?.timeline.length}
 						<section aria-label="Stats" class="-mx-6 -my-2"><Stats stats={got.stats} tones={statTones} words={statWords} /></section>
 					{/if}
+					{#if got.heldUp}<HeldUp id="goal.held-up" heldUp={got.heldUp} />{/if}
 					{#if got.setupStats?.timeline.length}
 						<PanelSection title="Setup" id="goal.setup">
 							<div class="flex flex-col gap-1" data-testid="setup-stages">

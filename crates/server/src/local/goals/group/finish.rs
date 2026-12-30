@@ -895,9 +895,14 @@ impl GoalsServer {
     }
 
     /// The verdicts on a group's review, or on what the final gate found; the tool to call after the fixes.
-    async fn record_verdicts(&self, session: &str, report: &str) -> Result<Owed, AppError> {
+    async fn record_verdicts(
+        &self,
+        session: &str,
+        report: &str,
+        accepted: u32,
+    ) -> Result<Owed, AppError> {
         if let Some(r) = self.at_gate(session).await? {
-            self.gate_verdicts(session, &r.goal, r.n, report.trim())
+            self.gate_verdicts(session, &r.goal, r.n, report.trim(), accepted)
                 .await?;
             return Ok(Owed::FinalGate);
         }
@@ -917,6 +922,7 @@ impl GoalsServer {
             return Err(AppError::Invalid(NO_VERDICTS.into()));
         }
         j["report"] = json!(report);
+        j["accepted"] = json!(accepted);
         let mut tx = crate::begin(self.pool()).await?;
         self.set_review_stage(&mut tx, &r.goal, r.n, stage, &j)
             .await?;
@@ -1020,7 +1026,10 @@ impl HandleCall<goal::RecordVerdicts> for GoalsServer {
         m: goal::RecordVerdicts,
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::RecordVerdicts> {
-        Reply::now(self.record_verdicts(&m.session, &m.report).await)
+        Reply::now(
+            self.record_verdicts(&m.session, &m.report, m.accepted)
+                .await,
+        )
     }
 }
 
@@ -1112,10 +1121,17 @@ impl Goals {
     }
 
     /// record_verdicts: the session's verdict report on what was found; the tool to call after the fixes.
-    pub async fn record_verdicts(&self, session: &str, report: &str) -> Result<Owed, AppError> {
+    /// `accepted`: how many findings it judges Confirmed or Partly.
+    pub async fn record_verdicts(
+        &self,
+        session: &str,
+        report: &str,
+        accepted: u32,
+    ) -> Result<Owed, AppError> {
         let msg = goal::RecordVerdicts {
             session: session.to_owned(),
             report: report.to_owned(),
+            accepted,
         };
         self.server.send(msg).await.map_err(down)?
     }

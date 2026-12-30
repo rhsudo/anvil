@@ -6,6 +6,7 @@ pub struct GoalSvc {
     pub notify: crate::local::notify::Notify,
     /// Quiet mode refuses every session start here, before the goal is touched.
     pub terminals: crate::local::terminals::Terminals,
+    pub held_ups: crate::local::held_up::HeldUps,
 }
 
 /// The choice as sent; `None` when unset.
@@ -105,11 +106,9 @@ impl GoalService for GoalSvc {
         _: RequestContext,
         request: ServiceRequest<'_, GetGoalRequest>,
     ) -> ServiceResult<GetGoalResponse> {
-        let got = self
-            .goals
-            .get(&request.to_owned_message().id)
-            .await
-            .map_err(app_error)?;
+        let id = request.to_owned_message().id;
+        let mut got = self.goals.get(&id).await.map_err(app_error)?;
+        got.held_up = self.held_ups.of_goal(&id).await.into();
         Response::ok(got)
     }
 

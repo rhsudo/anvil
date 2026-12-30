@@ -10,12 +10,14 @@
 	import { goalWords } from '#lib/board.ts';
 	import { fences } from '#lib/diagrams/fences.ts';
 	import { compact } from '#lib/duration.ts';
+	import HeldUp from '#lib/HeldUp.svelte';
 	import { assistant } from '#lib/mode.svelte.ts';
 	import QueueControls from '#lib/QueueControls.svelte';
 	import TopBar from '#lib/shell/TopBar.svelte';
 	import Stats from '#lib/Stats.svelte';
 	import Title from '#lib/Title.svelte';
 	import { STATE_TONES, STATE_WORDS } from './activity.ts';
+	import { causeLine } from './cause.ts';
 	import { IssueEditing } from './edit.svelte.ts';
 	import { IssueMoves } from './moves.svelte.ts';
 	import PhoneActivity from './PhoneActivity.svelte';
@@ -126,6 +128,13 @@
 				<div class="px-4 pt-1 pb-4 {got.links.length ? 'mt-3' : ''}"><button type="button" class="{phone.btn()} w-full" aria-haspopup="dialog" onclick={() => ((view.error = ''), void view.openLinking())}>Link a pull request</button></div>
 			</section>
 
+			{#if got.cause}
+				<section class={section} aria-label="Caused by">
+					{@render head('Caused by')}
+					<PhoneRow {...causeLine(got.cause)} />
+				</section>
+			{/if}
+
 			{#if workable}
 				<section class={section} aria-label="Queue">
 					{@render head('Queue')}
@@ -153,6 +162,7 @@
 			{/if}
 
 			{#if got.stats?.timeline.length}<section class={section} aria-label="Stats"><Stats phone stats={got.stats} tones={STATE_TONES} words={STATE_WORDS} /></section>{/if}
+			{#if got.heldUp}<div class={section}><HeldUp phone heldUp={got.heldUp} /></div>{/if}
 
 			<section class={section} aria-label="Details">
 				{@render head('Details')}

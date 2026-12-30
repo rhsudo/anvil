@@ -11,6 +11,7 @@ pub mod cli_dirs;
 pub mod code_index;
 pub mod files;
 pub mod goals;
+pub mod held_up;
 pub mod inbox;
 pub mod issues;
 pub mod ledger;

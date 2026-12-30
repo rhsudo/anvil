@@ -514,7 +514,8 @@ the review itself while it still has its context, and the reader decides at the 
 changed twice since: "A group's review is a review session" and "finish_group runs the touched tests", below.
 - *`finish_group(notes)`* (`local/goals/group/finish.rs`) is called once every step passed and the tree is clean: the
   touched tests, then one review of the group's commits.
-- *`record_verdicts(report)`* keeps the session's verdict on each finding with the review. The second `finish_group` is
+- *`record_verdicts(report, accepted)`* keeps the session's verdict on each finding with the review, and how many it
+  judges Confirmed or Partly. The second `finish_group` is
   refused until then, and runs only the fixes' tests: one review round per group, no review-fix loops.
 - *It closes itself.* The passing `finish_group` marks the group ready at that commit (`finished_head`) and closes it,
   and the session goes on to the next group. `record_verdicts` doesn't close: Confirmed findings still need their fixes.
@@ -1695,3 +1696,13 @@ Did merged work hold up? `main` had no revert in 496 commits, so the signal is t
   number alone is taken when only one has it.
 - **A red default branch needs no rule of its own.** Its ticket is a bug, filed only after the rerun failed too. A flaky
   test's cause is none, "flaky". A run that passed on its rerun files nothing.
+- **"Held up after merge"** is on a goal's page and a fixed bug's (`crates/server/src/local/held_up.rs`), once a pull
+  request of it merged: the bugs traced to it, its reverts, and what its goal recorded (failed CI runs, findings
+  accepted, departures from the plan). A number nobody recorded shows as a dash, never 0: work without a goal, or a
+  review judged before its verdicts were counted. The request puts it together, asking each actor in turn: the issues
+  actor asks the goals actor of itself, so neither waits on the other for this.
+- **A revert** is a commit on the default branch that says "This reverts commit …", matched to its pull request as a
+  candidate is, else by the `(#N)` in the title it quotes. It links its own Local PR, or its commit's page on the forge.
+  Without a forge a commit has no page, so its short sha is text.
+- **Two urls are one pull request** when their repository path and number match. The host isn't compared: a forge can
+  name itself otherwise than its address in Settings.

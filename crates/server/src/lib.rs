@@ -573,10 +573,16 @@ fn api(actors: &Actors) -> connectrpc::Router {
         pool: actors.pool.clone(),
     })
     .register(connect);
+    let held_ups = local::held_up::HeldUps {
+        goals: actors.goals.clone(),
+        issues: actors.issues.clone(),
+        causes: local::causes::Causes::new(actors.forges.clone(), actors.local_prs.clone()),
+    };
     let connect = Arc::new(rpc::GoalSvc {
         goals: actors.goals.clone(),
         notify: actors.notify.clone(),
         terminals: actors.terminals.clone(),
+        held_ups: held_ups.clone(),
     })
     .register(connect);
     let connect = Arc::new(rpc::InboxSvc {
@@ -608,6 +614,7 @@ fn api(actors: &Actors) -> connectrpc::Router {
             .parent()
             .unwrap_or(Path::new("."))
             .to_path_buf(),
+        held_ups,
     })
     .register(connect);
     let connect = Arc::new(rpc::PushSvc {

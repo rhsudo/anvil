@@ -265,6 +265,60 @@ message GetIssueResponse {
   string body_html = 7;
   // The time in each state, from its history.
   Stats stats = 8;
+  // A fixed bug whose work merged; unset for anything else.
+  HeldUp held_up = 9;
+  // What caused the bug, once a session named it.
+  BugCause cause = 10;
+}
+
+// How merged work held up: the bugs traced to it, its reverts, and what its own goal recorded.
+message HeldUp {
+  repeated HeldUpBug bugs = 1;
+  repeated HeldUpRevert reverts = 2;
+  // Unset for work built without a goal, which recorded none.
+  optional uint32 failed_ci_runs = 3;
+  // Unset too while a review's findings have no count of those accepted.
+  optional uint32 findings_accepted = 4;
+  optional uint32 departures = 5;
+}
+
+// A bug whose cause is this work.
+message HeldUpBug {
+  string id = 1;
+  string key = 2;
+  string title = 3;
+}
+
+message HeldUpRevert {
+  string sha = 1;
+  string title = 2;
+  // YYYY-MM-DD.
+  string date = 3;
+  // The commit's page on the forge, or the Local PR it came through; empty when it has neither.
+  string url = 4;
+}
+
+enum CauseKind {
+  CAUSE_KIND_UNSPECIFIED = 0;
+  CAUSE_KIND_PR = 1;
+  CAUSE_KIND_COMMIT = 2;
+  CAUSE_KIND_NONE = 3;
+}
+
+message BugCause {
+  CauseKind kind = 1;
+  // A pull request's page.
+  string pr_url = 2;
+  string sha = 3;
+  // Why nothing merged caused it.
+  string reason = 4;
+  // The goal that built the pull request, else the bug it fixed; both empty for neither.
+  string goal_id = 5;
+  string issue_id = 6;
+  // That goal's or bug's title.
+  string title = 7;
+  // The commit's page on the forge; empty without one.
+  string commit_url = 8;
 }
 
 // Time in each state, and lead and cycle time (anvil_core::stats). Kept locally, never sent anywhere.

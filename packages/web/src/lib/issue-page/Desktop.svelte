@@ -14,12 +14,14 @@
 	import IssueActions from '#lib/IssueActions.svelte';
 	import IssueEdit from '#lib/IssueEdit.svelte';
 	import IssueState from '#lib/IssueState.svelte';
+	import HeldUp from '#lib/HeldUp.svelte';
 	import { assistant } from '#lib/mode.svelte.ts';
 	import PiModel from '#lib/PiModel.svelte';
 	import QueueControls from '#lib/QueueControls.svelte';
 	import Stats from '#lib/Stats.svelte';
 	import Title from '#lib/Title.svelte';
 	import { ICONS, STATE_TONES, STATE_WORDS } from './activity.ts';
+	import { causeLine } from './cause.ts';
 	import type { IssuePage } from './state.svelte.ts';
 
 	let { view }: { view: IssuePage } = $props();
@@ -161,11 +163,22 @@
 							{/if}
 						</section>
 					</PanelSection>
+					{#if got.cause}
+						{@const cause = causeLine(got.cause)}
+						<PanelSection title="Caused by" id="issue.cause">
+							<section aria-label="Caused by" class="flex min-w-0 flex-col text-[13px]">
+								<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- causeLine resolves the route -->
+								{#if cause.href}<a class="[overflow-wrap:anywhere] hover:underline" href={cause.href}>{cause.title}</a>{:else}<span class="[overflow-wrap:anywhere]">{cause.title}</span>{/if}
+								<span class="text-muted-foreground">{cause.sub}</span>
+							</section>
+						</PanelSection>
+					{/if}
 					{#if got.stats?.timeline.length}
 						<section aria-label="Stats" class="-mx-6 -my-2">
 							<Stats stats={got.stats} tones={STATE_TONES} words={STATE_WORDS} />
 						</section>
 					{/if}
+					{#if got.heldUp}<HeldUp id="issue.held-up" heldUp={got.heldUp} />{/if}
 					{#if workable}
 						<PanelSection title="Queue" id="issue.queue">
 							<div class="flex flex-col gap-2.5" role="group" aria-label="Queue">

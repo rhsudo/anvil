@@ -14,7 +14,7 @@ use anvil_server::local::causes::{Causes, Fix, listed};
 use anvil_server::local::issues::NewIssue;
 use anvil_server::local::ledger::Actor;
 use serde_json::{Value, json};
-use support::goals::{Anvil, decide, issue, issue_of, setup, start, waiting};
+use support::goals::{Anvil, FINDING, decide, get_goal, issue, issue_of, setup, start, waiting};
 
 /// A saved issue of `kind`, by the reader.
 fn new_issue(cwd: &str, kind: &str) -> NewIssue {
@@ -726,4 +726,311 @@ async fn a_local_pull_request_can_be_the_cause() {
     let r = finish(&a, &session, "").await;
     assert!(r.starts_with("finished"), "{r}");
     assert_eq!(git(a.work.path(), &["remote"]), "", "no forge involved");
+}
+
+/// The verdicts say how many findings they accepted: a whole number, kept with the review; a later report's replaces it.
+#[tokio::test]
+async fn verdicts_say_how_many_findings_were_accepted() {
+    let a = setup().await;
+    bare_repository(&a);
+    let (goal, _) = ready_here(&a, GROUPS).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    a.review_reply(FINDING);
+    let r = finish(&a, &session, "").await;
+    assert!(r.contains("The review found"), "{r}");
+    let review = async || {
+        let got = a.ok("GoalService/GetGoal", json!({ "id": goal })).await;
+        let stages = got["stages"].as_array().unwrap();
+        let review = stages.iter().find(|s| s["stage"] == "review").unwrap();
+        serde_json::from_str::<Value>(review["json"].as_str().unwrap()).unwrap()
+    };
+    let verdicts = async |accepted: Value| {
+        let args = json!({ "report": "1. Confirmed.", "accepted": accepted });
+        tool(&a, &session, "record_verdicts", args).await
+    };
+    let without = json!({ "report": "1. Confirmed." });
+    let r = tool(&a, &session, "record_verdicts", without).await;
+    assert!(r.contains("`accepted`"), "{r}");
+    for wrong in [json!(-1), json!(1.5), json!("one"), Value::Null] {
+        let r = verdicts(wrong.clone()).await;
+        assert!(r.contains("`accepted`"), "{wrong}: {r}");
+    }
+    assert!(
+        review().await["report"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty()
+    );
+    for n in [0, 1] {
+        let r = verdicts(json!(n)).await;
+        assert!(r.starts_with("recorded"), "{r}");
+        assert_eq!(review().await["accepted"], n);
+    }
+}
+
+/// A failed or passed CI run of pull request `pr` as the watcher records it for one of the goal's groups.
+async fn ci_run(pool: &sqlx::SqlitePool, goal: &str, kind: &str, key: &str, result: &str) {
+    let to = json!({ "group": 1, "pr": 1, "kind": kind, "key": key, "result": result });
+    sqlx::query(
+        "INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) \
+         VALUES (1, 'system', '', 'goal', ?, 'pr_event', 'null', ?)",
+    )
+    .bind(goal)
+    .bind(to.to_string())
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// A bug that names pull request `url` as its cause.
+async fn bug_from(a: &Anvil, session: &str, url: &str) -> String {
+    let bug = issue_of(a, "bug").await;
+    let args = json!({ "id": bug, "pr": url });
+    let r = tool(a, session, "bug_cause", args).await;
+    assert!(r.starts_with("recorded"), "{r}");
+    bug
+}
+
+/// The ids or commits listed in `held_up`.
+fn ids(held_up: &Value, list: &str, id: &str) -> Vec<String> {
+    let all = held_up[list].as_array().into_iter().flatten();
+    all.map(|v| v[id].as_str().unwrap().to_owned()).collect()
+}
+
+/// Nothing until a pull request of the goal merged. Then the bugs that name it, its reverts, each failed CI run once,
+/// the findings its verdicts accepted (unknown for a report without the number) and its departures.
+#[tokio::test]
+async fn a_merged_goal_counts_its_traced_bugs_reverts_failed_ci_accepted_findings_and_departures() {
+    let a = setup().await;
+    bare_repository(&a);
+    let other = on_main(&a, "Write b", "b.txt", "b\n");
+    let pool = a.pool().await;
+    let other = local_pr(&pool, &main_folder(&a), 40, &other).await;
+    let (goal, _) = ready_here(&a, GROUPS).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let r = tool(&a, &session, "record_deviation", json!({ "text": "No b." })).await;
+    assert!(r.starts_with("recorded"), "{r}");
+    a.review_reply(FINDING);
+    let r = finish(&a, &session, "").await;
+    assert!(r.contains("The review found"), "{r}");
+    let args = json!({ "report": "1. Intended. 2. Partly.", "accepted": 2 });
+    let r = tool(&a, &session, "record_verdicts", args).await;
+    assert!(r.starts_with("recorded"), "{r}");
+    let r = finish(&a, &session, "").await;
+    assert!(r.starts_with("finished"), "{r}");
+    // One run is recorded for each group on the pull request.
+    for (kind, key, result) in [
+        ("ci", "a", "failed"),
+        ("ci", "a", "failed"),
+        ("rerun", "b", "failed"),
+        ("rerun", "c", "passed"),
+    ] {
+        ci_run(&pool, &goal, kind, key, result).await;
+    }
+    ci_run(&pool, "another-goal", "ci", "d", "failed").await;
+    let held_up = async || {
+        let got = a.ok("GoalService/GetGoal", json!({ "id": goal })).await;
+        got["heldUp"].clone()
+    };
+    assert_eq!(held_up().await, Value::Null, "nothing merged yet");
+
+    let got = get_goal(&a, &goal).await;
+    let url = crate::local_goal_flow::pr_url(&got, 1);
+    reader_merges(&a, &url).await;
+    a.notify.check().await.unwrap();
+    let empty = held_up().await;
+    assert_eq!(ids(&empty, "bugs", "id"), Vec::<String>::new());
+    assert_eq!(ids(&empty, "reverts", "sha"), Vec::<String>::new());
+    assert_eq!(empty["failedCiRuns"], 2, "{empty}");
+    assert_eq!(empty["findingsAccepted"], 2, "{empty}");
+    assert_eq!(empty["departures"], 1, "{empty}");
+
+    let repo = start(&a, a.work.path(), "repo").await;
+    let bugs = [
+        bug_from(&a, &repo, &url).await,
+        bug_from(&a, &repo, &url).await,
+    ];
+    bug_from(&a, &repo, &other).await;
+    git(a.work.path(), &["revert", "--no-edit", "HEAD"]);
+    let revert = git(a.work.path(), &["rev-parse", "HEAD"]);
+    let full = held_up().await;
+    assert_eq!(ids(&full, "bugs", "id"), bugs);
+    assert_eq!(full["bugs"][0]["title"], "Speed up reviews", "{full}");
+    assert_eq!(ids(&full, "reverts", "sha"), [revert]);
+
+    // A review judged before the number was asked: not known, which is not 0.
+    sqlx::query(
+        "UPDATE goal_stages SET json = json_remove(json, '$.accepted') WHERE stage = 'review'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let unknown = held_up().await;
+    assert_eq!(unknown["findingsAccepted"], Value::Null, "{unknown}");
+    assert_eq!(unknown["departures"], 1);
+}
+
+/// A revert is found by the commit it names, a Local PR's squash or a forge's by its subject, and failing that by the
+/// number in the title it quotes. It links the Local PR it came through, else its commit's page on the forge.
+#[tokio::test]
+async fn a_revert_is_found_for_a_local_and_a_forge_pull_request() {
+    let r = Repo::new().await;
+    let undo = |sha: &str| {
+        r.git(&["revert", "--no-edit", sha]);
+        r.git(&["rev-parse", "HEAD"])
+    };
+    let squash = r.commit("Write a", &[("a.rs", "a\n")]);
+    let local = r.local_pr(1, &squash).await;
+    let forges = r.commit("Write b (#7)", &[("b.rs", "b\n")]);
+    // As the forge writes its pages, under a name of its own.
+    let forge = |n: u64| format!("https://forge.example/o/r/pulls/{n}");
+    let kept = r.commit("Write c (#8)", &[("c.rs", "c\n")]);
+    let of = async |url: String| {
+        let got = r.causes().reverts(&r.cwd(), &[url]).await.unwrap();
+        let brief = got.into_iter().map(|v| (v.sha, v.title, v.url));
+        brief.collect::<Vec<_>>()
+    };
+    for url in [local.clone(), forge(7), forge(8)] {
+        assert_eq!(of(url).await, []);
+    }
+
+    let page = |sha: &str| format!("{}/o/r/commit/{sha}", r.base);
+    let one = undo(&squash);
+    let title = "Revert \"Write a\"".to_owned();
+    assert_eq!(
+        of(local.clone()).await,
+        [(one.clone(), title.clone(), page(&one))]
+    );
+    let two = undo(&forges);
+    let named = "Revert \"Write b (#7)\"".to_owned();
+    assert_eq!(
+        of(forge(7)).await,
+        [(two.clone(), named.clone(), page(&two))]
+    );
+    assert_eq!(
+        r.causes().commit_page(&r.cwd(), &two).await.unwrap(),
+        page(&two)
+    );
+
+    // The forge's own button, squashed: no commit named, or one that isn't here. The newest is first.
+    let three = r.commit("Revert \"Write b (#7)\" (#9)", &[("b.rs", "b2\n")]);
+    let gone = "b".repeat(40);
+    let four = r.commit(
+        &format!("Revert \"Write b (#7)\" (#10)\n\nThis reverts commit {gone}."),
+        &[("b.rs", "b3\n")],
+    );
+    let got = of(forge(7)).await;
+    let shas: Vec<&str> = got.iter().map(|(s, _, _)| s.as_str()).collect();
+    assert_eq!(shas, [&four, &three, &two]);
+    assert_eq!(of(forge(8)).await, [], "nothing reverts {kept}");
+    assert_eq!(of(forge(70)).await, []);
+
+    // Through a Local PR of its own, and then with no forge at all.
+    let own = r.local_pr(2, &one).await;
+    assert_eq!(of(local.clone()).await[0].2, own);
+    r.git(&["remote", "remove", "origin"]);
+    let straight = undo(&one);
+    let again = undo(&straight);
+    assert_eq!(of(local.clone()).await, [(one, title, own.clone())]);
+    let of_two = of(own).await;
+    assert_eq!(of_two.len(), 1, "{of_two:?} but not {again}");
+    assert_eq!((&of_two[0].0, of_two[0].2.as_str()), (&straight, ""));
+}
+
+/// A cause links the goal that built its pull request, else the bug it fixed, else the pull request; and a bug whose own
+/// pull request merged shows how that held up: its goal's numbers, or without one its bugs and reverts alone.
+#[tokio::test]
+async fn a_bug_fixed_without_a_goal_is_linked_as_a_cause_and_shows_how_it_held_up() {
+    let a = setup().await;
+    bare_repository(&a);
+    let (goal, _, built) = local_group_one(&a).await;
+    let own = crate::local_goal_flow::issue_of(&a, &goal).await;
+    reader_merges(&a, &built).await;
+    a.notify.check().await.unwrap();
+    let session = start(&a, a.work.path(), "repo").await;
+    let (pool, folder) = (a.pool().await, main_folder(&a));
+    let get = async |id: &str| a.ok("IssueService/GetIssue", json!({ "id": id })).await;
+
+    let fixed = issue_of(&a, "bug").await;
+    let squash = on_main(&a, "Fix it", "x.rs", "x\n");
+    let fix = local_pr(&pool, &folder, 9, &squash).await;
+    let link = json!({ "id": fixed, "url": fix });
+    tool(&a, &session, "issue_link_pr", link).await;
+    assert_eq!(get(&fixed).await["heldUp"], Value::Null, "still open");
+    a.notify.check().await.unwrap();
+    assert_eq!(get(&fixed).await["issue"]["state"], "closed");
+
+    // Its fix broke something, and was taken back.
+    let after = bug_from(&a, &session, &fix).await;
+    let revert = {
+        git(a.work.path(), &["revert", "--no-edit", &squash]);
+        git(a.work.path(), &["rev-parse", "HEAD"])
+    };
+    let got = get(&fixed).await;
+    let held_up = &got["heldUp"];
+    assert_eq!(ids(held_up, "bugs", "id"), std::slice::from_ref(&after));
+    assert_eq!(ids(held_up, "reverts", "sha"), [revert]);
+    for none in ["failedCiRuns", "findingsAccepted", "departures"] {
+        assert_eq!(held_up[none], Value::Null, "{none}: {held_up}");
+    }
+    let cause = get(&after).await["cause"].clone();
+    assert_eq!(cause["kind"], "CAUSE_KIND_PR", "{cause}");
+    assert_eq!(cause["issueId"], fixed.as_str(), "{cause}");
+    assert_eq!(cause["title"], "Speed up reviews", "{cause}");
+    assert!(get(&after).await["heldUp"].is_null(), "it has no fix yet");
+
+    // A goal's pull request: the goal.
+    let traced = bug_from(&a, &session, &built).await;
+    let cause = get(&traced).await["cause"].clone();
+    assert_eq!(cause["goalId"], goal.as_str(), "{cause}");
+    assert!(cause["issueId"].is_null() && cause["title"].is_string());
+    // A pull request of nobody's, its own bug's too: the pull request itself.
+    let nobody = local_pr(
+        &pool,
+        &folder,
+        10,
+        &git(a.work.path(), &["rev-parse", "HEAD"]),
+    )
+    .await;
+    let args = json!({ "id": fixed, "pr": fix });
+    let r = tool(&a, &session, "bug_cause", args).await;
+    assert!(r.starts_with("recorded"), "{r}");
+    for (id, url) in [
+        (bug_from(&a, &session, &nobody).await, &nobody),
+        (fixed.clone(), &fix),
+    ] {
+        let cause = get(&id).await["cause"].clone();
+        assert_eq!(cause["prUrl"], url.as_str(), "{cause}");
+        assert!(
+            cause["goalId"].is_null() && cause["issueId"].is_null(),
+            "{cause}"
+        );
+    }
+    let args = json!({ "id": traced, "none": "It never worked." });
+    tool(&a, &session, "bug_cause", args).await;
+    let cause = get(&traced).await["cause"].clone();
+    assert_eq!(cause["kind"], "CAUSE_KIND_NONE", "{cause}");
+    assert_eq!(cause["reason"], "It never worked.");
+    let args = json!({ "id": traced, "commit": first_commit(&a) });
+    tool(&a, &session, "bug_cause", args).await;
+    let cause = get(&traced).await["cause"].clone();
+    assert_eq!(cause["kind"], "CAUSE_KIND_COMMIT", "{cause}");
+    assert!(cause["commitUrl"].is_null(), "no forge: {cause}");
+
+    // A bug that a goal built shows the goal's; an issue that is no bug shows nothing.
+    bug_from(&a, &session, &built).await;
+    assert!(get(&own).await["heldUp"].is_null(), "a Work issue");
+    let args = json!({ "id": own, "type": "bug" });
+    a.ok("IssueService/SetIssueType", args).await;
+    let goals = a.ok("GoalService/GetGoal", json!({ "id": goal })).await["heldUp"].clone();
+    assert_eq!(get(&own).await["heldUp"], goals);
+    assert_eq!(goals["bugs"].as_array().unwrap().len(), 1, "{goals}");
+    assert_eq!(goals["departures"], 0, "{goals}");
+}
+
+/// The first commit of `a.work`, which came through no pull request.
+fn first_commit(a: &Anvil) -> String {
+    git(a.work.path(), &["rev-list", "--max-parents=0", "HEAD"])
 }

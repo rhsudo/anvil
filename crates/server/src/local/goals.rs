@@ -6,6 +6,7 @@ mod council;
 pub mod dashboard;
 mod gate;
 mod group;
+mod held_up;
 mod phases;
 mod review;
 mod state;
@@ -49,6 +50,7 @@ use anvil_core::local::goal::{LaneMark, Owner, Progress, Prs, SetupBy};
 use anvil_core::local::issue::{State as IssueState, Type as IssueType};
 use anvil_core::local::plan::{self, Departure, Plan};
 use anvil_core::local::terminal::{Kind, TypeOutcome, uuid_v4};
+pub use held_up::Merged;
 use review::ReviewFailure;
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
@@ -630,6 +632,17 @@ impl Goals {
             .send(goal::MadeBy(url.to_owned()))
             .await
             .map_err(down)?
+    }
+
+    /// What goal `id` recorded of its merged work; `None` until a pull request of it merged.
+    pub async fn merged(&self, id: &str) -> Result<Option<Merged>, AppError> {
+        let msg = goal::OfMerged(id.to_owned());
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// The goal that built one of these pull requests (by url): its id and title.
+    pub async fn of_pr(&self, urls: Vec<String>) -> Result<Option<(String, String)>, AppError> {
+        self.server.send(goal::OfPr(urls)).await.map_err(down)?
     }
 
     /// Every goal's name, and whether it is done.
@@ -2297,6 +2310,8 @@ pub mod goal {
     pub struct RecordVerdicts {
         pub session: String,
         pub report: String,
+        /// How many findings it judges Confirmed or Partly.
+        pub accepted: u32,
     }
     pub struct StopFinish {
         pub goal_id: String,
@@ -2388,6 +2403,10 @@ pub mod goal {
     pub struct StackedOn(pub String);
     /// The goal of the PR at this url, with its live work session.
     pub struct MadeBy(pub String);
+    /// What a goal recorded of its merged work.
+    pub struct OfMerged(pub String);
+    /// The goal that built one of the PRs at these urls.
+    pub struct OfPr(pub Vec<String>);
     /// Every goal's name.
     pub struct Names;
     /// A commit made: what to answer, and its pull request's size when git could say.
@@ -2557,6 +2576,8 @@ pub mod goal {
         Unanswered => Result<bool, AppError>;
         StackedOn => Result<Option<String>, AppError>;
         MadeBy => Result<Option<(String, String)>, AppError>, timeout = INFINITY;
+        OfMerged => Result<Option<super::Merged>, AppError>;
+        OfPr => Result<Option<(String, String)>, AppError>;
         Names => Result<Vec<Named>, AppError>;
         Counted => Result<(), AppError>;
         LargePr => Result<Option<String>, AppError>;

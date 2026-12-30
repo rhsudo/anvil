@@ -8,7 +8,7 @@
 </script>
 
 {#snippet body()}
-	<span class="truncate text-[12px] text-muted-foreground">{label}</span>
+	<span class="text-[12px] text-muted-foreground">{label}</span>
 	<span class="text-[28px] leading-none font-semibold text-foreground tabular-nums">{value}</span>
 	{#if detail}<span class="truncate text-[12px] text-muted-foreground">{detail}</span>{/if}
 {/snippet}

@@ -2364,15 +2364,19 @@ async fn verdicts_then_a_second_finish_group_reviews_nothing_and_close_follows()
         let (socket, token, session) = (a.socket(), a.token(), session.clone());
         async move { mcp(&socket, &token, &session, name, args).await }
     };
-    let r = tool("record_verdicts", json!({ "report": "Confirmed." })).await;
+    let r = tool(
+        "record_verdicts",
+        json!({ "report": "Confirmed.", "accepted": 1 }),
+    )
+    .await;
     assert!(r.contains("call finish_group first"), "{r}");
     let r = finish(&a, &session, "Adds a.txt.").await;
     assert!(r.contains("a.txt loses its first value."), "{r}");
-    let r = tool("record_verdicts", json!({ "report": "  " })).await;
+    let r = tool("record_verdicts", json!({ "report": "  ", "accepted": 0 })).await;
     assert!(r.contains("Give each finding a verdict"), "{r}");
     let r = tool(
         "record_verdicts",
-        json!({ "report": "1. a.txt loses its first value: Confirmed, introduced here (a.txt:1)." }),
+        json!({ "report": "1. a.txt loses its first value: Confirmed, introduced here (a.txt:1).", "accepted": 1 }),
     )
     .await;
     assert!(r.starts_with("recorded"), "{r}");
@@ -2423,7 +2427,7 @@ async fn finish_group_holds_no_write_lock_while_git_log_runs() {
         &a.token(),
         &session,
         "record_verdicts",
-        json!({ "report": "1. Confirmed." }),
+        json!({ "report": "1. Confirmed.", "accepted": 1 }),
     )
     .await;
     assert!(r.starts_with("recorded"), "{r}");
@@ -2812,7 +2816,7 @@ async fn the_review_stays_on_the_page_and_off_the_pr() {
         &a.token(),
         &session,
         "record_verdicts",
-        json!({ "report": report }),
+        json!({ "report": report, "accepted": 1 }),
     )
     .await;
     assert!(r.starts_with("recorded"), "{r}");
@@ -6170,7 +6174,7 @@ async fn the_notes_after_the_review_keep_the_first_rounds() {
         .tool(
             &session,
             "record_verdicts",
-            json!({ "report": "1. Confirmed: fixed." }),
+            json!({ "report": "1. Confirmed: fixed.", "accepted": 1 }),
         )
         .await
         .unwrap();
@@ -6211,7 +6215,7 @@ async fn notes_first_given_after_the_review_are_kept_and_recorded_as_kept() {
     a.tool(
         &session,
         "record_verdicts",
-        json!({ "report": "1. Confirmed: fixed." }),
+        json!({ "report": "1. Confirmed: fixed.", "accepted": 1 }),
     )
     .await
     .unwrap();
@@ -7053,7 +7057,8 @@ pub(crate) async fn pass_gate(a: &Anvil, session: &str) {
     let tool = |name: &'static str, args: Value| mcp_call(a, session, name, args);
     let mut r = tool("final_gate", json!({})).await;
     if !r.starts_with("passed") {
-        let verdicts = json!({ "report": "1. Intended: checked in the group's review." });
+        let verdicts =
+            json!({ "report": "1. Intended: checked in the group's review.", "accepted": 0 });
         let v = tool("record_verdicts", verdicts).await;
         assert!(v.starts_with("recorded"), "{v} after {r}");
         r = tool("final_gate", json!({})).await;
@@ -8603,7 +8608,7 @@ async fn a_group_closes_itself_when_its_preconditions_hold() {
         .tool(
             &session,
             "record_verdicts",
-            json!({ "report": "1. Confirmed, introduced here." }),
+            json!({ "report": "1. Confirmed, introduced here.", "accepted": 1 }),
         )
         .await
         .unwrap();
@@ -8864,7 +8869,7 @@ async fn each_group_is_a_checkpoint_on_the_page_and_none_on_the_pr() {
         &a.token(),
         &session,
         "record_verdicts",
-        json!({ "report": report }),
+        json!({ "report": report, "accepted": 1 }),
     )
     .await;
     assert!(r.starts_with("recorded"), "{r}");
@@ -13668,7 +13673,7 @@ async fn verdicts_on_a_review_after_the_gate_are_kept() {
     let a = setup().await;
     let (goal, _, _, session) = last_close_on_forgejo(&a).await;
     pass_gate(&a, &session).await;
-    let verdicts = json!({ "report": "1. Confirmed: the late review's finding." });
+    let verdicts = json!({ "report": "1. Confirmed: the late review's finding.", "accepted": 1 });
     let r = mcp_call(&a, &session, "record_verdicts", verdicts).await;
     assert!(r.starts_with("recorded"), "{r}");
     let got = get_goal(&a, &goal).await.to_string();

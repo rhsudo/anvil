@@ -1,6 +1,6 @@
 //! What caused a bug, as the session that fixed it names it, and the pure half of the hint it gets: which old lines a
 //! fix changed (`old_lines`), whose commits `git blame` names for them (`blamed`) and which pull request a squash
-//! commit's subject ends with (`squash_number`). Git itself runs in the server (`local/causes.rs`).
+//! commit's subject ends with (`squash_number`). And of how merged work held up, what a commit reverts (`reverted`). Git itself runs in the server (`local/causes.rs`).
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -158,6 +158,44 @@ pub fn squash_number(subject: &str) -> Option<u64> {
         .ok()
 }
 
+/// A pull request's page without what may differ between two urls of it: the host (a forge can name itself otherwise
+/// than its address in Settings) and what follows the number (`/files`). A Local PR's url as it is.
+pub fn pr_page(url: &str) -> &str {
+    static PAGE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[a-z]+://[^/]+(/.+?/pulls/\d+)").expect("valid"));
+    let url = url.trim();
+    PAGE.captures(url)
+        .and_then(|c| c.get(1))
+        .map_or(url, |m| m.as_str())
+}
+
+/// What a commit's message says it takes back.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Reverted {
+    /// The commits, as the message writes them.
+    pub shas: Vec<String>,
+    /// The number at the end of the title it quotes: `Revert "Fix the queue (#12)"` is 12.
+    pub number: Option<u64>,
+}
+
+/// What the commit with this message reverts; `None` when it reverts nothing.
+pub fn reverted(message: &str) -> Option<Reverted> {
+    static SHA: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"This reverts commit ([0-9a-f]{7,64})\b").expect("valid"));
+    static TITLE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"^Revert "(.*)"(?: \(#\d+\))?\s*$"#).expect("valid"));
+    let shas: Vec<String> = SHA
+        .captures_iter(message)
+        .map(|c| c[1].to_owned())
+        .collect();
+    let title = TITLE.captures(message.lines().next().unwrap_or_default());
+    if shas.is_empty() && title.is_none() {
+        return None;
+    }
+    let number = title.and_then(|t| squash_number(&t[1]));
+    Some(Reverted { shas, number })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,6 +292,48 @@ mod tests {
             "{a} 1 1 2\nauthor Me\nsummary First\nfilename x\n\tone\n{a} 2 2\n\t{b} 9 9\n{b} 5 3 1\nauthor Me\n\tthree\n"
         );
         assert_eq!(blamed(&text), BTreeMap::from([(a, 2), (b, 1)]));
+    }
+
+    #[test]
+    fn one_pull_request_has_one_page() {
+        for url in [
+            "https://forge.test/o/r/pulls/7",
+            "http://10.0.0.2:3000/o/r/pulls/7/files",
+            " https://forge.test/o/r/pulls/7/ ",
+        ] {
+            assert_eq!(pr_page(url), "/o/r/pulls/7", "{url}");
+        }
+        assert_eq!(pr_page("https://f.test/o/r/pulls/71"), "/o/r/pulls/71");
+        assert_eq!(pr_page("local:/w/r#7"), "local:/w/r#7");
+    }
+
+    #[test]
+    fn a_revert_names_its_commit_or_the_title_it_quotes() {
+        let of = |m: &str| reverted(m).map(|r| (r.shas, r.number));
+        let sha = "a".repeat(40);
+        assert_eq!(
+            of(&format!(
+                "Revert \"Fix it (#7)\" (#9)\n\nThis reverts commit {sha}."
+            )),
+            Some((vec![sha.clone()], Some(7)))
+        );
+        assert_eq!(
+            of(&format!("Go back\n\nThis reverts commit {sha}.")),
+            Some((vec![sha], None))
+        );
+        assert_eq!(of("Revert \"Fix it (#7)\""), Some((vec![], Some(7))));
+        // The revert taken back, not the change it had taken back.
+        assert_eq!(
+            of("Revert \"Revert \"Fix it (#7)\" (#9)\" (#11)"),
+            Some((vec![], Some(9)))
+        );
+        for m in [
+            "Fix it (#7)",
+            "Fix\n\nRevert \"Fix it (#7)\"",
+            "Revert the queue",
+        ] {
+            assert_eq!(of(m), None, "{m}");
+        }
     }
 
     #[test]

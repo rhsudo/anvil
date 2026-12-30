@@ -1723,7 +1723,12 @@ async fn the_final_gate_runs_once_after_the_last_group() {
     let r = gate().await;
     assert!(r.contains("call record_verdicts first"), "{r}");
     let verdicts = |report: &'static str| {
-        call_tool(&a, &session, "record_verdicts", json!({ "report": report }))
+        call_tool(
+            &a,
+            &session,
+            "record_verdicts",
+            json!({ "report": report, "accepted": 1 }),
+        )
     };
     let r = verdicts("1. Confirmed: a.txt.").await;
     assert!(
@@ -1785,6 +1790,7 @@ async fn the_final_gate_runs_once_after_the_last_group() {
     assert_eq!(finished, head(), "the head merge_pr takes");
     let stored = gate_of(&a, &goal).await;
     assert_eq!(stored["passed"], json!(head()), "{stored}");
+    assert_eq!(stored["accepted"], 2, "both rounds': {stored}");
     assert_eq!(
         stored["fixed"],
         json!(["Break the value", "Loosen the test", "Tighten the test"])

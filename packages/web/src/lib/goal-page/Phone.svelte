@@ -10,6 +10,7 @@
 	import { goalWords } from '#lib/board.ts';
 	import { PRS } from '#lib/goalPrs.ts';
 	import { STAGE_TONES, STAGE_WORDS } from '#lib/goalStages.ts';
+	import HeldUp from '#lib/HeldUp.svelte';
 	import { assistant, mode } from '#lib/mode.svelte.ts';
 	import PhaseRow from '#lib/PhaseRow.svelte';
 	import { localPr, prLabel } from '#lib/prLinks.ts';
@@ -190,6 +191,7 @@
 					</section>
 				{/if}
 				{#if got.stats?.timeline.length}<section aria-label="Stats"><Stats phone stats={got.stats} tones={view.statTones} words={view.statWords} /></section>{/if}
+				{#if got.heldUp}<HeldUp phone heldUp={got.heldUp} />{/if}
 				{#if got.setupStats?.timeline.length}
 					<section class="px-4 pt-2" aria-label="Setup" data-testid="setup-stages">
 						<h2 class={phone.heading}>Setup</h2>

@@ -396,6 +396,8 @@ message GetGoalResponse {
   repeated GoalProposal proposals = 14;
   // With one pull request per group: the urls of those that wait for their merge, oldest first. Only the first merges now.
   repeated string waiting_prs = 15;
+  // How its merged work held up; unset until a pull request of it merged.
+  HeldUp held_up = 16;
 }
 
 message CoveredIssue {

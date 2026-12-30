@@ -932,8 +932,11 @@ fn group_tools() -> Vec<Tool> {
              or it is deliberate scope. Kept with the goal and put in the pull request. Record it before fixing.",
             json!({
                 "type": "object",
-                "properties": { "report": { "type": "string" } },
-                "required": ["report"]
+                "properties": {
+                    "report": { "type": "string" },
+                    "accepted": { "type": "integer", "minimum": 0, "description": "How many findings the report judges Confirmed or Partly; 0 for none." }
+                },
+                "required": ["report", "accepted"]
             }),
         ),
     ]
@@ -2122,11 +2125,19 @@ impl Mcp {
                  its pull request, call final_gate now."
                     .to_owned()
             }),
-            "record_verdicts" => self
-                .goals
-                .record_verdicts(&session, &field("report"))
-                .await
-                .map(|next| {
+            "record_verdicts" => match args["accepted"].as_u64().map(u32::try_from) {
+                Some(Ok(accepted)) => {
+                    self.goals
+                        .record_verdicts(&session, &field("report"), accepted)
+                        .await
+                }
+                _ => Err(AppError::Invalid(
+                    "Say in `accepted` how many findings the report judges Confirmed or Partly: a whole number, 0 for \
+                     none."
+                        .into(),
+                )),
+            }
+            .map(|next| {
                     format!(
                         "recorded. Fix every Confirmed and Partly finding, and every other place in the goal's change with the \
                          same cause, each with a test that fails without the fix, commit, then call {} again.",

@@ -49,6 +49,9 @@ pub(super) struct Gate {
     failed_reviews: Vec<String>,
     /// The session's verdicts on what was found.
     report: String,
+    /// How many findings they judge Confirmed or Partly, every round's together; none in a gate judged before this was asked.
+    #[serde(default)]
+    accepted: Option<u32>,
     /// The findings those verdicts answer: only another one needs a verdict again.
     answered: Vec<String>,
     /// The commit the fixes' touched tests passed at.
@@ -217,6 +220,14 @@ impl Gate {
         let facts = facts.filter(|f| f.at_head != Some(AtHead::Failed));
         open.chain(facts.filter_map(Proof::finding))
             .any(|f| !self.answered.contains(&f))
+    }
+
+    /// How many of its findings the verdicts accepted; `None` when that isn't known.
+    pub(super) fn judged(&self) -> Option<u32> {
+        match self.report.is_empty() && !self.unanswered() {
+            true => Some(0),
+            false => self.accepted,
+        }
     }
 
     /// What the session does next about what was found.
@@ -1393,6 +1404,7 @@ impl GoalsServer {
         goal: &str,
         n: i64,
         report: &str,
+        accepted: u32,
     ) -> Result<(), AppError> {
         let gate = self.gate(goal, n).await?.filter(|g| g.review.is_some());
         let Some(mut gate) = gate else {
@@ -1412,7 +1424,11 @@ impl GoalsServer {
         if report.is_empty() {
             return Err(AppError::Invalid(super::group::finish::NO_VERDICTS.into()));
         }
-        // A later round's verdicts follow the first's.
+        // A later round's verdicts follow the first's, and an earlier one without a number leaves the sum unknown.
+        gate.accepted = match gate.report.is_empty() {
+            true => Some(accepted),
+            false => gate.accepted.map(|n| n.saturating_add(accepted)),
+        };
         gate.report = format!("{}\n\n{report}", gate.report).trim().to_owned();
         gate.answered = gate.findings();
         self.keep_gate(goal, &gate, "verdicts", &Actor::Session(session.to_owned()))
@@ -1833,6 +1849,7 @@ impl GoalsServer {
             review: None,
             failed_reviews: vec![],
             report: String::new(),
+            accepted: None,
             answered: vec![],
             tested: String::new(),
             fixed: vec![],

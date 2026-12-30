@@ -26,7 +26,7 @@ mod lanes;
 mod milestones;
 mod projects;
 pub mod start;
-use crate::proto::anvil::v1::{Lane, Milestone};
+use crate::proto::anvil::v1::{HeldUpBug, Lane, Milestone};
 use anvil_core::local::cause::Cause;
 use anvil_core::local::issue::{Grooming, Priority, TicketDecision};
 pub use causes::{Caused, Uncaused};
@@ -438,6 +438,24 @@ impl Issues {
         self.server.send(msg).await.map_err(down)?
     }
 
+    /// The bugs whose cause is one of these pull requests (by url).
+    pub async fn caused_by(&self, prs: Vec<String>) -> Result<Vec<HeldUpBug>, AppError> {
+        self.server.send(issue::CausedBy(prs)).await.map_err(down)?
+    }
+
+    /// The bug the pull request at `url` is linked to, other than `except`: its id and title.
+    pub async fn bug_of_pr(
+        &self,
+        url: &str,
+        except: &str,
+    ) -> Result<Option<(String, String)>, AppError> {
+        let msg = issue::BugOfPr {
+            url: url.to_owned(),
+            except: except.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
     /// Which of these issues are bugs whose cause nobody named.
     pub async fn uncaused(&self, ids: Vec<String>) -> Result<Vec<Uncaused>, AppError> {
         self.server
@@ -588,6 +606,11 @@ pub mod issue {
     pub struct SetCause(pub Actor, pub String, pub Cause);
     pub struct Causes(pub String);
     pub struct ListUncaused(pub Vec<String>);
+    pub struct CausedBy(pub Vec<String>);
+    pub struct BugOfPr {
+        pub url: String,
+        pub except: String,
+    }
     pub struct CheckLinks(pub String);
     pub struct LinkUrl(pub Actor, pub String, pub String);
     pub struct Repo(pub String);
@@ -648,6 +671,8 @@ pub mod issue {
         SetCause => Result<(), AppError>, timeout = INFINITY;
         Causes => Result<Vec<Caused>, AppError>, timeout = INFINITY;
         ListUncaused => Result<Vec<Uncaused>, AppError>, timeout = INFINITY;
+        CausedBy => Result<Vec<crate::proto::anvil::v1::HeldUpBug>, AppError>, timeout = INFINITY;
+        BugOfPr => Result<Option<(String, String)>, AppError>, timeout = INFINITY;
         CheckLinks => Result<(), AppError>, timeout = INFINITY;
         LinkUrl => Result<(), AppError>, timeout = INFINITY;
         Repo => String, timeout = INFINITY;
@@ -1838,6 +1863,7 @@ impl Db {
             events,
             evidence,
             links,
+            cause: self.cause(id).await?.into(),
             ..Default::default()
         })
     }
