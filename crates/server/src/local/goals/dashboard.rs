@@ -68,6 +68,18 @@ pub struct Merged {
     pub at_ms: i64,
 }
 
+/// A goal's pull request.
+#[derive(Clone, Debug)]
+pub struct GoalPr {
+    pub goal_id: String,
+    pub title: String,
+    pub cwd: String,
+    pub url: String,
+    pub merged: bool,
+    /// When the goal last had a group's pull request merged, when recorded.
+    pub last_merge_ms: Option<i64>,
+}
+
 /// A recorded change to a goal.
 #[derive(Clone, Debug)]
 pub struct Event {
@@ -89,6 +101,8 @@ pub struct Dashboard {
     /// Each goal with a PR: (repository, set up at, PR opened at).
     pub to_pr: Vec<(String, i64, i64)>,
     pub merged: Vec<Merged>,
+    /// Every goal's pull requests, each once.
+    pub prs: Vec<GoalPr>,
     /// Every goal and CI event since the asked time, as (at_ms, repository).
     pub events: Vec<(i64, String)>,
     /// The newest 20 goal events, newest first.
@@ -195,6 +209,25 @@ async fn dashboard(pool: &SqlitePool, since_ms: i64) -> Result<Dashboard, AppErr
             at_ms,
         })
         .collect();
+    let prs: Vec<(String, String, String, String, bool, Option<i64>)> = sqlx::query_as(
+        "SELECT g.id, g.title, g.cwd, gg.pr_url, MAX(gg.state = 'done' AND gg.done_by = 'merge'), \
+           (SELECT MAX(e.at_ms) FROM events e WHERE e.subject = 'goal' AND e.subject_id = g.id AND e.action = 'group' \
+              AND json_extract(e.to_json, '$.state') = 'done' AND json_extract(e.to_json, '$.by') IN ('merge', 'adopted')) \
+         FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id WHERE gg.pr_url != '' GROUP BY g.id, gg.pr_url",
+    )
+    .fetch_all(pool)
+    .await?;
+    let prs = prs
+        .into_iter()
+        .map(|(goal_id, title, cwd, url, merged, last_merge_ms)| GoalPr {
+            goal_id,
+            title,
+            cwd,
+            url,
+            merged,
+            last_merge_ms,
+        })
+        .collect();
     // Setup to the goal's first PR.
     let mut first: HashMap<&str, (&str, i64, i64)> = HashMap::new();
     for (goal, cwd, created, _, at) in &opened {
@@ -233,6 +266,7 @@ async fn dashboard(pool: &SqlitePool, since_ms: i64) -> Result<Dashboard, AppErr
         running,
         to_pr,
         merged,
+        prs,
         events,
         recent,
         main_ci,

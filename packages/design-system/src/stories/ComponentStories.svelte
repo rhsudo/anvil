@@ -516,11 +516,12 @@
 		</div>
 	</StorySection>
 
-	<StorySection title="Bar chart" note="Issues created and closed per week as bars, PRs merged as a line on the same scale, with a legend; the data is also a table for screen readers. Empty, one week, and twelve.">
-		<div class="grid grid-cols-3 gap-6">
+	<StorySection title="Bar chart" note="Issues created and closed per week as bars, PRs merged as a line on the same scale, with a legend; the data is also a table for screen readers. Empty, one week, twelve, and the last two weeks lighter, each saying why in its name.">
+		<div class="grid grid-cols-2 gap-6">
 			<BarChart label="Throughput, no data" categories={[]} bars={[]} />
 			<BarChart label="Throughput, one week" categories={['Week 1']} bars={[{ label: 'Created', values: [3] }]} />
 			<BarChart label="Throughput, 12 weeks" categories={weeks} bars={throughputBars} line={throughputMerged} />
+			<BarChart label="Throughput, the last weeks lighter" categories={weeks} bars={throughputBars} soft={{ from: 10, label: 'too early to tell' }} />
 		</div>
 	</StorySection>
 

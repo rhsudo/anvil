@@ -24,6 +24,7 @@ import {
 	pointAt,
 	sliceAt,
 	sliceWords,
+	softNames,
 	sparklinePoints,
 	sparklineSummary
 } from './charts.ts';
@@ -282,6 +283,12 @@ void test('a tap on the days finds the same day its cell draws', () => {
 		for (const c of heatmapCells(days, weekday).cells) assert.equal(dayAt(days.length, weekday, c.col + 0.4, c.row + 0.4), c.index);
 	// Before the first day and after the last.
 	assert.deepEqual([dayAt(30, 3, 0, 0), dayAt(30, 3, 9, 6)], [0, 29]);
+});
+
+void test('a lighter category says why in its name', () => {
+	assert.deepEqual(softNames(['w1', 'w2', 'w3'], { from: 1, label: 'too early' }), ['w1', 'w2 (too early)', 'w3 (too early)']);
+	assert.deepEqual(softNames(['w1'], { from: 1, label: 'too early' }), ['w1']);
+	assert.deepEqual(softNames(['w1']), ['w1']);
 });
 
 void test('a chosen point in words, and the rows of a table', () => {

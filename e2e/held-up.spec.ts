@@ -1,5 +1,5 @@
 // How merged work held up: what caused a bug, on its page, and the numbers of the work it names, on a goal's page and a
-// bug's. Each page is looked at on a computer and on a phone, in WebKit. Its pull requests are Local PRs, merged for real.
+// bug's, and per week on the Overview. Each page is looked at on a computer and on a phone, in WebKit. Its pull requests are Local PRs, merged for real.
 import { devices, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -74,7 +74,7 @@ async function setUp(page: Page) {
 		await api(page, 'TerminalService/StopAllTerminals', {});
 		await api(page, 'LocalService/RemoveRepo', { path: dir });
 	};
-	return { git, merged, goal, fixed, from, end };
+	return { dir, git, merged, goal, fixed, from, end };
 }
 
 /** Looks at the page on a phone, then on a computer. */
@@ -86,6 +86,63 @@ async function onBoth(page: Page, url: string, look: () => Promise<void>) {
 		await look();
 	});
 }
+
+const CHARTS = '/overview?part=charts';
+/** Opens the Overview's charts for one repository, so other tests' work isn't in them. */
+const chartsOf = (page: Page, dir: string) => page.evaluate((dir) => localStorage.setItem('anvil.overview.repo', dir), dir);
+
+// First in this file: a cause is kept for the whole server, and this one looks at the chart before there is any.
+test('the Overview charts merged work and what needed a fix, on a computer and a phone', async ({ page }) => {
+	test.setTimeout(300_000);
+	const at = await setUp(page);
+	const held = region(page, 'Held up after merge');
+	const goal = await at.goal('Reviews load slowly', 'fast');
+	await at.fixed('The list jumps', 'still');
+	await onBoth(page, CHARTS, async () => {
+		await expect(held).toContainText("It starts when a bug's cause is first named.");
+		await expect(held.getByRole('slider')).toHaveCount(0);
+	});
+
+	await at.from('The diff is blank', { pr: goal.url });
+	const today = await page.evaluate(() => new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }));
+	await onBoth(page, CHARTS, async () => {
+		// One week, this one: the goal and the bug fixed without one, of which the goal needed a fix.
+		await expect(held.getByTestId('bar-band')).toHaveCount(1);
+		await expect(held).toContainText(`Bugs' causes are recorded since ${today}`);
+		await held.getByRole('slider').press('End');
+		await expect(held.getByTestId('chart-words')).toHaveText(/^\w{3} \d{1,2} \(too early to tell\) · Merged 2 · Needed a fix 1$/);
+		// Drawn lighter, as well as said.
+		await expect(held.locator('rect.opacity-40')).toHaveCount(2);
+	});
+	await at.end();
+});
+
+test('choosing a week lists its work and each line opens it', async ({ page }) => {
+	test.setTimeout(300_000);
+	const at = await setUp(page);
+	const held = region(page, 'Held up after merge');
+	const goal = await at.goal('Reviews load slowly', 'fast');
+	const fixed = await at.fixed('The list jumps', 'still');
+	await at.from('The diff is blank', { pr: goal.url });
+	await chartsOf(page, at.dir);
+	const lines = held.getByTestId('held-up-work');
+	const look = async (choose: () => Promise<void>, open: 'tap' | 'click') => {
+		for (const [n, url] of [goalPage(goal.id), issuePage(fixed.issue)].entries()) {
+			await page.goto(CHARTS);
+			await expect(held.getByRole('slider')).toBeVisible();
+			await expect(lines).toHaveCount(0);
+			await choose();
+			// The goal merged first, and needed a fix: it leads.
+			await expect(lines).toHaveText([/^\s*Reviews load slowly\s*Goal · needed a fix\s*$/, /^\s*The list jumps\s*Bug\s*$/]);
+			if (open === 'tap' && !n) await fits(page, 'a chosen week');
+			await lines.nth(n).getByRole('link')[open]();
+			await expect(page).toHaveURL(url);
+		}
+	};
+	await look(() => held.getByRole('slider').tap(), 'tap');
+	await onComputer(page, () => look(() => held.getByRole('slider').press('ArrowLeft'), 'click'));
+	await at.end();
+});
 
 test("a bug's page links what caused it, on a computer and a phone", async ({ page }) => {
 	test.setTimeout(300_000);

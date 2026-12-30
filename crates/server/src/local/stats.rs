@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use anvil_core::local::cause::pr_page;
 use anvil_core::local::issue::{Priority, State};
 use anvil_core::local::pr::LocalPrState;
 use anvil_core::milestones::{self, Forecast};
@@ -36,6 +37,8 @@ const DAY: i64 = 24 * 60 * 60 * 1000;
 const WEEKS: i64 = 12;
 /// Throughput's days, for its daily view.
 const THROUGHPUT_DAYS: i64 = 28;
+/// How long a merged change's bugs take to show: a week with one of the last days in it is too early to tell.
+const EARLY_DAYS: i64 = 14;
 /// Pulse's days: 53 weeks, a year as a contribution graph shows it.
 const PULSE_DAYS: i64 = 371;
 /// Speed's window.
@@ -487,6 +490,72 @@ fn day_text(day: i64) -> String {
     day.map(|d| d.to_string()).unwrap_or_default()
 }
 
+/// Merged work per week from the week of the first cause: each goal in the week of its last merge, and each bug whose
+/// linked pull request no goal has.
+fn held_up(data: &Data, mine: impl Fn(&str) -> bool, off: i64, now: i64) -> pb::DashboardHeldUp {
+    let Some(since) = data.issues.first_cause_ms else {
+        return pb::DashboardHeldUp::default();
+    };
+    let blamed: HashSet<&str> = data.issues.blamed.iter().map(|u| pr_page(u)).collect();
+    let of_goals: HashSet<&str> = data.goals.prs.iter().map(|p| pr_page(&p.url)).collect();
+    // Each once, by its id: when it merged, and itself.
+    let mut work: HashMap<&str, (i64, pb::DashboardMergedWork)> = HashMap::new();
+    for p in data.goals.prs.iter().filter(|p| p.merged && mine(&p.cwd)) {
+        let Some(at) = p.last_merge_ms else { continue };
+        let (_, w) = work.entry(&p.goal_id).or_insert_with(|| {
+            let w = pb::DashboardMergedWork {
+                subject: pb::DashboardSubject::DASHBOARD_SUBJECT_GOAL.into(),
+                subject_id: p.goal_id.clone(),
+                title: p.title.clone(),
+                ..Default::default()
+            };
+            (at, w)
+        });
+        w.needed_fix |= blamed.contains(pr_page(&p.url));
+    }
+    for b in data.issues.merged_bugs.iter().filter(|b| mine(&b.repo)) {
+        let links: Vec<&str> = b.links.iter().map(|u| pr_page(u)).collect();
+        let closed_by = pr_page(&b.closed_by);
+        if !links.contains(&closed_by) || links.iter().any(|l| of_goals.contains(l)) {
+            continue;
+        }
+        let w = pb::DashboardMergedWork {
+            subject: pb::DashboardSubject::DASHBOARD_SUBJECT_ISSUE.into(),
+            subject_id: b.id.clone(),
+            title: b.title.clone(),
+            needed_fix: blamed.contains(closed_by),
+            ..Default::default()
+        };
+        work.insert(&b.id, (b.at_ms, w));
+    }
+    let mut work: Vec<(i64, pb::DashboardMergedWork)> = work.into_values().collect();
+    work.sort_by(|(a, x), (b, y)| {
+        (y.needed_fix, b, &x.subject_id).cmp(&(x.needed_fix, a, &y.subject_id))
+    });
+
+    let today = day_of(now, off);
+    let last = monday(today);
+    let first = monday(day_of(since, off)).max(last - (WEEKS - 1) * 7);
+    let weeks = (first..=last)
+        .step_by(7)
+        .map(|start| pb::DashboardHeldUpWeek {
+            week_start_ms: start * DAY - off,
+            work: work
+                .iter()
+                .filter(|(at, _)| monday(day_of(*at, off)) == start)
+                .map(|(_, w)| w.clone())
+                .collect(),
+            too_early: start + 6 > today - EARLY_DAYS,
+            ..Default::default()
+        })
+        .collect();
+    pb::DashboardHeldUp {
+        since_ms: since,
+        weeks,
+        ..Default::default()
+    }
+}
+
 /// The dashboard for the repository `repo` (an added repository's folder; empty for all), with day and week edges at
 /// `offset_minutes` east of UTC, as of `now`.
 pub fn build(data: &Data, repo: &str, offset_minutes: i32, now: i64) -> pb::WatchStatsResponse {
@@ -881,6 +950,7 @@ pub fn build(data: &Data, repo: &str, offset_minutes: i32, now: i64) -> pb::Watc
             .collect(),
         activity,
         burnup: burnup(&issues, off, now),
+        held_up: Some(held_up(data, mine, off, now)).into(),
         ..Default::default()
     }
 }
@@ -1034,5 +1104,117 @@ mod tests {
             build(&data, "/other", 0, 0).now.is_empty(),
             "the filter applies"
         );
+    }
+
+    fn goal_pr(goal: &str, n: u32, at: i64) -> goals_board::GoalPr {
+        goals_board::GoalPr {
+            goal_id: goal.into(),
+            title: goal.into(),
+            cwd: "/r".into(),
+            url: format!("https://f/a/b/pulls/{n}"),
+            merged: true,
+            last_merge_ms: Some(at),
+        }
+    }
+
+    fn merged_bug(id: &str, n: u32, at: i64) -> issues_board::MergedBug {
+        let url = format!("https://f/a/b/pulls/{n}");
+        issues_board::MergedBug {
+            id: id.into(),
+            title: id.into(),
+            repo: "/r".into(),
+            at_ms: at,
+            closed_by: url.clone(),
+            links: vec![url],
+        }
+    }
+
+    /// Each week's first day, whether it is too early, and its work in order: `!` before what needed a fix.
+    fn weeks(data: &Data, repo: &str, off_minutes: i32, now: i64) -> Vec<(i64, bool, String)> {
+        let off = i64::from(off_minutes) * 60 * 1000;
+        let held_up = build(data, repo, off_minutes, now).held_up;
+        let week = |w: &pb::DashboardHeldUpWeek| {
+            let work = w.work.iter().map(|w| match w.needed_fix {
+                true => format!("!{}", w.subject_id),
+                false => w.subject_id.clone(),
+            });
+            let start = day_of(w.week_start_ms, off);
+            (start, w.too_early, work.collect::<Vec<_>>().join(" "))
+        };
+        held_up.weeks.iter().map(week).collect()
+    }
+
+    #[test]
+    fn young_weeks_are_too_early_to_tell_and_weeks_before_the_first_cause_are_left_out() {
+        // Day 20773 is a Monday. Now is the Sunday that ends its week, at noon.
+        let (monday, now) = (20773, 20779 * DAY + DAY / 2);
+        let mut data = Data::default();
+        data.goals.prs = (0..14i64)
+            .map(|w| goal_pr(&format!("g{w}"), w as u32, (monday - 7 * w) * DAY))
+            .collect();
+        assert!(weeks(&data, "", 0, now).is_empty(), "nobody named a cause");
+        assert_eq!(build(&data, "", 0, now).held_up.since_ms, 0);
+
+        // Named on a Thursday: its whole week shows, and none before it.
+        let since = (monday - 7 * 3 + 3) * DAY;
+        data.issues.first_cause_ms = Some(since);
+        assert_eq!(build(&data, "", 0, now).held_up.since_ms, since);
+        let week = |w: i64, early| (monday - 7 * w, early, format!("g{w}"));
+        assert_eq!(
+            weeks(&data, "", 0, now),
+            [week(3, false), week(2, false), week(1, true), week(0, true)]
+        );
+        // The day before, the last 14 days still reach the last day of the week before.
+        assert_eq!(
+            weeks(&data, "", 0, now - DAY)[1..],
+            [week(2, true), week(1, true), week(0, true)]
+        );
+        // Never more than 12 weeks.
+        data.issues.first_cause_ms = Some((monday - 7 * 30) * DAY);
+        let all = weeks(&data, "", 0, now);
+        assert_eq!((all.len(), &all[0]), (12, &week(11, false)));
+        // The reader's own days: an hour west, a merge at Monday 00:00 UTC is Sunday's.
+        assert_eq!(weeks(&data, "", -60, now).last().unwrap().2, "");
+    }
+
+    #[test]
+    fn a_bug_merged_without_a_goal_is_counted_once() {
+        let (at, now) = (20773 * DAY, 20775 * DAY);
+        let mut data = Data::default();
+        data.issues.first_cause_ms = Some(at);
+        // One goal with two pull requests, one not merged yet; another whose only one is open.
+        data.goals.prs = vec![
+            goal_pr("two", 1, at + 5),
+            goal_pr("two", 2, at + 5),
+            goals_board::GoalPr {
+                merged: false,
+                ..goal_pr("two", 3, at + 5)
+            },
+            goals_board::GoalPr {
+                merged: false,
+                last_merge_ms: None,
+                ..goal_pr("open", 4, at)
+            },
+        ];
+        data.issues.merged_bugs = vec![
+            // The goal's own bug.
+            merged_bug("goals", 1, at + 9),
+            merged_bug("alone", 7, at + 7),
+            merged_bug("newer", 8, at + 8),
+            // Closed with a pull request it isn't linked to.
+            issues_board::MergedBug {
+                links: vec![],
+                ..merged_bug("unlinked", 9, at)
+            },
+        ];
+        let got = |data: &Data, repo: &str| weeks(data, repo, 0, now).remove(0).2;
+        assert_eq!(got(&data, ""), "newer alone two");
+        // A cause names a pull request by its page, whatever tab the url ends in. What needed a fix comes first.
+        data.issues.blamed = vec![
+            "https://f/a/b/pulls/2/files".into(),
+            "https://f/a/b/pulls/7".into(),
+        ];
+        assert_eq!(got(&data, "/r"), "!alone !two newer");
+        assert_eq!(got(&data, "/other"), "");
     }
 }

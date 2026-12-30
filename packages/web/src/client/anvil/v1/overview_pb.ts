@@ -14,7 +14,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/overview.proto.
  */
 export const file_anvil_v1_overview: GenFile = /*@__PURE__*/
-  fileDesc("ChdhbnZpbC92MS9vdmVydmlldy5wcm90bxIIYW52aWwudjEiPQoRV2F0Y2hTdGF0c1JlcXVlc3QSDAoEcmVwbxgBIAEoCRIaChJ1dGNfb2Zmc2V0X21pbnV0ZXMYAiABKAUihgYKEldhdGNoU3RhdHNSZXNwb25zZRIzCgxyZXBvc2l0b3JpZXMYASADKAsyHS5hbnZpbC52MS5EYXNoYm9hcmRSZXBvc2l0b3J5EicKBXRpbGVzGAIgASgLMhguYW52aWwudjEuRGFzaGJvYXJkVGlsZXMSIwoDbm93GAMgAygLMhYuYW52aWwudjEuRGFzaGJvYXJkTm93EiYKBG5leHQYBCADKAsyGC5hbnZpbC52MS5Xb3JrUmVwb3NpdG9yeRIsCgpwcmlvcml0aWVzGAUgAygLMhguYW52aWwudjEuRGFzaGJvYXJkSXNzdWUSKwoKdGhyb3VnaHB1dBgGIAMoCzIXLmFudmlsLnYxLkRhc2hib2FyZFdlZWsSMQoPYnJlYWtkb3duX3N0YXRlGAcgAygLMhguYW52aWwudjEuRGFzaGJvYXJkU2xpY2USMAoOYnJlYWtkb3duX2xhbmUYCCADKAsyGC5hbnZpbC52MS5EYXNoYm9hcmRTbGljZRInCgVwdWxzZRgJIAEoCzIYLmFudmlsLnYxLkRhc2hib2FyZFB1bHNlEicKBXNwZWVkGAogASgLMhguYW52aWwudjEuRGFzaGJvYXJkU3BlZWQSLwoNcmVjZW50X2lzc3VlcxgLIAMoCzIYLmFudmlsLnYxLkRhc2hib2FyZElzc3VlEi0KCGFjdGl2aXR5GAwgAygLMhsuYW52aWwudjEuRGFzaGJvYXJkQWN0aXZpdHkSIwoGYnVybnVwGA0gAygLMhMuYW52aWwudjEuQnVybnVwRGF5Ei8KD3Rocm91Z2hwdXRfZGF5cxgOIAMoCzIWLmFudmlsLnYxLkRhc2hib2FyZERheRIwCgptaWxlc3RvbmVzGA8gAygLMhwuYW52aWwudjEuRGFzaGJvYXJkTWlsZXN0b25lEhQKDG5vX21pbGVzdG9uZRgQIAEoDRI1ChNicmVha2Rvd25fbWlsZXN0b25lGBEgAygLMhguYW52aWwudjEuRGFzaGJvYXJkU2xpY2Ui5AEKEkRhc2hib2FyZE1pbGVzdG9uZRIKCgJpZBgBIAEoAxIMCgRuYW1lGAIgASgJEgsKA2R1ZRgDIAEoCRIMCgRkb25lGAQgASgNEg0KBXRvdGFsGAUgASgNEhMKC2luX3Byb2dyZXNzGAYgASgNEi0KCGZvcmVjYXN0GAcgASgOMhsuYW52aWwudjEuRGFzaGJvYXJkRm9yZWNhc3QSEQoJbGF0ZV9kYXlzGAggASgNEg4KBmZpbmlzaBgJIAEoCRIjCgZidXJudXAYCiADKAsyEy5hbnZpbC52MS5CdXJudXBEYXkiQAoTRGFzaGJvYXJkUmVwb3NpdG9yeRIMCgRwYXRoGAEgASgJEgwKBG5hbWUYAiABKAkSDQoFZm9yZ2UYAyABKAkiRQoPRGFzaGJvYXJkTWFpbkNpEgwKBHJlcG8YASABKAkSJAoFc3RhdGUYAiABKA4yFS5hbnZpbC52MS5NYWluQ2lTdGF0ZSLpAQoORGFzaGJvYXJkVGlsZXMSDAoEb3BlbhgBIAEoDRITCgtpbl9wcm9ncmVzcxgCIAEoDRIOCgZxdWV1ZWQYAyABKA0SDgoGcGFya2VkGAQgASgNEhEKCW5lZWRzX3lvdRgFIAEoDRIQCghwcnNfb3BlbhgGIAEoDRISCgpwcnNfcmV2aWV3GAcgASgNEhgKEHNlc3Npb25zX3J1bm5pbmcYCCABKA0SFQoNc2Vzc2lvbl9saW1pdBgJIAEoDRIqCgdtYWluX2NpGAogAygLMhkuYW52aWwudjEuRGFzaGJvYXJkTWFpbkNpIpUCCgxEYXNoYm9hcmROb3cSDwoHZ29hbF9pZBgBIAEoCRIQCghpc3N1ZV9pZBgCIAEoCRINCgV0aXRsZRgDIAEoCRIMCgRyZXBvGAQgASgJEg8KB2dyb3VwX24YBSABKA0SDgoGZ3JvdXBzGAYgASgNEhIKCnN0ZXBzX2RvbmUYByABKA0SEwoLc3RlcHNfdG90YWwYCCABKA0SEgoKc2Vzc2lvbl9pZBgJIAEoCRISCgpzdGFydGVkX21zGAogASgDEg0KBXdhaXRzGAsgASgJEg4KBnByX3VybBgMIAEoCRIiCgVwcl9jaRgNIAEoDjITLmFudmlsLnYxLlByQ2lTdGF0ZRIQCghvbmVfc2hvdBgOIAEoCCK3AQoORGFzaGJvYXJkSXNzdWUSCgoCaWQYASABKAkSCwoDa2V5GAIgASgJEg0KBXRpdGxlGAMgASgJEiwKBXN0YXRlGAQgASgOMh0uYW52aWwudjEuRGFzaGJvYXJkSXNzdWVTdGF0ZRItCghwcmlvcml0eRgFIAEoDjIbLmFudmlsLnYxLkRhc2hib2FyZFByaW9yaXR5EgwKBHJlcG8YBiABKAkSEgoKY3JlYXRlZF9tcxgHIAEoAyJVCgxEYXNoYm9hcmREYXkSFAoMZGF5X3N0YXJ0X21zGAEgASgDEg8KB2NyZWF0ZWQYAiABKA0SDgoGY2xvc2VkGAMgASgNEg4KBm1lcmdlZBgEIAEoDSJXCg1EYXNoYm9hcmRXZWVrEhUKDXdlZWtfc3RhcnRfbXMYASABKAMSDwoHY3JlYXRlZBgCIAEoDRIOCgZjbG9zZWQYAyABKA0SDgoGbWVyZ2VkGAQgASgNIi4KDkRhc2hib2FyZFNsaWNlEg0KBWxhYmVsGAEgASgJEg0KBWNvdW50GAIgASgNIlgKDkRhc2hib2FyZFB1bHNlEhQKDGZpcnN0X2RheV9tcxgBIAEoAxIMCgRkYXlzGAIgAygNEg0KBXRvdGFsGAMgASgNEhMKC2FjdGl2ZV9kYXlzGAQgASgNIkYKEkRhc2hib2FyZFNwZWVkU3RhdBIRCgltZWRpYW5fbXMYASABKAMSDgoGcG9pbnRzGAIgAygDEg0KBWNvdW50GAMgASgNIpMBCg5EYXNoYm9hcmRTcGVlZBIrCgVpc3N1ZRgBIAEoCzIcLmFudmlsLnYxLkRhc2hib2FyZFNwZWVkU3RhdBIoCgJwchgCIAEoCzIcLmFudmlsLnYxLkRhc2hib2FyZFNwZWVkU3RhdBIqCgRnb2FsGAMgASgLMhwuYW52aWwudjEuRGFzaGJvYXJkU3BlZWRTdGF0IqgBChFEYXNoYm9hcmRBY3Rpdml0eRINCgVhdF9tcxgBIAEoAxILCgN3aG8YAiABKAkSDAoEd2hhdBgDIAEoCRIrCgdzdWJqZWN0GAQgASgOMhouYW52aWwudjEuRGFzaGJvYXJkU3ViamVjdBISCgpzdWJqZWN0X2lkGAUgASgJEg0KBXRpdGxlGAYgASgJEgsKA2tleRgHIAEoCRIMCgRyZXBvGAggASgJKrQBChFEYXNoYm9hcmRGb3JlY2FzdBIiCh5EQVNIQk9BUkRfRk9SRUNBU1RfVU5TUEVDSUZJRUQQABIeChpEQVNIQk9BUkRfRk9SRUNBU1RfTk9fUEFDRRABEh8KG0RBU0hCT0FSRF9GT1JFQ0FTVF9PTl9UUkFDSxACEhsKF0RBU0hCT0FSRF9GT1JFQ0FTVF9MQVRFEAMSHQoZREFTSEJPQVJEX0ZPUkVDQVNUX0ZJTklTSBAEKpMBCgtNYWluQ2lTdGF0ZRIdChlNQUlOX0NJX1NUQVRFX1VOU1BFQ0lGSUVEEAASFgoSTUFJTl9DSV9TVEFURV9OT05FEAESGQoVTUFJTl9DSV9TVEFURV9QRU5ESU5HEAISGAoUTUFJTl9DSV9TVEFURV9QQVNTRUQQAxIYChRNQUlOX0NJX1NUQVRFX0ZBSUxFRBAEKm4KCVByQ2lTdGF0ZRIbChdQUl9DSV9TVEFURV9VTlNQRUNJRklFRBAAEhQKEFBSX0NJX1NUQVRFX05PTkUQARIWChJQUl9DSV9TVEFURV9QQVNTRUQQAhIWChJQUl9DSV9TVEFURV9GQUlMRUQQAyrHAQoTRGFzaGJvYXJkSXNzdWVTdGF0ZRIlCiFEQVNIQk9BUkRfSVNTVUVfU1RBVEVfVU5TUEVDSUZJRUQQABIeChpEQVNIQk9BUkRfSVNTVUVfU1RBVEVfT1BFThABEiUKIURBU0hCT0FSRF9JU1NVRV9TVEFURV9JTl9QUk9HUkVTUxACEiAKHERBU0hCT0FSRF9JU1NVRV9TVEFURV9DTE9TRUQQAxIgChxEQVNIQk9BUkRfSVNTVUVfU1RBVEVfUEFSS0VEEAQqrgEKEURhc2hib2FyZFByaW9yaXR5EiIKHkRBU0hCT0FSRF9QUklPUklUWV9VTlNQRUNJRklFRBAAEh0KGURBU0hCT0FSRF9QUklPUklUWV9VUkdFTlQQARIbChdEQVNIQk9BUkRfUFJJT1JJVFlfSElHSBACEh0KGURBU0hCT0FSRF9QUklPUklUWV9NRURJVU0QAxIaChZEQVNIQk9BUkRfUFJJT1JJVFlfTE9XEAQqiAEKEERhc2hib2FyZFN1YmplY3QSIQodREFTSEJPQVJEX1NVQkpFQ1RfVU5TUEVDSUZJRUQQABIbChdEQVNIQk9BUkRfU1VCSkVDVF9JU1NVRRABEhoKFkRBU0hCT0FSRF9TVUJKRUNUX0dPQUwQAhIYChREQVNIQk9BUkRfU1VCSkVDVF9QUhADMlwKD092ZXJ2aWV3U2VydmljZRJJCgpXYXRjaFN0YXRzEhsuYW52aWwudjEuV2F0Y2hTdGF0c1JlcXVlc3QaHC5hbnZpbC52MS5XYXRjaFN0YXRzUmVzcG9uc2UwAWIGcHJvdG8z", [file_anvil_v1_issue, file_anvil_v1_work]);
+  fileDesc("ChdhbnZpbC92MS9vdmVydmlldy5wcm90bxIIYW52aWwudjEiPQoRV2F0Y2hTdGF0c1JlcXVlc3QSDAoEcmVwbxgBIAEoCRIaChJ1dGNfb2Zmc2V0X21pbnV0ZXMYAiABKAUisgYKEldhdGNoU3RhdHNSZXNwb25zZRIzCgxyZXBvc2l0b3JpZXMYASADKAsyHS5hbnZpbC52MS5EYXNoYm9hcmRSZXBvc2l0b3J5EicKBXRpbGVzGAIgASgLMhguYW52aWwudjEuRGFzaGJvYXJkVGlsZXMSIwoDbm93GAMgAygLMhYuYW52aWwudjEuRGFzaGJvYXJkTm93EiYKBG5leHQYBCADKAsyGC5hbnZpbC52MS5Xb3JrUmVwb3NpdG9yeRIsCgpwcmlvcml0aWVzGAUgAygLMhguYW52aWwudjEuRGFzaGJvYXJkSXNzdWUSKwoKdGhyb3VnaHB1dBgGIAMoCzIXLmFudmlsLnYxLkRhc2hib2FyZFdlZWsSMQoPYnJlYWtkb3duX3N0YXRlGAcgAygLMhguYW52aWwudjEuRGFzaGJvYXJkU2xpY2USMAoOYnJlYWtkb3duX2xhbmUYCCADKAsyGC5hbnZpbC52MS5EYXNoYm9hcmRTbGljZRInCgVwdWxzZRgJIAEoCzIYLmFudmlsLnYxLkRhc2hib2FyZFB1bHNlEicKBXNwZWVkGAogASgLMhguYW52aWwudjEuRGFzaGJvYXJkU3BlZWQSLwoNcmVjZW50X2lzc3VlcxgLIAMoCzIYLmFudmlsLnYxLkRhc2hib2FyZElzc3VlEi0KCGFjdGl2aXR5GAwgAygLMhsuYW52aWwudjEuRGFzaGJvYXJkQWN0aXZpdHkSIwoGYnVybnVwGA0gAygLMhMuYW52aWwudjEuQnVybnVwRGF5Ei8KD3Rocm91Z2hwdXRfZGF5cxgOIAMoCzIWLmFudmlsLnYxLkRhc2hib2FyZERheRIwCgptaWxlc3RvbmVzGA8gAygLMhwuYW52aWwudjEuRGFzaGJvYXJkTWlsZXN0b25lEhQKDG5vX21pbGVzdG9uZRgQIAEoDRI1ChNicmVha2Rvd25fbWlsZXN0b25lGBEgAygLMhguYW52aWwudjEuRGFzaGJvYXJkU2xpY2USKgoHaGVsZF91cBgSIAEoCzIZLmFudmlsLnYxLkRhc2hib2FyZEhlbGRVcCJRCg9EYXNoYm9hcmRIZWxkVXASEAoIc2luY2VfbXMYASABKAMSLAoFd2Vla3MYAiADKAsyHS5hbnZpbC52MS5EYXNoYm9hcmRIZWxkVXBXZWVrImwKE0Rhc2hib2FyZEhlbGRVcFdlZWsSFQoNd2Vla19zdGFydF9tcxgBIAEoAxIrCgR3b3JrGAIgAygLMh0uYW52aWwudjEuRGFzaGJvYXJkTWVyZ2VkV29yaxIRCgl0b29fZWFybHkYAyABKAgieQoTRGFzaGJvYXJkTWVyZ2VkV29yaxIrCgdzdWJqZWN0GAEgASgOMhouYW52aWwudjEuRGFzaGJvYXJkU3ViamVjdBISCgpzdWJqZWN0X2lkGAIgASgJEg0KBXRpdGxlGAMgASgJEhIKCm5lZWRlZF9maXgYBCABKAgi5AEKEkRhc2hib2FyZE1pbGVzdG9uZRIKCgJpZBgBIAEoAxIMCgRuYW1lGAIgASgJEgsKA2R1ZRgDIAEoCRIMCgRkb25lGAQgASgNEg0KBXRvdGFsGAUgASgNEhMKC2luX3Byb2dyZXNzGAYgASgNEi0KCGZvcmVjYXN0GAcgASgOMhsuYW52aWwudjEuRGFzaGJvYXJkRm9yZWNhc3QSEQoJbGF0ZV9kYXlzGAggASgNEg4KBmZpbmlzaBgJIAEoCRIjCgZidXJudXAYCiADKAsyEy5hbnZpbC52MS5CdXJudXBEYXkiQAoTRGFzaGJvYXJkUmVwb3NpdG9yeRIMCgRwYXRoGAEgASgJEgwKBG5hbWUYAiABKAkSDQoFZm9yZ2UYAyABKAkiRQoPRGFzaGJvYXJkTWFpbkNpEgwKBHJlcG8YASABKAkSJAoFc3RhdGUYAiABKA4yFS5hbnZpbC52MS5NYWluQ2lTdGF0ZSLpAQoORGFzaGJvYXJkVGlsZXMSDAoEb3BlbhgBIAEoDRITCgtpbl9wcm9ncmVzcxgCIAEoDRIOCgZxdWV1ZWQYAyABKA0SDgoGcGFya2VkGAQgASgNEhEKCW5lZWRzX3lvdRgFIAEoDRIQCghwcnNfb3BlbhgGIAEoDRISCgpwcnNfcmV2aWV3GAcgASgNEhgKEHNlc3Npb25zX3J1bm5pbmcYCCABKA0SFQoNc2Vzc2lvbl9saW1pdBgJIAEoDRIqCgdtYWluX2NpGAogAygLMhkuYW52aWwudjEuRGFzaGJvYXJkTWFpbkNpIpUCCgxEYXNoYm9hcmROb3cSDwoHZ29hbF9pZBgBIAEoCRIQCghpc3N1ZV9pZBgCIAEoCRINCgV0aXRsZRgDIAEoCRIMCgRyZXBvGAQgASgJEg8KB2dyb3VwX24YBSABKA0SDgoGZ3JvdXBzGAYgASgNEhIKCnN0ZXBzX2RvbmUYByABKA0SEwoLc3RlcHNfdG90YWwYCCABKA0SEgoKc2Vzc2lvbl9pZBgJIAEoCRISCgpzdGFydGVkX21zGAogASgDEg0KBXdhaXRzGAsgASgJEg4KBnByX3VybBgMIAEoCRIiCgVwcl9jaRgNIAEoDjITLmFudmlsLnYxLlByQ2lTdGF0ZRIQCghvbmVfc2hvdBgOIAEoCCK3AQoORGFzaGJvYXJkSXNzdWUSCgoCaWQYASABKAkSCwoDa2V5GAIgASgJEg0KBXRpdGxlGAMgASgJEiwKBXN0YXRlGAQgASgOMh0uYW52aWwudjEuRGFzaGJvYXJkSXNzdWVTdGF0ZRItCghwcmlvcml0eRgFIAEoDjIbLmFudmlsLnYxLkRhc2hib2FyZFByaW9yaXR5EgwKBHJlcG8YBiABKAkSEgoKY3JlYXRlZF9tcxgHIAEoAyJVCgxEYXNoYm9hcmREYXkSFAoMZGF5X3N0YXJ0X21zGAEgASgDEg8KB2NyZWF0ZWQYAiABKA0SDgoGY2xvc2VkGAMgASgNEg4KBm1lcmdlZBgEIAEoDSJXCg1EYXNoYm9hcmRXZWVrEhUKDXdlZWtfc3RhcnRfbXMYASABKAMSDwoHY3JlYXRlZBgCIAEoDRIOCgZjbG9zZWQYAyABKA0SDgoGbWVyZ2VkGAQgASgNIi4KDkRhc2hib2FyZFNsaWNlEg0KBWxhYmVsGAEgASgJEg0KBWNvdW50GAIgASgNIlgKDkRhc2hib2FyZFB1bHNlEhQKDGZpcnN0X2RheV9tcxgBIAEoAxIMCgRkYXlzGAIgAygNEg0KBXRvdGFsGAMgASgNEhMKC2FjdGl2ZV9kYXlzGAQgASgNIkYKEkRhc2hib2FyZFNwZWVkU3RhdBIRCgltZWRpYW5fbXMYASABKAMSDgoGcG9pbnRzGAIgAygDEg0KBWNvdW50GAMgASgNIpMBCg5EYXNoYm9hcmRTcGVlZBIrCgVpc3N1ZRgBIAEoCzIcLmFudmlsLnYxLkRhc2hib2FyZFNwZWVkU3RhdBIoCgJwchgCIAEoCzIcLmFudmlsLnYxLkRhc2hib2FyZFNwZWVkU3RhdBIqCgRnb2FsGAMgASgLMhwuYW52aWwudjEuRGFzaGJvYXJkU3BlZWRTdGF0IqgBChFEYXNoYm9hcmRBY3Rpdml0eRINCgVhdF9tcxgBIAEoAxILCgN3aG8YAiABKAkSDAoEd2hhdBgDIAEoCRIrCgdzdWJqZWN0GAQgASgOMhouYW52aWwudjEuRGFzaGJvYXJkU3ViamVjdBISCgpzdWJqZWN0X2lkGAUgASgJEg0KBXRpdGxlGAYgASgJEgsKA2tleRgHIAEoCRIMCgRyZXBvGAggASgJKrQBChFEYXNoYm9hcmRGb3JlY2FzdBIiCh5EQVNIQk9BUkRfRk9SRUNBU1RfVU5TUEVDSUZJRUQQABIeChpEQVNIQk9BUkRfRk9SRUNBU1RfTk9fUEFDRRABEh8KG0RBU0hCT0FSRF9GT1JFQ0FTVF9PTl9UUkFDSxACEhsKF0RBU0hCT0FSRF9GT1JFQ0FTVF9MQVRFEAMSHQoZREFTSEJPQVJEX0ZPUkVDQVNUX0ZJTklTSBAEKpMBCgtNYWluQ2lTdGF0ZRIdChlNQUlOX0NJX1NUQVRFX1VOU1BFQ0lGSUVEEAASFgoSTUFJTl9DSV9TVEFURV9OT05FEAESGQoVTUFJTl9DSV9TVEFURV9QRU5ESU5HEAISGAoUTUFJTl9DSV9TVEFURV9QQVNTRUQQAxIYChRNQUlOX0NJX1NUQVRFX0ZBSUxFRBAEKm4KCVByQ2lTdGF0ZRIbChdQUl9DSV9TVEFURV9VTlNQRUNJRklFRBAAEhQKEFBSX0NJX1NUQVRFX05PTkUQARIWChJQUl9DSV9TVEFURV9QQVNTRUQQAhIWChJQUl9DSV9TVEFURV9GQUlMRUQQAyrHAQoTRGFzaGJvYXJkSXNzdWVTdGF0ZRIlCiFEQVNIQk9BUkRfSVNTVUVfU1RBVEVfVU5TUEVDSUZJRUQQABIeChpEQVNIQk9BUkRfSVNTVUVfU1RBVEVfT1BFThABEiUKIURBU0hCT0FSRF9JU1NVRV9TVEFURV9JTl9QUk9HUkVTUxACEiAKHERBU0hCT0FSRF9JU1NVRV9TVEFURV9DTE9TRUQQAxIgChxEQVNIQk9BUkRfSVNTVUVfU1RBVEVfUEFSS0VEEAQqrgEKEURhc2hib2FyZFByaW9yaXR5EiIKHkRBU0hCT0FSRF9QUklPUklUWV9VTlNQRUNJRklFRBAAEh0KGURBU0hCT0FSRF9QUklPUklUWV9VUkdFTlQQARIbChdEQVNIQk9BUkRfUFJJT1JJVFlfSElHSBACEh0KGURBU0hCT0FSRF9QUklPUklUWV9NRURJVU0QAxIaChZEQVNIQk9BUkRfUFJJT1JJVFlfTE9XEAQqiAEKEERhc2hib2FyZFN1YmplY3QSIQodREFTSEJPQVJEX1NVQkpFQ1RfVU5TUEVDSUZJRUQQABIbChdEQVNIQk9BUkRfU1VCSkVDVF9JU1NVRRABEhoKFkRBU0hCT0FSRF9TVUJKRUNUX0dPQUwQAhIYChREQVNIQk9BUkRfU1VCSkVDVF9QUhADMlwKD092ZXJ2aWV3U2VydmljZRJJCgpXYXRjaFN0YXRzEhsuYW52aWwudjEuV2F0Y2hTdGF0c1JlcXVlc3QaHC5hbnZpbC52MS5XYXRjaFN0YXRzUmVzcG9uc2UwAWIGcHJvdG8z", [file_anvil_v1_issue, file_anvil_v1_work]);
 
 /**
  * @generated from message anvil.v1.WatchStatsRequest
@@ -161,6 +161,11 @@ export type WatchStatsResponse = Message<"anvil.v1.WatchStatsResponse"> & {
    * @generated from field: repeated anvil.v1.DashboardSlice breakdown_milestone = 17;
    */
   breakdownMilestone: DashboardSlice[];
+
+  /**
+   * @generated from field: anvil.v1.DashboardHeldUp held_up = 18;
+   */
+  heldUp?: DashboardHeldUp | undefined;
 };
 
 /**
@@ -169,6 +174,103 @@ export type WatchStatsResponse = Message<"anvil.v1.WatchStatsResponse"> & {
  */
 export const WatchStatsResponseSchema: GenMessage<WatchStatsResponse> = /*@__PURE__*/
   messageDesc(file_anvil_v1_overview, 1);
+
+/**
+ * Merged work per week, and which of it later had a bug traced to it.
+ *
+ * @generated from message anvil.v1.DashboardHeldUp
+ */
+export type DashboardHeldUp = Message<"anvil.v1.DashboardHeldUp"> & {
+  /**
+   * When a bug's cause was first recorded, in any repository; 0 before that, with no weeks.
+   *
+   * @generated from field: int64 since_ms = 1;
+   */
+  sinceMs: bigint;
+
+  /**
+   * The last 12 weeks, oldest first, none before the week of since_ms: nobody named a cause then.
+   *
+   * @generated from field: repeated anvil.v1.DashboardHeldUpWeek weeks = 2;
+   */
+  weeks: DashboardHeldUpWeek[];
+};
+
+/**
+ * Describes the message anvil.v1.DashboardHeldUp.
+ * Use `create(DashboardHeldUpSchema)` to create a new message.
+ */
+export const DashboardHeldUpSchema: GenMessage<DashboardHeldUp> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_overview, 2);
+
+/**
+ * @generated from message anvil.v1.DashboardHeldUpWeek
+ */
+export type DashboardHeldUpWeek = Message<"anvil.v1.DashboardHeldUpWeek"> & {
+  /**
+   * Monday 00:00 at the request's offset.
+   *
+   * @generated from field: int64 week_start_ms = 1;
+   */
+  weekStartMs: bigint;
+
+  /**
+   * What needed a fix first, then the newest merge first.
+   *
+   * @generated from field: repeated anvil.v1.DashboardMergedWork work = 2;
+   */
+  work: DashboardMergedWork[];
+
+  /**
+   * One of the last 14 days is in it: its bugs may not be found yet.
+   *
+   * @generated from field: bool too_early = 3;
+   */
+  tooEarly: boolean;
+};
+
+/**
+ * Describes the message anvil.v1.DashboardHeldUpWeek.
+ * Use `create(DashboardHeldUpWeekSchema)` to create a new message.
+ */
+export const DashboardHeldUpWeekSchema: GenMessage<DashboardHeldUpWeek> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_overview, 3);
+
+/**
+ * A goal, by its last merge, or a bug fixed without one.
+ *
+ * @generated from message anvil.v1.DashboardMergedWork
+ */
+export type DashboardMergedWork = Message<"anvil.v1.DashboardMergedWork"> & {
+  /**
+   * @generated from field: anvil.v1.DashboardSubject subject = 1;
+   */
+  subject: DashboardSubject;
+
+  /**
+   * @generated from field: string subject_id = 2;
+   */
+  subjectId: string;
+
+  /**
+   * @generated from field: string title = 3;
+   */
+  title: string;
+
+  /**
+   * A bug was traced to one of its pull requests.
+   *
+   * @generated from field: bool needed_fix = 4;
+   */
+  neededFix: boolean;
+};
+
+/**
+ * Describes the message anvil.v1.DashboardMergedWork.
+ * Use `create(DashboardMergedWorkSchema)` to create a new message.
+ */
+export const DashboardMergedWorkSchema: GenMessage<DashboardMergedWork> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_overview, 4);
 
 /**
  * @generated from message anvil.v1.DashboardMilestone
@@ -238,7 +340,7 @@ export type DashboardMilestone = Message<"anvil.v1.DashboardMilestone"> & {
  * Use `create(DashboardMilestoneSchema)` to create a new message.
  */
 export const DashboardMilestoneSchema: GenMessage<DashboardMilestone> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_overview, 2);
+  messageDesc(file_anvil_v1_overview, 5);
 
 /**
  * @generated from message anvil.v1.DashboardRepository
@@ -267,7 +369,7 @@ export type DashboardRepository = Message<"anvil.v1.DashboardRepository"> & {
  * Use `create(DashboardRepositorySchema)` to create a new message.
  */
 export const DashboardRepositorySchema: GenMessage<DashboardRepository> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_overview, 3);
+  messageDesc(file_anvil_v1_overview, 6);
 
 /**
  * @generated from message anvil.v1.DashboardMainCi
@@ -291,7 +393,7 @@ export type DashboardMainCi = Message<"anvil.v1.DashboardMainCi"> & {
  * Use `create(DashboardMainCiSchema)` to create a new message.
  */
 export const DashboardMainCiSchema: GenMessage<DashboardMainCi> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_overview, 4);
+  messageDesc(file_anvil_v1_overview, 7);
 
 /**
  * @generated from message anvil.v1.DashboardTiles
@@ -363,7 +465,7 @@ export type DashboardTiles = Message<"anvil.v1.DashboardTiles"> & {
  * Use `create(DashboardTilesSchema)` to create a new message.
  */
 export const DashboardTilesSchema: GenMessage<DashboardTiles> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_overview, 5);
+  messageDesc(file_anvil_v1_overview, 8);
 
 /**
  * A running goal (or one-shot).
@@ -457,7 +559,7 @@ export type DashboardNow = Message<"anvil.v1.DashboardNow"> & {
  * Use `create(DashboardNowSchema)` to create a new message.
  */
 export const DashboardNowSchema: GenMessage<DashboardNow> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_overview, 6);
+  messageDesc(file_anvil_v1_overview, 9);
 
 /**
  * @generated from message anvil.v1.DashboardIssue
@@ -506,7 +608,7 @@ export type DashboardIssue = Message<"anvil.v1.DashboardIssue"> & {
  * Use `create(DashboardIssueSchema)` to create a new message.
  */
 export const DashboardIssueSchema: GenMessage<DashboardIssue> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_overview, 7);
+  messageDesc(file_anvil_v1_overview, 10);
 
 /**
  * @generated from message anvil.v1.DashboardDay
@@ -542,7 +644,7 @@ export type DashboardDay = Message<"anvil.v1.DashboardDay"> & {
  * Use `create(DashboardDaySchema)` to create a new message.
  */
 export const DashboardDaySchema: GenMessage<DashboardDay> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_overview, 8);
+  messageDesc(file_anvil_v1_overview, 11);
 
 /**
  * @generated from message anvil.v1.DashboardWeek
@@ -578,7 +680,7 @@ export type DashboardWeek = Message<"anvil.v1.DashboardWeek"> & {
  * Use `create(DashboardWeekSchema)` to create a new message.
  */
 export const DashboardWeekSchema: GenMessage<DashboardWeek> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_overview, 9);
+  messageDesc(file_anvil_v1_overview, 12);
 
 /**
  * @generated from message anvil.v1.DashboardSlice
@@ -600,7 +702,7 @@ export type DashboardSlice = Message<"anvil.v1.DashboardSlice"> & {
  * Use `create(DashboardSliceSchema)` to create a new message.
  */
 export const DashboardSliceSchema: GenMessage<DashboardSlice> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_overview, 10);
+  messageDesc(file_anvil_v1_overview, 13);
 
 /**
  * @generated from message anvil.v1.DashboardPulse
@@ -636,7 +738,7 @@ export type DashboardPulse = Message<"anvil.v1.DashboardPulse"> & {
  * Use `create(DashboardPulseSchema)` to create a new message.
  */
 export const DashboardPulseSchema: GenMessage<DashboardPulse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_overview, 11);
+  messageDesc(file_anvil_v1_overview, 14);
 
 /**
  * @generated from message anvil.v1.DashboardSpeedStat
@@ -669,7 +771,7 @@ export type DashboardSpeedStat = Message<"anvil.v1.DashboardSpeedStat"> & {
  * Use `create(DashboardSpeedStatSchema)` to create a new message.
  */
 export const DashboardSpeedStatSchema: GenMessage<DashboardSpeedStat> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_overview, 12);
+  messageDesc(file_anvil_v1_overview, 15);
 
 /**
  * @generated from message anvil.v1.DashboardSpeed
@@ -702,7 +804,7 @@ export type DashboardSpeed = Message<"anvil.v1.DashboardSpeed"> & {
  * Use `create(DashboardSpeedSchema)` to create a new message.
  */
 export const DashboardSpeedSchema: GenMessage<DashboardSpeed> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_overview, 13);
+  messageDesc(file_anvil_v1_overview, 16);
 
 /**
  * @generated from message anvil.v1.DashboardActivity
@@ -760,7 +862,7 @@ export type DashboardActivity = Message<"anvil.v1.DashboardActivity"> & {
  * Use `create(DashboardActivitySchema)` to create a new message.
  */
 export const DashboardActivitySchema: GenMessage<DashboardActivity> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_overview, 14);
+  messageDesc(file_anvil_v1_overview, 17);
 
 /**
  * When a milestone's issues left are done at the pace of the last 28 days, against its due day.

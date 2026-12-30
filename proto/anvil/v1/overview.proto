@@ -55,6 +55,33 @@ message WatchStatsResponse {
   uint32 no_milestone = 16;
   // Open issues by milestone ("" for none).
   repeated DashboardSlice breakdown_milestone = 17;
+  DashboardHeldUp held_up = 18;
+}
+
+// Merged work per week, and which of it later had a bug traced to it.
+message DashboardHeldUp {
+  // When a bug's cause was first recorded, in any repository; 0 before that, with no weeks.
+  int64 since_ms = 1;
+  // The last 12 weeks, oldest first, none before the week of since_ms: nobody named a cause then.
+  repeated DashboardHeldUpWeek weeks = 2;
+}
+
+message DashboardHeldUpWeek {
+  // Monday 00:00 at the request's offset.
+  int64 week_start_ms = 1;
+  // What needed a fix first, then the newest merge first.
+  repeated DashboardMergedWork work = 2;
+  // One of the last 14 days is in it: its bugs may not be found yet.
+  bool too_early = 3;
+}
+
+// A goal, by its last merge, or a bug fixed without one.
+message DashboardMergedWork {
+  DashboardSubject subject = 1;
+  string subject_id = 2;
+  string title = 3;
+  // A bug was traced to one of its pull requests.
+  bool needed_fix = 4;
 }
 
 // When a milestone's issues left are done at the pace of the last 28 days, against its due day.

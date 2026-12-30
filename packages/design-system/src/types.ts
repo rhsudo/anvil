@@ -350,6 +350,12 @@ export interface ChartMark {
 	label: string;
 }
 
+/** The categories from one on that are drawn lighter, and why: "too early to tell". */
+export interface ChartSoft {
+	from: number;
+	label: string;
+}
+
 /** One named share of a whole (a donut slice). */
 export interface ChartSlice {
 	label: string;

@@ -1,9 +1,10 @@
 <script lang="ts">
 	// The Overview's charts on a phone, one under the other: each with its choices, the numbers of the point tapped, and all of
 	// them in a table. The choices and what each draws are charts.svelte.ts's.
-	import { BarChart, Donut, Heatmap, LineChart, PhoneChart, PhoneSelect, Sparkline, chartTable, chartWords, dayWords, foldSlices, pairsTable, sliceWords } from '@anvil/design-system';
+	import { BarChart, Donut, Heatmap, LineChart, PhoneChart, PhoneRow, PhoneSelect, Sparkline, chartTable, chartWords, dayWords, foldSlices, pairsTable, sliceWords } from '@anvil/design-system';
 	import { short } from '#lib/duration.ts';
 	import { BY, PER, RANGE, type Charts } from './charts.svelte.ts';
+	import { subjectHref, workWords } from './words.ts';
 
 	let { charts }: { charts: Charts } = $props();
 
@@ -52,6 +53,22 @@
 	<PhoneChart title="Breakdown" words={words('breakdown', slices.length, (i) => sliceWords(slices, i))} table={pairsTable([names(BY, charts.by), 'Open issues'], charts.slices.map((s) => s.label), charts.slices.map((s) => s.count))}>
 		{#snippet choices()}{@render pick('breakdown', 'Breakdown by', charts.by, options(BY), (v) => (charts.by = v))}{/snippet}
 		<Donut label="Open issues by {charts.by}" slices={charts.slices} chosen={chosen.breakdown} onchoose={choose('breakdown')} />
+	</PhoneChart>
+
+	<PhoneChart title="Held up after merge" words={charts.week?.words} hint="Tap a week to list its work." table={chartTable(charts.heldUpNames, charts.heldUp.bars)}>
+		{#if charts.heldUp.categories.length}<BarChart label="Work merged per week, and what needed a fix later" {...charts.heldUp} chosen={charts.week?.at} onchoose={charts.chooseWeek} />{/if}
+		<p class="text-[13px] text-muted-foreground">{charts.heldUpNote}</p>
+		{#snippet detail()}
+			{#if charts.week}
+				<ul class="-mx-3.5 max-h-[60vh] overflow-y-auto">
+					{#each charts.week.work as w (w.subjectId)}
+						<li data-testid="held-up-work"><PhoneRow title={w.title} sub={workWords(w)} href={subjectHref(w)} /></li>
+					{:else}
+						<li class="px-3.5 text-[14px] text-muted-foreground">Nothing merged that week.</li>
+					{/each}
+				</ul>
+			{/if}
+		{/snippet}
 	</PhoneChart>
 
 	<PhoneChart title="Milestone burnup" words={words('milestone', m.categories.length, (i) => chartWords(m.categories, m.series, i, m.mark))} table={chartTable(m.categories, m.series, m.mark)}>

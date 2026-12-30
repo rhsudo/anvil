@@ -1,17 +1,20 @@
 // What the Overview says of a recent issue or event, and where its rows lead, for both layouts.
 import { resolve } from '$app/paths';
 import { mainCiTile } from '#lib/overview.ts';
-import type { DashboardActivity, WatchStatsResponse } from '../../client/anvil/v1/overview_pb.ts';
+import type { DashboardActivity, DashboardMergedWork, WatchStatsResponse } from '../../client/anvil/v1/overview_pb.ts';
 import { DashboardSubject } from '../../client/anvil/v1/overview_pb.ts';
 
 export const day = (ms: number | bigint) => new Date(Number(ms)).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 export const month = (ms: number) => new Date(ms).toLocaleDateString(undefined, { month: 'short' });
+export const dayOfYear = (ms: number | bigint) => new Date(Number(ms)).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 /** 0 is Sunday. */
 export const weekday = (ms: number) => new Date(ms).getDay();
 export const issueHref = (id: string) => `${resolve('/local/issue')}?${new URLSearchParams({ id })}`;
 export const goalHref = (id: string) => `${resolve('/local/goal')}?${new URLSearchParams({ id })}`;
-export const subjectHref = (a: DashboardActivity) => (a.subject === DashboardSubject.ISSUE ? issueHref : goalHref)(a.subjectId);
+export const subjectHref = (a: Pick<DashboardActivity, 'subject' | 'subjectId'>) => (a.subject === DashboardSubject.ISSUE ? issueHref : goalHref)(a.subjectId);
 export const subjectKind = (a: DashboardActivity) => (a.subject === DashboardSubject.ISSUE ? 'issue' : a.subject === DashboardSubject.PR ? 'PR of' : 'goal');
+/** What a line of merged work is, and whether a bug was traced to it. */
+export const workWords = (w: DashboardMergedWork) => [w.subject === DashboardSubject.ISSUE ? 'Bug' : 'Goal', ...(w.neededFix ? ['needed a fix'] : [])].join(' · ');
 export const who = (w: string) => (w === 'reader' ? 'You' : w.length > 12 ? `session ${w.slice(0, 8)}` : w);
 
 /** The eight counts, each with the page that lists its items. */

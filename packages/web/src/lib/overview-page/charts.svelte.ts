@@ -1,9 +1,10 @@
 // The Overview's charts, once for both layouts: the reader's choices, and each chart as it is drawn. The server counted
 // every number and sends every range; a choice only picks what shows.
+import { chartWords, softNames } from '@anvil/design-system';
 import type { WatchStatsResponse } from '../../client/anvil/v1/overview_pb.ts';
 import { NO_MILESTONE } from '#lib/board.ts';
-import { breakdownSlices, burnupChart, milestoneBurnup, throughputChart } from '#lib/overview.ts';
-import { day, month, weekday } from './words.ts';
+import { breakdownSlices, burnupChart, heldUpChart, heldUpNote, milestoneBurnup, throughputChart } from '#lib/overview.ts';
+import { day, dayOfYear, month, weekday } from './words.ts';
 
 const DAY = 86_400_000;
 
@@ -25,6 +26,16 @@ export class Charts {
 			? breakdownSlices(this.#d?.breakdownMilestone ?? [], NO_MILESTONE)
 			: breakdownSlices((this.by === 'state' ? this.#d?.breakdownState : this.#d?.breakdownLane) ?? [])
 	);
+	readonly #weeks = $derived(this.#d?.heldUp?.weeks ?? []);
+	readonly heldUp = $derived(heldUpChart(this.#weeks, day));
+	/** The names of its weeks, those too early to tell saying so. */
+	readonly heldUpNames = $derived(softNames(this.heldUp.categories, this.heldUp.soft));
+	readonly heldUpNote = $derived(this.#d ? heldUpNote(Number(this.#d.heldUp?.sinceMs ?? 0), this.#weeks, dayOfYear) : 'Loading…');
+	/** The week chosen on it, by its start, so an update never moves the choice to another week. */
+	#week = $state<bigint>();
+	readonly #weekAt = $derived(this.#weeks.findIndex((w) => w.weekStartMs === this.#week));
+	readonly week = $derived(this.#weekAt < 0 ? undefined : { at: this.#weekAt, words: chartWords(this.heldUpNames, this.heldUp.bars, this.#weekAt), work: this.#weeks[this.#weekAt].work });
+	chooseWeek = (i: number) => (this.#week = this.#weeks[i]?.weekStartMs);
 	readonly #firstDay = $derived(Number(this.#d?.pulse?.firstDayMs ?? 0));
 	readonly pulse = $derived({
 		days: this.#d?.pulse?.days ?? [],

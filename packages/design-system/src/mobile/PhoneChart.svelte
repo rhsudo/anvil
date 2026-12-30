@@ -9,6 +9,7 @@
 		hint = 'Tap the chart for its numbers.',
 		table,
 		choices,
+		detail,
 		children
 	}: {
 		title: string;
@@ -17,6 +18,8 @@
 		hint?: string;
 		table: { head: string[]; rows: string[][] };
 		choices?: Snippet;
+		/** More about the chosen point, under its numbers. */
+		detail?: Snippet;
 		children: Snippet;
 	} = $props();
 
@@ -30,6 +33,7 @@
 	{@render children()}
 	{#if table.rows.length}
 		<p class="text-[14px] {words ? 'text-foreground' : 'text-muted-foreground'}" aria-live="polite" data-testid="chart-words">{words ?? hint}</p>
+		{@render detail?.()}
 		<details bind:open>
 			<summary class="flex min-h-11 touch-manipulation items-center text-[14px] text-muted-foreground">{open ? 'Hide the numbers' : 'Show the numbers'}</summary>
 			{#if open}

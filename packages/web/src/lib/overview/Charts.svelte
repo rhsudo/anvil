@@ -4,6 +4,7 @@
 	import { BarChart, Donut, Heatmap, LineChart, PaneTitle, SegmentedControl, Sparkline, StatTile } from '@anvil/design-system';
 	import { short } from '../duration.ts';
 	import { BY, PER, RANGE, type Charts } from '../overview-page/charts.svelte.ts';
+	import { subjectHref, workWords } from '../overview-page/words.ts';
 
 	let { charts }: { charts: Charts } = $props();
 
@@ -40,6 +41,28 @@
 			</div>
 		</section>
 	</div>
+	<section class={card} aria-label="Held up after merge">
+		<PaneTitle title="Held up after merge" />
+		<div class="flex flex-col gap-1 p-3 font-sans text-[12.5px]">
+			{#if charts.heldUp.categories.length}
+				<BarChart label="Work merged per week, and what needed a fix later" {...charts.heldUp} chosen={charts.week?.at} onchoose={charts.chooseWeek} />
+				<p class="m-0 {charts.week ? '' : 'text-muted-foreground'}" aria-live="polite" data-testid="chart-words">{charts.week?.words ?? 'Choose a week to list its work.'}</p>
+				{#if charts.week}
+					<ul class="m-0 max-h-[220px] list-none overflow-y-auto p-0">
+						{#each charts.week.work as w (w.subjectId)}
+							<li data-testid="held-up-work">
+								<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- subjectHref() resolves the route -->
+								<a class="flex h-8 min-w-0 items-center gap-2 hover:bg-muted" href={subjectHref(w)}><span class="min-w-0 flex-1 truncate">{w.title}</span><span class="flex-none text-muted-foreground">{workWords(w)}</span></a>
+							</li>
+						{:else}
+							<li class="text-muted-foreground">Nothing merged that week.</li>
+						{/each}
+					</ul>
+				{/if}
+			{/if}
+			<p class="m-0 text-[11px] text-muted-foreground">{charts.heldUpNote}</p>
+		</div>
+	</section>
 	<section class={card} aria-label="Pulse">
 		<PaneTitle title="Pulse" />
 		<div class="p-3">

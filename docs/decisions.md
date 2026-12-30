@@ -1704,5 +1704,10 @@ Did merged work hold up? `main` had no revert in 496 commits, so the signal is t
 - **A revert** is a commit on the default branch that says "This reverts commit …", matched to its pull request as a
   candidate is, else by the `(#N)` in the title it quotes. It links its own Local PR, or its commit's page on the forge.
   Without a forge a commit has no page, so its short sha is text.
+- **The Overview's "Held up after merge"** (`held_up` in `crates/server/src/local/stats.rs`) counts, per week, the goals
+  by their last merge and the bugs whose linked pull request no goal has, and which of them had a bug traced to them. It
+  starts at the week a cause was first recorded in any repository, at most 12 weeks back: nobody named causes before, so
+  older work would look as if it had held up. A week with one of the last 14 days in it is "too early to tell", said in
+  words and drawn lighter, as its bugs may not be found yet.
 - **Two urls are one pull request** when their repository path and number match. The host isn't compared: a forge can
   name itself otherwise than its address in Settings.

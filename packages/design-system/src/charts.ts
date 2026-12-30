@@ -1,7 +1,7 @@
 // The charts' geometry and text alternatives, pure (no DOM): the chart components only render what these return, so
 // `charts.test.ts` proves what is drawn. Every class here is a literal string, so Tailwind generates it.
 
-import type { ChartMark, ChartSeries, ChartSlice } from './types.ts';
+import type { ChartMark, ChartSoft, ChartSeries, ChartSlice } from './types.ts';
 
 /**
  * Series fills in their fixed order, never cycled. chart-3 and chart-4 come first: the pair passes the colourblind and
@@ -113,6 +113,9 @@ export function chartTable(categories: string[], series: ChartSeries[], mark?: C
 		rows: categories.map((c, i) => [i === mark?.index ? `${c} (${mark.label})` : c, ...series.map((s) => String(s.values[i] ?? ''))])
 	};
 }
+
+/** The categories' names in words and tables: a lighter one says why. */
+export const softNames = (categories: string[], soft?: ChartSoft) => categories.map((c, i) => (soft && i >= soft.from ? `${c} (${soft.label})` : c));
 
 /** Folds the bar series past `max` into one "Other", summed per category, so no series is drawn without a hue. */
 export function foldSeries(series: ChartSeries[], max = SERIES_FILL.length): ChartSeries[] {

@@ -1,8 +1,8 @@
 <script lang="ts">
 	// Bars per category, with an optional line over them on the same scale (one axis), a legend, and the data as a
 	// table for screen readers. The geometry is charts.ts's.
-	import { LINE_BG, LINE_STROKE, SERIES_BG, SERIES_FILL, axisTicks, bandAt, barChart, chartTable, chartWords, foldSeries } from '../charts.ts';
-	import type { ChartSeries } from '../types.ts';
+	import { LINE_BG, LINE_STROKE, SERIES_BG, SERIES_FILL, axisTicks, bandAt, barChart, chartTable, chartWords, foldSeries, softNames } from '../charts.ts';
+	import type { ChartSeries, ChartSoft } from '../types.ts';
 	import ChartChooser from './ChartChooser.svelte';
 	import ChartTip from './ChartTip.svelte';
 
@@ -11,6 +11,7 @@
 		categories,
 		bars: given,
 		line,
+		soft,
 		chosen,
 		onchoose
 	}: {
@@ -18,6 +19,7 @@
 		categories: string[];
 		bars: ChartSeries[];
 		line?: ChartSeries;
+		soft?: ChartSoft;
 		/** The chosen point; with `onchoose`, a tap or the arrow keys choose one, and the page shows its numbers. */
 		chosen?: number;
 		onchoose?: (index: number) => void;
@@ -29,7 +31,8 @@
 	const bars = $derived(foldSeries(given));
 	const g = $derived(barChart(categories, bars, line, W, H));
 	const all = $derived(line ? [...bars, line] : bars);
-	const table = $derived(chartTable(categories, all));
+	const names = $derived(softNames(categories, soft));
+	const table = $derived(chartTable(names, all));
 	const picked = $derived(chosen !== undefined && chosen < categories.length ? chosen : undefined);
 
 	// The hovered category's box: its name and every series' value, the line's included.
@@ -46,7 +49,7 @@
 		const r = band.getBoundingClientRect();
 		const box = figure.getBoundingClientRect();
 		const values = [...bars, ...(line ? [line] : [])].map((s) => `${s.label} ${s.values[c] ?? 0}`);
-		hover = { text: [categories[c], ...values].join(' · '), x: r.left + r.width / 2 - box.left, y: r.top - box.top };
+		hover = { text: [names[c], ...values].join(' · '), x: r.left + r.width / 2 - box.left, y: r.top - box.top };
 	}
 </script>
 
@@ -63,7 +66,7 @@
 		<line x1="0" y1={H} x2={W} y2={H} class="stroke-border" stroke-width="1" />
 		{#if picked !== undefined}<rect x={(picked * W) / categories.length} y="0" width={W / categories.length} height={H} class="fill-muted" data-testid="chart-chosen" />{/if}
 		{#each g.rects as r (`${r.category}:${r.series}`)}
-			{#if r.h > 0}<rect x={r.x} y={r.y} width={r.w} height={r.h} rx="2" class={SERIES_FILL[r.series]} />{/if}
+			{#if r.h > 0}<rect x={r.x} y={r.y} width={r.w} height={r.h} rx="2" class="{SERIES_FILL[r.series]} {soft && r.category >= soft.from ? 'opacity-40' : ''}" />{/if}
 		{/each}
 		<!-- A transparent band per category, over the bars and under nothing, catches the hover anywhere in its column. -->
 		{#each categories as category, c (c)}
@@ -76,7 +79,7 @@
 			{/each}
 		{/if}
 	</svg>
-	{#if onchoose}<ChartChooser {label} count={categories.length} chosen={picked} words={picked === undefined ? undefined : chartWords(categories, all, picked)} at={(x: number) => bandAt(categories.length, x)} {onchoose} />{/if}
+	{#if onchoose}<ChartChooser {label} count={categories.length} chosen={picked} words={picked === undefined ? undefined : chartWords(names, all, picked)} at={(x: number) => bandAt(categories.length, x)} {onchoose} />{/if}
 	</div>
 	{#if hover}<ChartTip text={hover.text} x={hover.x} y={hover.y} width={figureWidth} />{/if}
 	{#if categories.length}

@@ -7,6 +7,8 @@ import {
 	breakdownSlices,
 	burnupChart,
 	forecastWords,
+	heldUpChart,
+	heldUpNote,
 	milestoneBurnup,
 	inRepo,
 	issueStateTone,
@@ -32,6 +34,31 @@ void test('a PR row: a forge row by its owner/name, a Local PR by the folder in 
 	assert.equal(prRowInRepo('/a/app', '', 'app', 'local:/a/app#3'), true);
 	assert.equal(prRowInRepo('/a/app', '', 'other', 'local:/a/other#3'), false);
 	assert.equal(prRowInRepo('/a/app', '', 'x', 'local:/a/app#b#12'), false, 'the folder is all before the last #');
+});
+
+void test('held up: what merged and what needed a fix per week, lighter from the first week too early to tell', () => {
+	const week = (ms: number, fixes: boolean[], tooEarly: boolean) => ({
+		weekStartMs: BigInt(ms),
+		work: fixes.map((neededFix, i) => ({ $typeName: 'anvil.v1.DashboardMergedWork' as const, subject: 2 as const, subjectId: String(i), title: '', neededFix })),
+		tooEarly
+	});
+	const weeks = [week(1, [true, false, false], false), week(2, [], true), week(3, [false], true)];
+	assert.deepEqual(heldUpChart(weeks, String), {
+		categories: ['1', '2', '3'],
+		bars: [
+			{ label: 'Merged', values: [3, 0, 1] },
+			{ label: 'Needed a fix', values: [1, 0, 0] }
+		],
+		soft: { from: 1, label: 'too early to tell' }
+	});
+	assert.equal(heldUpChart(weeks.slice(0, 1), String).soft, undefined);
+});
+
+void test('held up: the note says from when it counts, or that only the last weeks are shown', () => {
+	const weeks = [{ weekStartMs: 10n }, { weekStartMs: 17n }];
+	assert.match(heldUpNote(0, [], String), /^Nothing to show yet\./);
+	assert.match(heldUpNote(12, weeks, String), /recorded since 12; the weeks before are left out\./);
+	assert.match(heldUpNote(3, weeks, String), /recorded since 3; only the last 2 weeks are shown\./);
 });
 
 void test('throughput: weeks (or days) become categories, created and closed bars, merged a line', () => {

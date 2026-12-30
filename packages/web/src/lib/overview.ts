@@ -4,6 +4,7 @@ import type { Tone } from '@anvil/design-system';
 import type {
 	DashboardIssueState,
 	DashboardForecast,
+	DashboardHeldUpWeek,
 	DashboardMainCi,
 	DashboardMilestone,
 	DashboardNow,
@@ -56,6 +57,27 @@ export function throughputChart(
 		],
 		line: { label: 'Merged', values: weeks.map((w) => w.merged) }
 	};
+}
+
+/** Merged work as the bar chart draws it: what merged each week and what of it needed a fix, the weeks too early to
+ * tell lighter. */
+export function heldUpChart(weeks: Pick<DashboardHeldUpWeek, 'weekStartMs' | 'work' | 'tooEarly'>[], label: (startMs: number) => string) {
+	const early = weeks.findIndex((w) => w.tooEarly);
+	return {
+		categories: weeks.map((w) => label(Number(w.weekStartMs))),
+		bars: [
+			{ label: 'Merged', values: weeks.map((w) => w.work.length) },
+			{ label: 'Needed a fix', values: weeks.map((w) => w.work.filter((x) => x.neededFix).length) }
+		],
+		soft: early < 0 ? undefined : { from: early, label: 'too early to tell' }
+	};
+}
+
+/** What the chart leaves out, and why some weeks are lighter. */
+export function heldUpNote(sinceMs: number, weeks: Pick<DashboardHeldUpWeek, 'weekStartMs'>[], label: (ms: number) => string) {
+	if (!weeks.length) return "Nothing to show yet. It starts when a bug's cause is first named.";
+	const left = Number(weeks[0].weekStartMs) > sinceMs ? `only the last ${weeks.length} weeks are shown` : 'the weeks before are left out';
+	return `Bugs' causes are recorded since ${label(sinceMs)}; ${left}. A lighter week is too early to tell: it has one of the last 14 days in it.`;
 }
 
 /** The burnup as the line chart draws it: the last `weeks` weeks of the days the server sent (all 84 of them), scope

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use anvil_core::local::issue::{Priority, State};
+use anvil_core::local::issue::{Priority, State, Type};
 
 use super::{Db, state_of};
 use crate::actors::AppError;
@@ -66,6 +66,19 @@ pub struct PlanEvent {
     pub repo: String,
 }
 
+/// A closed bug that a pull request's merge closed.
+#[derive(Clone, Debug)]
+pub struct MergedBug {
+    pub id: String,
+    pub title: String,
+    pub repo: String,
+    pub at_ms: i64,
+    /// The url it closed with as evidence.
+    pub closed_by: String,
+    /// The pull requests linked to it, by url.
+    pub links: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Dashboard {
     pub issues: Vec<Item>,
@@ -77,6 +90,11 @@ pub struct Dashboard {
     pub recent: Vec<Event>,
     /// Every issue's repository by its id, proposals (no state yet) included: a waiting proposal's.
     pub repo_of: HashMap<String, String>,
+    pub merged_bugs: Vec<MergedBug>,
+    /// The pull requests bugs were traced to, by url.
+    pub blamed: Vec<String>,
+    /// When a cause was first recorded: the history's time, as another answer replaces the cause's own.
+    pub first_cause_ms: Option<i64>,
 }
 
 /// id, key, title, state, priority, lane, milestone, repository, created.
@@ -168,12 +186,55 @@ impl Db {
         .await?
         .into_iter()
         .collect();
+        let mut links: HashMap<String, Vec<String>> = HashMap::new();
+        for (id, url) in
+            sqlx::query_as::<_, (String, String)>("SELECT issue_id, url FROM issue_links")
+                .fetch_all(&self.pool)
+                .await?
+        {
+            links.entry(id).or_default().push(url);
+        }
+        // SQLite takes `ref` from the row that has the MAX.
+        let closed: Vec<(String, String, String, String, i64)> = sqlx::query_as(&format!(
+            "SELECT i.id, i.title, {REPO}, v.ref, MAX(v.at_ms) FROM issues i \
+             JOIN issue_evidence v ON v.issue_id = i.id AND v.kind = 'pr' \
+             WHERE i.type = ? AND i.state = ? AND i.archived_ms IS NULL GROUP BY i.id"
+        ))
+        .bind(Type::Bug.as_str())
+        .bind(State::Closed.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+        let merged_bugs = closed
+            .into_iter()
+            .map(|(id, title, repo, closed_by, at_ms)| MergedBug {
+                links: links.remove(&id).unwrap_or_default(),
+                id,
+                title,
+                repo,
+                at_ms,
+                closed_by,
+            })
+            .collect();
+        let blamed = sqlx::query_scalar(
+            "SELECT c.pr_url FROM issue_causes c JOIN issues i ON i.id = c.issue_id WHERE c.kind = 'pr' AND i.type = ?",
+        )
+        .bind(Type::Bug.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+        let first_cause_ms = sqlx::query_scalar(
+            "SELECT MIN(at_ms) FROM events WHERE subject = 'issue' AND action = 'cause'",
+        )
+        .fetch_one(&self.pool)
+        .await?;
         Ok(Dashboard {
             issues,
             milestones: self.milestones().await?,
             events,
             recent,
             repo_of,
+            merged_bugs,
+            blamed,
+            first_cause_ms,
         })
     }
 
