@@ -6263,6 +6263,43 @@ mod tests {
         );
     }
 
+    /// "The goal is starting." is a start's alone: a goal busy with its pull request, its plan just approved, isn't
+    /// started, and one the queue starts still says it is queued.
+    #[tokio::test]
+    async fn only_a_goal_being_started_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::open_db(&dir.path().join("anvil.db")).await.unwrap();
+        for q in [
+            "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, state, created_ms, updated_ms) \
+             VALUES ('i', '/w', 'n', 'claude', 'T', 'B', 'saved', 'open', 0, 0)",
+            "INSERT INTO goals (id, issue_id, session_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
+             VALUES ('g', 'i', '', 't', 'T', '/w', 'claude', 'ready', 0, 0)",
+            "INSERT INTO goal_groups (goal_id, n, title) VALUES ('g', 1, 'One')",
+        ] {
+            sqlx::query(q).execute(&pool).await.unwrap();
+        }
+        let mut server = server(&pool).await;
+        async fn says(server: &GoalsServer) -> String {
+            let goal = server.goal("g").await.unwrap();
+            let whose = server.whose_turns().await.unwrap();
+            let row = server.phases(&goal, &whose).await.unwrap();
+            row.into_iter().find(|p| p.current).unwrap().line
+        }
+        server.busy.insert("g".into());
+        assert!(says(&server).await.contains("it isn't queued"));
+        let (to, _answer) = crate::otp::ReplyTo::channel();
+        server.starts.insert("g".into(), group::Starting::Group(to));
+        assert_eq!(says(&server).await, "The goal is starting.");
+        sqlx::query(
+            "INSERT INTO work_queue (issue_id, cwd, position, state, goal_id, added_ms, reader_merges) \
+             VALUES ('i', '/w', 0, 'running', 'g', 0, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(says(&server).await.starts_with("Queued:"));
+    }
+
     /// A start recorded after its goal ended (its issue closed while the start ran) is refused: no group runs on an
     /// ended goal.
     #[tokio::test]

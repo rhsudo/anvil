@@ -90,7 +90,7 @@ test('a goal is followed from its facts to its approval', async ({ page, context
 		await card.getByRole('button', { name: 'One for the goal' }).click();
 		await card.getByRole('button', { name: 'Approve', exact: true }).click();
 		await expect(phase(followed, 'Your approval')).toContainText('Approved');
-		await expect(current).toContainText('Your turn: start the goal, or queue it.');
+		await expect(current).toContainText("Your turn: it isn't queued. Queue it, or start it now.");
 		await expect(phase(followed, 'Build')).toHaveAttribute('aria-current', 'step');
 	} finally {
 		await cleanUp(page, dir, sessions);
@@ -126,7 +126,8 @@ test('a board card says what its goal page says, and only the reader’s turn wa
 
 		// Past its gate, as the server says each (crates/server/tests/server/phases.rs).
 		const says = async (kind: string, state: string, text: string) => {
-			await page.unrouteAll();
+			// A read still being answered is let go: it would fail the test.
+			await page.unrouteAll({ behavior: 'ignoreErrors' });
 			await page.route('**/api/anvil.v1.GoalService/ListGoals', async (route) => {
 				const response = await route.fetch();
 				const json = await response.json();

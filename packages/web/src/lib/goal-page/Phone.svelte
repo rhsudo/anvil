@@ -15,6 +15,7 @@
 	import { localPr, prLabel } from '#lib/prLinks.ts';
 	import PhoneProposal from '#lib/proposals/PhoneProposal.svelte';
 	import { keyOf } from '#lib/proposals/drafts.svelte.ts';
+	import QueueControls from '#lib/QueueControls.svelte';
 	import TopBar from '#lib/shell/TopBar.svelte';
 	import Stats from '#lib/Stats.svelte';
 	import { StepTicks } from '#lib/steps.svelte.ts';
@@ -29,6 +30,7 @@
 	let { view }: { view: GoalPage } = $props();
 
 	const { got, g, busy, error, unread, wait, step, proposal, choosing, adding, ending, merged, openPrs } = $derived(view);
+	const queueing = $derived(wait.kind === 'start' && view.queueable);
 	const tab = $derived(page.url.searchParams.get('tab') === 'decisions' ? 'decisions' : 'progress');
 	/** The proposal being read: this one only, so the next one asks first. */
 	const reading = $derived(proposal && page.url.searchParams.get('card') === keyOf(proposal) ? proposal : undefined);
@@ -114,22 +116,25 @@
 	</TopBar>
 	<div class="h-full" data-testid="goal-card"><PhoneProposal id={reading?.sessionId ?? ''} proposal={reading} /></div>
 {:else}
-	<TopBar sub={g && [view.issueKey, folderName(g.cwd)].filter(Boolean).join(' · ')}>
+	<TopBar sub={g && folderName(g.cwd)}>
 		<button type="button" class={phone.iconBtn} aria-label="Goal actions" aria-haspopup="dialog" disabled={!g} onclick={() => ((view.error = ''), (menu = true))}><Icon name="more" size={22} /></button>
 	</TopBar>
 	<div class="h-full overflow-y-auto pb-6 font-sans text-[15px] leading-[1.5]">
 		{#if !sheetOpen}{@render refused(error || unread)}{/if}
 		{#if got && g}
 			<div class="grid grid-cols-[minmax(0,1fr)] gap-3 p-4">
+				{#if view.issue}<a class="{link} -my-2 justify-self-start text-[14px] {view.issueKey ? 'font-mono' : ''}" href="{resolve('/local/issue')}?id={encodeURIComponent(view.issue.id)}">{view.issueKey || 'Its issue'}</a>{/if}
 				<h2 class="text-[20px] leading-[1.3] font-[650] [overflow-wrap:anywhere]">{g.title}</h2>
 				<div class={phone.card(wait.kind !== 'doing' && wait.kind !== 'end')} role="region" aria-label="What it waits for">
 					<p class="text-[13px] text-muted-foreground">{wait.head}</p>
 					<p class="mt-0.5 font-[550] [overflow-wrap:anywhere]" data-testid="goal-waits">{wait.words}</p>
 					{#if wait.kind === 'start' && view.says}<p class="mt-1 {quiet}">{view.says}</p>{/if}
+					<!-- Queueing is the usual next step, so Start comes second. -->
+					{#if queueing}<div class="pt-2" role="group" aria-label="Queue"><QueueControls {view} phone /></div>{/if}
 					{#if wait.act}
 						<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- answerAt resolves the route -->
 						{#if answerAt}<a class="{phone.btn('primary')} mt-3" href={answerAt}>{wait.act}</a>
-						{:else}<button type="button" class="{phone.btn(wait.kind === 'end' ? 'default' : 'primary')} mt-3 w-full" disabled={busy} onclick={press(answer)}>{wait.act}{wait.kind === 'start' && !g.startsSession ? ` with ${kindLabel(view.liveCli)}` : ''}</button>{/if}
+						{:else}<button type="button" class="{phone.btn(wait.kind === 'end' || queueing ? 'default' : 'primary')} mt-3 w-full" disabled={busy} onclick={press(answer)}>{wait.act}{wait.kind === 'start' && !g.startsSession ? ` with ${kindLabel(view.liveCli)}` : ''}</button>{/if}
 					{/if}
 				</div>
 				{#if got.waitingPrs.length}

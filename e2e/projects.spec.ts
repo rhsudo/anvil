@@ -55,6 +55,9 @@ test('projects: a project keys its repository issues, shown on every screen', as
 		sessions.push(sessionId);
 		await page.goto(`/local/goal?id=${goal.id}`);
 		await expect(page.getByTestId('issue-key')).toHaveText('ANVI-2');
+		// The key at the top opens the issue.
+		await page.getByRole('link', { name: 'ANVI-2', exact: true }).click();
+		await expect(page).toHaveURL(`/local/issue?id=${two.id}`);
 
 		await page.goto(`/local/terminal?id=${encodeURIComponent(sessionId)}`);
 		await expect(screen(page)).toContainText('--session-id');

@@ -10,6 +10,7 @@ import { loadAi } from '#lib/ai.svelte.ts';
 import { goal, issue as issues, local, settings, work } from '#lib/api.ts';
 import { prParams } from '#lib/links.ts';
 import { phoneWindow } from '#lib/phone.svelte.ts';
+import { QueuePlace } from '#lib/queuePlace.svelte.ts';
 import { issuePrHref } from '#lib/prLinks.ts';
 import { shown } from '#lib/shown.svelte.ts';
 import { Starter } from '#lib/starter.svelte.ts';
@@ -17,7 +18,6 @@ import { showInDock } from '#lib/terminals.svelte.ts';
 import type { Goal } from '../../client/anvil/v1/goal_pb.ts';
 import { IssueGrooming, TicketDecision, type GetIssueResponse, type Issue } from '../../client/anvil/v1/issue_pb.ts';
 import type { LocalPrItem } from '../../client/anvil/v1/local_pb.ts';
-import { WorkState } from '../../client/anvil/v1/work_pb.ts';
 import { groupsOf, isComment, timelineOf } from './activity.ts';
 import { keepComment, unsentComment } from './unsent.ts';
 
@@ -60,11 +60,12 @@ export class IssuePage {
 	/** An action runs: the others wait. */
 	busy = $state(false);
 
-	/** Where this issue is in its repository's work queue: 0 running, 1 next, …; -1 not queued. */
-	place = $state(-1);
-	queuedOneShot = $state(false);
+	/** Where this issue is in its repository's work queue. */
+	readonly queue = new QueuePlace(() => ({ issueId: this.id, laneId: 0n }));
+	readonly place = $derived(this.queue.place);
+	readonly marked = $derived(!!this.issue?.ready);
 	/** The goal its running item works on. */
-	runningGoal = $state('');
+	readonly runningGoal = $derived(this.place === 0 ? (this.queue.item?.goalId ?? '') : '');
 	/** "I merge this one": the reader merges its PR, never the point of contact. Set before queueing, or on the item. */
 	readerMerges = $state(false);
 	/** The issue's named agent, a copy of one in Settings › Agents: none, the repository's default, else the pool's turn. */
@@ -109,11 +110,10 @@ export class IssuePage {
 			return () => stop.abort();
 		});
 		$effect(() => {
-			const { id } = this;
-			if (!id) return;
-			const stop = new AbortController();
-			void this.#followQueue(id, stop.signal);
-			return () => stop.abort();
+			const { item } = this.queue;
+			if (!item) return;
+			this.readerMerges = item.readerMerges;
+			this.picked = item.agent && { kind: item.agent.kind, model: item.agent.model };
 		});
 		// The phone's text for this issue, typed and not sent; another issue opened in this page never gets it.
 		$effect(() => {
@@ -139,24 +139,6 @@ export class IssuePage {
 				this.streamError = ConnectError.from(e).rawMessage;
 				await new Promise((r) => setTimeout(r, 2000));
 			}
-		}
-	}
-
-	async #followQueue(id: string, signal: AbortSignal) {
-		try {
-			for await (const r of work.watchWork({}, { signal })) {
-				const mine = r.repositories.flatMap((repo) => repo.items.filter((i) => i.issueId === id).map((i) => ({ i, at: i.state === WorkState.RUNNING ? 0 : repo.items.filter((x) => x.state === WorkState.QUEUED).indexOf(i) + 1 })));
-				this.place = mine[0]?.at ?? -1;
-				this.queuedOneShot = mine[0]?.i.oneShot ?? false;
-				this.runningGoal = this.place === 0 ? (mine[0]?.i.goalId ?? '') : '';
-				if (mine[0]) {
-					this.readerMerges = mine[0].i.readerMerges;
-					const a = mine[0].i.agent;
-					this.picked = a ? { kind: a.kind, model: a.model } : undefined;
-				}
-			}
-		} catch (e) {
-			if (!signal.aborted) this.error = ConnectError.from(e).rawMessage;
 		}
 	}
 
@@ -207,7 +189,8 @@ export class IssuePage {
 
 	/** The reader's mark: only an issue marked ready for work can be queued. */
 	markReady = (ready: boolean) => this.#act(() => issues.setIssueReady({ id: this.id, ready }), () => this.issue?.ready === ready);
-	enqueue = (next: boolean, oneShot = false) => this.#act(() => work.addWork({ issueId: this.id, next, oneShot, readerMerges: this.readerMerges, agent: this.picked }), () => this.place >= 0);
+	enqueue = (next: boolean, oneShot = false) => this.#act(() => this.queue.add({ next, oneShot, readerMerges: this.readerMerges, agent: this.picked }), () => this.place >= 0);
+	takeOut = () => this.#act(this.queue.remove, () => this.place < 0);
 	/** Before it is queued the pick waits for it; then the queued item has it. */
 	pickAgent = async (key: string) => {
 		this.picked = agentOf(key, this.#pool, this.picked);

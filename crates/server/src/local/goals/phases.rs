@@ -19,8 +19,6 @@ pub(super) struct Whose {
     standing: HashMap<String, (String, Option<String>)>,
     /// The issues and lanes in the work queue.
     queued: HashSet<(Option<String>, Option<i64>)>,
-    /// The repositories whose point of contact fills the queue.
-    orchestrated: Vec<String>,
 }
 
 /// The inbox thread a goal waits on: one waiting for an answer whose last session message is one of the goal's
@@ -128,7 +126,6 @@ impl GoalsServer {
                 .map(|(goal, what, pr)| (goal, (what, pr)))
                 .collect(),
             queued: self.queued_owners().await?,
-            orchestrated: self.orchestrated().await?,
         })
     }
 
@@ -329,14 +326,12 @@ impl GoalsServer {
             Some(goal.issue_id.clone()).filter(|i| !i.is_empty()),
             Some(goal.lane_id).filter(|l| *l != 0),
         );
-        let queued = whose.queued.contains(&key) || self.busy.contains(id);
+        let queued = whose.queued.contains(&key);
         if groups.iter().all(|(_, s)| s == "not_started") {
-            let filled = whose
-                .orchestrated
-                .iter()
-                .any(|c| crate::local::terminals::same_folder(c, &goal.cwd));
-            return Ok(Work::NotStarted {
-                waits: queued || filled,
+            // Not `busy`: opening its pull request, its plan just approved, is no start.
+            return Ok(match self.starts.contains_key(id) && !queued {
+                true => Work::Starting,
+                false => Work::NotStarted { queued },
             });
         }
         if let Some((n, _)) = groups.iter().find(|(_, s)| s == "not_started") {
@@ -355,7 +350,7 @@ impl GoalsServer {
                 },
                 None => Work::Next {
                     n: *n,
-                    waits: queued,
+                    waits: queued || self.busy.contains(id),
                 },
             });
         }

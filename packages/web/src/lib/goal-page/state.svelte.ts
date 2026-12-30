@@ -7,17 +7,19 @@ import { ConnectError } from '@connectrpc/connect';
 import type { Tone } from '@anvil/design-system';
 import { untrack } from 'svelte';
 import { agentChoices, loadAi } from '#lib/ai.svelte.ts';
-import { goal, issue, work } from '#lib/api.ts';
+import { goal, issue as issues, work } from '#lib/api.ts';
 import { goalPhase } from '#lib/goalPhase.ts';
 import { inboxList } from '#lib/inbox.svelte.ts';
 import { proposals } from '#lib/issues.svelte.ts';
 import { prParams } from '#lib/links.ts';
 import { goalPrHref, prLabel } from '#lib/prLinks.ts';
+import { QueuePlace } from '#lib/queuePlace.svelte.ts';
 import { shown } from '#lib/shown.svelte.ts';
 import { stallLabel } from '#lib/stall.ts';
 import { Starter } from '#lib/starter.svelte.ts';
 import { reviewWaitsFor, sessions, showInDock } from '#lib/terminals.svelte.ts';
 import { GoalPhaseState, GoalPrs, GoalSetupBy, type GetGoalResponse, type GoalGroup } from '../../client/anvil/v1/goal_pb.ts';
+import type { Issue } from '../../client/anvil/v1/issue_pb.ts';
 import { kindsOf, openPrsOf } from './record.ts';
 import { waitOf } from './wait.ts';
 
@@ -109,8 +111,9 @@ export class GoalPage {
 	);
 	/** The session that sets it up, while one does: its own, or the repository's. */
 	readonly setupSession = $derived(this.g?.progress === 'setup' ? this.g.sessionId || this.card?.sessionId || this.talksWith?.id : undefined);
-	/** The goal's issue's Anvil key, read once per issue (not on each poll): a key, once set, never changes. */
-	issueKey = $state('');
+	/** The goal's issue, followed live; a lane's goal has none. */
+	issue = $state.raw<Issue>();
+	readonly issueKey = $derived(this.issue?.key ?? '');
 	readonly #issueId = $derived(this.g?.issueId ?? '');
 
 	/** The group Start goal / Resume goal starts, as Anvil pushes it (the session's header offers the same one). */
@@ -127,6 +130,13 @@ export class GoalPage {
 	readonly canFollowUp = $derived(this.g?.progress === 'ready' || this.g?.progress === 'done');
 	/** A change reaches the groups not started; the others keep the PR they have. */
 	readonly canPickPrs = $derived(this.g?.progress === 'ready' && !!this.got?.groups.some((x) => x.state === 'not_started'));
+	/** Approved and not started: the work queue takes it, as it is when its turn comes. */
+	readonly approved = $derived(this.g?.progress === 'ready' && !!this.got?.groups.every((x) => x.state === 'not_started'));
+	/** Its issue is marked ready for work; a lane's goal needs no mark. */
+	readonly marked = $derived(!!this.g?.laneId || !!this.issue?.ready);
+	readonly queue = new QueuePlace(() => ({ issueId: this.g?.issueId ?? '', laneId: this.g?.laneId ?? 0n }));
+	/** Its queue controls show, once its issue's mark is known. */
+	readonly queueable = $derived(this.approved && (!!this.g?.laneId || !!this.issue));
 	readonly #moving = $derived(this.g?.progress === 'setup' || this.g?.progress === 'ready');
 
 	/** The CLI and model of a session Start or Continue makes, for this goal (`id`): until the reader picks, the
@@ -199,18 +209,11 @@ export class GoalPage {
 		});
 		$effect(() => {
 			const id = this.#issueId;
-			this.issueKey = '';
+			this.issue = undefined;
 			if (!id) return;
-			let gone = false;
-			issue
-				.getIssue({ id })
-				.then((r) => {
-					if (!gone) this.issueKey = r.issue?.key ?? '';
-				})
-				.catch(() => {});
-			return () => {
-				gone = true;
-			};
+			const stop = new AbortController();
+			void this.#followIssue(id, stop.signal);
+			return () => stop.abort();
 		});
 		// Until the goal is over: read again every 5 s, so its phase, a step's verify (Checking…), what the gate runs and their
 		// results show as they happen. Not while the page is hidden; shown again, it reads at once.
@@ -228,6 +231,16 @@ export class GoalPage {
 		});
 	}
 
+	/** Lost, it is asked for again: the page shows the last it had. */
+	async #followIssue(id: string, signal: AbortSignal) {
+		while (!signal.aborted) {
+			try {
+				for await (const r of issues.watchIssue({ id }, { signal })) this.issue = r.issue?.issue;
+			} catch {
+				if (!signal.aborted) await new Promise((r) => setTimeout(r, 2000));
+			}
+		}
+	}
 	/** The goal as Anvil's database has it: waits for no forge. An answer for a goal the page left, or older than the one
 	 * it shows, is dropped. */
 	async #read() {
@@ -320,6 +333,10 @@ export class GoalPage {
 			const r = await goal.startGroup({ goalId: this.id, n, kind: starts ? this.cli : this.liveCli, model: starts && this.cli === 'pi' ? this.startModel : undefined });
 			showInDock(r.sessionId);
 		}, () => this.startable?.n !== n);
+	enqueue = (next: boolean) => this.#act(() => this.queue.add({ next }), () => this.queue.place >= 0);
+	takeOut = () => this.#act(this.queue.remove, () => this.queue.place < 0);
+	/** Only an issue marked ready for work can be queued. */
+	markReady = (ready: boolean) => this.#act(() => issues.setIssueReady({ id: this.#issueId, ready }), () => this.marked === ready);
 	groupDone = (n: number) => this.#act(() => goal.groupDone({ goalId: this.id, n }));
 	stopFinish = () => this.#act(() => goal.stopFinish({ goalId: this.id }));
 	/** A step was ticked: the page reads it. */

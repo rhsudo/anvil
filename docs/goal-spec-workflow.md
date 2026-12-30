@@ -225,6 +225,8 @@ Merge · Done, a card each across the top of the goal page (a one-shot has only 
 - **The current card** says what happens and whose turn it is: "The council is reading the plan. Nothing for you to do
   yet.", "Building group 3 of 11.". Only a line that starts "Your turn:" waits on the reader; it leads to what they
   decide, and only it is marked on the board and listed under the Overview's Needs you.
+- **"Queued"** shows only for a goal the work queue holds. An approved goal it doesn't hold is the reader's turn, with
+  Orchestrate on too: "Your turn: it isn't queued. Queue it, or start it now."
 - **A finished card** says how it ended ("31 facts accepted", "4 challenges, all answered"), one to come what starts it.
 - **The plan goes back** to Plan on the council's challenges and on the reader's denial. The council keeps what it said.
 - **A stopped phase says so:** a paused or ended session, a paused council, one that never reported.

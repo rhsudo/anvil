@@ -279,3 +279,36 @@ async fn goal_status_says_the_pages_words() {
     waiting(&a, &session, "plan").await;
     assert!(status().await.contains("(waits on the reader)"));
 }
+
+/// Only a goal the queue holds says "Queued": with Orchestrate on, an approved goal nobody queued is still the reader's.
+#[tokio::test]
+async fn queued_shows_only_for_a_goal_the_queue_holds() {
+    let a = setup().await;
+    repository(&a);
+    let (goal, issue) = ready_goal(&a).await;
+    let not = "Your turn: it isn't queued. Queue it, or start it now.";
+    now_is(&a, &goal, "Build", "YOUR_TURN", not).await;
+    let agents = json!({ "contact": "AGENT_KIND_CLAUDE", "contactDecides": true });
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "agents": agents } }),
+    )
+    .await;
+    let on = json!({ "cwd": a.work.path(), "on": true });
+    let r = a.ok("WorkService/SetOrchestration", on).await;
+    let contact = r["sessionId"].as_str().unwrap().to_owned();
+    now_is(&a, &goal, "Build", "YOUR_TURN", not).await;
+    let args = json!({ "goal": goal });
+    let said = mcp(&a.socket(), &a.token(), &contact, "goal_status", args).await;
+    assert!(said.contains(not), "{said}");
+
+    // Stopped (which ends Orchestrate too), so what is queued stays queued.
+    let stop = json!({ "cwd": a.work.path(), "control": "WORK_CONTROL_STOPPED" });
+    a.ok("WorkService/SetWorkControl", stop).await;
+    let item = json!({ "issueId": issue });
+    a.ok("WorkService/AddWork", item.clone()).await;
+    let queued = "Queued: it starts in its turn.";
+    now_is(&a, &goal, "Build", "CURRENT", queued).await;
+    a.ok("WorkService/RemoveWork", item).await;
+    now_is(&a, &goal, "Build", "YOUR_TURN", not).await;
+}

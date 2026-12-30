@@ -48,6 +48,11 @@ test('Queue as one-shot on the issue page; the Work queue page keeps the order, 
 	// A queued issue can't be queued again; a removed one can.
 	await page.goto(`/local/issue?id=${first}`);
 	await expect(page.getByTestId('queued')).toHaveText('Queued: number 2 in its repository, as a one-shot');
+	// Taken out here too, and back in at the end.
+	await page.getByRole('button', { name: 'Take out of the queue' }).click();
+	await expect(page.getByTestId('queued')).toHaveCount(0);
+	await page.getByRole('button', { name: 'Queue as one-shot', exact: true }).click();
+	await expect(page.getByTestId('queued')).toHaveText('Queued: number 2 in its repository, as a one-shot');
 	await page.goto(`/local/issue?id=${urgent}`);
 	await expect(page.getByRole('button', { name: 'Queue as one-shot' })).toBeVisible();
 	expect(errors).toEqual([]);
@@ -65,6 +70,22 @@ test('a dropped queue stream shows its error only until it reconnects', async ({
 	// The first test left two issues queued: they arrive once the stream reconnects.
 	await expect(page.getByTestId('work-item')).toHaveCount(2);
 	await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test("an issue's place in the queue comes back once its stream does", async ({ page }) => {
+	const id = (await (await api(page, 'IssueService/CreateIssue', { cwd: repo(), type: 'bug', title: 'Follow the queue', body: 'x' })).json()).issue.id as string;
+	await ready(page, id);
+	await api(page, 'WorkService/AddWork', { issueId: id, oneShot: true });
+	let down = true;
+	await streamsOverHttp(page);
+	await page.route('**/anvil.v1.WorkService/WatchWork', (route) => (down ? route.abort() : route.fallback()));
+	await page.goto(`/local/issue?id=${id}`);
+	const lost = page.getByText('Reconnecting to the work queue');
+	await expect(lost).toBeVisible();
+	down = false;
+	await expect(page.getByTestId('queued')).toHaveText('Queued: next in its repository, as a one-shot');
+	await expect(lost).toHaveCount(0);
+	await api(page, 'WorkService/RemoveWork', { issueId: id });
 });
 
 test('an issue not ready shows only Mark ready for work; marked, Queue as one-shot and Not ready appear, and Queue waits for an approved goal', async ({ page }) => {
@@ -97,6 +118,56 @@ test('an issue not ready shows only Mark ready for work; marked, Queue as one-sh
 	await mark.click();
 	for (const o of options) await expect(o).toBeVisible();
 	await expect(page.getByTestId('queued')).toHaveCount(0);
+});
+
+test('an approved goal is queued from its own page, and taken out there', async ({ page }) => {
+	test.setTimeout(120_000);
+	await setCommands(page, fake);
+	const dir = repo();
+	await setUpGoal(page, dir, []);
+	const url = page.url();
+	const { issueId } = (await (await api(page, 'GoalService/GetGoal', { id: new URL(url).searchParams.get('id') })).json()).goal;
+	const other = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'bug', title: 'Waits already', body: 'x' })).json()).issue.id as string;
+	await ready(page, other);
+	await api(page, 'WorkService/AddWork', { issueId: other, oneShot: true });
+	const place = page.getByTestId('queued');
+	const button = (name: string) => page.getByRole('button', { name, exact: true });
+
+	// Its mark cleared elsewhere reaches the open page: why it can't be queued, and the way on.
+	await expect(button('Queue')).toBeVisible();
+	await api(page, 'IssueService/SetIssueReady', { id: issueId, ready: false });
+	await expect(page.getByTestId('queue-not-ready')).toHaveText("It isn't marked ready for work, so it can't be queued.");
+	await expect(button('Queue')).toHaveCount(0);
+	await button('Mark ready for work').click();
+	await button('Queue').click();
+	await expect(place).toHaveText('Queued: number 2 in its repository');
+	await expect(page.locator('[data-testid="phase"][aria-current="step"]')).toContainText('Queued: it starts in its turn.');
+	await expect(button('Start goal with Claude Code')).toBeVisible();
+	await place.click();
+	await expect(page).toHaveURL(/\/work$/);
+	await expect(page.getByRole('region', { name: basename(dir), exact: true }).getByTestId('work-item')).toHaveText([/Waits already/, /Add the file/]);
+
+	await page.goto(url);
+	await button('Take out of the queue').click();
+	await expect(place).toHaveCount(0);
+	await button('Queue next').click();
+	await expect(place).toHaveText('Queued: next in its repository');
+	await page.getByRole('link', { name: 'Its issue', exact: true }).click();
+	await expect(page).toHaveURL(new RegExp(`/local/issue\\?id=${issueId}$`));
+	await expect(place).toHaveText('Queued: next in its repository');
+
+	// The goal's page asks for its issue again when that stream is lost.
+	let down = true;
+	await streamsOverHttp(page);
+	await page.route('**/anvil.v1.IssueService/WatchIssue', (route) => (down ? route.abort() : route.fallback()));
+	const refused = page.waitForEvent('requestfailed', (r) => r.url().endsWith('/WatchIssue'));
+	await page.goto(url);
+	await refused;
+	await expect(page.getByTestId('goal-state')).toBeVisible();
+	await expect(page.getByRole('link', { name: 'Its issue', exact: true })).toHaveCount(0);
+	down = false;
+	await expect(page.getByRole('link', { name: 'Its issue', exact: true })).toBeVisible();
+	for (const id of [issueId, other]) await api(page, 'WorkService/RemoveWork', { issueId: id });
 });
 
 test("Follow-up on a goal page: the saved issue doesn't join the queue, and the inbox says to set up its goal or queue it as a one-shot", async ({ page }) => {

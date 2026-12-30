@@ -16,6 +16,7 @@
 	import IssueState from '#lib/IssueState.svelte';
 	import { assistant } from '#lib/mode.svelte.ts';
 	import PiModel from '#lib/PiModel.svelte';
+	import QueueControls from '#lib/QueueControls.svelte';
 	import Stats from '#lib/Stats.svelte';
 	import Title from '#lib/Title.svelte';
 	import { ICONS, STATE_TONES, STATE_WORDS } from './activity.ts';
@@ -24,7 +25,7 @@
 	let { view }: { view: IssuePage } = $props();
 
 	const { got, error, streamError, goals, live, approved, startable, workable, oneShots, mode, starter, openPr, busy } = $derived(view);
-	const { place, queuedOneShot, runningGoal, readerMerges, picked, agentOptions, linking, localPrs, copied, views, byState, newest, groups, commenting } = $derived(view);
+	const { place, runningGoal, readerMerges, picked, agentOptions, linking, localPrs, copied, views, byState, newest, groups, commenting } = $derived(view);
 
 	/** The issue whose title and text are being edited: another one never opens in its editor. */
 	let editing = $state('');
@@ -168,22 +169,17 @@
 					{#if workable}
 						<PanelSection title="Queue" id="issue.queue">
 							<div class="flex flex-col gap-2.5" role="group" aria-label="Queue">
-								{#if place >= 0}<a data-testid="queued" class="{caption} hover:text-foreground" href={resolve('/work')}>{place === 0 ? 'Running from the work queue' : `Queued: ${place === 1 ? 'next' : `number ${place}`} in its repository`}{queuedOneShot && assistant() ? ', as a one-shot' : ''}</a>{/if}
-								{#if view.groomed}<p class="m-0 {caption}" data-testid="issue-groomed">Ready for work: {view.groomed}</p>{/if}
-								<div class="flex flex-wrap items-center gap-1.5">
-									{#if !i.ready}<button type="button" class={btn('secondary')} disabled={busy} onclick={press(() => view.markReady(true))}>Mark ready for work</button>{/if}
-									{#if !i.ready && runningGoal}<a data-testid="still-running" class="{caption} hover:text-foreground hover:underline" href="{resolve('/local/goal')}?id={encodeURIComponent(runningGoal)}">Still running: end its goal to stop it</a>{/if}
-									{#if (i.ready || place >= 0) && place < 0}
-										<!-- An approved goal runs as it is when its turn comes. -->
-										{#if approved}
-											<button type="button" class={btn('secondary')} disabled={busy} onclick={press(() => view.enqueue(false))}>Queue</button>
-											<button type="button" class={btn('ghost')} disabled={busy} onclick={press(() => view.enqueue(true))}>Queue next</button>
-										{/if}
-										{#if oneShots && !live && assistant()}<button type="button" class={btn('ghost')} title="One group, no interview or facts" disabled={busy} onclick={press(() => view.enqueue(false, true))}>Queue as one-shot</button>{/if}
+								<QueueControls {view}>
+									{#snippet notes()}
+										{#if view.groomed}<p class="m-0 {caption}" data-testid="issue-groomed">Ready for work: {view.groomed}</p>{/if}
+										{#if !i.ready && runningGoal}<a data-testid="still-running" class="{caption} hover:text-foreground hover:underline" href="{resolve('/local/goal')}?id={encodeURIComponent(runningGoal)}">Still running: end its goal to stop it</a>{/if}
+										{#if i.ready && place < 0 && !approved && !oneShots && assistant()}<p class="m-0 {caption}" data-testid="queue-needs-goal">A Work or Idea issue queues once you have set up its goal: its interview, facts and plan.</p>{/if}
+									{/snippet}
+									{#if i.ready}
+										{#if place < 0 && oneShots && !live && assistant()}<button type="button" class={btn('ghost')} title="One group, no interview or facts" disabled={busy} onclick={press(() => view.enqueue(false, true))}>Queue as one-shot</button>{/if}
+										<button type="button" class={btn('ghost')} title="Only an issue marked ready can be queued" disabled={busy} onclick={press(() => view.markReady(false))}>Not ready</button>
 									{/if}
-									{#if i.ready}<button type="button" class={btn('ghost')} title="Only an issue marked ready can be queued" disabled={busy} onclick={press(() => view.markReady(false))}>Not ready</button>{/if}
-								</div>
-								{#if i.ready && place < 0 && !approved && !oneShots && assistant()}<p class="m-0 {caption}" data-testid="queue-needs-goal">A Work or Idea issue queues once you have set up its goal: its interview, facts and plan.</p>{/if}
+								</QueueControls>
 								{#if i.ready || place >= 0}
 									<Checkbox
 										full

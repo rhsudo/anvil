@@ -11,6 +11,7 @@
 	import { fences } from '#lib/diagrams/fences.ts';
 	import { compact } from '#lib/duration.ts';
 	import { assistant } from '#lib/mode.svelte.ts';
+	import QueueControls from '#lib/QueueControls.svelte';
 	import TopBar from '#lib/shell/TopBar.svelte';
 	import Stats from '#lib/Stats.svelte';
 	import Title from '#lib/Title.svelte';
@@ -33,7 +34,6 @@
 
 	const sheetOpen = $derived(menu || editing || view.choosing || view.linking || !!moves.pending);
 	const startWords = $derived(view.mode === 'setup' ? 'Set up goal' : 'One-shot');
-	const places = $derived(place === 0 ? 'Running from the work queue' : `Queued: ${place === 1 ? 'next' : `number ${place}`} in its repository`);
 
 	function edit() {
 		if (!issue) return;
@@ -130,25 +130,17 @@
 				<section class={section} aria-label="Queue">
 					{@render head('Queue')}
 					<div class="px-4 pb-3">
-						{#if place >= 0}<a data-testid="queued" class={link} href={resolve('/work')}>{places}{view.queuedOneShot && assistant() ? ', as a one-shot' : ''}</a>{/if}
-						{#if view.groomed}<p class={quiet} data-testid="issue-groomed">Ready for work: {view.groomed}</p>{/if}
-						{#if !i.ready && view.runningGoal}<a data-testid="still-running" class={link} href="{resolve('/local/goal')}?id={encodeURIComponent(view.runningGoal)}">Still running: end its goal to stop it</a>{/if}
-						{#if i.ready && place < 0 && !view.approved && !view.oneShots && assistant()}<p class={quiet} data-testid="queue-needs-goal">A Work or Idea issue queues once you have set up its goal: its interview, facts and plan.</p>{/if}
-						<div class="flex flex-wrap gap-2.5 pt-2">
-							{#if !i.ready}
-								<button type="button" class={phone.btn('primary')} disabled={view.busy} onclick={press(() => view.markReady(true))}>Mark ready for work</button>
-							{:else}
-								{#if place < 0}
-									<!-- An approved goal runs as it is when its turn comes. -->
-									{#if view.approved}
-										<button type="button" class={phone.btn('primary')} disabled={view.busy} onclick={press(() => view.enqueue(false))}>Queue</button>
-										<button type="button" class={phone.btn()} disabled={view.busy} onclick={press(() => view.enqueue(true))}>Queue next</button>
-									{/if}
-									{#if view.oneShots && !view.live && assistant()}<button type="button" class={phone.btn()} disabled={view.busy} onclick={press(() => view.enqueue(false, true))}>Queue as one-shot</button>{/if}
-								{/if}
+						<QueueControls {view} phone>
+							{#snippet notes()}
+								{#if view.groomed}<p class={quiet} data-testid="issue-groomed">Ready for work: {view.groomed}</p>{/if}
+								{#if !i.ready && view.runningGoal}<a data-testid="still-running" class={link} href="{resolve('/local/goal')}?id={encodeURIComponent(view.runningGoal)}">Still running: end its goal to stop it</a>{/if}
+								{#if i.ready && place < 0 && !view.approved && !view.oneShots && assistant()}<p class={quiet} data-testid="queue-needs-goal">A Work or Idea issue queues once you have set up its goal: its interview, facts and plan.</p>{/if}
+							{/snippet}
+							{#if i.ready}
+								{#if place < 0 && view.oneShots && !view.live && assistant()}<button type="button" class={phone.btn()} disabled={view.busy} onclick={press(() => view.enqueue(false, true))}>Queue as one-shot</button>{/if}
 								<button type="button" class={phone.btn()} disabled={view.busy} onclick={press(() => view.markReady(false))}>Not ready</button>
 							{/if}
-						</div>
+						</QueueControls>
 					</div>
 					{#if i.ready || place >= 0}
 						<div class={phone.fields}>

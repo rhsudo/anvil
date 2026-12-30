@@ -117,12 +117,11 @@ async function end(page: Page, dir: string) {
 test('what the goal waits for comes first with its button', async ({ page }) => {
 	test.setTimeout(300_000);
 	const { dir, session, goal } = await ready(page);
-	const says = async (head: string | RegExp, words: string | RegExp, act?: string) => {
+	const says = async (head: string | RegExp, words: string | RegExp, ...acts: string[]) => {
 		await expect(waits(page)).toContainText(head);
 		await expect(page.getByTestId('goal-waits')).toHaveText(words);
 		const taps = waits(page).locator('a, button');
-		if (act) await expect(taps).toHaveText([act]);
-		else await expect(taps).toHaveCount(0);
+		await expect(taps).toHaveText(acts);
 		// Before the phases, the groups and everything else.
 		const top = async (what: ReturnType<Page['locator']>) => (await what.boundingBox())!.y;
 		expect(await top(waits(page))).toBeLessThan(await top(page.getByTestId('phase-row')));
@@ -130,10 +129,10 @@ test('what the goal waits for comes first with its button', async ({ page }) => 
 	};
 
 	// A group that can start: one tap starts it in the goal's live session.
-	await says('Next · group 1 of 2', 'Virtual list', 'Start goal with Claude Code');
+	await says('Next · group 1 of 2', 'Virtual list', 'Queue', 'Queue next', 'Start goal with Claude Code');
 	await expect(title(page)).toHaveText('Faster reviews');
 	await fits(page, 'a goal ready to start');
-	await waits(page).getByRole('button').tap();
+	await button(page, 'Start goal with Claude Code').tap();
 	await expect(page).toHaveURL(new RegExp(`/local/terminal\\?id=${session}`));
 	await expect.poll(async () => (await get(page, goal)).groups[0].state).toBe('running');
 	await open(page, goal);
@@ -194,6 +193,61 @@ test('what the goal waits for comes first with its button', async ({ page }) => 
 		await expect(waits(page)).toHaveCount(0);
 	}
 	await ok(page, 'SettingsService/SetMode', { mode: 'MODE_ASSISTANT' });
+	await end(page, dir);
+});
+
+test('an approved goal is queued from its own page', async ({ page }) => {
+	test.setTimeout(150_000);
+	const { dir, goal } = await ready(page);
+	const { issueId } = (await get(page, goal)).goal;
+	const other = (await ok(page, 'IssueService/CreateIssue', { cwd: dir, type: 'bug', title: 'Waits already', body: 'x' })).issue.id as string;
+	await ok(page, 'WorkService/AddWork', { issueId: other, oneShot: true });
+	await ok(page, 'IssueService/SetIssueReady', { id: issueId, ready: false });
+	await open(page, goal);
+	const place = page.getByTestId('queued');
+
+	// Not ready: why, and the way on.
+	await expect(waits(page)).toContainText("It isn't marked ready for work, so it can't be queued.");
+	await expect(button(page, 'Queue')).toHaveCount(0);
+	await button(page, 'Mark ready for work').tap();
+	await button(page, 'Queue').tap();
+	await expect(place).toHaveText('Queued: number 2 in its repository');
+	await expect(page.locator('[data-testid="phase"][aria-current="step"]')).toContainText('Queued: it starts in its turn.');
+	await expect(button(page, 'Start goal with Claude Code')).toBeVisible();
+	await fits(page, 'a queued goal');
+	await place.tap();
+	await expect(page).toHaveURL('/work');
+	await expect(page.getByTestId('work-item').filter({ hasText: 'Faster reviews' })).toBeVisible();
+
+	await open(page, goal);
+	await button(page, 'Take out of the queue').tap();
+	await expect(place).toHaveCount(0);
+	await expect(page.locator('[data-testid="phase"][aria-current="step"]')).toContainText("it isn't queued");
+	await button(page, 'Queue next').tap();
+	await expect(place).toHaveText('Queued: next in its repository');
+	// Its issue says the same, one tap away.
+	await page.getByRole('link', { name: 'Its issue', exact: true }).tap();
+	await expect(page).toHaveURL(`/local/issue?id=${issueId}`);
+	await expect(place).toHaveText('Queued: next in its repository');
+	for (const id of [issueId, other]) await ok(page, 'WorkService/RemoveWork', { issueId: id });
+	await end(page, dir);
+});
+
+test("the issue's key at the top of its goal's page opens the issue", async ({ page }) => {
+	const dir = repo(PLAN);
+	await ok(page, 'LocalService/AddRepo', { path: dir });
+	await agents(page);
+	const { project } = await ok(page, 'IssueService/CreateProject', { name: 'Taps', prefix: 'TAP' });
+	await ok(page, 'IssueService/LinkProjectRepo', { projectId: project.id, path: dir });
+	const { issue } = await ok(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Faster reviews', body: 'x' });
+	await ok(page, 'GoalService/StartSetup', { issueId: issue.id, kind: 'claude' });
+	await open(page, (await goalFor(page, issue.id))!);
+	const key = page.getByRole('link', { name: 'TAP-1', exact: true });
+	await expect(key).toBeVisible();
+	expect((await key.boundingBox())!.y).toBeLessThan((await waits(page).boundingBox())!.y);
+	await fits(page, "a goal with its issue's key");
+	await key.tap();
+	await expect(page).toHaveURL(`/local/issue?id=${issue.id}`);
 	await end(page, dir);
 });
 

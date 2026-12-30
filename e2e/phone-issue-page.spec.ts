@@ -345,7 +345,10 @@ test('an issue is marked ready, given an agent and queued', async ({ page }) => 
 	await expect(queued).toHaveText('Queued: next in its repository');
 	await page.goto(`/local/issue?id=${goals[0]}`);
 	await expect(queued).toHaveText('Queued: number 2 in its repository');
-	for (const issueId of goals) await ok(page, 'WorkService/RemoveWork', { issueId });
+	await button(page, 'Take out of the queue').tap();
+	await expect(queued).toHaveCount(0);
+	await expect(button(page, 'Queue')).toBeVisible();
+	await ok(page, 'WorkService/RemoveWork', { issueId: goals[1] });
 	await api(page, 'TerminalService/StopAllTerminals', {});
 	await api(page, 'LocalService/RemoveRepo', { path: dir });
 });

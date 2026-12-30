@@ -18,6 +18,7 @@
 	import PhaseRow from '#lib/PhaseRow.svelte';
 	import PiModel from '#lib/PiModel.svelte';
 	import { localPr, prHref, prLabel } from '#lib/prLinks.ts';
+	import QueueControls from '#lib/QueueControls.svelte';
 	import SessionPanels from '#lib/SessionPanels.svelte';
 	import { stallLabel } from '#lib/stall.ts';
 	import Stats from '#lib/Stats.svelte';
@@ -60,7 +61,7 @@
 	<!-- A breadcrumb bar, as on the issue page: the title is the page's own heading, below; the goal's actions at its right. -->
 	<div class={toolbar}>
 		<BackLink list="/goals" />
-		{#if issueKey}<span class="text-muted-foreground" aria-hidden="true">/</span><span class="font-mono text-[13px]">{issueKey}</span>{/if}
+		{#if view.issue}<span class="text-muted-foreground" aria-hidden="true">/</span><a class="text-[13px] underline {issueKey ? 'font-mono' : ''}" href="{resolve('/local/issue')}?id={encodeURIComponent(view.issue.id)}" title={view.issue.title}>{issueKey || 'Its issue'}</a>{/if}
 		<span class={toolbarSpacer}></span>
 		{#if waiting && checking === id}<span role="status" class="text-[13px] text-muted-foreground">Checking its pull requests…</span>{/if}
 		{#if canFollowUp}
@@ -120,12 +121,14 @@
 								{#if next}
 									<!-- The goal starts (or resumes) at its next group; each group that closes starts the next in the same session. -->
 									<div class={nextRow} data-testid="goal-start">
-										<div class={nextWords}><span class="text-[12px] text-muted-foreground">Next · group {next.n} of {got.groups.length}</span><span class="text-[15px]">{next.title}</span></div>
+										<div class={nextWords}><span class="text-[12px] text-muted-foreground">Next · group {next.n} of {got.groups.length}</span><span class="text-[15px]">{next.title}</span>
+											<!-- Queueing is the usual next step, so Start comes second. -->
+											{#if view.queueable}<div class="pt-2" role="group" aria-label="Queue"><QueueControls {view} /></div>{/if}</div>
 										{#if g.startsSession}
 											{#if cli === 'pi'}<PiModel bind:value={() => startModel, view.pickModel} disabled={busy} />{/if}
-											<SplitButton label="{verb} goal with {kindLabel(cli)}" items={cliItems} disabled={busy} onclick={press(() => view.startGroup(next.n))} />
+											<SplitButton variant={view.queueable ? 'secondary' : 'primary'} label="{verb} goal with {kindLabel(cli)}" items={cliItems} disabled={busy} onclick={press(() => view.startGroup(next.n))} />
 										{:else}
-											<button type="button" class={btn('primary')} disabled={busy} title="Goes on in the goal's work session" onclick={press(() => view.startGroup(next.n))}>{verb} goal with {kindLabel(liveCli)}</button>
+											<button type="button" class={btn(view.queueable ? 'secondary' : 'primary')} disabled={busy} title="Goes on in the goal's work session" onclick={press(() => view.startGroup(next.n))}>{verb} goal with {kindLabel(liveCli)}</button>
 										{/if}
 									</div>
 								{/if}

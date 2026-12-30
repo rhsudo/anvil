@@ -168,8 +168,10 @@ pub enum Who {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Work {
-    /// Nothing started; `waits`: the queue or the point of contact starts it, not the reader.
-    NotStarted { waits: bool },
+    /// Nothing started; `queued`: the work queue holds it.
+    NotStarted { queued: bool },
+    /// Its first group is being started.
+    Starting,
     /// Group `n` runs; `planned` once it has steps.
     Group {
         n: i64,
@@ -425,13 +427,14 @@ fn build_now(b: &Build) -> [Card; 3] {
     };
     let of = |n: i64| format!("group {n} of {}", b.groups);
     let build = match &b.work {
-        Work::NotStarted { waits: true } => {
+        Work::NotStarted { queued: true } => {
             card(Phase::Build, Current, "Queued: it starts in its turn.")
         }
-        Work::NotStarted { waits: false } => card(
+        Work::Starting => card(Phase::Build, Current, "The goal is starting."),
+        Work::NotStarted { queued: false } => card(
             Phase::Build,
             YourTurn,
-            "Your turn: start the goal, or queue it.",
+            "Your turn: it isn't queued. Queue it, or start it now.",
         ),
         Work::Group {
             n,
@@ -877,8 +880,18 @@ mod tests {
             )
         );
         let at = |work| build_at(build(work, vec![])).1;
-        assert_eq!(at(Work::NotStarted { waits: false }), YourTurn);
-        assert_eq!(at(Work::NotStarted { waits: true }), Current);
+        let says = |work| build_at(build(work, vec![])).2;
+        // Only a goal the queue holds says "Queued".
+        let (queued, not) = (true, false);
+        assert_eq!(at(Work::NotStarted { queued: not }), YourTurn);
+        assert_eq!(
+            says(Work::NotStarted { queued: not }),
+            "Your turn: it isn't queued. Queue it, or start it now."
+        );
+        assert_eq!(at(Work::NotStarted { queued }), Current);
+        assert!(says(Work::NotStarted { queued }).starts_with("Queued:"));
+        assert_eq!(at(Work::Starting), Current);
+        assert_eq!(says(Work::Starting), "The goal is starting.");
         assert_eq!(at(Work::Next { n: 4, waits: false }), YourTurn);
         assert_eq!(at(Work::Next { n: 4, waits: true }), Current);
         // The pull request a line names is linked.
@@ -978,7 +991,7 @@ mod tests {
 
     #[test]
     fn a_one_shot_shows_only_the_phases_it_has() {
-        let b = build(Work::NotStarted { waits: true }, vec![]);
+        let b = build(Work::NotStarted { queued: true }, vec![]);
         let names = |row: Vec<Card>| row.iter().map(|c| c.phase.name()).collect::<Vec<_>>();
         assert_eq!(
             names(phases(&seen(None, Some(b)))),
