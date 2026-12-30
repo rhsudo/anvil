@@ -538,7 +538,8 @@ impl Db {
         Ok(())
     }
 
-    /// The lane `lane` (0: none) checked to be the issue's repository's.
+    /// The lane `lane` (0: none) checked to be the issue's repository's, and not archived unless the issue is in it
+    /// already: its priority can still change.
     pub(super) async fn lane_for(
         &self,
         issue: &Issue,
@@ -554,6 +555,12 @@ impl Db {
         if path != self.issue_repo(issue).await? {
             return Err(AppError::Invalid(format!(
                 "Lane {} is another repository's.",
+                found.name
+            )));
+        }
+        if found.archived && found.id != issue.lane_id {
+            return Err(AppError::Precondition(format!(
+                "{} is archived: restore it first.",
                 found.name
             )));
         }

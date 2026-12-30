@@ -2510,6 +2510,41 @@ async fn lane_progress_counts_done_and_lead_time() {
     );
 }
 
+/// An issue can't be moved into an archived lane (a window open since before still lists it); one already there can
+/// still have its priority changed, and a restored lane takes issues again.
+#[tokio::test]
+async fn lane_archived_refuses_an_issue_moved_in() {
+    let a = setup().await;
+    let work = checkout("");
+    let lane = new_lane(&a.base, work.path(), "Done lane").await;
+    let inside = new_issue(&a.base, work.path(), "Finished").await;
+    let other = new_issue(&a.base, work.path(), "Other").await;
+    let set = |id: &str, priority: &str| json!({ "id": id, "laneId": lane, "priority": priority });
+    ok(&a.base, "IssueService/SetIssueLane", set(&inside, "")).await;
+    close(&a.base, &inside).await;
+    ok(&a.base, "IssueService/ArchiveLane", json!({ "id": lane })).await;
+
+    let r = refused(&a.base, "IssueService/SetIssueLane", set(&other, "high")).await;
+    assert!(
+        r.contains("Done lane is archived: restore it first."),
+        "{r}"
+    );
+    assert_eq!(planning(&a.base, &other).await, ("".into(), "".into()));
+
+    ok(&a.base, "IssueService/SetIssueLane", set(&inside, "low")).await;
+    assert_eq!(
+        planning(&a.base, &inside).await,
+        ("Done lane".into(), "low".into())
+    );
+
+    ok(&a.base, "IssueService/RestoreLane", json!({ "id": lane })).await;
+    ok(&a.base, "IssueService/SetIssueLane", set(&other, "high")).await;
+    assert_eq!(
+        planning(&a.base, &other).await,
+        ("Done lane".into(), "high".into())
+    );
+}
+
 /// An archived lane leaves the list and every agent's lane by name (issue_set_lane, issue_create), and is listed after
 /// the others, marked, when archived lanes are asked for. Its issues keep it, its events stay, and the order the
 /// reader set survives a restart.
