@@ -119,7 +119,7 @@ An approval condition (a step with `condition: true` in `group_status`, or under
 - **issue_find** finds Anvil issues by key, id prefix or title words, with each one's id, type, state and lane (Inbox for none), and its priority when set. **issue_list** lists this repository's issues, filtered by lane name (Anvil's own lanes), state, type and goal. **issue_history** (by key, id or prefix), **issue_comment** and **issue_set_state** read and change one. Closing needs evidence; parking needs a reason.
 - **issue_link_pr** links a pull request to an issue. Link every PR that does part of an issue's work, not only this group's (Close links that one): the issue closes when all its linked PRs have merged.
 - **ci_status** shows the checks on Forgejo for your pushed branch head (or a PR number), and **job_log** one job's log, or one step of it. Anvil reads them for you.
-- **review_status** shows a PR's AI review (or this folder's local review) and whether it ran on the current head; **review_findings** its findings as markdown. Read only: the reader starts reviews.
+- **review_status** shows a PR's AI review (or this folder's local review, or with `path` another worktree's local review) and whether it ran on the current head; **review_findings** its findings as markdown. Read only: the reader starts reviews.
 
 ## 5. Finish
 

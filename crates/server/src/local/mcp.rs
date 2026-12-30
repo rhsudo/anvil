@@ -1267,12 +1267,15 @@ fn ledger_tools() -> Vec<Tool> {
         ),
         tool(
             "review_status",
-            "The AI review of a pull request, or of this session's folder (a local review): running, failed, done or \
-             none, and the last finished review's head sha, time, model and verdict. Read-only: the reader starts a \
-             review on the PR page. Poll it to watch a running review.",
+            "The AI review of a pull request, or a local review (this session's folder, or the worktree `path` names): \
+             running, failed, done or none, and the last finished review's head sha, time, model and verdict. \
+             Read-only: the reader starts a review on the PR page. Poll it to watch a running review.",
             json!({
                 "type": "object",
-                "properties": { "pr": { "type": "integer", "description": "A pull request number in this repository; leave out for this folder's local review." } }
+                "properties": {
+                    "pr": { "type": "integer", "description": "A pull request number in this repository; leave out for a local review." },
+                    "path": { "type": "string", "description": "A worktree of this repository, by its absolute path: its local review. Leave out for this session's folder." }
+                }
             }),
         ),
         tool(
@@ -1290,11 +1293,15 @@ fn ledger_tools() -> Vec<Tool> {
         ),
         tool(
             "review_findings",
-            "The AI review's findings as markdown (the PR page's Copy as Markdown), with the head sha it reviewed and \
-             whether the head has moved since. While a review runs, what is there so far, marked unfinished.",
+            "The AI review's findings as markdown (the PR page's Copy as Markdown), of the review \
+             `review_status` reads, with the head sha it reviewed and whether the head has moved since. While \
+             a review runs, what is there so far, marked unfinished.",
             json!({
                 "type": "object",
-                "properties": { "pr": { "type": "integer", "description": "A pull request number in this repository; leave out for this folder's local review." } }
+                "properties": {
+                    "pr": { "type": "integer", "description": "A pull request number in this repository; leave out for a local review." },
+                    "path": { "type": "string", "description": "A worktree of this repository, by its absolute path: its local review. Leave out for this session's folder." }
+                }
             }),
         ),
     ]
@@ -2976,13 +2983,20 @@ impl Mcp {
         self.goals.wait_for(from, session, &cwd, wait).await
     }
 
-    /// The review the review tools read: `pr` in the folder's Forgejo repository, or the folder's local review.
+    /// The review the review tools read: `pr` in the folder's Forgejo repository, or the local review of the folder, or
+    /// of the worktree of its repository `path` names.
     async fn review_ref(
         &self,
         cwd: &str,
         args: &serde_json::Value,
     ) -> Result<(String, u64), AppError> {
+        let path = &args["path"];
         if let Some(n) = pr_arg(args)? {
+            if !path.is_null() {
+                return Err(AppError::Invalid(
+                    "Name pr or path, not both: path reads a worktree's local review.".into(),
+                ));
+            }
             let repo = self.issues.repo(cwd).await?;
             if repo.is_empty() {
                 return Err(AppError::Precondition(
@@ -2992,8 +3006,13 @@ impl Mcp {
             }
             return Ok((repo, n));
         }
+        let folder = if path.is_null() {
+            cwd.to_owned()
+        } else {
+            own_worktree(cwd, path).await?
+        };
         let r = crate::proto::anvil::v1::LocalRef {
-            path: cwd.to_owned(),
+            path: folder,
             mode: "all".into(),
             ..Default::default()
         };
@@ -3041,6 +3060,27 @@ fn pr_arg(args: &serde_json::Value) -> Result<Option<u64>, AppError> {
             ))
         }),
     }
+}
+
+/// The root of the worktree `path` is in, refused unless it is one of the repository `cwd` is in.
+async fn own_worktree(cwd: &str, path: &serde_json::Value) -> Result<String, AppError> {
+    use crate::local::{expand_home, prs::main_checkout, terminals::same_folder, top_level};
+    let named = expand_home(
+        path.as_str().unwrap_or_default().trim(),
+        dirs::home_dir().as_deref(),
+    );
+    if !std::path::Path::new(&named).is_absolute() {
+        return Err(AppError::Invalid(format!(
+            "path must be a worktree's absolute path, not {path}."
+        )));
+    }
+    let root = top_level(&named).await?;
+    if !same_folder(&main_checkout(&root).await?, &main_checkout(cwd).await?) {
+        return Err(AppError::Invalid(format!(
+            "{named} is not a worktree of this session's repository."
+        )));
+    }
+    Ok(root)
 }
 
 fn live(g: &crate::proto::anvil::v1::Goal) -> bool {

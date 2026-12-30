@@ -670,54 +670,68 @@ async fn a_run_outlives_its_ipc_watcher() {
     assert!(t.settled(&pr).await["result"].is_object());
 }
 
+/// An ordinary terminal session in `T::repo`, calling Anvil's tools as its CLI does.
+struct Agent {
+    socket: PathBuf,
+    token: String,
+    session: String,
+}
+
+impl Agent {
+    async fn start(t: &T) -> Agent {
+        anvil_server::local::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
+        let socket = t.dir.path().join("anvil.sock");
+        let actors = &t.a.actors;
+        anvil_server::local::mcp::serve(&socket, actors).unwrap();
+        actors.terminals.cli().write(&socket).unwrap();
+        t.a.call(
+            "SettingsService/UpdateSettings",
+            json!({ "settings": { "terminals": { "claudeCommand": "sh -c 'exec cat' fake" } } }),
+        )
+        .await;
+        let r =
+            t.a.call(
+                "TerminalService/StartTerminal",
+                json!({ "kind": "claude", "cwd": t.repo, "prompt": "", "purpose": "" }),
+            )
+            .await;
+        Agent {
+            socket,
+            token: std::fs::read_to_string(t.dir.path().join("cli/mcp-key")).unwrap(),
+            session: r["session"]["id"].as_str().unwrap().to_owned(),
+        }
+    }
+
+    async fn request(&self, method: &str, mut params: Value) -> Value {
+        params["_meta"] = json!({ "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                                  "io.modelcontextprotocol/clientCapabilities": {} });
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+        mcp_relay(&self.socket, Some(&self.token), &self.session, &body)
+            .await
+            .unwrap()
+    }
+
+    /// The tool's text, and whether it refused.
+    async fn call(&self, name: &str, args: Value) -> (String, bool) {
+        let r = self
+            .request("tools/call", json!({ "name": name, "arguments": args }))
+            .await;
+        let text = r["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{r}"));
+        (text.to_owned(), r["result"]["isError"] == true)
+    }
+}
+
 /// `review_status` and `review_findings` (goals/terminal-agents-can-read-a-pr-s-ai-revie): an ordinary terminal
 /// session reads its folder's AI review, missing, running, done and reviewed at an older head; never starting one.
 #[tokio::test]
 async fn a_terminal_agent_reads_its_folders_ai_review() {
-    anvil_server::local::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
     let t = setup(&[("FAKE_PI_DELAY_MS", "1500".into())]).await;
-    let socket = t.dir.path().join("anvil.sock");
-    let actors = &t.a.actors;
-    anvil_server::local::mcp::serve(&socket, actors).unwrap();
-    actors.terminals.cli().write(&socket).unwrap();
-    t.a.call(
-        "SettingsService/UpdateSettings",
-        json!({ "settings": { "terminals": { "claudeCommand": "sh -c 'exec cat' fake" } } }),
-    )
-    .await;
-    let r =
-        t.a.call(
-            "TerminalService/StartTerminal",
-            json!({ "kind": "claude", "cwd": t.repo, "prompt": "", "purpose": "" }),
-        )
-        .await;
-    let session = r["session"]["id"].as_str().unwrap().to_owned();
-    let token = std::fs::read_to_string(t.dir.path().join("cli/mcp-key")).unwrap();
-    let meta = json!({ "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                       "io.modelcontextprotocol/clientCapabilities": {} });
-    let tool = |name: &str| {
-        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                           "params": { "name": name, "arguments": {}, "_meta": meta } });
-        let (socket, token, session) = (socket.clone(), token.clone(), session.clone());
-        async move {
-            let r = mcp_relay(&socket, Some(&token), &session, &body)
-                .await
-                .unwrap();
-            r["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap_or_else(|| panic!("{r}"))
-                .to_owned()
-        }
-    };
+    let agent = Agent::start(&t).await;
+    let tool = async |name: &str| agent.call(name, json!({})).await.0;
 
-    let list = mcp_relay(
-        &socket,
-        Some(&token),
-        &session,
-        &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": { "_meta": meta } }),
-    )
-    .await
-    .unwrap();
+    let list = agent.request("tools/list", json!({})).await;
     let names = list["result"]["tools"].to_string();
     assert!(
         names.contains("\"review_status\"") && names.contains("\"review_findings\""),
@@ -763,4 +777,54 @@ async fn a_terminal_agent_reads_its_folders_ai_review() {
     std::fs::write(t.repo.join("a.txt"), "changed after the review\n").unwrap();
     let r = tool("review_findings").await;
     assert!(r.contains(&format!("head {head} (an older head")), "{r}");
+}
+
+/// ANVIL-359: `path` names another worktree of the session's repository, whose local review the tools then read; any
+/// other folder is refused.
+#[tokio::test]
+async fn a_terminal_agent_reads_a_local_review_of_another_worktree() {
+    let t = setup(&[]).await;
+    let agent = Agent::start(&t).await;
+    let second = t.dir.path().canonicalize().unwrap().join("second");
+    let second = second.to_str().unwrap();
+    git(&t.repo, &["worktree", "add", "-qb", "other", second]);
+    let inside = Path::new(second).join("sub");
+    std::fs::create_dir(&inside).unwrap();
+    let linked = t.dir.path().join("linked");
+    std::os::unix::fs::symlink(second, &linked).unwrap();
+
+    let pr = json!({"local": {"path": second, "mode": "all", "base": ""}});
+    t.start(&pr, "standard").await;
+    t.settled(&pr).await;
+    let md =
+        t.a.call("AiReviewService/GetReviewMarkdown", json!({"pr": pr}))
+            .await;
+    for path in [second, inside.to_str().unwrap(), linked.to_str().unwrap()] {
+        let (r, refused) = agent.call("review_status", json!({"path": path})).await;
+        assert!(!refused && r.starts_with("done.\n"), "{path}: {r}");
+        let (r, refused) = agent.call("review_findings", json!({"path": path})).await;
+        assert!(
+            !refused && r.ends_with(md["text"].as_str().unwrap()),
+            "{path}: {r}"
+        );
+    }
+
+    let elsewhere = t.dir.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let theirs = repo(&elsewhere);
+    for name in ["review_status", "review_findings"] {
+        // The session's own folder has no review.
+        let (r, _) = agent.call(name, json!({})).await;
+        assert!(r.starts_with("none: no AI review yet"), "{r}");
+        for (args, why) in [
+            (json!({"path": theirs}), "not a worktree of this session's"),
+            (json!({"path": elsewhere}), "not inside a Git repository"),
+            (json!({"path": "."}), "absolute path"),
+            (json!({"path": 7}), "absolute path"),
+            (json!({"path": second, "pr": 1}), "not both"),
+        ] {
+            let (r, refused) = agent.call(name, args.clone()).await;
+            assert!(refused && r.contains(why), "{name} {args}: {r}");
+        }
+    }
 }
