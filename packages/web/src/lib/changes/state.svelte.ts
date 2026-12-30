@@ -83,7 +83,8 @@ export class Changes {
 	/** The files that had been read when `files` were first compared: only those ask what changed, so that one marked during
 	 * this visit doesn't fold while it is read. */
 	#came = $state.raw<{ files: PrFile[]; paths: string[] }>();
-	readonly cameBack = (path: string) => !!this.#came?.paths.includes(path);
+	readonly came = $derived.by(() => this.#came?.paths ?? []);
+	readonly cameBack = (path: string) => this.came.includes(path);
 
 	/** The line above the files, once some of them had been read when the page opened: what it says, and the files it counts. */
 	readonly since = $derived.by(() => {

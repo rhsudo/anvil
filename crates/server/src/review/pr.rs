@@ -65,6 +65,7 @@ use crate::local::{self, LocalRef};
 use crate::otp::{Ctx, GenServer, Handle, HandleCall, INFINITY, Reply};
 use crate::proto::anvil::v1 as pb;
 use crate::review::fix_check::Fixer;
+use crate::review::hidden::is_lock_change;
 use crate::review::moves::{self, PrMoves};
 use crate::review::queue::{Account, MarkRead, QueueActor, convert};
 use crate::review::since::{self, Compared, ComparedFiles, GetSinceRead, Reading, ReviewAt, Since};
@@ -79,7 +80,7 @@ use anvil_core::diff::viewed::{content_key, file_mark, symbol_mark};
 use anvil_core::pr::checks::{NoRerun, PrCheck, can_rerun, failed, strip_ansi};
 
 /// A PR with its diff, at one head commit.
-pub(crate) struct Loaded {
+pub struct Loaded {
     pub(crate) member: ReviewMember,
     /// The commit the diff is taken from: the old side of a file is read here.
     pub(crate) merge_base: String,
@@ -163,6 +164,7 @@ casts!(PrActor, Cast {});
 
 requests!(PrActor, Call {
     GetPr => Result<pb::GetPrResponse, AppError>, timeout = INFINITY;
+    GetLoaded => Result<Arc<Loaded>, AppError>, timeout = INFINITY;
     GetFileParts => Result<pb::GetFilePartsResponse, AppError>, timeout = INFINITY;
     SetViewed => Result<pb::SetViewedResponse, AppError>, timeout = INFINITY;
     GetMoves => Result<pb::GetMovesResponse, AppError>, timeout = INFINITY;
@@ -380,6 +382,7 @@ fn file_proto(f: &ChangedFile) -> pb::PrFile {
         binary: f.binary,
         has_patch: f.patch.is_some(),
         unchanged_move: is_unchanged_move(f),
+        lock_file: is_lock_change(f),
         lock: lock_summary(&f.filename, f.patch.as_deref().unwrap_or_default())
             .map(|s| pb::LockSummary {
                 line: s.line,
@@ -875,6 +878,12 @@ async fn merged_base_ci(
     })
 }
 
+/// The PR as its diffs show it: read once, for `hidden`.
+pub struct GetLoaded {
+    pub repo: String,
+    pub number: u64,
+}
+
 pub struct GetFileParts {
     pub repo: String,
     pub number: u64,
@@ -1323,6 +1332,29 @@ impl HandleCall<GetPr> for PrActor {
                         .unwrap_or_default(),
                     ..Default::default()
                 })
+            }
+        })
+    }
+}
+
+impl HandleCall<GetLoaded> for PrActor {
+    async fn handle_call(&mut self, msg: GetLoaded, _: &Ctx<Self>) -> Reply<Self, GetLoaded> {
+        let key = format!("{}#{}", msg.repo, msg.number);
+        let cached = self.diffs.get(&key).cloned();
+        let forges = self.forges.clone();
+        Reply::then(async move {
+            let result = match cached {
+                Some(c) => Ok(c),
+                None => match source(&forges, &msg.repo).await {
+                    Ok(f) => load(&f, &msg.repo, msg.number, None).await,
+                    Err(e) => Err(e),
+                },
+            };
+            move |act: &mut PrActor| {
+                if let Ok(loaded) = &result {
+                    act.diffs.insert(key, loaded.clone());
+                }
+                result
             }
         })
     }

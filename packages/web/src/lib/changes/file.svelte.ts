@@ -8,9 +8,9 @@ import { pr } from '#lib/api.ts';
 import type { Quiet } from '#lib/appearance.ts';
 import { sliceLines, type SliceNote } from '#lib/diff.svelte.ts';
 import { markJump } from '#lib/here.ts';
-import { isLockFile } from '#lib/lockFiles.ts';
-import { answersFor, review, setNoise, setSymbols, unticking, type Place, type PrRef } from '#lib/review.svelte.ts';
+import { answersFor, openHidden, review, setNoise, setSymbols, unticking, type Place, type PrRef } from '#lib/review.svelte.ts';
 import { distanceOf, queued } from '#lib/structureQueue.ts';
+import { readKey } from './hidden.ts';
 import type { Crumb, DefinitionReveal, DiffHunk, DiffPart, FileNoise, GapReveal, PrFile, SinceRead, SymbolRow } from '../../client/anvil/v1/pr_pb.ts';
 
 /** How many hidden lines one tap on a gap's arrow shows. */
@@ -51,15 +51,18 @@ export class FileDiff {
 	#structure = $state(false);
 	/** The file's structure has arrived (crumbs resolved, outline read): tests wait on it rather than on time. */
 	structured = $state(false);
-	/** Quiet hunks the reader opened (their keys), or "file" for an all-quiet file. */
-	#shownNoise = $state<string[]>([]);
+	#ownOpened = $state<string[]>([]);
+	/** What the reader opened of what this diff hides (`hidden.ts` names the keys): kept with the review, so that the list of
+	 * hidden changes opens them too; a commit's here. */
+	readonly #opened = $derived.by(() => (this.#commit ? this.#ownOpened : (review.opened[this.file.path] ?? [])));
+	/** The quiet ones among them. A string: a hunk read before opens without asking for the file again. */
+	readonly #shownNoise = $derived.by(() => this.#opened.filter((k) => k === 'file' || /^h\d/.test(k)).join(' '));
 	/** An unchanged rename the reader asked to see. */
-	whole = $state(false);
+	readonly whole = $derived.by(() => this.#opened.includes('whole'));
 	noise = $state<FileNoise>();
-	readonly quietHidden = $derived.by(() => !!this.noise?.allHidden && !this.#shownNoise.includes('file'));
+	readonly quietHidden = $derived.by(() => !!this.noise?.allHidden && !this.#opened.includes('file'));
 	/** A lock file is quiet until the reader opens it: not even asked for, so a big one costs nothing. */
-	lockShown = $state(false);
-	readonly lockHidden = $derived.by(() => isLockFile(this.file.path) && !this.lockShown);
+	readonly lockHidden = $derived.by(() => this.file.lockFile && !this.#opened.includes('lock'));
 	parts = $state<DiffPart[]>([]);
 	/** The parts that show: none while the whole file is quiet and hidden. */
 	readonly shown = $derived.by(() => (this.quietHidden ? [] : this.parts));
@@ -67,8 +70,6 @@ export class FileDiff {
 	since = $state<SinceRead>();
 	/** Derived, so that a mark on any other file, or on this one, doesn't ask for it again. */
 	readonly #unticking = $derived.by(() => !!this.#of().cameBack && unticking(this.file.path));
-	/** Hunks read before that the reader opened, by key. */
-	#openedRead = $state<string[]>([]);
 	/** `shown`, each run of hunks read before as one row, with the gaps no hunk that shows is beside. */
 	readonly rows = $derived.by(() => {
 		const parts = this.shown;
@@ -100,7 +101,7 @@ export class FileDiff {
 
 	/** A hunk read before folds, unless the reader opened it, jumped into it, or it holds a comment. */
 	#folds(hunk: DiffHunk): boolean {
-		if (!hunk.readBefore || this.whole || this.#openedRead.includes(hunk.key)) return false;
+		if (!hunk.readBefore || this.whole || this.#opened.includes('file') || this.#opened.includes(readKey(hunk.key))) return false;
 		const kept = this.#of().spots().split(' ');
 		const aim = review.aims[this.file.path];
 		const aimed = (l: string) => aim && l.startsWith('after:') && Number(l.slice(6)) >= aim.start && Number(l.slice(6)) <= aim.end;
@@ -125,7 +126,7 @@ export class FileDiff {
 			collapsed: [...this.#collapsed],
 			structure: this.#structure,
 			quiet: { ...quiet },
-			shownNoise: [...this.#shownNoise],
+			shownNoise: this.#shownNoise.split(' ').filter(Boolean),
 			moves,
 			whole: this.whole,
 			sinceRead: cameBack,
@@ -142,7 +143,7 @@ export class FileDiff {
 			.then(async (r) => {
 				if (!current) return;
 				// What showed as new stays open once it is marked read.
-				if (this.since) this.showRead(this.parts.flatMap(({ part }) => (part.case === 'hunk' && !part.value.readBefore ? [part.value] : [])));
+				if (r.since) this.showRead(r.parts.flatMap(({ part }) => (part.case === 'hunk' && !part.value.readBefore ? [part.value] : [])));
 				this.parts = r.parts;
 				this.since = r.since;
 				this.status = r.gapStatus;
@@ -179,10 +180,13 @@ export class FileDiff {
 	readonly reveal = (gap: number, direction: string) => () => (this.#clicks = [...this.#clicks, { gap, direction }]);
 	readonly show = (r: DefinitionReveal) => (this.#shows = [...this.#shows, { reveal: { ...r }, afterReveals: this.#clicks.length }]);
 	readonly collapse = (scope: string) => (this.#collapsed = [...this.#collapsed, scope]);
-	/** Opens a quiet hunk by its key, or the whole quiet file (`file`), for the rest of the visit. */
-	readonly showQuiet = (key: string) => (this.#shownNoise = [...this.#shownNoise, key]);
+	/** Opens what is hidden by its keys, for the rest of the visit. */
+	readonly open = (...keys: string[]) => {
+		if (this.#commit) this.#ownOpened = [...this.#ownOpened, ...keys];
+		else openHidden(this.file.path, keys);
+	};
 	/** Opens a run of hunks read before, for the rest of the visit. */
-	readonly showRead = (run: DiffHunk[]) => (this.#openedRead = [...this.#openedRead, ...run.map((h) => h.key)]);
+	readonly showRead = (run: DiffHunk[]) => this.open(...run.map((h) => readKey(h.key)));
 	/** A crumb's jump: show its definition if part of it is hidden, then mark it where it is. */
 	readonly jump = async (crumb: Crumb) => {
 		review.aims[this.file.path] = { start: crumb.start, end: crumb.start };

@@ -14,12 +14,14 @@
 	import { placeOf } from '#lib/typed.ts';
 	import type { PrFile, SymbolRow } from '../../client/anvil/v1/pr_pb.ts';
 	import PhoneFile from './PhoneFile.svelte';
+	import PhoneHidden from './PhoneHidden.svelte';
 	import type { Changes } from './state.svelte.ts';
 	import { filesUnder, folderTree, symbolIcon, symbolTint, type Folder } from './tree.svelte.ts';
 
 	let { changes, head, reread }: { changes: Changes; head?: Snippet; /** After a refused review: the pull request as it is now. */ reread?: () => unknown } = $props();
 
 	const { files, shown, tree, finish, after, open, first, viewedCount: done } = $derived(changes);
+	let hiding = $state(false);
 	const outdated = $derived(changes.commit ? [] : outdatedThreads());
 	const stray = $derived(changes.commit ? [] : strayDrafts());
 	const s = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
@@ -119,6 +121,7 @@
 				<input class={phone.searchInput} type="search" placeholder="Find a file" aria-label="Find a file" autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={changes.filter} />
 			</label>
 			<p class={quiet} data-testid="viewed-count">{done} of {s(files.length, 'file')} viewed{finish.drafts && !changes.commit ? ` · ${s(finish.drafts, 'unsent comment')}` : ''}</p>
+			{#if !changes.commit}<button type="button" class={phone.btn('default', true)} aria-haspopup="dialog" onclick={() => (hiding = true)}>Hidden changes</button>{/if}
 			{#if changes.since}
 				<div class="flex items-center gap-2" data-testid="since-read">
 					<p class="{quiet} min-w-0 flex-1" role="status">{changes.since.text}</p>
@@ -154,6 +157,10 @@
 		</div>
 	{/if}
 {/if}
+
+<PhoneSheet title="Hidden changes" flush bind:open={hiding}>
+	{#if hiding}<PhoneHidden of={{ prRef: changes.prRef, files, cameBack: changes.came, jump: changes.jump }} done={() => (hiding = false)} />{/if}
+</PhoneSheet>
 
 <PhoneSheet title="Finish review" flush bind:open={finish.open}>
 	<p class="px-4 pb-3 text-muted-foreground">{done} of {s(files.length, 'file')} viewed. {finish.sends}{finish.intoText ? ` ${finish.intoText === 1 ? 'One goes' : `${finish.intoText} go`} into the review’s text: written on an earlier commit, or not on a line of the diff.` : ''}</p>

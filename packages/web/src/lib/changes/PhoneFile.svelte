@@ -4,11 +4,11 @@
 -->
 <script lang="ts">
 	import { Icon, PhoneSheet, PhoneSwitch, phone } from '@anvil/design-system';
-	import { QUIET_KINDS } from '#lib/appearance.ts';
 	import { phoneAppearance, savePhoneAppearance } from '#lib/diff.svelte.ts';
 	import TopBar from '#lib/shell/TopBar.svelte';
 	import type { PrFile } from '../../client/anvil/v1/pr_pb.ts';
 	import PhoneDiff from './PhoneDiff.svelte';
+	import PhoneHidden from './PhoneHidden.svelte';
 	import { anchor, type Changes } from './state.svelte.ts';
 
 	let { changes, file }: { changes: Changes; file: PrFile } = $props();
@@ -68,19 +68,7 @@
 <PhoneSheet title="Diff options" flush bind:open={options}>
 	<div class={phone.fields}>
 		<PhoneSwitch label="Viewed" help={name} checked={viewed} onchange={(on: boolean) => changes.mark(file.path, on)} />
-		<!-- A commit's diff hides nothing. -->
-		{#each changes.commit ? [] : QUIET_KINDS as k (k.key)}
-			{@const covered = k.key === 'whitespace' && phoneAppearance.quiet.formatting}
-			<PhoneSwitch
-				label={k.label}
-				help={covered ? 'Included in formatting' : undefined}
-				checked={covered || phoneAppearance.quiet[k.key]}
-				disabled={covered}
-				onchange={(on: boolean) => {
-					phoneAppearance.quiet[k.key] = on;
-					savePhoneAppearance();
-				}}
-			/>
-		{/each}
 	</div>
+	<!-- A commit's diff hides nothing by a switch, and isn't read against what was read. -->
+	{#if options && !changes.commit}<PhoneHidden of={{ prRef: changes.prRef, files: changes.files, cameBack: changes.came, jump: changes.jump }} done={() => (options = false)} />{/if}
 </PhoneSheet>

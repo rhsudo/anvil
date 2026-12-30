@@ -2,6 +2,7 @@
 
 pub mod comments;
 pub mod fix_check;
+pub mod hidden;
 pub mod moves;
 pub mod pr;
 pub mod pr_actions;

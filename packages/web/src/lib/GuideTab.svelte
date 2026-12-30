@@ -218,7 +218,7 @@
 			<div class="-mx-6 mt-4 border-t border-[var(--ds-line)] [&>*]:h-auto [&>*]:py-1.5">
 				<PaneTitle title="Guide">
 					<div class="flex items-center gap-1.5 font-sans text-[length:var(--type-control)] font-normal tracking-normal normal-case text-foreground">
-						<DiffLayoutBar />
+						<DiffLayoutBar of={{ prRef, files: guide.files, cameBack: [], jump }} />
 						<button type="button" class={btn()} onclick={() => setSections(!sectionsOpen)}>{sectionsOpen ? 'Collapse sections' : 'Expand sections'}</button>
 						<button type="button" class={btn()} onclick={() => setAll(allKeys, !anyOpen)}>{anyOpen ? 'Collapse files' : 'Expand files'}</button>
 						<button type="button" class={btn()} aria-pressed={startCollapsed} title="Open every guide with its diffs folded" onclick={() => setStartCollapsed(!startCollapsed)}

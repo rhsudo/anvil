@@ -38,7 +38,7 @@
 		<p class={words}>Binary file not shown.</p>
 	{:else if file.unchangedMove && !whole}
 		<p class={words}>Renamed from {file.previousPath}; its contents are unchanged.</p>
-		<div class={bar}><button type="button" class={control} onclick={() => (diff.whole = true)}>Show file</button></div>
+		<div class={bar}><button type="button" class={control} onclick={() => diff.open('whole')}>Show file</button></div>
 	{:else if !file.hasPatch && !whole}
 		<p class={words}>No changes to show (renamed or mode change only).</p>
 	{/if}
@@ -48,7 +48,7 @@
 	{#if lockHidden}
 		<div class={bar} data-testid="quiet-lock">
 			<div class="min-w-0 flex-1 py-2">Lock file · <LockWords {file} /></div>
-			<button type="button" class={control} onclick={() => (diff.lockShown = true)}>Show changes</button>
+			<button type="button" class={control} onclick={() => diff.open('lock', 'file')}>Show changes</button>
 		</div>
 	{:else if loading && !parts.length && code}
 		<p class={words} role="status">Loading…</p>
@@ -56,7 +56,7 @@
 	{#if quietHidden && noise}
 		<div class={bar} data-testid="quiet-file">
 			<span class="flex-1">{noise.label} · {noise.changes} {noise.changes === 1 ? 'change' : 'changes'}, {lines(noise.lines)}</span>
-			<button type="button" class={control} onclick={() => diff.showQuiet('file')}>Show changes</button>
+			<button type="button" class={control} onclick={() => diff.open('file')}>Show changes</button>
 		</div>
 	{:else if items.length}
 		<div class={bar} data-testid="outline">
@@ -106,7 +106,7 @@
 				{#if hunk.noiseLabel}
 					<div class={bar} data-testid="quiet-hunk">
 						<span class="flex-1">{hunk.noiseLabel}</span>
-						<button type="button" class={control} onclick={() => diff.showQuiet(hunk.key)}>Show {lines(hunk.noiseLines)}</button>
+						<button type="button" class={control} onclick={() => diff.open(hunk.key)}>Show {lines(hunk.noiseLines)}</button>
 					</div>
 				{:else}
 					<TakenBack list={hunk.takenBack} class="text-[12px]" />

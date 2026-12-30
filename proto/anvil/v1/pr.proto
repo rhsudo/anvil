@@ -21,6 +21,8 @@ service PrService {
   // Each file against what the reader last read of it: by its last Viewed mark or their last submitted review,
   // whichever is later.
   rpc GetSinceRead(GetSinceReadRequest) returns (GetSinceReadResponse);
+  // Every change the diff hides from the reader and why, before they open any: read from the same parts it draws.
+  rpc GetHidden(GetHiddenRequest) returns (GetHiddenResponse);
   // The Summary tab: the description rendered and sanitized, then one timeline of pushes, reviews, comments and
   // events, oldest first. Cached per head and update time.
   rpc GetSummary(GetSummaryRequest) returns (GetSummaryResponse);
@@ -97,6 +99,7 @@ message PrFile {
   bool unchanged_move = 9; // renamed with its contents unchanged (the diff's similarity index 100%)
   // A lock file, for its bar: what changed in it. Unset for any other file, and one that can't be read whole.
   LockSummary lock = 10;
+  bool lock_file = 11; // a package manager's file with changed lines: one bar until opened, whether or not `lock` could be read
 }
 
 // What changed in a lock file, read from its diff.
@@ -258,6 +261,32 @@ message GetSinceReadRequest {
 }
 message GetSinceReadResponse {
   repeated SinceRead files = 1; // every file of the PR, in its order
+}
+
+message GetHiddenRequest {
+  PrRef pr = 1;
+  QuietFilter quiet = 2; // the quiet changes the reader hides
+  repeated string came_back = 3; // files whose hunks read before fold (asked with `since_read`)
+}
+message GetHiddenResponse {
+  uint32 changed = 1; // changed lines of the whole PR, added and deleted
+  repeated HiddenChange hidden = 2; // in the order of the files
+}
+
+// One hunk or whole file the diff hides.
+message HiddenChange {
+  string path = 1;
+  string reason = 2; // quiet | lock-file | read-before | renamed
+  string label = 3; // Formatting only, Lock file, Read before…
+  string key = 4; // the hunk (`DiffHunk.key`); empty for the whole file
+  bool read_before = 5; // a hunk that also folds as read before: a quiet one needs both opened
+  uint32 lines = 6; // changed lines hidden, added and deleted
+  string range_label = 7; // L120–148, for a hunk
+  // The hunk's lines on each side, or those of the whole file's first hunk, context included; an end before its start is a side without lines.
+  uint32 old_start = 8;
+  uint32 old_end = 9;
+  uint32 new_start = 10;
+  uint32 new_end = 11;
 }
 
 message DiffGapBar {

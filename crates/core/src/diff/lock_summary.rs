@@ -9,7 +9,8 @@
 //!
 //! Dropped: `go.mod` (no lock file), line numbers, and folding by risk (a lock file is one bar whatever is in it).
 //! Added: pnpm 9's `name@1.0.0: {}`, a package without dependencies.
-//! A line removed from `go.sum` is no risk: Go then stops or asks its checksum database, and `go mod tidy` removes them.
+//! A line removed from `go.sum` is not named: `go mod tidy` removes them routinely. Go checks a missing one against its
+//! checksum database, except for private modules or with that database off (go.dev/ref/mod).
 //! shortcut: a package is "new" when the patch shows no older entry of it, so a second copy of one the file has
 //! elsewhere counts too; compare whole files if that misleads.
 
@@ -27,6 +28,12 @@ macro_rules! re {
             LazyLock::new(|| Regex::new($pattern).expect("a valid pattern"));
         &*RE
     }};
+}
+
+/// A file a package manager writes, by its name: a diff shows it as one bar until asked.
+pub fn is_lock_file(path: &str) -> bool {
+    re!(r"(?:\.lock|\.lockb|-lock\.json|-lock\.yaml|\.lockfile|^go\.sum|^packages\.lock\.json)$")
+        .is_match(path.rsplit('/').next().unwrap_or(path))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1523,6 +1530,32 @@ fn summarize(mut parsed: Parsed) -> Option<LockSummary> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lock_files_are_known_by_name_and_their_manifests_are_not() {
+        for p in [
+            "Cargo.lock",
+            "ui/package-lock.json",
+            "yarn.lock",
+            "pnpm-lock.yaml",
+            "bun.lockb",
+            "go.sum",
+            "a/flake.lock",
+            "gradle.lockfile",
+            "a/packages.lock.json",
+        ] {
+            assert!(is_lock_file(p), "{p}");
+        }
+        for p in [
+            "Cargo.toml",
+            "package.json",
+            "src/lock.ts",
+            "go.mod",
+            "docs/locking.md",
+        ] {
+            assert!(!is_lock_file(p), "{p}");
+        }
+    }
 
     /// Git's patch of two texts, three lines of context.
     fn patch(before: &str, after: &str) -> String {

@@ -208,7 +208,7 @@ const PRESS_EXCEPTIONS: [RegExp, string][] = [
 	[/^onStar: /, 'an optimistic action: the page shows it at once (optimistic.ts)'],
 	[/^(onAction|onQueue|onRemove|onClear|onrefresh): /, "the component's own buttons go through press (design-system.test.ts, SyncLine)"],
 	[/\bloadPresets\(|\breadSection\(|^toggleSearch$/, 'opens something, and only reads for it'],
-	[/^\(\) => (show\(r\)|inbox\.(toggleTag|pickMention)\(s(\.id)?\)|\(\(commentOpen = false\).*)$/, 'calls nothing: another function has its name']
+	[/\bhidden\.show\(r\)|^\(\) => (show\(r\)|inbox\.(toggleTag|pickMention)\(s(\.id)?\)|\(\(commentOpen = false\).*)$/, 'calls nothing: another function has its name']
 ];
 
 void test('a button that calls Anvil goes through press', () => {

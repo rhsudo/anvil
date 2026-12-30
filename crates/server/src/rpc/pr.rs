@@ -4,6 +4,16 @@ use super::*;
 const LIVE_EVERY: Duration = Duration::from_secs(2);
 const IDLE_EVERY: Duration = Duration::from_secs(15);
 
+fn quiet_filter(q: Option<&QuietFilter>) -> NoiseFilter {
+    q.map_or(NO_NOISE_FILTER, |q| NoiseFilter {
+        whitespace: q.whitespace,
+        formatting: q.formatting,
+        comments: q.comments,
+        imports: q.imports,
+        sorted_imports: q.sorted_imports,
+    })
+}
+
 /// What a log stream has sent: each step's text length, the steps that finished, the whole log's length.
 #[derive(Default)]
 struct Following {
@@ -625,16 +635,7 @@ impl PrService for PrSvc {
                 collapsed: r.collapsed,
                 structure: r.structure,
                 moves: r.moves,
-                quiet: r
-                    .quiet
-                    .as_option()
-                    .map_or(NO_NOISE_FILTER, |q| NoiseFilter {
-                        whitespace: q.whitespace,
-                        formatting: q.formatting,
-                        comments: q.comments,
-                        imports: q.imports,
-                        sorted_imports: q.sorted_imports,
-                    }),
+                quiet: quiet_filter(r.quiet.as_option()),
                 shown_noise: r.shown_noise,
                 whole: r.whole,
                 commit: Some(r.commit).filter(|c| !c.is_empty()),
@@ -655,6 +656,21 @@ impl PrService for PrSvc {
         let response = self
             .actor
             .send(GetSinceRead { repo, number })
+            .await
+            .map_err(unavailable)?
+            .map_err(app_error)?;
+        Response::ok(response)
+    }
+
+    async fn get_hidden(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetHiddenRequest>,
+    ) -> ServiceResult<GetHiddenResponse> {
+        let r = request.to_owned_message();
+        let (repo, number) = pr_ref(r.pr.as_option())?;
+        let quiet = quiet_filter(r.quiet.as_option());
+        let response = hidden(&self.actor, repo, number, quiet, &r.came_back)
             .await
             .map_err(unavailable)?
             .map_err(app_error)?;

@@ -52,7 +52,7 @@
 	{:else if file.unchangedMove && !whole}
 		<div class="{bar} pl-3">
 			<span>Renamed from {file.previousPath}; its contents are unchanged.</span>
-			<button type="button" class={control} onclick={() => (diff.whole = true)}>Show file</button>
+			<button type="button" class={control} onclick={() => diff.open('whole')}>Show file</button>
 		</div>
 	{:else if !file.hasPatch && !whole}
 		<p class="px-3 py-2 text-[length:var(--type-caption)] text-[#a9b4c2]">No changes to show (renamed or mode change only).</p>
@@ -66,7 +66,7 @@
 		<div class="{bar} py-1 pl-3" data-testid="quiet-lock">
 			<span class="flex-none">Lock file</span>
 			<LockWords {file} />
-			<button type="button" class="{control} flex-none" onclick={() => (diff.lockShown = true)}>Show changes</button>
+			<button type="button" class="{control} flex-none" onclick={() => diff.open('lock', 'file')}>Show changes</button>
 		</div>
 	{:else if (file.hasPatch || whole) && !error && !file.binary && !(file.unchangedMove && !whole) && !structured}
 		<!-- The outline's place, kept until the structure pass fills it (two files at a time), so the code doesn't jump. -->
@@ -81,7 +81,7 @@
 		<div class="{bar} pl-3" data-testid="quiet-file">
 			<span>{noise.label}</span>
 			<span class="tabular-nums">{noise.changes} {noise.changes === 1 ? 'change' : 'changes'}, {lines(noise.lines)}</span>
-			<button type="button" class={control} onclick={() => diff.showQuiet('file')}>Show changes</button>
+			<button type="button" class={control} onclick={() => diff.open('file')}>Show changes</button>
 		</div>
 	{:else if items.length}
 		<!-- Under the file header, sticky with it; the hunk headers stick below it. Its chips wrap, up to four lines, then
@@ -179,7 +179,7 @@
 					<!-- Every change of the hunk is quiet and hidden: a bar, opened for the rest of the visit. -->
 					<div class="{bar} pl-3" data-testid="quiet-hunk">
 						<span>{hunk.noiseLabel}</span>
-						<button type="button" class={control} onclick={() => diff.showQuiet(hunk.key)}
+						<button type="button" class={control} onclick={() => diff.open(hunk.key)}
 							>Show {lines(hunk.noiseLines)}</button
 						>
 					</div>

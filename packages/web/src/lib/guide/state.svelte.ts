@@ -44,7 +44,8 @@ export class Guide {
 	readonly #of: () => GuideOf;
 	readonly prRef = $derived.by(() => this.#of().prRef);
 	readonly #follow = $derived.by(() => this.#of().follow);
-	readonly fileOf = (path: string) => this.#of().files.find((f) => f.path === path);
+	readonly files = $derived.by(() => this.#of().files);
+	readonly fileOf = (path: string) => this.files.find((f) => f.path === path);
 
 	/** The state as the server last sent it. */
 	now = $state<WatchGuideResponse>();

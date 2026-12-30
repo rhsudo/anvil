@@ -2,7 +2,10 @@
 <script lang="ts">
 	import { Button, SegmentedControl } from '@anvil/design-system';
 	import { appearance, saveAppearance } from './diff.svelte.ts';
+	import type { HiddenOf } from './changes/hidden.svelte.ts';
 	import QuietChip from './QuietChip.svelte';
+
+	let { of }: { of: HiddenOf } = $props();
 
 	function choose(layout: string) {
 		appearance.layout = layout === 'split' ? 'split' : 'unified';
@@ -15,7 +18,7 @@
 </script>
 
 <div class="flex items-center gap-1.5" role="group" aria-label="Layout">
-	<QuietChip />
+	<QuietChip {of} />
 	<SegmentedControl
 		label="Unified or split"
 		value={appearance.layout}

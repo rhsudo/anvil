@@ -122,7 +122,7 @@
 					>{files.length} {files.length === 1 ? 'file' : 'files'} · <span class="text-[color:var(--code-added)]">+{additions}</span>
 					<span class="text-[color:var(--code-deleted)]">−{deletions}</span></span
 				>
-				{#if !prRef.local || prRef.index}<ReviewBar finish={changes.finish} />{/if}<DiffLayoutBar />
+				{#if !prRef.local || prRef.index}<ReviewBar finish={changes.finish} />{/if}<DiffLayoutBar of={{ prRef, files, cameBack: changes.came, jump }} />
 				<Button pressed={oneFile} title="Show one file at a time, with Previous and Next under it" onclick={() => changes.setOneFile(!oneFile)}>One file</Button>
 			</div>
 		</PaneTitle>

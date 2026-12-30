@@ -48,7 +48,9 @@ export const review: {
 	answers: Record<string, number>;
 	/** Per file, the new lines last jumped to: a hunk read before that has one of them opens. */
 	aims: Record<string, { start: number; end: number }>;
-} = $state({ files: {}, ticks: [], folded: {}, answers: {}, aims: {} });
+	/** Per file, what the reader opened of what its diff hides, for the visit (keys: `changes/hidden.ts`). */
+	opened: Record<string, string[]>;
+} = $state({ files: {}, ticks: [], folded: {}, answers: {}, aims: {}, opened: {} });
 
 let nextId = 0;
 
@@ -59,7 +61,10 @@ export function resetReview() {
 	review.folded = {};
 	review.answers = {};
 	review.aims = {};
+	review.opened = {};
 }
+
+export const openHidden = (path: string, keys: string[]) => (review.opened[path] = [...(review.opened[path] ?? []).filter((k) => !keys.includes(k)), ...keys]);
 
 /** Whether a file's diff is folded to its header: a file ticked Viewed as a whole folds, unticked it opens again; a
  * file the PR opens with Viewed starts folded. Ticking its symbols one by one leaves it open. */

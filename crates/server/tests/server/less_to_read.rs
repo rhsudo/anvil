@@ -510,3 +510,108 @@ async fn extracted_and_inlined_code_names_its_other_end() {
         assert!(!dimmed(&r, "movedLines").is_empty(), "{path}: {r}");
     }
 }
+
+#[tokio::test]
+async fn everything_hidden_is_listed_with_its_reason() {
+    let body = |edit: &dyn Fn(usize) -> Option<&'static str>| -> String {
+        (1..=30)
+            .map(|n| match edit(n) {
+                Some(line) => format!("{line}\n"),
+                None => format!("let v{n} = {n};\n"),
+            })
+            .collect()
+    };
+    let before = body(&|n| (n == 5).then_some("// one"));
+    // A comment at line 5, code at line 25.
+    let mixed = body(&|n| match n {
+        5 => Some("// two"),
+        25 => Some("let v25 = 0;"),
+        _ => None,
+    });
+    let comment = body(&|n| (n == 5).then_some("// two"));
+    let moved = body(&|_| None);
+    let p = Pr::of(&[
+        ("Cargo.lock", Some("a\n"), Some("b\nc\n")),
+        ("old.txt", Some(&moved), None),
+        ("new.txt", None, Some(&moved)),
+        ("old/yarn.lock", Some(&mixed), None),
+        ("new/yarn.lock", None, Some(&mixed)),
+        ("src/all.ts", Some(&before), Some(&comment)),
+        ("src/mixed.ts", Some(&before), Some(&mixed)),
+        ("src/read.txt", Some(&before), Some(&mixed)),
+    ])
+    .await;
+    let r = p.call("PrService/GetPr", json!({})).await;
+    let files = r["files"].as_array().unwrap();
+    let locks: Vec<_> = files.iter().filter(|f| f["lockFile"] == true).collect();
+    // A lock file renamed as it was has one bar, the rename's.
+    assert_eq!(locks.len(), 1, "{r}");
+    assert_eq!(locks[0]["path"], "Cargo.lock");
+    let list = async |quiet: Value, came_back: Value| {
+        let body = json!({"quiet": quiet, "cameBack": came_back});
+        let r = p.call("PrService/GetHidden", body).await;
+        // 3 in the lock file, 2 in all.ts, 4 in each of the other two.
+        assert_eq!(r["changed"], 13, "{r}");
+        r["hidden"].as_array().cloned().unwrap_or_default()
+    };
+    let row = |h: &Value| {
+        let s = |k: &str| h[k].as_str().unwrap_or_default().to_owned();
+        let lines = h["lines"].as_u64().unwrap_or(0);
+        (s("path"), s("reason"), s("label"), s("key"), lines)
+    };
+    let is = |path: &str, reason: &str, label: &str, key: &str, lines: u64| {
+        (path.into(), reason.into(), label.into(), key.into(), lines)
+    };
+    let lock = is("Cargo.lock", "lock-file", "Lock file", "", 3);
+    let renamed =
+        ["new.txt", "new/yarn.lock"].map(|p| is(p, "renamed", "Renamed, unchanged", "", 0));
+    let [text, yarn] = renamed;
+
+    // With nothing hidden by a switch, a lock file and an unchanged rename are still bars.
+    let off: Vec<_> = list(json!({}), json!([])).await.iter().map(row).collect();
+    assert_eq!(off, [lock.clone(), text.clone(), yarn.clone()]);
+
+    p.call(
+        "PrService/SetViewed",
+        json!({"paths": ["src/read.txt", "src/mixed.ts"], "viewed": true}),
+    )
+    .await;
+    let r = list(all(), json!(["src/read.txt"])).await;
+    let rows: Vec<_> = r.iter().map(row).collect();
+    let read = |key: &str| is("src/read.txt", "read-before", "Read before", key, 2);
+    assert_eq!(
+        rows,
+        [
+            lock,
+            text,
+            yarn,
+            is("src/all.ts", "quiet", "Comments only", "", 2),
+            is("src/mixed.ts", "quiet", "Comments only", "h0", 2),
+            read("h0"),
+            read("h1"),
+        ]
+    );
+    // A whole file's is where its first hunk starts.
+    assert_eq!(r[3]["newStart"], 2, "{}", r[3]);
+    // Where it is: three lines of context around line 25.
+    let last = r.last().unwrap();
+    assert_eq!(last["rangeLabel"], "L22–28", "{last}");
+    for (k, n) in [
+        ("oldStart", 22),
+        ("oldEnd", 28),
+        ("newStart", 22),
+        ("newEnd", 28),
+    ] {
+        assert_eq!(last[k], n, "{k}: {last}");
+    }
+
+    // The list is what the diff draws, and a quiet hunk read before says both.
+    let bars_of = p.file("src/mixed.ts").await;
+    assert_eq!(bars(&bars_of), ["Comments only", ""]);
+    let r = list(all(), json!(["src/mixed.ts"])).await;
+    let mixed: Vec<_> = r.iter().filter(|h| h["path"] == "src/mixed.ts").collect();
+    assert_eq!(mixed.len(), 2, "{r:?}");
+    assert_eq!(mixed[0]["reason"], "quiet", "{r:?}");
+    assert_eq!(mixed[0]["readBefore"], true, "{r:?}");
+    assert_eq!(mixed[1]["reason"], "read-before", "{r:?}");
+}

@@ -22,6 +22,7 @@ use crate::forge::Secret;
 use crate::local;
 use crate::proto::anvil::v1::*;
 use crate::review::comments::{Comments, Op, Written};
+use crate::review::hidden::hidden;
 use crate::review::pr::{
     AskFix, GetChecks, GetCommit, GetCommits, GetFileParts, GetJobLog, GetMoves, GetPr, GetSummary,
     PrActor, RerunCheck, SetViewed,
