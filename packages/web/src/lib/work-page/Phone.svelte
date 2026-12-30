@@ -4,7 +4,7 @@
 -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { EmptyState, Icon, PhoneRow, PhoneSelect, phone, toneText } from '@anvil/design-system';
+	import { EmptyState, Icon, PhoneRow, PhoneSelect, phone, press, toneText } from '@anvil/design-system';
 	import { runsOnLabel } from '#lib/agents.ts';
 	import { assistant } from '#lib/mode.svelte.ts';
 	import { localPr, prHref, prLabel } from '#lib/prLinks.ts';
@@ -46,9 +46,9 @@
 				{#if item.goalId && assistant()}<a class={link} href="{resolve('/local/goal')}?id={encodeURIComponent(item.goalId)}">Goal</a>{/if}
 			{:else}
 				<span class="ml-auto flex">
-					<button type="button" class={phone.iconBtn} aria-label="Move {item.title} up" disabled={at === 0} onclick={() => view.move(item, at - 1)}><Icon name="arrow-up" size={20} /></button>
-					<button type="button" class={phone.iconBtn} aria-label="Move {item.title} down" disabled={last} onclick={() => view.move(item, at + 1)}><Icon name="arrow-down" size={20} /></button>
-					<button type="button" class={phone.iconBtn} aria-label="Remove {item.title} from the queue" onclick={() => view.remove(item)}><Icon name="trash" size={20} /></button>
+					<button type="button" class={phone.iconBtn} aria-label="Move {item.title} up" disabled={view.busy || at === 0} onclick={press(() => view.move(item, at - 1))}><Icon name="arrow-up" size={20} /></button>
+					<button type="button" class={phone.iconBtn} aria-label="Move {item.title} down" disabled={view.busy || last} onclick={press(() => view.move(item, at + 1))}><Icon name="arrow-down" size={20} /></button>
+					<button type="button" class={phone.iconBtn} aria-label="Remove {item.title} from the queue" disabled={view.busy} onclick={press(() => view.remove(item))}><Icon name="trash" size={20} /></button>
 				</span>
 			{/if}
 		</div>
@@ -148,7 +148,7 @@
 				{#if assistant()}
 					<div class="flex flex-wrap gap-2 px-4 pb-2">
 						{#each CONTROLS as [control, label] (control)}
-							<button type="button" class={phone.btn('default', true)} disabled={isOn(r, control)} onclick={() => view.control(r.cwd, control)}>{label}</button>
+							<button type="button" class={phone.btn('default', true)} disabled={view.busy || isOn(r, control)} onclick={press(() => view.control(r.cwd, control))}>{label}</button>
 						{/each}
 					</div>
 					{#if r.prLimit > 0}<p class="px-4 pb-2 {quiet}" data-testid="open-prs">{r.openPrs} of {r.prLimit} PRs open</p>{/if}
@@ -164,10 +164,10 @@
 								<a class={link} data-testid="contact-session" href="{resolve('/local/terminal')}?id={encodeURIComponent(o.sessionId)}">{contact ? sessionName(contact) : 'its session'}</a>
 							</p>
 							<p class="pb-2 {quiet}">Stopping adds no more issues and stops the queue after the current goal; nothing queued is removed.</p>
-							<button type="button" class={phone.btn('default', true)} onclick={() => view.orchestrate(r.cwd, false)}>Stop orchestrating</button>
+							<button type="button" class={phone.btn('default', true)} disabled={view.busy} onclick={press(() => view.orchestrate(r.cwd, false))}>Stop orchestrating</button>
 						{:else}
 							<p class="pb-2 {quiet}">Starts the queue; your point of contact's session keeps the 3 most important issues queued and fields their questions, in inbox threads.</p>
-							<button type="button" class={phone.btn('default', true)} onclick={() => view.orchestrate(r.cwd, true)}>Orchestrate</button>
+							<button type="button" class={phone.btn('default', true)} disabled={view.busy} onclick={press(() => view.orchestrate(r.cwd, true))}>Orchestrate</button>
 						{/if}
 					</div>
 				{/if}

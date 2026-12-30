@@ -4,7 +4,7 @@
 -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { btn } from '@anvil/design-system';
+	import { btn, press } from '@anvil/design-system';
 	import { goalWords } from './board.ts';
 	import { actionsOf } from './terminal/actions.ts';
 	import { startOf } from './terminals.svelte.ts';
@@ -17,7 +17,7 @@
 	}: {
 		s: TerminalSession;
 		/** Runs the call, showing its error where the caller shows its own. */
-		act: (call: () => Promise<unknown>) => unknown;
+		act: (call: () => Promise<unknown>) => Promise<unknown>;
 		disabled?: boolean;
 	} = $props();
 
@@ -33,7 +33,7 @@
 	{#if start.queued}
 		<a class={link} href={resolve('/work')}>In the work queue</a>
 	{:else}
-		<button type="button" class={btn('ghost')} {disabled} title="The work queue starts it at its turn" onclick={() => act(does.queue!)}>Add to queue</button>
-		<button type="button" class={btn('primary')} {disabled} title="Goes on in this session" onclick={() => act(does.start!)}>{fresh ? 'Start' : 'Resume'} goal</button>
+		<button type="button" class={btn('ghost')} {disabled} title="The work queue starts it at its turn" onclick={press(() => act(does.queue!))}>Add to queue</button>
+		<button type="button" class={btn('primary')} {disabled} title="Goes on in this session" onclick={press(() => act(does.start!))}>{fresh ? 'Start' : 'Resume'} goal</button>
 	{/if}
 {/if}

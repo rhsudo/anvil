@@ -2,6 +2,7 @@
 	// The overview: the lanes that need you, each a band and its rows, then Waiting folded under them. Every word comes
 	// from the server; a lane that needs you opens the queue filtered to it.
 	import { focusRing, grid, gridCell, gridWrap, link } from '../classes.ts';
+	import { press } from '../press.ts';
 	import Badge from './Badge.svelte';
 	import type { Snippet } from 'svelte';
 	import type { LaneData, OverviewRowData } from '../types.ts';
@@ -23,7 +24,7 @@
 		waiting?: LaneData<Row>;
 		waitingOpen?: boolean;
 		onToggleWaiting?: () => void;
-		onQueue?: (laneId: string) => void;
+		onQueue?: (laneId: string) => Promise<unknown>;
 		/** A row's actions (Merge, Snooze), shown on hover or focus. */
 		actions?: Snippet<[Row, LaneData<Row>]>;
 		/** A lane shows its first rows; the queue holds the rest. */
@@ -83,7 +84,7 @@
 							type="button"
 							class="text-muted-foreground hover:text-foreground {focusRing}"
 							aria-label="{lane.label}: open all {lane.rows.length} in the queue"
-							onclick={() => onQueue?.(lane.id)}>{lane.rows.length}</button
+							onclick={press(async () => onQueue?.(lane.id))}>{lane.rows.length}</button
 						>
 						{#if lane.summary}<span class={words}>{lane.summary}</span>{/if}
 					{:else}
@@ -97,7 +98,7 @@
 			{#if lane.rows.length > limit}
 				<tr>
 					<td colspan={COLS} class={gridCell}>
-						<button type="button" class={link} onclick={() => onQueue?.(lane.id)}>Show all {lane.rows.length} →</button>
+						<button type="button" class={link} onclick={press(async () => onQueue?.(lane.id))}>Show all {lane.rows.length} →</button>
 					</td>
 				</tr>
 			{/if}

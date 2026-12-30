@@ -23,7 +23,7 @@
 <script lang="ts">
 	import Title from '#lib/Title.svelte';
 	import { resolve } from '$app/paths';
-	import { Banner, EmptyState, Icon, Menu, PRTabs, ProgressBar, SearchField, SegmentedControl, Toolbar, btn, input, paneTitle, pill, textarea, toneText } from '@anvil/design-system';
+	import { Banner, EmptyState, Icon, Menu, press, PRTabs, ProgressBar, SearchField, SegmentedControl, Toolbar, btn, input, paneTitle, pill, textarea, toneText } from '@anvil/design-system';
 	import { dueDate, laneLine, overdue, type ReadyGroup } from '#lib/board.ts';
 	import { folderName } from '#lib/terminals.svelte.ts';
 	import { compact, short } from '#lib/duration.ts';
@@ -58,14 +58,14 @@
 		if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
 		e.preventDefault();
 		const at = issues.liveLanes(repo).findIndex((x) => x.id === l.id);
-		issues.move(l, Math.max(0, at + (e.key === 'ArrowUp' ? -1 : 1)));
+		void issues.move(l, Math.max(0, at + (e.key === 'ArrowUp' ? -1 : 1)));
 	}
 	function laneDrop(e: DragEvent, repo: string, onto: Group) {
 		e.preventDefault();
 		const l = dragging;
 		dragging = undefined;
 		if (!l || l.id === onto.id) return;
-		issues.move(l, issues.liveLanes(repo).findIndex((x) => x.id === onto.id));
+		void issues.move(l, issues.liveLanes(repo).findIndex((x) => x.id === onto.id));
 	}
 	/** The board's four columns, even, each wide enough for a card: the board scrolls sideways when the window is narrower. */
 	const columnsTemplate = 'repeat(4, minmax(280px, 1fr))';
@@ -139,9 +139,9 @@
 {#snippet toQueue(c: Card)}
 	<!-- Only a ready issue queues: an approved goal whose issue isn't marked yet asks for the mark first. -->
 	{#if c.issue?.ready}
-		<button type="button" class={btn('secondary')} disabled={issues.busy} onclick={() => issues.queue(c)}>{c.goal?.progress === 'ready' ? 'Queue' : 'Queue as one-shot'}</button>
+		<button type="button" class={btn('secondary')} disabled={issues.busy} onclick={press(() => issues.queue(c))}>{c.goal?.progress === 'ready' ? 'Queue' : 'Queue as one-shot'}</button>
 	{:else}
-		<button type="button" class={btn('secondary')} disabled={issues.busy} onclick={() => issues.markReady(c)}>Mark ready for work</button>
+		<button type="button" class={btn('secondary')} disabled={issues.busy} onclick={press(() => issues.markReady(c))}>Mark ready for work</button>
 	{/if}
 {/snippet}
 
@@ -194,10 +194,7 @@
 		<form
 			class="sticky left-0 flex w-[100cqw] items-start gap-2 bg-background py-2 pr-3 pl-6"
 			data-testid="lane-editor"
-			onsubmit={(ev) => {
-				ev.preventDefault();
-				issues.save();
-			}}
+			onsubmit={press(() => issues.save())}
 		>
 			{#if e.what === 'goal'}
 				<!-- svelte-ignore a11y_autofocus -->
@@ -425,7 +422,7 @@
 										<li class="flex items-center gap-2 font-sans text-[12px] text-muted-foreground" data-testid="archived-lane">
 											<span class="text-foreground">{a.name}</span>
 											<span class="font-mono text-[11px]">{a.done} of {a.total}</span>
-											<button type="button" class={btn('ghost')} onclick={() => issues.restore(a)}>Restore</button>
+											<button type="button" class={btn('ghost')} onclick={press(() => issues.restore(a))}>Restore</button>
 										</li>
 									{/each}
 								</ul>

@@ -5,7 +5,7 @@
 <script lang="ts">
 	import { page as app } from '$app/state';
 	import { resolve } from '$app/paths';
-	import { Icon, PhoneRow, PhoneSections, PhoneSheet, phone } from '@anvil/design-system';
+	import { Icon, PhoneRow, PhoneSections, PhoneSheet, phone, press } from '@anvil/design-system';
 	import TopBar from '#lib/shell/TopBar.svelte';
 	import Title from '#lib/Title.svelte';
 	import PhoneActivity from './PhoneActivity.svelte';
@@ -34,7 +34,7 @@
 <Title page="Overview" />
 <TopBar sub={repo}>
 	<button type="button" class={phone.iconBtn} aria-label="Repository: {repo}" aria-haspopup="dialog" onclick={() => (choosing = true)}><Icon name="filter" size={22} /></button>
-	<button type="button" class={phone.iconBtn} aria-label="Refresh" onclick={page.refresh}><Icon name="refresh" size={22} /></button>
+	<button type="button" class={phone.iconBtn} aria-label="Refresh" onclick={press(page.refresh)}><Icon name="refresh" size={22} /></button>
 </TopBar>
 
 <div class="flex h-full min-h-0 flex-col">

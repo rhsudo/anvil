@@ -76,4 +76,5 @@ export * as phone from './mobile/classes.ts';
 export * from './charts.ts';
 export * from './classes.ts';
 export * from './pr.ts';
+export * from './press.ts';
 export type * from './types.ts';

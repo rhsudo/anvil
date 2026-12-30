@@ -9,7 +9,7 @@
 -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { btn, Checkbox, Icon, iconBtn, Menu, SelectField, tabItem, tabs, type MenuItemData } from '@anvil/design-system';
+	import { btn, Checkbox, Icon, iconBtn, Menu, press, SelectField, tabItem, tabs, type MenuItemData } from '@anvil/design-system';
 	import { terminal } from './api.ts';
 	import CancelSession from './CancelSession.svelte';
 	import Terminal from './Terminal.svelte';
@@ -214,17 +214,17 @@
 	{@const does = actionsOf(s)}
 	{#if s.state}
 		<span class="mr-auto text-muted-foreground">{stateLabel(s)}</span>
-		{#if does.stop}<button type="button" class={btn('ghost')} disabled={repository.busy} onclick={() => act(does.stop!)}>Stop</button>{/if}
+		{#if does.stop}<button type="button" class={btn('ghost')} disabled={repository.busy} onclick={press(() => act(does.stop!))}>Stop</button>{/if}
 		<StartGoal {s} {act} disabled={repository.busy} />
-		{#if does.pause}<button type="button" class={btn('ghost')} disabled={repository.busy} onclick={() => act(does.pause!)}>Pause</button>{/if}
-		{#if does.restart}<button type="button" class={btn('ghost')} title="Ends the CLI and reopens the same conversation. A group it builds stays as it is." disabled={repository.busy} onclick={() => act(does.restart!)}>Restart</button>{/if}
-		{#if does.resume}<button type="button" class={btn('ghost')} disabled={repository.busy} onclick={() => act(does.resume!)}>Resume</button>{/if}
+		{#if does.pause}<button type="button" class={btn('ghost')} disabled={repository.busy} onclick={press(() => act(does.pause!))}>Pause</button>{/if}
+		{#if does.restart}<button type="button" class={btn('ghost')} title="Ends the CLI and reopens the same conversation. A group it builds stays as it is." disabled={repository.busy} onclick={press(() => act(does.restart!))}>Restart</button>{/if}
+		{#if does.resume}<button type="button" class={btn('ghost')} disabled={repository.busy} onclick={press(() => act(does.resume!))}>Resume</button>{/if}
 		{#if does.updates}<Checkbox class="gap-1.5" title="Anvil types one line into the session when its group's CI, AI review or PR changes" checked={s.notify} disabled={repository.busy} onchange={(on: boolean) => act(() => does.updates!(on))}>PR updates</Checkbox>{/if}
 		{#if does.cancel}<CancelSession {s} {act} variant="ghost" disabled={repository.busy} />{/if}
-		{#if does.close}<button type="button" class={btn('primary')} disabled={repository.busy} onclick={() => act(does.close!)}>Close</button>{/if}
+		{#if does.close}<button type="button" class={btn('primary')} disabled={repository.busy} onclick={press(() => act(does.close!))}>Close</button>{/if}
 	{:else}
 		<span class="mr-auto min-w-0 truncate font-mono text-[11px] text-muted-foreground">{s.cwd}</span>
-		{#if does.stop}<button type="button" class={btn('ghost')} disabled={repository.busy} onclick={() => act(does.stop!)}>Stop</button>{/if}
+		{#if does.stop}<button type="button" class={btn('ghost')} disabled={repository.busy} onclick={press(() => act(does.stop!))}>Stop</button>{/if}
 	{/if}
 	<a class={iconBtn} href="{resolve('/local/terminal')}?id={encodeURIComponent(s.id)}" aria-label="Session page" title="The session on its own page"><Icon name="external" size={14} /></a>
 {/snippet}
@@ -357,8 +357,8 @@
 					<input class="rounded border bg-card px-1" bind:value={addFolder} placeholder="Its folder on this machine" />
 				</label>
 				<div class="flex gap-2">
-					<button type="button" class={btn('primary')} disabled={repository.busy || !addFolder.trim()} onclick={() => repository.add(addFolder.trim())}>Add repository</button>
-					<button type="button" class={btn()} disabled={repository.busy} onclick={repository.choose}>Choose…</button>
+					<button type="button" class={btn('primary')} disabled={repository.busy || !addFolder.trim()} onclick={press(() => repository.add(addFolder.trim()))}>Add repository</button>
+					<button type="button" class={btn()} disabled={repository.busy} onclick={press(repository.choose)}>Choose…</button>
 				</div>
 			</div>
 		{:else if path}
@@ -374,10 +374,10 @@
 						{#if s && isLive(s)}
 							<button type="button" class={btn('ghost')} aria-label="Show the {k.label} session" onclick={() => showInDock(s.id)}>Show</button>
 						{:else if s}
-							<button type="button" class={btn('primary')} disabled={repository.busy} onclick={() => repository.resume(s.id)}>Resume</button>
+							<button type="button" class={btn('primary')} disabled={repository.busy} onclick={press(() => repository.resume(s.id))}>Resume</button>
 						{:else}
 							{#if k.kind === 'pi'}<PiModel label="pi session's model" bind:value={repository.model} disabled={repository.busy} />{/if}
-							<button type="button" class={btn('ghost')} aria-label="Start with {k.label}" disabled={repository.busy} onclick={() => repository.start(k.kind)}>Start</button>
+							<button type="button" class={btn('ghost')} aria-label="Start with {k.label}" disabled={repository.busy} onclick={press(() => repository.start(k.kind))}>Start</button>
 						{/if}
 					</li>
 				{/each}
@@ -440,7 +440,7 @@
 	{/snippet}
 	{#snippet trailing()}
 		{#if dock.all && !dock.adding && visible.some(dismissable)}
-			<button type="button" class="{btn('ghost')}" disabled={repository.busy} title="Remove every ended session from the list" onclick={() => act(() => dismissEnded(visible))}
+			<button type="button" class="{btn('ghost')}" disabled={repository.busy} title="Remove every ended session from the list" onclick={press(() => act(() => dismissEnded(visible)))}
 				>Dismiss ended ({visible.filter(dismissable).length})</button
 			>
 		{/if}
@@ -488,7 +488,7 @@
 		{#if sessions.problem}
 			<div role="alert" class="flex flex-none items-center gap-2 border-b border-[var(--ds-line)] px-3 py-2 font-sans text-[12px] text-[var(--ds-warning)]">
 				<span class="mr-auto">{sessions.problem}</span>
-				<button type="button" class={btn()} disabled={repository.busy} onclick={() => act(() => terminal.restartTerminalHelper({}))}>Restart helper</button>
+				<button type="button" class={btn()} disabled={repository.busy} onclick={press(() => act(() => terminal.restartTerminalHelper({})))}>Restart helper</button>
 			</div>
 		{/if}
 		{#if dock.all && !dock.adding}

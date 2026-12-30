@@ -5,7 +5,7 @@
 -->
 <script lang="ts">
 	import Editor from './Editor.svelte';
-	import { btn, seg, segItem, TextField } from '@anvil/design-system';
+	import { btn, press, seg, segItem, TextField } from '@anvil/design-system';
 	import PiModel from './PiModel.svelte';
 	import { NewSession } from './terminal/newSession.svelte.ts';
 
@@ -20,10 +20,7 @@
 
 <form
 	class="flex flex-col gap-3"
-	onsubmit={(e) => {
-		e.preventDefault();
-		void form.start();
-	}}
+	onsubmit={press(() => form.start())}
 	aria-label="New session"
 >
 	<!-- The CLI: a segmented switch over radios (the keyboard and labels work as a radio group's). -->

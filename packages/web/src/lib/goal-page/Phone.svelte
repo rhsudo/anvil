@@ -6,7 +6,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import { Icon, PhoneRow, PhoneSections, PhoneSelect, PhoneSheet, PhoneTextField, phone, toneText } from '@anvil/design-system';
+	import { Icon, PhoneRow, PhoneSections, PhoneSelect, PhoneSheet, PhoneTextField, phone, press, toneText } from '@anvil/design-system';
 	import { goalWords } from '#lib/board.ts';
 	import { PRS } from '#lib/goalPrs.ts';
 	import { STAGE_TONES, STAGE_WORDS } from '#lib/goalStages.ts';
@@ -52,18 +52,22 @@
 	let checked = $state('');
 	const ticks = new StepTicks(
 		() => view.id,
-		() => ((checking = false), (checked = ''), void view.ticked())
+		async () => {
+			await view.ticked();
+			checking = false;
+			checked = '';
+		}
 	);
 	const sheetOpen = $derived(menu || !!choosing || adding || ending || (checking && !!step));
 
-	function start() {
+	async function start() {
 		// The goal's live session goes on with it: nothing to pick.
 		if (g?.startsSession) view.choose('start');
-		else void view.startGroup(view.next!.n);
+		else await view.startGroup(view.next!.n);
 	}
-	function answer() {
+	async function answer() {
 		if (wait.kind === 'step') checking = true;
-		else if (wait.kind === 'start') start();
+		else if (wait.kind === 'start') await start();
 		else if (wait.kind === 'session') openSession(wait.to!);
 		else view.choose('continue');
 	}
@@ -125,7 +129,7 @@
 					{#if wait.act}
 						<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- answerAt resolves the route -->
 						{#if answerAt}<a class="{phone.btn('primary')} mt-3" href={answerAt}>{wait.act}</a>
-						{:else}<button type="button" class="{phone.btn(wait.kind === 'end' ? 'default' : 'primary')} mt-3 w-full" disabled={busy} onclick={answer}>{wait.act}{wait.kind === 'start' && !g.startsSession ? ` with ${kindLabel(view.liveCli)}` : ''}</button>{/if}
+						{:else}<button type="button" class="{phone.btn(wait.kind === 'end' ? 'default' : 'primary')} mt-3 w-full" disabled={busy} onclick={press(answer)}>{wait.act}{wait.kind === 'start' && !g.startsSession ? ` with ${kindLabel(view.liveCli)}` : ''}</button>{/if}
 					{/if}
 				</div>
 				{#if got.waitingPrs.length}
@@ -196,7 +200,7 @@
 
 	<PhoneSheet title="Goal" flush bind:open={menu}>
 		{@render refused()}
-		{#if view.canFollowUp}<PhoneRow title="Follow-up" sub="A New issue session; its saved issue goes next in this repository's work queue" icon="plus" onclick={async () => { if (await view.followUp()) menu = false; }} />{/if}
+		{#if view.canFollowUp}<PhoneRow title="Follow-up" sub="A New issue session; its saved issue goes next in this repository's work queue" icon="plus" disabled={view.busy} onclick={press(async () => { if (await view.followUp()) menu = false; })} />{/if}
 		<PhoneRow one title={copied ? 'Copied' : 'Copy as Markdown'} icon={copied ? 'check' : 'copy'} onclick={view.copyMarkdown} />
 		{#if view.canEnd}<PhoneRow one title="End goal here…" icon="close" tone="danger" onclick={() => ((menu = false), (view.ending = true))} />{/if}
 	</PhoneSheet>
@@ -204,7 +208,7 @@
 	<PhoneSheet title={choosing === 'continue' ? 'Continue as new goal' : `${view.verb} goal`} flush bind:open={() => !!choosing, (on: boolean) => void (on || (view.choosing = ''))}>
 		<PhoneSelect label="Agent" bind:value={view.agent} options={view.agents} disabled={busy} />
 		{@render refused()}
-		<div class="px-4 pt-3"><button type="button" class="{phone.btn('primary')} w-full" disabled={busy || (choosing === 'start' && !view.next)} onclick={go}>{choosing === 'continue' ? 'Continue' : view.verb}</button></div>
+		<div class="px-4 pt-3"><button type="button" class="{phone.btn('primary')} w-full" disabled={busy || (choosing === 'start' && !view.next)} onclick={press(go)}>{choosing === 'continue' ? 'Continue' : view.verb}</button></div>
 	</PhoneSheet>
 
 	<PhoneSheet title="Step {step?.stepId ?? ''}" flush bind:open={() => checking && !!step, (on: boolean) => (checking = on)}>
@@ -216,7 +220,7 @@
 			</div>
 			<PhoneTextField label="What you checked" help="Optional. It goes in the PR." multiline bind:value={checked} />
 			{@render refused(ticks.error)}
-			<div class="px-4 pt-3"><button type="button" class="{phone.btn('primary')} w-full" disabled={ticks.busy} onclick={() => ticks.tick(step.stepId, checked)}>Tick</button></div>
+			<div class="px-4 pt-3"><button type="button" class="{phone.btn('primary')} w-full" disabled={ticks.busy} onclick={press(() => ticks.tick(step.stepId, checked))}>Tick</button></div>
 		{/if}
 	</PhoneSheet>
 
@@ -227,7 +231,7 @@
 		{@render refused()}
 		<div class="{phone.btns} px-4 pt-3">
 			<button type="button" class={phone.btn()} onclick={view.dropCorrection}>Cancel</button>
-			<button type="button" class={phone.btn('primary')} disabled={busy || !view.correction.trim()} onclick={() => view.addCorrection()}>Add</button>
+			<button type="button" class={phone.btn('primary')} disabled={busy || !view.correction.trim()} onclick={press(() => view.addCorrection())}>Add</button>
 		</div>
 	</PhoneSheet>
 
@@ -247,6 +251,6 @@
 		{/if}
 		<PhoneTextField label="Why it ends here" multiline bind:value={view.reason} />
 		{@render refused()}
-		<div class="px-4 pt-3"><button type="button" class="{phone.btn('danger')} w-full" disabled={busy || !view.reason.trim()} onclick={end}>End goal</button></div>
+		<div class="px-4 pt-3"><button type="button" class="{phone.btn('danger')} w-full" disabled={busy || !view.reason.trim()} onclick={press(end)}>End goal</button></div>
 	</PhoneSheet>
 {/if}

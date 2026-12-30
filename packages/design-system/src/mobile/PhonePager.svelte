@@ -57,8 +57,9 @@
 	}
 	/** Where each page opens: read once, so that scrolling it doesn't move it. */
 	const opened = untrack(() => ({ ...tops }));
-	const opensAt = (id: string) => (page: HTMLElement) => {
-		page.scrollTop = opened[id] ?? 0;
+	// One function for every page: made per page, it would run again, and scroll the page back, each time `pages` changes.
+	const opens = (page: HTMLElement) => {
+		page.scrollTop = opened[page.dataset.page!] ?? 0;
 	};
 </script>
 
@@ -73,7 +74,7 @@
 	</nav>
 	<div bind:this={box} class={pager} data-pager onscroll={swiped}>
 		{#each pages as page (page.id)}
-			<section class={pagerPage} aria-label={page.label} {@attach opensAt(page.id)} onscroll={(event) => onscrolled?.(page.id, event.currentTarget.scrollTop)}>
+			<section class={pagerPage} aria-label={page.label} data-page={page.id} {@attach opens} onscroll={(event) => onscrolled?.(page.id, event.currentTarget.scrollTop)}>
 				{@render children(page)}
 			</section>
 		{/each}

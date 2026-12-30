@@ -11,6 +11,7 @@ import { goal, issue as issues, local, settings, work } from '#lib/api.ts';
 import { prParams } from '#lib/links.ts';
 import { phoneWindow } from '#lib/phone.svelte.ts';
 import { issuePrHref } from '#lib/prLinks.ts';
+import { shown } from '#lib/shown.svelte.ts';
 import { Starter } from '#lib/starter.svelte.ts';
 import { showInDock } from '#lib/terminals.svelte.ts';
 import type { Goal } from '../../client/anvil/v1/goal_pb.ts';
@@ -56,8 +57,8 @@ export class IssuePage {
 	openPr = $state(false);
 	/** The phone asks how before it sets a goal up. */
 	choosing = $state(false);
-	starting = $state(false);
-	working = $state(false);
+	/** An action runs: the others wait. */
+	busy = $state(false);
 
 	/** Where this issue is in its repository's work queue: 0 running, 1 next, …; -1 not queued. */
 	place = $state(-1);
@@ -160,7 +161,7 @@ export class IssuePage {
 	}
 
 	/** Calls Anvil; a refusal shows. Whether Anvil took it. */
-	async #act(call: () => Promise<unknown>) {
+	async #call(call: () => Promise<unknown>) {
 		this.error = '';
 		try {
 			await call();
@@ -169,6 +170,16 @@ export class IssuePage {
 			this.error = ConnectError.from(e).rawMessage;
 			return false;
 		}
+	}
+	/** One at a time. `shows`: what the page shows once a stream brings the result; until then it isn't done. */
+	async #act(call: () => Promise<unknown>, shows?: () => boolean) {
+		if (this.busy) return false;
+		const { id } = this;
+		this.busy = true;
+		const took = await this.#call(call);
+		if (took && shows) await shown(() => this.id !== id || shows());
+		this.busy = false;
+		return took;
 	}
 
 	/** The issue an action returned: the stream's comes after it. */
@@ -184,33 +195,27 @@ export class IssuePage {
 	start = async () => {
 		const { id, mode, openPr } = this;
 		const { cli: kind } = this.starter;
-		this.starting = true;
 		const started = await this.#act(async () => {
 			const model = this.starter.model();
 			const r = mode === 'setup' ? await goal.startSetup({ issueId: id, kind, model }) : await goal.oneShot({ issueId: id, kind, model, openPr });
 			showInDock(r.sessionId);
-		});
+		}, () => this.live);
 		if (started) this.choosing = false;
-		this.starting = false;
 	};
 	/** Start work by hand: a worktree on a new branch, a shell there, the issue in progress. */
-	startWork = async () => {
-		this.working = true;
-		await this.#act(async () => showInDock((await issues.startWork({ id: this.id })).sessionId));
-		this.working = false;
-	};
+	startWork = () => this.#act(async () => showInDock((await issues.startWork({ id: this.id })).sessionId));
 
 	/** The reader's mark: only an issue marked ready for work can be queued. */
-	markReady = (ready: boolean) => this.#act(() => issues.setIssueReady({ id: this.id, ready }));
-	enqueue = (next: boolean, oneShot = false) => this.#act(() => work.addWork({ issueId: this.id, next, oneShot, readerMerges: this.readerMerges, agent: this.picked }));
+	markReady = (ready: boolean) => this.#act(() => issues.setIssueReady({ id: this.id, ready }), () => this.issue?.ready === ready);
+	enqueue = (next: boolean, oneShot = false) => this.#act(() => work.addWork({ issueId: this.id, next, oneShot, readerMerges: this.readerMerges, agent: this.picked }), () => this.place >= 0);
 	/** Before it is queued the pick waits for it; then the queued item has it. */
 	pickAgent = async (key: string) => {
 		this.picked = agentOf(key, this.#pool, this.picked);
-		if (this.place >= 0) await this.#act(() => work.setWorkAgent({ issueId: this.id, agent: this.picked }));
+		if (this.place >= 0) await this.#call(() => work.setWorkAgent({ issueId: this.id, agent: this.picked }));
 	};
 	setReaderMerges = async (on: boolean) => {
 		this.readerMerges = on;
-		if (this.place >= 0) await this.#act(() => work.setWorkMerge({ issueId: this.id, readerMerges: on }));
+		if (this.place >= 0) await this.#call(() => work.setWorkMerge({ issueId: this.id, readerMerges: on }));
 	};
 
 	/** The phone keeps the comment from the first letter on: it may drop a page it locked with. */
@@ -220,9 +225,10 @@ export class IssuePage {
 	};
 	/** Whether Anvil has it: its text goes only then, but for what was typed meanwhile. */
 	async addComment() {
+		if (this.commenting) return false;
 		const { id, comment: body } = this;
 		this.commenting = true;
-		const added = await this.#act(() => issues.addIssueComment({ id, body }));
+		const added = await this.#call(() => issues.addIssueComment({ id, body }));
 		this.commenting = false;
 		if (added && unsentComment(id) === body) keepComment(id, '');
 		if (added && this.id === id && this.comment === body) this.comment = '';
@@ -243,14 +249,15 @@ export class IssuePage {
 		}
 	};
 	async linkPr(url = this.prUrl) {
-		if (!(await this.#act(() => issues.linkIssuePr({ id: this.id, url })))) return;
+		const linked = this.got?.links.length ?? 0;
+		if (!(await this.#act(() => issues.linkIssuePr({ id: this.id, url }), () => (this.got?.links.length ?? 0) > linked))) return;
 		this.prUrl = '';
 		this.linking = false;
 	}
 	prHref = (l: { url: string; repo: string; number: bigint }) => issuePrHref(l, (repo, n) => resolve('/pr/[owner]/[repo]/[index]', prParams(repo, n)), resolve('/local/pr'));
 
-	archive = () => this.#act(() => issues.archiveIssue({ id: this.id }));
-	unarchive = () => this.#act(() => issues.unarchiveIssue({ id: this.id }));
+	archive = () => this.#act(() => issues.archiveIssue({ id: this.id }), () => !!this.issue?.archivedMs);
+	unarchive = () => this.#act(() => issues.unarchiveIssue({ id: this.id }), () => !this.issue?.archivedMs);
 	/** The window of the desktop app ignores browser downloads, so the markdown goes to the clipboard. */
 	copyMarkdown = () => this.copy(this.got?.markdown ?? '');
 	copy = async (text: string) => {

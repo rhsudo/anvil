@@ -7,8 +7,9 @@
 	On the goal page and beside a group session's terminal.
 -->
 <script lang="ts">
-	import { btn, Button, Checkbox, Icon, input } from '@anvil/design-system';
+	import { btn, Button, Checkbox, Icon, input, press } from '@anvil/design-system';
 	import LeadText from './LeadText.svelte';
+	import { shown } from './shown.svelte.ts';
 	import { StepTicks } from './steps.svelte.ts';
 	import { tickedLabel } from './ticked.ts';
 	import type { GoalStep } from '../client/anvil/v1/goal_pb.ts';
@@ -19,10 +20,13 @@
 		running,
 		verifying = '',
 		ontick
-	}: { goalId: string; steps: GoalStep[]; running: boolean; verifying?: string; ontick?: () => void } = $props();
+	}: { goalId: string; steps: GoalStep[]; running: boolean; verifying?: string; ontick?: () => Promise<unknown> } = $props();
 
 	const next = $derived(steps.find((s) => !s.doneMs)?.id);
-	const ticks = new StepTicks(() => goalId, () => ontick?.());
+	const ticks = new StepTicks(
+		() => goalId,
+		(id) => (ontick ? ontick() : shown(() => !!steps.find((s) => s.id === id)?.doneMs))
+	);
 </script>
 
 {#snippet box(label: string, text: string)}
@@ -66,10 +70,7 @@
 				</p>
 				<form
 					class="flex items-center gap-1.5 pl-[26px]"
-					onsubmit={(e) => {
-						e.preventDefault();
-						void ticks.tick(st.id, ticks.reason);
-					}}
+					onsubmit={press(() => ticks.tick(st.id, ticks.reason))}
 				>
 					<input class="{input} flex-1" aria-label="Why its verify can't pass" placeholder="Why its verify can't pass" bind:value={ticks.reason} />
 					<Button type="submit" disabled={ticks.busy || !ticks.reason.trim()}>Tick</Button>

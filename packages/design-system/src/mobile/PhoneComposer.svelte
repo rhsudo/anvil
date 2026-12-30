@@ -3,6 +3,7 @@
 	// a keyboard attached, Cmd or Ctrl and Return sends. The caller empties `value` once the message is sent, so one that
 	// fails is still there.
 	import Icon from '../components/Icon.svelte';
+	import { press } from '../press.ts';
 	import { composer, composerInput, composerSend } from './classes.ts';
 
 	let {
@@ -25,7 +26,8 @@
 		blocked?: boolean;
 		/** Inside a page that scrolls, not at the bottom of the screen. */
 		inline?: boolean;
-		onsend: (text: string) => void;
+		/** Send spins until its promise ends. */
+		onsend: (text: string) => void | Promise<unknown>;
 	} = $props();
 
 	let box = $state<HTMLTextAreaElement>();
@@ -42,9 +44,6 @@
 		grow();
 	});
 
-	const send = () => {
-		if (ready) onsend(value);
-	};
 </script>
 
 <!-- A phone turned on its side wraps the text anew. -->
@@ -52,10 +51,7 @@
 
 <form
 	class={composer(inline)}
-	onsubmit={(event) => {
-		event.preventDefault();
-		send();
-	}}
+	onsubmit={press(async () => ready && (await onsend(value)))}
 >
 	<textarea
 		bind:this={box}
@@ -68,7 +64,7 @@
 		onkeydown={(event) => {
 			if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) return;
 			event.preventDefault();
-			send();
+			box?.form?.querySelector('button')?.click();
 		}}
 	></textarea>
 	<!-- It doesn't take the text's focus, so the phone's keyboard stays up. -->

@@ -2,7 +2,7 @@
 	// The Overview's briefing on a phone: what it covered and its age, the time to cover, writing or stopping it, its live
 	// log, then its text. Its behaviour is briefing.svelte.ts's.
 	import { resolve } from '$app/paths';
-	import { Icon, PhoneRow, PhoneSelect, phone } from '@anvil/design-system';
+	import { Icon, PhoneRow, PhoneSelect, phone, press } from '@anvil/design-system';
 	import { ai, aiOff } from '#lib/ai.svelte.ts';
 	import PiLog from '#lib/PiLog.svelte';
 	import type { Briefing } from './briefing.svelte.ts';
@@ -40,9 +40,9 @@
 			<PhoneSelect label="Time it covers" value={briefing.choice} options={briefing.options} disabled={briefing.running} onchange={(v: string) => (briefing.picked = v)} />
 			<div class="px-4 pt-3">
 				{#if briefing.running}
-					<button type="button" class="{phone.btn()} w-full" onclick={briefing.stop}>Stop</button>
+					<button type="button" class="{phone.btn()} w-full" onclick={press(briefing.stop)}>Stop</button>
 				{:else}
-					<button type="button" class="{phone.btn()} w-full" onclick={briefing.generate}>{briefing.has ? 'Write again' : 'Write a briefing'}</button>
+					<button type="button" class="{phone.btn()} w-full" onclick={press(briefing.generate)}>{briefing.has ? 'Write again' : 'Write a briefing'}</button>
 				{/if}
 			</div>
 		{/if}

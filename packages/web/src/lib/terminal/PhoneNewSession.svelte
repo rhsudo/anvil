@@ -2,7 +2,7 @@
      computer's are NewTerminal and the console. -->
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { PhoneRow, PhoneSelect, PhoneSheet, PhoneTextField, phone } from '@anvil/design-system';
+	import { PhoneRow, PhoneSelect, PhoneSheet, PhoneTextField, phone, press } from '@anvil/design-system';
 	import { loadAi } from '#lib/ai.svelte.ts';
 	import { isLive, stateLabel } from '#lib/consoleLayout.ts';
 	import { short } from '#lib/duration.ts';
@@ -42,7 +42,7 @@
 		<!-- A path: as an address, the phone's keyboard neither corrects it nor starts it with a capital. -->
 		<PhoneTextField label="Repository folder" help="A session runs in a repository. Type its full path on the computer Anvil runs on." type="url" autocomplete="off" bind:value={folder} />
 		<div class="{phone.btns} px-4 pt-3">
-			<button type="button" class={phone.btn('primary')} disabled={busy || !folder.trim()} onclick={() => own.add(folder.trim())}>Add repository</button>
+			<button type="button" class={phone.btn('primary')} disabled={busy || !folder.trim()} onclick={press(() => own.add(folder.trim()))}>Add repository</button>
 		</div>
 	{:else if places.loaded}
 		<PhoneSelect
@@ -71,7 +71,7 @@
 		{/if}
 		<div class="{phone.btns} px-4 py-3">
 			{#if form.kind !== 'shell' && !form.asking}<button type="button" class={phone.btn()} onclick={() => (form.asking = true)}>Resume by id…</button>{/if}
-			<button type="button" class={phone.btn('primary')} disabled={busy || !places.folder} onclick={form.start}>{form.kind === 'shell' ? 'Start a shell' : 'Start'}</button>
+			<button type="button" class={phone.btn('primary')} disabled={busy || !places.folder} onclick={press(form.start)}>{form.kind === 'shell' ? 'Start a shell' : 'Start'}</button>
 		</div>
 		{#if places.repo && own.perKind.length}
 			<section aria-label="Repository session">
@@ -83,9 +83,9 @@
 							{#if s && isLive(s)}
 								<button type="button" class={phone.btn('default', true)} aria-label="Open the {k.label} session" onclick={() => started(s.id)}>Open</button>
 							{:else if s}
-								<button type="button" class={phone.btn('default', true)} aria-label="Resume the {k.label} session" disabled={busy} onclick={() => own.resume(s.id)}>Resume</button>
+								<button type="button" class={phone.btn('default', true)} aria-label="Resume the {k.label} session" disabled={busy} onclick={press(() => own.resume(s.id))}>Resume</button>
 							{:else}
-								<button type="button" class={phone.btn('default', true)} aria-label="Start with {k.label}" disabled={busy} onclick={() => own.start(k.kind)}>Start</button>
+								<button type="button" class={phone.btn('default', true)} aria-label="Start with {k.label}" disabled={busy} onclick={press(() => own.start(k.kind))}>Start</button>
 							{/if}
 						{/snippet}
 					</PhoneRow>

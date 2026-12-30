@@ -1,6 +1,6 @@
 <!-- What switching to Pair or Quiet pauses and stops, asked before it is done. -->
 <script lang="ts">
-	import { Button, PhoneSheet, Sheet, btn, phone } from '@anvil/design-system';
+	import { Button, PhoneSheet, press, Sheet, btn, phone } from '@anvil/design-system';
 	import { phoneWindow } from '#lib/phone.svelte.ts';
 	import { Mode, type ModeItem } from '../../client/anvil/v1/settings_pb.ts';
 	import { confirmMode, modeSwitch } from './state.svelte.ts';
@@ -33,7 +33,7 @@
 		{@render question()}
 		<div class="{phone.btns} mt-4">
 			<button type="button" class={phone.btn()} onclick={() => (modeSwitch.open = false)}>Cancel</button>
-			<button type="button" class={phone.btn('primary')} onclick={() => void confirmMode()}>{yes}</button>
+			<button type="button" class={phone.btn('primary')} onclick={press(() => confirmMode())}>{yes}</button>
 		</div>
 	</PhoneSheet>
 {:else}
@@ -41,7 +41,7 @@
 		{@render question()}
 		{#snippet footer()}
 			<Button onclick={() => (modeSwitch.open = false)}>Cancel</Button>
-			<button type="button" class={btn('primary')} onclick={() => void confirmMode()}>{yes}</button>
+			<button type="button" class={btn('primary')} onclick={press(() => confirmMode())}>{yes}</button>
 		{/snippet}
 	</Sheet>
 {/if}

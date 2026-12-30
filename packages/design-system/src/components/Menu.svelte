@@ -1,6 +1,7 @@
 <script lang="ts">
 	// A menu anchored to the control that opened it: items, separators, captions, and disabled items with a reason.
 	import { menu, menuCaption, menuItem, menuWhy } from '../classes.ts';
+	import { press } from '../press.ts';
 	import type { MenuItemData } from '../types.ts';
 
 	let {
@@ -23,6 +24,7 @@
 	} = $props();
 
 	let element = $state<HTMLDivElement>();
+	let working = $state(false);
 	let position = $state({ top: 0, left: 0, width: 0 });
 
 	$effect(() => {
@@ -82,12 +84,22 @@
 		focusItem(next);
 	}
 
-	function choose(item: MenuItemData) {
-		if (item.disabled || item.separator) return;
+	/** A choice that starts work keeps the menu open, and spins in it, until the work is done; the other choices are off. */
+	async function choose(item: MenuItemData) {
+		if (working || item.disabled || item.separator) return;
+		const shown = element;
+		working = true;
+		try {
+			const work = item.onselect?.();
+			onSelect?.(item);
+			if (work instanceof Promise) await work;
+		} finally {
+			working = false;
+		}
+		// Closed meanwhile, it may be open again for something else.
+		if (element && element !== shown) return;
 		open = false;
 		anchor?.focus();
-		item.onselect?.();
-		onSelect?.(item);
 	}
 </script>
 
@@ -104,7 +116,7 @@
 					{#if item.hint || item.why}<span class={menuWhy}>{item.why ?? item.hint}</span>{/if}
 				</a>
 			{:else}
-				<button type="button" class={menuItem} role="menuitem" disabled={item.disabled} title={item.why ?? ''} onclick={() => choose(item)}>
+				<button type="button" class={menuItem} role="menuitem" disabled={working || item.disabled} title={item.why ?? ''} onclick={press(() => choose(item))}>
 					<span>{item.label}</span>
 					{#if item.hint || item.why}<span class={menuWhy}>{item.why ?? item.hint}</span>{/if}
 				</button>

@@ -4,7 +4,7 @@
 -->
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { btn, TextField } from '@anvil/design-system';
+	import { btn, press, TextField } from '@anvil/design-system';
 	import Editor from './Editor.svelte';
 	import { IssueEditing } from './issue-page/edit.svelte.ts';
 	import type { Issue } from '../client/anvil/v1/issue_pb.ts';
@@ -20,10 +20,7 @@
 <form
 	class="flex flex-col gap-3"
 	aria-label="Edit issue"
-	onsubmit={(e) => {
-		e.preventDefault();
-		void save();
-	}}
+	onsubmit={press(save)}
 >
 	<TextField bind:value={draft.title} label="Title" />
 	<Editor bind:value={draft.body} label="Text" height={360} onsave={save} oncancel={onclose} />

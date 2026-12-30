@@ -61,7 +61,8 @@ export class LanePage {
 	/** Once the lane's goal is ready (its plan approved); Anvil refuses a second add with its reason. */
 	readonly canQueue = $derived(!!this.lane && !this.lane.archived && this.#ownGoals.some((g) => g.progress === 'ready'));
 	readonly starter = new Starter(() => this.got?.path ?? '');
-	starting = $state(false);
+	/** An action runs: the others wait. */
+	busy = $state(false);
 
 	/** The goal's text while it is edited. */
 	goalDraft = $state<string>();
@@ -97,6 +98,8 @@ export class LanePage {
 
 	/** Calls Anvil, then reads the lane again; a refusal stays. Whether Anvil took it. */
 	async #act(call: () => Promise<unknown>) {
+		if (this.busy) return false;
+		this.busy = true;
 		this.error = '';
 		let done = true;
 		try {
@@ -106,6 +109,7 @@ export class LanePage {
 			done = false;
 		}
 		await this.#load();
+		this.busy = false;
 		return done;
 	}
 
@@ -117,13 +121,11 @@ export class LanePage {
 		void loadAi();
 	};
 	setUpGoal = async () => {
-		this.starting = true;
 		const started = await this.#act(async () => {
 			const r = await goals.startLaneSetup({ laneId: BigInt(this.id), kind: this.starter.cli, model: this.starter.model() });
 			showInDock(r.sessionId);
 		});
 		if (started) this.choosing = false;
-		this.starting = false;
 	};
 	addToQueue = () => this.#act(() => work.addWork({ laneId: BigInt(this.id) }));
 

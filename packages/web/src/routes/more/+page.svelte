@@ -2,7 +2,7 @@
 <script lang="ts">
 	import type { ComponentProps } from 'svelte';
 	import { resolve } from '$app/paths';
-	import { Icon, PhoneRow, PhoneSheet, phone } from '@anvil/design-system';
+	import { Icon, PhoneRow, PhoneSheet, phone, press } from '@anvil/design-system';
 	import Title from '#lib/Title.svelte';
 	import { mode } from '#lib/mode.svelte.ts';
 	import RunningAi from '#lib/shell/RunningAi.svelte';
@@ -10,6 +10,8 @@
 	import { Mode } from '../../client/anvil/v1/settings_pb.ts';
 
 	let choosing = $state(false);
+	/** A mode is being set: the others are off. */
+	let switching = $state(false);
 	const current = $derived(MODES.find((m) => m.mode === mode.current));
 	const answers = $derived(serverWord() === 'ok');
 </script>
@@ -40,10 +42,12 @@
 			one
 			title={m.name}
 			sub={m.hint}
-			onclick={() => {
+			disabled={switching}
+			onclick={press(async () => {
+				switching = true;
+				await chooseMode(m.mode).finally(() => (switching = false));
 				choosing = false;
-				void chooseMode(m.mode);
-			}}
+			})}
 		>
 			{#snippet right()}{#if m.mode === mode.current}<Icon name="check" size={22} /><span class="sr-only">now</span>{/if}{/snippet}
 		</PhoneRow>

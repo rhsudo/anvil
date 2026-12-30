@@ -1,6 +1,6 @@
 <!-- An issue's type, lane, priority and milestone on a phone, each changed in a sheet. Its behaviour is properties.svelte.ts's. -->
 <script lang="ts">
-	import { Icon, PhoneRow, PhoneSheet, PhoneTextField, phone } from '@anvil/design-system';
+	import { Icon, PhoneRow, PhoneSheet, PhoneTextField, phone, press } from '@anvil/design-system';
 	import type { Issue } from '../../client/anvil/v1/issue_pb.ts';
 	import { IssueProperties, PRIORITY_CHOICES, TYPES } from './properties.svelte.ts';
 
@@ -39,7 +39,7 @@
 {#if issue.progress === 'approved' || form.saved}
 	<div class="flex items-center gap-3 px-4 pb-3">
 		<p class="flex-1 text-[14px] text-muted-foreground" data-testid="issue-progress">{issue.progress === 'approved' ? 'Approved, not saved yet.' : 'Saved in Anvil.'}</p>
-		{#if issue.progress === 'approved'}<button type="button" class={phone.btn('primary', true)} disabled={!!form.busy} onclick={form.save}>Save</button>{/if}
+		{#if issue.progress === 'approved'}<button type="button" class={phone.btn('primary', true)} disabled={!!form.busy} onclick={press(form.save)}>Save</button>{/if}
 	</div>
 {/if}
 {#if !picked}{@render refused()}{/if}
@@ -56,7 +56,7 @@
 		{@render refused()}
 		<div class={phone.fields} role="radiogroup" aria-label={picked.label}>
 			{#each picked.choices as c (c.value)}
-				<button type="button" role="radio" aria-checked={c.value === picked.value} class="{phone.row(true)} disabled:opacity-45" disabled={!!form.busy} onclick={() => (c.value === picked.value ? (picking = '') : void set(picked.set(c.value)))}>
+				<button type="button" role="radio" aria-checked={c.value === picked.value} class="{phone.row(true)} disabled:opacity-45" disabled={!!form.busy} onclick={press(async () => (c.value === picked.value ? (picking = '') : set(picked.set(c.value))))}>
 					<span class="{phone.rowText} {phone.rowTitle}">{c.label}</span>
 					{#if c.value === picked.value}<Icon name="check" size={20} />{/if}
 				</button>
@@ -64,10 +64,7 @@
 		</div>
 		{#if picked.label === 'Lane'}
 			<form
-				onsubmit={(e) => {
-					e.preventDefault();
-					void set(form.addLane());
-				}}
+				onsubmit={press(() => set(form.addLane()))}
 			>
 				<PhoneTextField label="New lane" autocomplete="off" bind:value={form.name} />
 				<div class="px-4 pt-3"><button type="submit" class="{phone.btn()} w-full" disabled={!!form.busy || !form.name.trim()}>Add lane</button></div>

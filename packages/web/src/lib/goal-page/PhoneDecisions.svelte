@@ -1,7 +1,7 @@
 <!-- A goal's decisions on a phone: every version of each kind, a fold each, with what was decided and by whom; then the
      corrections. Its behaviour is state.svelte.ts's. -->
 <script lang="ts">
-	import { Icon, phone } from '@anvil/design-system';
+	import { Icon, phone, press } from '@anvil/design-system';
 	import Challenges from '#lib/Challenges.svelte';
 	import { fences } from '#lib/diagrams/fences.ts';
 	import { openSession, sessionName } from '#lib/terminals.svelte.ts';
@@ -83,7 +83,7 @@
 				{#if c.accepted}
 					<p class="mt-2 {quiet}">Accepted: review sessions check this wording.</p>
 				{:else if c.issueId && c.replaces}
-					<button type="button" class="{phone.btn('default', true)} mt-2.5" disabled={busy} onclick={() => view.acceptCorrection(c.issueId)}>Accept</button>
+					<button type="button" class="{phone.btn('default', true)} mt-2.5" disabled={busy} onclick={press(() => view.acceptCorrection(c.issueId))}>Accept</button>
 				{/if}
 			</li>
 		{:else}

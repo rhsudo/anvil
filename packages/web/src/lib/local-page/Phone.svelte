@@ -5,7 +5,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { EmptyState, Icon, PhoneRow, PhoneSheet, PhoneSwitch, PhoneTextField, phone } from '@anvil/design-system';
+	import { EmptyState, Icon, PhoneRow, PhoneSheet, PhoneSwitch, PhoneTextField, phone, press } from '@anvil/design-system';
 	import TopBar from '#lib/shell/TopBar.svelte';
 	import PhoneNewSession from '#lib/terminal/PhoneNewSession.svelte';
 	import { sessions } from '#lib/terminals.svelte.ts';
@@ -62,7 +62,7 @@
 			{#if page.repo}
 				{@const { path, name } = page.repo}
 				{@const starred = page.starred(path)}
-				<button type="button" class={phone.iconBtn} aria-pressed={starred} aria-label="Star {name}: show it on the Overview" onclick={() => page.star(path)}><Icon name="star" size={22} class={starred ? 'text-[var(--ds-warning)]' : ''} /></button>
+				<button type="button" class={phone.iconBtn} aria-pressed={starred} aria-label="Star {name}: show it on the Overview" onclick={press(() => page.star(path))}><Icon name="star" size={22} class={starred ? 'text-[var(--ds-warning)]' : ''} /></button>
 				<button type="button" class={phone.iconBtn} aria-label="More actions" onclick={() => (menu = true)}><Icon name="more" size={22} /></button>
 			{/if}
 		</TopBar>
@@ -97,7 +97,7 @@
 								<span class="{phone.rowSub} [overflow-wrap:anywhere]">{m.url}</span>
 								{#if answer?.error}<p role="alert" class="mt-1 text-[14px] text-[var(--ds-danger)] [overflow-wrap:anywhere]">{m.name}: {answer.error}</p>{:else if answer}<p role="status" class="mt-1 text-[14px] text-[var(--ds-success)]">Pushed to {m.name}</p>{/if}
 							</div>
-							<button type="button" class={phone.btn('default', true)} aria-label="Push to {m.name}" disabled={page.busy} onclick={() => page.push(r, [m.name])}>Push</button>
+							<button type="button" class={phone.btn('default', true)} aria-label="Push to {m.name}" disabled={page.busy} onclick={press(() => page.push(r, [m.name]))}>Push</button>
 						</div>
 					{:else}
 						<PhoneRow title="No remote" sub="Local only" />
@@ -111,7 +111,7 @@
 						/>
 					{/if}
 				</div>
-				{#if r.remotes.length > 1}<div class="px-4 pt-4"><button type="button" class="{phone.btn()} w-full" disabled={page.busy} onclick={() => page.push(r, [])}>Push to all remotes</button></div>{/if}
+				{#if r.remotes.length > 1}<div class="px-4 pt-4"><button type="button" class="{phone.btn()} w-full" disabled={page.busy} onclick={press(() => page.push(r, []))}>Push to all remotes</button></div>{/if}
 			</section>
 		</div>
 
@@ -123,10 +123,11 @@
 				one
 				icon="refresh"
 				title="Fetch and refresh"
-				onclick={() => {
+				disabled={page.busy}
+				onclick={press(async () => {
+					await page.refresh();
 					menu = false;
-					void page.refresh();
-				}}
+				})}
 			/>
 			<PhoneRow
 				one
@@ -146,17 +147,14 @@
 			{@render refused()}
 			<div class="{phone.btns} pt-4">
 				<button type="button" class={phone.btn()} onclick={() => (removing = false)}>Cancel</button>
-				<button type="button" class={phone.btn('danger')} disabled={page.busy} onclick={() => remove(r)}>Remove</button>
+				<button type="button" class={phone.btn('danger')} disabled={page.busy} onclick={press(() => remove(r))}>Remove</button>
 			</div>
 		</PhoneSheet>
 
 		<PhoneSheet title="Open a Local pull request" flush bind:open={pull}>
 			<form
 				aria-label="Open a Local PR in {r.name}"
-				onsubmit={(e) => {
-					e.preventDefault();
-					void page.createPull(r);
-				}}
+				onsubmit={press(() => page.createPull(r))}
 			>
 				{@render refused()}
 				<PhoneTextField literal label="Head branch" suggestions={branches(r)} bind:value={page.pull.head} />
@@ -175,7 +173,7 @@
 {:else}
 	<Title page="Local" />
 	<TopBar sub="{counted(page.repos.length, 'repository', 'repositories')} · {counted(sessions.list.length, 'session')}">
-		<button type="button" class={phone.iconBtn} aria-label="Fetch and refresh" disabled={page.busy || !page.repos.length} onclick={page.refresh}><Icon name="refresh" size={22} /></button>
+		<button type="button" class={phone.iconBtn} aria-label="Fetch and refresh" disabled={page.busy || !page.repos.length} onclick={press(page.refresh)}><Icon name="refresh" size={22} /></button>
 		<button
 			type="button"
 			class={phone.iconBtn}
@@ -212,10 +210,7 @@
 
 	<PhoneSheet title="Add a repository" flush bind:open={page.adding}>
 		<form
-			onsubmit={(e) => {
-				e.preventDefault();
-				if (page.folder.trim()) void page.add();
-			}}
+			onsubmit={press(async () => page.folder.trim() && (await page.add()))}
 		>
 			{@render refused()}
 			<PhoneTextField literal label="Repository folder" help="Its path on the computer Anvil runs on." placeholder="/path/to/a/checkout or ~/…" autocomplete="off" bind:value={page.folder} />

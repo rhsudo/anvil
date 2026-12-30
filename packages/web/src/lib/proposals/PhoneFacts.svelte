@@ -1,7 +1,7 @@
 <!-- A goal's facts on a phone: a card each, with Accept; the rest is in the fact's sheet. Its behaviour is
      facts.svelte.ts's. -->
 <script lang="ts">
-	import { Icon, phone, PhoneCard, PhoneSheet, PhoneSwitch, PhoneTextField } from '@anvil/design-system';
+	import { Icon, phone, PhoneCard, PhoneSheet, PhoneSwitch, PhoneTextField, press } from '@anvil/design-system';
 	import type { Proposal } from '../../client/anvil/v1/issue_pb.ts';
 	import { TALK_HINT } from '../board.ts';
 	import { Facts } from './facts.svelte.ts';
@@ -69,8 +69,8 @@
 		{#if form.error}<p role="alert" class="pb-2.5 text-[14px] text-[var(--ds-danger)]">{form.error}</p>{/if}
 		<p class="pb-2.5 {quiet}" data-testid="outcome">{form.outcome}</p>
 		<div class={phone.btns}>
-			<button type="button" class={phone.btn()} disabled={form.busy} onclick={form.talk}>Talk it through</button>
-			<button type="button" class={phone.btn('primary')} disabled={form.busy} onclick={form.send}>{form.revise ? 'Send for revision' : 'Accept facts'}</button>
+			<button type="button" class={phone.btn()} disabled={form.busy} onclick={press(form.talk)}>Talk it through</button>
+			<button type="button" class={phone.btn('primary')} disabled={form.busy} onclick={press(form.send)}>{form.revise ? 'Send for revision' : 'Accept facts'}</button>
 		</div>
 	</div>
 </div>

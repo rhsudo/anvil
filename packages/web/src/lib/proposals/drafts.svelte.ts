@@ -1,6 +1,8 @@
 // What the reader typed for each proposal, one per proposal, so that it outlives the panel that shows it: a
 // change of layout, or a look at another page. A newer proposal starts clean, and a decided one's draft is dropped.
 import { startRequest } from '../optimistic.ts';
+import { proposals } from '../issues.svelte.ts';
+import { shown } from '../shown.svelte.ts';
 import { keepTyped, takeTyped } from '../signIn.ts';
 import type { Proposal } from '../../client/anvil/v1/issue_pb.ts';
 
@@ -24,18 +26,27 @@ export abstract class Form<Draft extends object> {
 		this.draft = (drafts[this.#key] = draft) as Draft;
 	}
 
-	protected decide(call: () => Promise<unknown>) {
+	/** Ends when it is refused, or decided and off the list. */
+	protected async decide(call: () => Promise<unknown>) {
+		if (this.busy) return;
 		this.error = '';
-		startRequest(
-			async () => {
-				await call();
-				delete drafts[this.#key];
-			},
-			(state, error) => {
-				this.busy = state === 'pending';
-				this.error = error;
-			},
-			() => (this.busy = false)
+		await new Promise<void>((done) =>
+			startRequest(
+				async () => {
+					await call();
+					delete drafts[this.#key];
+					await shown(() => !proposals.list.some((p) => keyOf(p) === this.#key));
+				},
+				(state, error) => {
+					this.busy = state === 'pending';
+					this.error = error;
+					if (state === 'failed') done();
+				},
+				() => {
+					this.busy = false;
+					done();
+				}
+			)
 		);
 	}
 }

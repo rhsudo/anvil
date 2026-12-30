@@ -90,7 +90,7 @@ export class Interview extends Form<Draft> {
 			return { questionId: q.id, prompt: q.prompt, selected, answer: this.labels(q).join('; '), note };
 		});
 		const { sessionId, card } = this.#proposal;
-		this.decide(() => goal.decideGoalProposal({ sessionId, card, decision, feedback: this.draft.overall.trim(), json: JSON.stringify({ answers }) }));
+		return this.decide(() => goal.decideGoalProposal({ sessionId, card, decision, feedback: this.draft.overall.trim(), json: JSON.stringify({ answers }) }));
 	}
 	send = () => this.submit(Decision.APPROVE);
 	talk = () => this.submit(Decision.TALK);

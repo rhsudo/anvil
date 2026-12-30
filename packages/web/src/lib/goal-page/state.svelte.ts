@@ -13,6 +13,7 @@ import { inboxList } from '#lib/inbox.svelte.ts';
 import { proposals } from '#lib/issues.svelte.ts';
 import { prParams } from '#lib/links.ts';
 import { goalPrHref, prLabel } from '#lib/prLinks.ts';
+import { shown } from '#lib/shown.svelte.ts';
 import { stallLabel } from '#lib/stall.ts';
 import { Starter } from '#lib/starter.svelte.ts';
 import { reviewWaitsFor, sessions, showInDock } from '#lib/terminals.svelte.ts';
@@ -252,8 +253,10 @@ export class GoalPage {
 		if (this.checking === at) this.checking = '';
 		if (at === this.id) await this.#read();
 	}
-	/** Whether Anvil took it. */
-	async #act(call: () => Promise<unknown>) {
+	/** Whether Anvil took it. `shows`: what a stream brings, not the read. */
+	async #act(call: () => Promise<unknown>, shows?: () => boolean) {
+		if (this.busy) return false;
+		const { id } = this;
 		this.busy = true;
 		this.error = '';
 		try {
@@ -264,6 +267,7 @@ export class GoalPage {
 		const took = !this.error;
 		// After a refusal too: the page may be out of date (its session came back, say).
 		await this.#read();
+		if (took && shows) await shown(() => this.id !== id || shows());
 		this.busy = false;
 		return took;
 	}
@@ -315,7 +319,7 @@ export class GoalPage {
 			const starts = this.g?.startsSession;
 			const r = await goal.startGroup({ goalId: this.id, n, kind: starts ? this.cli : this.liveCli, model: starts && this.cli === 'pi' ? this.startModel : undefined });
 			showInDock(r.sessionId);
-		});
+		}, () => this.startable?.n !== n);
 	groupDone = (n: number) => this.#act(() => goal.groupDone({ goalId: this.id, n }));
 	stopFinish = () => this.#act(() => goal.stopFinish({ goalId: this.id }));
 	/** A step was ticked: the page reads it. */

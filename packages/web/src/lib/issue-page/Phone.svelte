@@ -5,7 +5,7 @@
 -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { Icon, PhoneComposer, PhoneRow, PhoneSelect, PhoneSheet, PhoneSwitch, PhoneTextField, phone } from '@anvil/design-system';
+	import { Icon, PhoneComposer, PhoneRow, PhoneSelect, PhoneSheet, PhoneSwitch, PhoneTextField, phone, press } from '@anvil/design-system';
 	import { agentKey } from '#lib/agents.ts';
 	import { goalWords } from '#lib/board.ts';
 	import { fences } from '#lib/diagrams/fences.ts';
@@ -98,7 +98,7 @@
 				{#key i.id}<PhoneProperties issue={i} onchange={view.changed} />{/key}
 				{#if workable}
 					<div class="px-4 pt-3 pb-4">
-						<button type="button" class="{phone.btn()} w-full" disabled={view.working} onclick={view.startWork}>Start work in a worktree</button>
+						<button type="button" class="{phone.btn()} w-full" disabled={view.busy} onclick={press(view.startWork)}>Start work in a worktree</button>
 						<p class="{quiet} pt-1.5">A new branch for this issue, with a shell there.</p>
 					</div>
 				{/if}
@@ -132,17 +132,17 @@
 						{#if i.ready && place < 0 && !view.approved && !view.oneShots && assistant()}<p class={quiet} data-testid="queue-needs-goal">A Work or Idea issue queues once you have set up its goal: its interview, facts and plan.</p>{/if}
 						<div class="flex flex-wrap gap-2.5 pt-2">
 							{#if !i.ready}
-								<button type="button" class={phone.btn('primary')} onclick={() => view.markReady(true)}>Mark ready for work</button>
+								<button type="button" class={phone.btn('primary')} disabled={view.busy} onclick={press(() => view.markReady(true))}>Mark ready for work</button>
 							{:else}
 								{#if place < 0}
 									<!-- An approved goal runs as it is when its turn comes. -->
 									{#if view.approved}
-										<button type="button" class={phone.btn('primary')} onclick={() => view.enqueue(false)}>Queue</button>
-										<button type="button" class={phone.btn()} onclick={() => view.enqueue(true)}>Queue next</button>
+										<button type="button" class={phone.btn('primary')} disabled={view.busy} onclick={press(() => view.enqueue(false))}>Queue</button>
+										<button type="button" class={phone.btn()} disabled={view.busy} onclick={press(() => view.enqueue(true))}>Queue next</button>
 									{/if}
-									{#if view.oneShots && !view.live && assistant()}<button type="button" class={phone.btn()} onclick={() => view.enqueue(false, true)}>Queue as one-shot</button>{/if}
+									{#if view.oneShots && !view.live && assistant()}<button type="button" class={phone.btn()} disabled={view.busy} onclick={press(() => view.enqueue(false, true))}>Queue as one-shot</button>{/if}
 								{/if}
-								<button type="button" class={phone.btn()} onclick={() => view.markReady(false)}>Not ready</button>
+								<button type="button" class={phone.btn()} disabled={view.busy} onclick={press(() => view.markReady(false))}>Not ready</button>
 							{/if}
 						</div>
 					</div>
@@ -191,14 +191,14 @@
 		{@render refused(view.error || moves.error)}
 		{#if issue.state}<PhoneRow one title="Edit title and text" icon="edit" onclick={edit} />{/if}
 		<PhoneRow one title={view.copied ? 'Copied' : 'Copy as Markdown'} icon={view.copied ? 'check' : 'copy'} onclick={view.copyMarkdown} />
-		{#if issue.state === 'open'}<PhoneRow one title="Mark in progress" icon="play" onclick={() => choose(moves.move('in_progress'))} />{/if}
+		{#if issue.state === 'open'}<PhoneRow one title="Mark in progress" icon="play" disabled={view.busy || moves.busy} onclick={press(() => choose(moves.move('in_progress')))} />{/if}
 		{#if issue.state === 'open' || issue.state === 'in_progress'}
 			<PhoneRow one title="Close…" icon="check" onclick={() => ask('closed')} />
 			<PhoneRow one title="Park…" icon="clock" onclick={() => ask('parked')} />
 		{:else if issue.state}
-			<PhoneRow one title="Reopen" icon="refresh" onclick={() => choose(moves.move('open'))} />
+			<PhoneRow one title="Reopen" icon="refresh" disabled={view.busy || moves.busy} onclick={press(() => choose(moves.move('open')))} />
 		{/if}
-		{#if issue.archivedMs}<PhoneRow one title="Unarchive" icon="refresh" onclick={() => choose(view.unarchive())} />{:else}<PhoneRow one title="Archive" icon="archive" tone="danger" onclick={() => choose(view.archive())} />{/if}
+		{#if issue.archivedMs}<PhoneRow one title="Unarchive" icon="refresh" disabled={view.busy || moves.busy} onclick={press(() => choose(view.unarchive()))} />{:else}<PhoneRow one title="Archive" icon="archive" tone="danger" disabled={view.busy || moves.busy} onclick={press(() => choose(view.archive()))} />{/if}
 	{/if}
 </PhoneSheet>
 
@@ -206,10 +206,7 @@
 	{#if draft}
 		{@const { form } = draft}
 		<form
-			onsubmit={async (e) => {
-				e.preventDefault();
-				if (await form.save()) endEdit();
-			}}
+			onsubmit={press(async () => (await form.save()) && endEdit())}
 		>
 			<PhoneTextField label="Title" autocomplete="off" bind:value={form.title} />
 			<div class={phone.field(true)}>
@@ -230,31 +227,28 @@
 		{@const closes = moves.pending === 'closed'}
 		<PhoneTextField label={closes ? 'Evidence' : 'Reason'} multiline placeholder={closes ? 'What fixed it, or the pull request’s url.' : 'Why it waits.'} bind:value={moves.note} />
 		{@render refused(moves.error)}
-		<div class="px-4 pt-3"><button type="button" class="{phone.btn('primary')} w-full" disabled={moves.busy || !moves.note.trim()} onclick={() => moves.move(moves.pending)}>{closes ? 'Close' : 'Park'}</button></div>
+		<div class="px-4 pt-3"><button type="button" class="{phone.btn('primary')} w-full" disabled={moves.busy || !moves.note.trim()} onclick={press(() => moves.move(moves.pending))}>{closes ? 'Close' : 'Park'}</button></div>
 	{/if}
 </PhoneSheet>
 
 <PhoneSheet title={startWords} flush bind:open={view.choosing}>
 	{#if !view.bug}<PhoneSelect label="How" bind:value={() => view.picks, (v: string) => (view.picks = v as 'setup' | 'oneshot')} options={[{ value: 'setup', label: 'As a goal' }, { value: 'oneshot', label: 'As a one-shot' }]} />{/if}
-	<PhoneSelect label="Agent" bind:value={view.starter.choice} options={view.starter.choices} disabled={view.starting} />
+	<PhoneSelect label="Agent" bind:value={view.starter.choice} options={view.starter.choices} disabled={view.busy} />
 	{#if view.mode === 'oneshot'}<PhoneSwitch label="Open the pull request at the start" bind:checked={view.openPr} />{/if}
 	<p class="{quiet} px-4 pt-3">{view.mode === 'setup' ? 'An interview, facts and a plan, each for you to decide.' : 'One group, with no interview and no facts.'}</p>
 	{@render refused(view.error)}
-	<div class="px-4 pt-3"><button type="button" class="{phone.btn('primary')} w-full" disabled={view.starting} onclick={view.start}>Start</button></div>
+	<div class="px-4 pt-3"><button type="button" class="{phone.btn('primary')} w-full" disabled={view.busy} onclick={press(view.start)}>Start</button></div>
 </PhoneSheet>
 
 <PhoneSheet title="Link a pull request" flush bind:open={view.linking}>
 	{#if view.linking}
 		{@render refused(view.error)}
-		{#each view.localPrs as p (p.url)}<div data-testid="local-pr-choice"><PhoneRow title="#{p.number} {p.title}" sub={p.head} onclick={() => view.linkPr(p.url)} /></div>{/each}
+		{#each view.localPrs as p (p.url)}<div data-testid="local-pr-choice"><PhoneRow title="#{p.number} {p.title}" sub={p.head} disabled={view.busy || moves.busy} onclick={press(() => view.linkPr(p.url))} /></div>{/each}
 		<form
-			onsubmit={(e) => {
-				e.preventDefault();
-				void view.linkPr();
-			}}
+			onsubmit={press(() => view.linkPr())}
 		>
 			<PhoneTextField label="Pull request url" type="url" inputmode="url" autocomplete="off" help="A pull request’s page on Forgejo. The issue closes when all its pull requests have merged." bind:value={view.prUrl} />
-			<div class="px-4 pt-3"><button type="submit" class="{phone.btn('primary')} w-full" disabled={!view.prUrl.trim()}>Link</button></div>
+			<div class="px-4 pt-3"><button type="submit" class="{phone.btn('primary')} w-full" disabled={view.busy || !view.prUrl.trim()}>Link</button></div>
 		</form>
 	{/if}
 </PhoneSheet>

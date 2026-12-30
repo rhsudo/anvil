@@ -4,7 +4,7 @@
 -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { btn, Checkbox, Copyable, Icon, IconButton, input, PanelSection, PRTabs, SelectField, SplitButton, tag, toneText, toolbar, toolbarSpacer } from '@anvil/design-system';
+	import { btn, Checkbox, Copyable, Icon, IconButton, input, PanelSection, press, PRTabs, SelectField, SplitButton, tag, toneText, toolbar, toolbarSpacer } from '@anvil/design-system';
 	import { agentKey } from '#lib/agents.ts';
 	import BackLink from '#lib/BackLink.svelte';
 	import { goalWords } from '#lib/board.ts';
@@ -23,7 +23,7 @@
 
 	let { view }: { view: IssuePage } = $props();
 
-	const { got, error, streamError, goals, live, approved, startable, workable, oneShots, mode, starter, openPr, starting, working } = $derived(view);
+	const { got, error, streamError, goals, live, approved, startable, workable, oneShots, mode, starter, openPr, busy } = $derived(view);
 	const { place, queuedOneShot, runningGoal, readerMerges, picked, agentOptions, linking, localPrs, copied, views, byState, newest, groups, commenting } = $derived(view);
 
 	/** The issue whose title and text are being edited: another one never opens in its editor. */
@@ -70,7 +70,7 @@
 			<div class="-mr-1 flex gap-0.5">
 				{#if got.issue.state}<IconButton icon="edit" label="Edit" onclick={() => (editing = got?.issue?.id ?? '')} />{/if}
 				<IconButton icon="copy" label={copied ? 'Copied' : 'Copy as Markdown'} onclick={view.copyMarkdown} />
-				{#if got.issue.archivedMs}<IconButton icon="refresh" label="Unarchive" onclick={view.unarchive} />{:else}<IconButton icon="archive" label="Archive" onclick={view.archive} />{/if}
+				{#if got.issue.archivedMs}<IconButton icon="refresh" label="Unarchive" disabled={busy} onclick={press(view.unarchive)} />{:else}<IconButton icon="archive" label="Archive" disabled={busy} onclick={press(view.archive)} />{/if}
 			</div>
 		{/if}
 	</div>
@@ -113,7 +113,7 @@
 					<PanelSection title="Properties" id="issue.properties">
 						<IssueActions issue={i} onchange={view.changed} />
 						{#if i.state}<IssueState issue={i} />{/if}
-						{#if workable}<button type="button" class="{btn('default')} w-fit" disabled={working} onclick={view.startWork} title="A worktree on a new branch for this issue, with a shell there">Start work</button>{/if}
+						{#if workable}<button type="button" class="{btn('default')} w-fit" disabled={busy} onclick={press(view.startWork)} title="A worktree on a new branch for this issue, with a shell there">Start work</button>{/if}
 					</PanelSection>
 					{#if (goals.length || startable) && assistant()}
 						<PanelSection title="Goal" id="issue.goal" count={goals.length || undefined}>
@@ -125,8 +125,8 @@
 									</a>
 								{/each}
 								{#if startable}
-									{#if starter.cli === 'pi'}<PiModel bind:value={starter.piModel} disabled={starting} />{/if}
-									<div class="w-fit"><SplitButton label={startLabel} items={startItems} disabled={starting} onclick={view.start} /></div>
+									{#if starter.cli === 'pi'}<PiModel bind:value={starter.piModel} disabled={busy} />{/if}
+									<div class="w-fit"><SplitButton label={startLabel} items={startItems} disabled={busy} onclick={press(view.start)} /></div>
 								{/if}
 							</section>
 						</PanelSection>
@@ -145,19 +145,16 @@
 								{#if localPrs.length}
 									<ul class="m-0 flex list-none flex-col gap-1 pl-0" aria-label="Open Local PRs">
 										{#each localPrs as p (p.url)}
-											<li><button type="button" class="{btn('ghost')} w-full justify-start" data-testid="local-pr-choice" onclick={() => view.linkPr(p.url)}>#{p.number} {p.title} <span class="text-muted-foreground">{p.head}</span></button></li>
+											<li><button type="button" class="{btn('ghost')} w-full justify-start" data-testid="local-pr-choice" disabled={busy} onclick={press(() => view.linkPr(p.url))}>#{p.number} {p.title} <span class="text-muted-foreground">{p.head}</span></button></li>
 										{/each}
 									</ul>
 								{/if}
 								<form
 									class="flex flex-wrap gap-2"
-									onsubmit={(e) => {
-										e.preventDefault();
-										void view.linkPr();
-									}}
+									onsubmit={press(() => view.linkPr())}
 								>
 									<input class="{input} w-full" aria-label="Pull request url" placeholder="A Local PR above, or a PR's page on Forgejo. The issue closes when all its PRs have merged." bind:value={view.prUrl} {@attach (el: HTMLInputElement) => el.focus()} />
-									<button type="submit" class={btn('primary')} disabled={!view.prUrl.trim()}>Link PR</button>
+									<button type="submit" class={btn('primary')} disabled={busy || !view.prUrl.trim()}>Link PR</button>
 									<button type="button" class={btn('ghost')} onclick={() => ((view.linking = false), (view.prUrl = ''))}>Cancel</button>
 								</form>
 							{/if}
@@ -174,17 +171,17 @@
 								{#if place >= 0}<a data-testid="queued" class="{caption} hover:text-foreground" href={resolve('/work')}>{place === 0 ? 'Running from the work queue' : `Queued: ${place === 1 ? 'next' : `number ${place}`} in its repository`}{queuedOneShot && assistant() ? ', as a one-shot' : ''}</a>{/if}
 								{#if view.groomed}<p class="m-0 {caption}" data-testid="issue-groomed">Ready for work: {view.groomed}</p>{/if}
 								<div class="flex flex-wrap items-center gap-1.5">
-									{#if !i.ready}<button type="button" class={btn('secondary')} onclick={() => view.markReady(true)}>Mark ready for work</button>{/if}
+									{#if !i.ready}<button type="button" class={btn('secondary')} disabled={busy} onclick={press(() => view.markReady(true))}>Mark ready for work</button>{/if}
 									{#if !i.ready && runningGoal}<a data-testid="still-running" class="{caption} hover:text-foreground hover:underline" href="{resolve('/local/goal')}?id={encodeURIComponent(runningGoal)}">Still running: end its goal to stop it</a>{/if}
 									{#if (i.ready || place >= 0) && place < 0}
 										<!-- An approved goal runs as it is when its turn comes. -->
 										{#if approved}
-											<button type="button" class={btn('secondary')} onclick={() => view.enqueue(false)}>Queue</button>
-											<button type="button" class={btn('ghost')} onclick={() => view.enqueue(true)}>Queue next</button>
+											<button type="button" class={btn('secondary')} disabled={busy} onclick={press(() => view.enqueue(false))}>Queue</button>
+											<button type="button" class={btn('ghost')} disabled={busy} onclick={press(() => view.enqueue(true))}>Queue next</button>
 										{/if}
-										{#if oneShots && !live && assistant()}<button type="button" class={btn('ghost')} title="One group, no interview or facts" onclick={() => view.enqueue(false, true)}>Queue as one-shot</button>{/if}
+										{#if oneShots && !live && assistant()}<button type="button" class={btn('ghost')} title="One group, no interview or facts" disabled={busy} onclick={press(() => view.enqueue(false, true))}>Queue as one-shot</button>{/if}
 									{/if}
-									{#if i.ready}<button type="button" class={btn('ghost')} title="Only an issue marked ready can be queued" onclick={() => view.markReady(false)}>Not ready</button>{/if}
+									{#if i.ready}<button type="button" class={btn('ghost')} title="Only an issue marked ready can be queued" disabled={busy} onclick={press(() => view.markReady(false))}>Not ready</button>{/if}
 								</div>
 								{#if i.ready && place < 0 && !approved && !oneShots && assistant()}<p class="m-0 {caption}" data-testid="queue-needs-goal">A Work or Idea issue queues once you have set up its goal: its interview, facts and plan.</p>{/if}
 								{#if i.ready || place >= 0}
@@ -226,10 +223,7 @@
 							{#if commentOpen}
 								<form
 									class="flex flex-col gap-2"
-									onsubmit={(e) => {
-										e.preventDefault();
-										void comment();
-									}}
+									onsubmit={press(comment)}
 								>
 									<Editor bind:value={view.comment} label="Comment on the issue" placeholder="Comment (markdown)" />
 									<div class="flex gap-2">

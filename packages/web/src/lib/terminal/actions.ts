@@ -1,9 +1,17 @@
 // What a session offers and says, by its state: the session's page (both layouts) and the console draw it.
 import { goal, terminal, work } from '../api.ts';
 import { isLive } from '../consoleLayout.ts';
-import { kindLabel, startOf } from '../terminals.svelte.ts';
+import { shown } from '../shown.svelte.ts';
+import { kindLabel, sessions, startOf } from '../terminals.svelte.ts';
 import type { TerminalSession } from '../../client/anvil/v1/terminal_pb.ts';
 
+/** `call`, ended once the list of sessions shows it: Anvil sends the list again after a change. */
+export async function listed<T>(call: () => Promise<T>): Promise<T> {
+	const before = sessions.list;
+	const r = await call();
+	await shown(() => sessions.list !== before);
+	return r;
+}
 const when = <T>(offered: boolean, call: T) => (offered ? call : undefined);
 
 /** Each action the session offers now, with its call; one it doesn't offer is undefined. */
@@ -12,23 +20,28 @@ export function actionsOf(s: TerminalSession) {
 	const live = isLive(s);
 	if (!s.state)
 		return {
-			stop: when(s.running, () => terminal.stopTerminal({ id })),
-			resume: when(s.resumable, () => terminal.resumeTerminal({ id }))
+			stop: when(s.running, () => listed(() => terminal.stopTerminal({ id }))),
+			resume: when(s.resumable, () => listed(() => terminal.resumeTerminal({ id })))
 		};
-	const close = when(s.canClose, () => terminal.closeSession({ id }));
-	if (s.purpose === 'review' || s.purpose === 'council') return { stop: when(live, () => terminal.cancelSession({ id })), close };
+	const close = when(s.canClose, () => listed(() => terminal.closeSession({ id })));
+	if (s.purpose === 'review' || s.purpose === 'council') return { stop: when(live, () => listed(() => terminal.cancelSession({ id }))), close };
 	const start = startOf(s);
+	/** Its next group started, or it is queued: the header no longer offers either. */
+	const taken = async (call: () => Promise<unknown>) => {
+		await call();
+		await shown(() => startOf(s)?.n !== start?.n || !!startOf(s)?.queued);
+	};
 	return {
 		/** Its goal's next group, in this session; queued, the queue starts it. */
-		start: start && !start.queued ? () => goal.startGroup({ goalId: start.goalId, n: start.n, kind: s.kind, model: undefined }) : undefined,
-		queue: start && !start.queued ? () => work.addWork({ issueId: start.issueId, laneId: start.laneId }) : undefined,
-		pause: when(s.state === 'running', () => terminal.pauseSession({ id })),
+		start: start && !start.queued ? () => taken(() => goal.startGroup({ goalId: start.goalId, n: start.n, kind: s.kind, model: undefined })) : undefined,
+		queue: start && !start.queued ? () => taken(() => work.addWork({ issueId: start.issueId, laneId: start.laneId })) : undefined,
+		pause: when(s.state === 'running', () => listed(() => terminal.pauseSession({ id }))),
 		restart: when(s.state === 'running', () => terminal.restartSession({ id })),
-		resume: when(s.state === 'paused' || s.state === 'awaiting' || s.resumable, () => terminal.resumeSession({ id })),
+		resume: when(s.state === 'paused' || s.state === 'awaiting' || s.resumable, () => listed(() => terminal.resumeSession({ id }))),
 		/** Anvil types one line into the session when its group's CI, AI review or PR changes. */
 		updates: when(s.purpose === 'repo', (on: boolean) => terminal.setSessionNotify({ id, on })),
 		/** `group`: the one the reader was asked about (0: none). Anvil refuses it when another runs by then. */
-		cancel: when(live, (group: number) => terminal.cancelSession({ id, group })),
+		cancel: when(live, (group: number) => listed(() => terminal.cancelSession({ id, group }))),
 		close
 	};
 }

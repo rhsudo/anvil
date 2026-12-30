@@ -37,7 +37,7 @@ export const pagerPage = 'relative h-full w-full flex-none snap-start snap-alway
 export const caption = 'flex items-baseline justify-between px-4 pb-2 pt-5 font-sans';
 export const heading = 'font-sans text-[13px] font-[550] leading-[1.5] text-muted-foreground';
 /** `one`: a row of one line, centred. */
-export const row = (one = false) => `flex w-full gap-3 border-b border-border px-4 py-3 text-left font-sans text-[15px] leading-[1.5] [a&]:active:bg-muted [button&]:active:bg-muted ${one ? 'min-h-[52px] items-center' : 'min-h-[60px] items-start'} ${tap}`;
+export const row = (one = false) => `flex w-full gap-3 border-b border-border px-4 py-3 text-left font-sans text-[15px] leading-[1.5] [a&]:active:bg-muted [button&]:active:bg-muted disabled:pointer-events-none disabled:opacity-45 ${one ? 'min-h-[52px] items-center' : 'min-h-[60px] items-start'} ${tap}`;
 export const rowText = 'min-w-0 flex-1';
 export const rowTitle = 'line-clamp-2 font-[550] leading-[1.35]';
 export const rowSub = 'mt-[3px] line-clamp-2 text-[13px] leading-[1.4] text-muted-foreground';

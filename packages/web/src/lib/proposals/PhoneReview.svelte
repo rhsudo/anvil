@@ -1,7 +1,7 @@
 <!-- A plan, an issue or a corrected verify on a phone: read it, tap a part to comment on it, then decide. Its behaviour is
      review.svelte.ts's. -->
 <script lang="ts">
-	import { phone, PhoneRow, PhoneSelect, PhoneSheet, PhoneTextField } from '@anvil/design-system';
+	import { phone, PhoneRow, PhoneSelect, PhoneSheet, PhoneTextField, press } from '@anvil/design-system';
 	import type { Proposal } from '../../client/anvil/v1/issue_pb.ts';
 	import { TALK_HINT } from '../board.ts';
 	import Challenges from '../Challenges.svelte';
@@ -35,14 +35,15 @@
 
 	$effect(() => highlight(body, draft.annotations));
 
-	function approve() {
+	async function approve() {
 		if (n) asking = true;
-		else form.approve();
+		else await form.approve();
 	}
-	const decided = (decide: () => void) => () => {
-		asking = false;
-		decide();
-	};
+	const decided = (decide: () => Promise<unknown>) =>
+		press(async () => {
+			await decide();
+			asking = false;
+		});
 </script>
 
 <div class="flex h-full flex-col font-sans text-[15px] leading-[1.5]" role="region" aria-label="Proposed {noun}">
@@ -105,15 +106,15 @@
 		{#if proposal.kind === 'plan'}
 			<div class="flex flex-col gap-2.5 border-t border-border px-4 py-3">
 				<p class={quiet}>{TALK_HINT}</p>
-				<button type="button" class={phone.btn()} disabled={form.busy} onclick={form.talk}>Talk it through</button>
+				<button type="button" class={phone.btn()} disabled={form.busy} onclick={press(form.talk)}>Talk it through</button>
 			</div>
 		{/if}
 	</div>
 	<div class={phone.foot}>
 		{#if form.error}<p role="alert" class="pb-2.5 text-[14px] text-[var(--ds-danger)]">{form.error}</p>{/if}
 		<div class={phone.btns}>
-			<button type="button" class={phone.btn(n ? 'primary' : 'default')} disabled={form.busy || !n} onclick={form.deny}>Ask for changes{n ? ` (${n})` : ''}</button>
-			<button type="button" class={phone.btn(n ? 'default' : 'primary')} disabled={form.busy} onclick={approve}>Approve</button>
+			<button type="button" class={phone.btn(n ? 'primary' : 'default')} disabled={form.busy || !n} onclick={press(form.deny)}>Ask for changes{n ? ` (${n})` : ''}</button>
+			<button type="button" class={phone.btn(n ? 'default' : 'primary')} disabled={form.busy} onclick={press(approve)}>Approve</button>
 		</div>
 	</div>
 </div>

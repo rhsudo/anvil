@@ -5,7 +5,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import { Icon, PhoneCard, PhoneComposer, PhoneRow, PhoneSelect, PhoneSheet, PhoneTextField, phone, type IconName } from '@anvil/design-system';
+	import { Icon, PhoneCard, PhoneComposer, PhoneRow, PhoneSelect, PhoneSheet, PhoneTextField, phone, type IconName, press } from '@anvil/design-system';
 	import { clock, short } from '#lib/duration.ts';
 	import { assistant } from '#lib/mode.svelte.ts';
 	import PhoneProposal from '#lib/proposals/PhoneProposal.svelte';
@@ -59,7 +59,7 @@
 {/snippet}
 
 <!-- The message box, under what scrolls: the @ list while an @ is typed, else the sessions to tag. -->
-{#snippet composer(label: string, go: () => void, blocked = false)}
+{#snippet composer(label: string, go: () => Promise<unknown>, blocked = false)}
 	<div class="flex-none border-t border-border bg-sidebar pt-2">
 		{@render failed()}
 		{#if inbox.choices.length}
@@ -136,7 +136,7 @@
 {:else if thread}
 	<Title page={thread.subject} />
 	<TopBar sub="{folderName(thread.repo)}{thread.closed ? ' · closed: writing here reopens it' : ''}">
-		{#if thread && !thread.closed}<button type="button" class={phone.btn('default', true)} disabled={inbox.busy} onclick={() => inbox.close(thread)}>Close</button>{/if}
+		{#if thread && !thread.closed}<button type="button" class={phone.btn('default', true)} disabled={inbox.busy} onclick={press(() => inbox.close(thread))}>Close</button>{/if}
 	</TopBar>
 	<div class="flex h-full flex-col">
 		{#key thread.id}
@@ -176,21 +176,21 @@
 									class="{phone.btn(inbox.chose(m, q, o.id) ? 'primary' : 'default')} py-2 whitespace-normal!"
 									aria-pressed={inbox.chose(m, q, o.id)}
 									disabled={!open || inbox.busy}
-									onclick={() => {
+									onclick={press(async () => {
 										inbox.pick(m, q, o.id);
-										if (!q.multiple) inbox.answer(m, [q]);
-									}}>{o.label}</button
+										if (!q.multiple) await inbox.answer(m, [q]);
+									})}>{o.label}</button
 								>
 							{/each}
 							{#if open && q.multiple}
-								<button type="button" class={phone.btn('primary')} disabled={inbox.busy || !q.options.some((o) => inbox.chose(m, q, o.id))} onclick={() => inbox.answer(m, [q])}>Answer</button>
+								<button type="button" class={phone.btn('primary')} disabled={inbox.busy || !q.options.some((o) => inbox.chose(m, q, o.id))} onclick={press(() => inbox.answer(m, [q]))}>Answer</button>
 							{/if}
 						</fieldset>
 					{/each}
 					{#if m.held}
 						<div class="mt-3 flex flex-col gap-2.5">
 							<p class="text-[13px] text-[var(--ds-warning)]">Held: agents wrote 3 messages here since you did. It reaches no one until you OK it.</p>
-							<button type="button" class={phone.btn()} disabled={inbox.busy} onclick={() => inbox.release(m)}>Let it through</button>
+							<button type="button" class={phone.btn()} disabled={inbox.busy} onclick={press(() => inbox.release(m))}>Let it through</button>
 						</div>
 					{/if}
 				</li>
@@ -231,7 +231,7 @@
 		</div>
 		<div class={phone.foot}>
 			{@render failed()}
-			<button type="button" class="{phone.btn('primary')} w-full" disabled={inbox.busy} onclick={() => inbox.tick(step)}>Tick</button>
+			<button type="button" class="{phone.btn('primary')} w-full" disabled={inbox.busy} onclick={press(() => inbox.tick(step))}>Tick</button>
 		</div>
 	</div>
 {:else if ci}
@@ -259,7 +259,7 @@
 			<div class={phone.btns}>
 				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the PR or commit on Forgejo -->
 				<a class={phone.btn()} href={ci.url} target="_blank" rel="noreferrer">Open {ci.target} <Icon name="external" size={16} /></a>
-				{#if ci.rerun}<button type="button" class={phone.btn('primary')} disabled={inbox.busy} onclick={() => inbox.rerun(ci)}>Rerun</button>{/if}
+				{#if ci.rerun}<button type="button" class={phone.btn('primary')} disabled={inbox.busy} onclick={press(() => inbox.rerun(ci))}>Rerun</button>{/if}
 			</div>
 		</div>
 	</div>

@@ -27,6 +27,7 @@
 		PRHeader,
 		ProgressBar,
 		Skeleton,
+		press,
 		Spinner,
 		PRTabs,
 		QueueTable,
@@ -305,6 +306,8 @@
 				<ProgressBar value={66} label="Checks passed" />
 			</div>
 			<span class="flex items-center gap-2 font-sans text-[12px] text-muted-foreground"><Spinner label="Reading the checkout" /> Reading the checkout…</span>
+			<!-- Pressed, it works for two seconds. -->
+			<span><Button variant="primary" onclick={press(() => new Promise((done) => setTimeout(done, 2000)))}>Merge pull request</Button></span>
 			<Skeleton lines={4} class="w-[320px]" />
 			<KeyValue key="head" value="6641257" />
 			<KeyValue key="base" value="main" />
@@ -403,7 +406,7 @@
 
 	<StorySection title="Filter chips" note="The active filters as removable chips, with Clear all and the shown count.">
 		<div class="flex flex-col overflow-hidden rounded-[var(--ds-radius)] border border-border">
-			<FilterChips chips={filterChips} shown={6} total={10} onRemove={() => {}} onClear={() => {}} />
+			<FilterChips chips={filterChips} shown={6} total={10} onRemove={async () => {}} onClear={async () => {}} />
 		</div>
 	</StorySection>
 
@@ -450,7 +453,7 @@
 				updated="{prs[1].age} ago"
 				unread={prs[1].unread || 'no'}
 				onEdit={() => {}}
-				onAction={() => {}}
+				onAction={async () => {}}
 			/>
 		</div>
 	</StorySection>

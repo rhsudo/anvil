@@ -4,7 +4,7 @@
 	// threads whose line left the diff, which have nowhere to sit in it (listed by the page).
 	import type { Finish } from '#lib/changes/finish.svelte.ts';
 	import { comments, outdatedThreads } from '#lib/comments.svelte.ts';
-	import { btn } from '@anvil/design-system';
+	import { btn, press } from '@anvil/design-system';
 
 	let { finish }: { finish: Finish } = $props();
 	const { drafts, notice } = $derived(finish);
@@ -25,10 +25,7 @@
 		<form
 			class="absolute top-full right-0 z-30 mt-1 flex w-[28rem] flex-col gap-2 rounded-md border bg-background p-3 shadow-lg"
 			data-testid="review-panel"
-			onsubmit={(e) => {
-				e.preventDefault();
-				void finish.submit();
-			}}
+			onsubmit={press(() => finish.submit())}
 		>
 			<Editor bind:value={finish.body} label="Review summary" placeholder="Leave a comment" height={110} readonly={comments.sending} />
 			<fieldset class="flex flex-col gap-1 text-[length:var(--type-control)]">

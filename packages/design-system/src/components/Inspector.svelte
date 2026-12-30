@@ -2,6 +2,7 @@
 	// A PR's right-hand inspector: readiness, the actions with why not, people, labels and milestone, and the commit
 	// metadata. It draws; the caller holds the state: which action runs, which picker is open, what it shows.
 	import { btn, inspHeading, inspLabel, inspSection, kv, kvKey, kvValue, pill, stackList, stackRow, toneText } from '../classes.ts';
+	import { press } from '../press.ts';
 	import ProgressBar from './ProgressBar.svelte';
 	import Tag from './Tag.svelte';
 	import type { InspectorAction, InspectorField, InspectorLabel, InspectorPerson, ReviewState, Tone } from '../types.ts';
@@ -37,7 +38,7 @@
 		/** The checks bar under readiness; left out when unknown. */
 		checks?: { passed: number; total: number };
 		actions?: InspectorAction[];
-		/** The action running now: it reads "Working…", and every action waits. */
+		/** The action running now: every action waits. */
 		busy?: string;
 		reviewers?: InspectorPerson[];
 		assignees?: string[];
@@ -52,7 +53,7 @@
 		updated?: string;
 		unread?: string;
 		onEdit?: (field: InspectorField) => void;
-		onAction?: (action: InspectorAction) => void;
+		onAction?: (action: InspectorAction) => Promise<unknown>;
 		/** Under readiness: a note, an error. */
 		notice?: Snippet;
 		/** An action asks for confirmation: `confirm` shows in place of the actions. */
@@ -130,7 +131,7 @@
 							class="{btn(action.primary ? 'primary' : 'default')} w-full justify-center"
 							disabled={!!action.why || !!busy}
 							title={action.why}
-							onclick={() => onAction?.(action)}>{busy === action.id ? 'Working…' : action.label}</button
+							onclick={press(async () => onAction?.(action))}>{action.label}</button
 						>
 						{#if action.why}<p class="m-0 -mt-0.5 {small} text-muted-foreground">{action.why}</p>{/if}
 					{/each}

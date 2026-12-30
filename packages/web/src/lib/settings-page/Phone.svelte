@@ -5,7 +5,7 @@
 -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { Icon, PhoneRow, PhoneSelect, PhoneSwitch, PhoneTextField, phone } from '@anvil/design-system';
+	import { Icon, PhoneRow, PhoneSelect, PhoneSwitch, PhoneTextField, phone, press } from '@anvil/design-system';
 	import { ai as models } from '#lib/ai.svelte.ts';
 	import { server } from '#lib/health.svelte.ts';
 	import { sessions } from '#lib/terminals.svelte.ts';
@@ -98,7 +98,7 @@
 											<span class={phone.fieldLabel}>{folder(path)}</span>
 											<span class={phone.fieldHelp}>{path}</span>
 										</span>
-										<button type="button" class={phone.btn('default', true)} aria-label="Unlink {folder(path)}" onclick={() => projects.unlink(path)}>Unlink</button>
+										<button type="button" class={phone.btn('default', true)} aria-label="Unlink {folder(path)}" onclick={press(() => projects.unlink(path))}>Unlink</button>
 									</div>
 								{:else}
 									<p class={quiet}>No repositories yet.</p>
@@ -112,7 +112,7 @@
 										projects.pick[id] = v;
 									}}
 								/>
-								<div class="px-4 py-3"><button type="button" class="{phone.btn()} w-full" disabled={!projects.pick[id]} onclick={() => projects.link(p)}>Link</button></div>
+								<div class="px-4 py-3"><button type="button" class="{phone.btn()} w-full" disabled={!projects.pick[id]} onclick={press(() => projects.link(p))}>Link</button></div>
 							</li>
 						{/each}
 					</ul>
@@ -121,17 +121,14 @@
 						<PhoneTextField literal id="project-name" label="Project name" bind:value={projects.name} />
 						<PhoneTextField literal id="project-prefix" label="Key prefix" placeholder="ANVI" bind:value={projects.prefix} />
 						{#if projects.message}<p role="alert" class={alert}>{projects.message}</p>{/if}
-						<div class="px-4 py-3"><button type="button" class="{phone.btn()} w-full" onclick={projects.create}>Create</button></div>
+						<div class="px-4 py-3"><button type="button" class="{phone.btn()} w-full" onclick={press(projects.create)}>Create</button></div>
 					</div>
 				{:else if section.title === 'Forgejo'}
 					<PhoneTextField literal id="base-url" type="url" label="Forgejo base URL" bind:value={forgejo.address.value} placeholder="https://forgejo.example" {...saves(forgejo.address)} onchange={forgejo.saveAddress} />
 					<PhoneTextField literal multiline id="watched" label="Watched repositories" help="owner/name, one per line." bind:value={forgejo.watched.value} {...saves(forgejo.watched)} />
 					<PhoneTextField id="inactivity" inputmode="numeric" label="Hide PRs not updated for" help="Days; 0 = never." bind:value={forgejo.inactivityDays.value} {...saves(forgejo.inactivityDays)} />
 					<form
-						onsubmit={(event) => {
-							event.preventDefault();
-							void forgejo.signIn();
-						}}
+						onsubmit={press(() => forgejo.signIn())}
 					>
 						<PhoneTextField id="token" type="password" autocomplete="off" label="Forgejo access token (scope all)" help="Never logged, printed or returned." bind:value={forgejo.token} disabled={!page.loaded} />
 						<div class={block}>
@@ -141,7 +138,7 @@
 								<span class="block">Signing out removes the token from Anvil. The token itself works until you revoke it in Forgejo.</span>
 							</p>
 							<div class={phone.btns}>
-								{#if forgejo.status?.hasToken}<button type="button" class={phone.btn()} disabled={!page.loaded || forgejo.busy || !sessions.loaded} onclick={forgejo.signOut}>Sign out</button>{/if}
+								{#if forgejo.status?.hasToken}<button type="button" class={phone.btn()} disabled={!page.loaded || forgejo.busy || !sessions.loaded} onclick={press(forgejo.signOut)}>Sign out</button>{/if}
 								<button type="submit" class={phone.btn('primary')} disabled={!page.loaded || forgejo.busy}>Sign in</button>
 							</div>
 						</div>
@@ -303,7 +300,7 @@
 					/>
 					<div class={block}>
 						<p class={phone.fieldHelp}>If a session's access token may have leaked, revoke them all. {LOSES_ACCESS}</p>
-						<button type="button" class={phone.btn('danger')} disabled={terminals.revokeBusy} onclick={terminals.revoke}>Revoke agents' access</button>
+						<button type="button" class={phone.btn('danger')} disabled={terminals.revokeBusy} onclick={press(terminals.revoke)}>Revoke agents' access</button>
 						<p role="status" class="text-[13px]" data-testid="revoked">{terminals.revokeMessage}</p>
 					</div>
 				{:else if section.title === 'Session tools'}
@@ -321,8 +318,8 @@
 					{#if tools.error}<p role="alert" class={alert}>{tools.error}</p>{/if}
 					<div class={block}>
 						<div class={phone.btns}>
-							<button type="button" class={phone.btn()} disabled={!tools.now || tools.now.running} onclick={() => tools.run(false)}>Install missing</button>
-							<button type="button" class={phone.btn()} disabled={!tools.now || tools.now.running} onclick={() => tools.run(true)}>Update</button>
+							<button type="button" class={phone.btn()} disabled={!tools.now || tools.now.running} onclick={press(() => tools.run(false))}>Install missing</button>
+							<button type="button" class={phone.btn()} disabled={!tools.now || tools.now.running} onclick={press(() => tools.run(true))}>Update</button>
 						</div>
 						{#if tools.now?.running}<p class={phone.fieldHelp}>Running…</p>{/if}
 					</div>

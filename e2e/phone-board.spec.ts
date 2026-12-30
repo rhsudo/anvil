@@ -162,6 +162,8 @@ test("a tap on a column's name goes to it", async ({ page }) => {
 	// The names stay as a column scrolls.
 	await expect(name('Inbox')).toBeInViewport();
 	await ok(page, 'TerminalService/CancelSession', { id: session });
+	// The session ends a moment later and its card leaves Shaping: not while the next test scrolls that column.
+	await expect(column(page, 'Shaping').getByRole('link', { name: 'Takes shape' })).toHaveCount(0);
 	await gone(page, dir);
 });
 
@@ -196,6 +198,13 @@ test('the board returns to its column and place', async ({ page }) => {
 	await expect(column(page, 'Shaping')).toBeInViewport({ ratio: 0.99 });
 	expect(await top('Shaping')).toBe(90);
 	expect(await top('Inbox')).toBe(700);
+
+	// The board changes: the column stays where it was scrolled to since.
+	await scroll('Shaping', 40);
+	const shaping = await counted(columns(page), 'Shaping');
+	sessions.push(await setUp(page, await issue(page, dir, 'Shape 4')));
+	await expect.poll(() => counted(columns(page), 'Shaping')).toBe(shaping + 1);
+	expect(await top('Shaping')).toBe(40);
 
 	// A scroll writes nothing to the browser's storage, which would hold the finger up.
 	await page.evaluate(() => {

@@ -7,6 +7,7 @@
 		CheckboxField,
 		FilterChips,
 		Icon,
+		press,
 		QueueList,
 		SearchField,
 		SelectField,
@@ -30,9 +31,9 @@
 	const { s, f, rows, groups, grouped, activeId, active } = $derived(list);
 	let filtersOpen = $state(false);
 
-	function rename() {
+	async function rename() {
 		const name = active && prompt('Rename view', active.name);
-		if (name) list.rename(name);
+		if (name) await list.rename(name);
 	}
 
 	const sorts = [
@@ -62,9 +63,9 @@
 
 	{#if s?.views}
 		<nav aria-label="Saved views" class="{tabs} items-center">
-			<button type="button" class={viewTab} aria-current={activeId === '' ? 'page' : undefined} onclick={() => list.view({ case: 'activate', value: '' })}>Queue</button>
+			<button type="button" class={viewTab} aria-current={activeId === '' ? 'page' : undefined} onclick={press(() => list.view({ case: 'activate', value: '' }))}>Queue</button>
 			{#each s.views.views as v (v.id)}
-				<button type="button" class={viewTab} aria-current={v.id === activeId ? 'page' : undefined} onclick={() => list.view({ case: 'activate', value: v.id })}>
+				<button type="button" class={viewTab} aria-current={v.id === activeId ? 'page' : undefined} onclick={press(() => list.view({ case: 'activate', value: v.id }))}>
 					{v.name} ({s.views.counts[v.id] ?? 0}){s.views.modified.includes(v.id) ? ' •' : ''}
 				</button>
 			{/each}
@@ -72,20 +73,17 @@
 				<span class="mx-1 h-4 w-px bg-border" aria-hidden="true"></span>
 				<span class="flex items-center" role="group" aria-label={`View ${active.name}`}>
 					{#if list.modified}
-						<button type="button" class={link} onclick={() => list.view({ case: 'update', value: active.id })}>Update view</button>
-						<button type="button" class={link} onclick={() => list.view({ case: 'reset', value: active.id })}>Reset</button>
+						<button type="button" class={link} onclick={press(() => list.view({ case: 'update', value: active.id }))}>Update view</button>
+						<button type="button" class={link} onclick={press(() => list.view({ case: 'reset', value: active.id }))}>Reset</button>
 					{/if}
-					<button type="button" class={link} onclick={rename}>Rename</button>
-					<button type="button" class={link} onclick={() => list.view({ case: 'duplicate', value: active.id })}>Duplicate</button>
-					<button type="button" class={link} onclick={() => list.view({ case: 'move', value: { id: active.id, offset: -1 } })}>Move up</button>
-					<button type="button" class={link} onclick={() => list.view({ case: 'move', value: { id: active.id, offset: 1 } })}>Move down</button>
-					<button type="button" class={link} onclick={() => list.view({ case: 'delete', value: active.id })}>Delete view</button>
+					<button type="button" class={link} onclick={press(rename)}>Rename</button>
+					<button type="button" class={link} onclick={press(() => list.view({ case: 'duplicate', value: active.id }))}>Duplicate</button>
+					<button type="button" class={link} onclick={press(() => list.view({ case: 'move', value: { id: active.id, offset: -1 } }))}>Move up</button>
+					<button type="button" class={link} onclick={press(() => list.view({ case: 'move', value: { id: active.id, offset: 1 } }))}>Move down</button>
+					<button type="button" class={link} onclick={press(() => list.view({ case: 'delete', value: active.id }))}>Delete view</button>
 				</span>
 			{/if}
-			<form onsubmit={(event) => {
-				event.preventDefault();
-				void list.saveView();
-			}} class="ml-auto flex items-center gap-1.5">
+			<form onsubmit={press(() => list.saveView())} class="ml-auto flex items-center gap-1.5">
 				<input class="h-6 w-40 rounded-[var(--ds-radius)] border border-border bg-background px-2 font-sans text-[12px] text-foreground placeholder:text-muted-foreground" aria-label="New view name" placeholder="Save as view…" maxlength="60" bind:value={list.newView} />
 				<Button type="submit">Save view</Button>
 			</form>
@@ -142,7 +140,7 @@
 				{@const url = row.source.member?.url ?? ''}
 				<div class="flex items-center gap-2 font-sans text-[12px] text-muted-foreground">
 					{#if b?.model}<span>Briefing model: {b.model}</span>{/if}
-					<Button disabled={b?.status === 'generating' || b?.status === 'queued'} onclick={() => list.brief(row)}>{b?.summary || b?.error ? 'Brief again' : 'Brief'}</Button>
+					<Button disabled={b?.status === 'generating' || b?.status === 'queued'} onclick={press(() => list.brief(row))}>{b?.summary || b?.error ? 'Brief again' : 'Brief'}</Button>
 					{#if list.briefErrors[url]}<span role="alert" class="text-[var(--ds-danger)]">{list.briefErrors[url]}</span>{/if}
 				</div>
 			{/snippet}
@@ -188,7 +186,7 @@
 				{@render select(list.grouping)}
 			</div>
 			{#snippet footer()}
-				<Button onclick={() => list.clear()}>Clear all</Button>
+				<Button onclick={press(() => list.clear())}>Clear all</Button>
 				<span class="flex-1"></span>
 				<Button variant="primary" onclick={() => (filtersOpen = false)}>Done</Button>
 			{/snippet}

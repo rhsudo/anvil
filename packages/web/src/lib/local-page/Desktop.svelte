@@ -10,7 +10,7 @@
 	import { resolve } from '$app/paths';
 	import NewIssue from '#lib/NewIssue.svelte';
 	import NewTerminal from '#lib/NewTerminal.svelte';
-	import { Banner, btn, Checkbox, Icon, IconButton, input, Menu, PaneTitle, TextArea, Toolbar } from '@anvil/design-system';
+	import { Banner, btn, Checkbox, Icon, IconButton, input, Menu, PaneTitle, press, TextArea, Toolbar } from '@anvil/design-system';
 	import { sessions, showInDock } from '#lib/terminals.svelte.ts';
 	import type { LocalRepo, Worktree } from '../../client/anvil/v1/local_pb.ts';
 	import type { LocalPage } from './state.svelte.ts';
@@ -29,22 +29,17 @@
 	let pushAnchors = $state<Record<string, HTMLElement>>({});
 	/** The repository whose Push menu is open. */
 	let pushing = $state('');
-	function push(r: LocalRepo, remotes: string[]) {
-		pushing = '';
-		void page.push(r, remotes);
-	}
 	const pushItems = (r: LocalRepo) => [
-		...r.remotes.map((m) => ({ label: m.name, hint: m.url, onselect: () => push(r, [m.name]) })),
+		...r.remotes.map((m) => ({ label: m.name, hint: m.url, onselect: () => page.push(r, [m.name]) })),
 		{ separator: true },
-		{ label: 'All remotes', onselect: () => push(r, []) }
+		{ label: 'All remotes', onselect: () => page.push(r, []) }
 	];
 
 	function openPr(r: LocalRepo) {
 		page.startPull(r);
 		starting = `pr:${r.path}`;
 	}
-	async function createPr(e: SubmitEvent, r: LocalRepo) {
-		e.preventDefault();
+	async function createPr(r: LocalRepo) {
 		if (await page.createPull(r)) starting = '';
 	}
 </script>
@@ -77,18 +72,15 @@
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_minmax(0,1fr)]">
 	<Toolbar title="Local" sub="{page.repos.length} {page.repos.length === 1 ? 'repository' : 'repositories'} · {sessions.list.length} {sessions.list.length === 1 ? 'session' : 'sessions'}">
 		<button type="button" class={btn()} aria-expanded={page.adding} onclick={() => (page.adding = !page.adding)}>+ Repository</button>
-		<button type="button" class={btn()} disabled={page.busy || !page.repos.length} onclick={page.refresh}>Fetch and refresh</button>
+		<button type="button" class={btn()} disabled={page.busy || !page.repos.length} onclick={press(page.refresh)}>Fetch and refresh</button>
 	</Toolbar>
 
 	<div>
 		{#if page.adding}
-			<form class="flex items-center gap-1.5 border-b border-[var(--ds-line)] bg-card px-3 py-2" onsubmit={(e) => {
-					e.preventDefault();
-					if (page.folder.trim()) void page.add();
-				}}>
+			<form class="flex items-center gap-1.5 border-b border-[var(--ds-line)] bg-card px-3 py-2" onsubmit={press(async () => page.folder.trim() && (await page.add()))}>
 				<!-- svelte-ignore a11y_autofocus -->
 				<input class="{input} w-[320px] min-w-0" placeholder="/path/to/a/checkout or ~/…" bind:value={page.folder} aria-label="Repository folder" autofocus />
-				<button type="button" class={btn()} disabled={page.busy} onclick={page.pick}>Choose folder…</button>
+				<button type="button" class={btn()} disabled={page.busy} onclick={press(page.pick)}>Choose folder…</button>
 				<button class={btn('primary')} disabled={page.busy || !page.folder.trim()}>Add</button>
 				<button type="button" class="{btn('ghost')} ml-auto" onclick={() => (page.adding = false)}>Cancel</button>
 			</form>
@@ -115,7 +107,7 @@
 								aria-pressed={page.starred(r.path)}
 								aria-label="Star {r.name}: show it on the Overview"
 								title="Star: show it on the Overview"
-								onclick={() => page.star(r.path)}><Icon name="star" size={13} /></button
+								onclick={press(() => page.star(r.path))}><Icon name="star" size={13} /></button
 							>
 							<h2 class="m-0 font-sans text-[13px] font-medium text-foreground">{r.name}</h2>
 							<span class="min-w-0 truncate font-mono text-[12px] text-muted-foreground" title={r.path}>{r.path}</span>
@@ -124,7 +116,7 @@
 								<button type="button" class={btn('ghost')} onclick={() => (starting = `repo:${r.path}`)} aria-label="New session in {r.name}">New session</button>
 								<button type="button" class={btn('ghost')} onclick={() => (starting = `issue:${r.path}`)} aria-label="New issue in {r.name}">New issue</button>
 								<button type="button" class={btn('ghost')} onclick={() => openPr(r)} aria-label="Open PR in {r.name}">Open PR</button>
-								<IconButton icon="trash" label="Remove {r.name} from Anvil (its folder stays)" disabled={page.busy} onclick={() => page.remove(r)} />
+								<IconButton icon="trash" label="Remove {r.name} from Anvil (its folder stays)" disabled={page.busy} onclick={press(() => page.remove(r))} />
 							</span>
 						</header>
 						<div class="flex min-h-10 items-center gap-3 border-b border-[var(--ds-line)] px-3 font-sans text-[12px] text-muted-foreground" data-testid="remotes">
@@ -140,7 +132,7 @@
 								>
 							{/if}
 							{#if r.remotes.length === 1}
-								<button type="button" class="{btn('ghost')}" disabled={page.busy} onclick={() => page.push(r, [r.remotes[0].name])}>Push to {r.remotes[0].name}</button>
+								<button type="button" class="{btn('ghost')}" disabled={page.busy} onclick={press(() => page.push(r, [r.remotes[0].name]))}>Push to {r.remotes[0].name}</button>
 							{:else if r.remotes.length}
 								<button type="button" class={btn('ghost')} bind:this={pushAnchors[r.path]} aria-haspopup="menu" disabled={page.busy} onclick={() => (pushing = r.path)}>Push</button>
 								<Menu bind:open={() => pushing === r.path, (o) => (pushing = o ? r.path : '')} anchor={pushAnchors[r.path]} align="end" items={pushItems(r)} />
@@ -151,7 +143,7 @@
 						{/each}
 						{@render newSession(`repo:${r.path}`, r.path)}
 						{#if starting === `pr:${r.path}`}
-							<form class="flex flex-col gap-1.5 border-b border-[var(--ds-line)] bg-card p-3" aria-label="Open a Local PR in {r.name}" onsubmit={(e) => createPr(e, r)}>
+							<form class="flex flex-col gap-1.5 border-b border-[var(--ds-line)] bg-card p-3" aria-label="Open a Local PR in {r.name}" onsubmit={press(() => createPr(r))}>
 								<div class="flex items-center gap-1.5">
 									<input class="{input} w-[200px]" list="branches-{r.name}" placeholder="head branch" bind:value={page.pull.head} aria-label="Head branch" />
 									<span class="font-sans text-[12px] text-muted-foreground">into</span>

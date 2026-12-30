@@ -1,5 +1,6 @@
 <script lang="ts">
 	// The active filters, one chip each, with the clear affordance. Nothing is hidden that the user did not set.
+	import { press } from '../press.ts';
 	import Icon from './Icon.svelte';
 	import type { FilterChipData } from '../types.ts';
 
@@ -11,8 +12,8 @@
 		total
 	}: {
 		chips: FilterChipData[];
-		onRemove?: (chip: FilterChipData) => void;
-		onClear?: () => void;
+		onRemove?: (chip: FilterChipData) => Promise<unknown>;
+		onClear?: () => Promise<unknown>;
 		shown?: number;
 		total?: number;
 	} = $props();
@@ -31,13 +32,13 @@
 				type="button"
 				class="grid h-full place-items-center px-0.5 text-[var(--ds-meta)] hover:text-[var(--ds-danger)]"
 				aria-label="Clear {chipData.label}"
-				onclick={() => onRemove?.(chipData)}
+				onclick={press(async () => onRemove?.(chipData))}
 			>
 				<Icon name="close" size={10} />
 			</button>
 		</span>
 	{/each}
-	<button type="button" class="px-1.5 font-sans text-[12px] text-muted-foreground hover:text-foreground" onclick={onClear}
+	<button type="button" class="px-1.5 font-sans text-[12px] text-muted-foreground hover:text-foreground" onclick={press(async () => onClear?.())}
 		>Clear all</button
 	>
 	{#if shown !== undefined && total !== undefined}

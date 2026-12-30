@@ -3,7 +3,7 @@
 	// (G14b) shows its severity, its lines when it spans several, and how pi confirmed it.
 	import CommentComposer from '#lib/CommentComposer.svelte';
 	import { comments, deleteDraft, edit, isLocal, postToInbox } from '#lib/comments.svelte.ts';
-	import { btn } from '@anvil/design-system';
+	import { btn, press } from '@anvil/design-system';
 	import { assistant } from '#lib/mode.svelte.ts';
 	import type { ReviewDraft } from '../client/anvil/v1/pr_pb.ts';
 
@@ -43,8 +43,8 @@
 				onclick={() => edit(draft)}
 				>Edit</button
 			>
-			<button type="button" class={btn('ghost')} disabled={comments.busy} onclick={() => deleteDraft(draft.id)}>Delete</button>
-			{#if isLocal()}<button type="button" class={btn()} disabled={comments.busy} onclick={post}>{posting ? 'Posting…' : 'Post to inbox'}</button>{/if}
+			<button type="button" class={btn('ghost')} disabled={comments.busy} onclick={press(() => deleteDraft(draft.id))}>Delete</button>
+			{#if isLocal()}<button type="button" class={btn()} disabled={comments.busy} onclick={press(post)}>{posting ? 'Posting…' : 'Post to inbox'}</button>{/if}
 		</div>
 		<p class="mt-1 whitespace-pre-wrap text-[length:var(--type-control)]">{draft.body}</p>
 		{#if error}<p role="alert" class="mt-1 text-[length:var(--type-caption)] text-[var(--ds-danger)]">{error}</p>{/if}

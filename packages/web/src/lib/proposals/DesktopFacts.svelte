@@ -7,7 +7,7 @@
 	moves the talk to the terminal.
 -->
 <script lang="ts">
-	import { btn, Icon, type IconName } from '@anvil/design-system';
+	import { btn, Icon, type IconName, press } from '@anvil/design-system';
 	import type { Proposal } from '../../client/anvil/v1/issue_pb.ts';
 	import { TALK_HINT } from '../board.ts';
 	import Editor from '../Editor.svelte';
@@ -152,8 +152,8 @@
 		{#if form.error}<p role="alert" class="m-0 text-[var(--ds-danger)]">{form.error}</p>{/if}
 		<NoteField bind:value={draft.overall} label="Overall note" placeholder="Anything about the facts as a whole" />
 		<div class="flex flex-wrap gap-2">
-			<button type="button" class={btn('primary')} disabled={form.busy} onclick={form.send}>{form.revise ? 'Send for revision' : 'Accept facts'}</button>
-			<button type="button" class={btn()} disabled={form.busy} title={TALK_HINT} onclick={form.talk}>Talk it through</button>
+			<button type="button" class={btn('primary')} disabled={form.busy} onclick={press(form.send)}>{form.revise ? 'Send for revision' : 'Accept facts'}</button>
+			<button type="button" class={btn()} disabled={form.busy} title={TALK_HINT} onclick={press(form.talk)}>Talk it through</button>
 			{#if form.busy}<span class="self-center text-[length:var(--type-caption)] text-muted-foreground" role="status">Sending…</span>{/if}
 		</div>
 	</footer>

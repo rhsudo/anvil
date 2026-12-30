@@ -6,7 +6,7 @@
 	A goal's plan (goals/group-sessions, `kind` plan) is reviewed the same way, with its parsed groups and steps below.
 -->
 <script lang="ts">
-	import { btn, Icon, SegmentedControl, toneText } from '@anvil/design-system';
+	import { btn, Icon, press, SegmentedControl, toneText } from '@anvil/design-system';
 	import type { Proposal } from '../../client/anvil/v1/issue_pb.ts';
 	import type { Annotation } from '../annotations.ts';
 	import { TALK_HINT } from '../board.ts';
@@ -215,10 +215,10 @@
 		{/if}
 		{#if form.error}<p role="alert" class="m-0 text-[var(--ds-danger)]">{form.error}</p>{/if}
 		<div class="flex flex-wrap gap-2">
-			<button type="button" class={btn('primary')} disabled={form.busy} onclick={form.approve}>Approve</button>
-			<button type="button" class={btn()} disabled={form.busy || !form.all.length} onclick={form.approveWithFeedback}>Approve with feedback</button>
-			<button type="button" class={btn()} disabled={form.busy || !form.all.length} onclick={form.deny}>Deny with feedback</button>
-			{#if proposal.kind === 'plan'}<button type="button" class={btn()} disabled={form.busy} title={TALK_HINT} onclick={form.talk}>Talk it through</button>{/if}
+			<button type="button" class={btn('primary')} disabled={form.busy} onclick={press(form.approve)}>Approve</button>
+			<button type="button" class={btn()} disabled={form.busy || !form.all.length} onclick={press(form.approveWithFeedback)}>Approve with feedback</button>
+			<button type="button" class={btn()} disabled={form.busy || !form.all.length} onclick={press(form.deny)}>Deny with feedback</button>
+			{#if proposal.kind === 'plan'}<button type="button" class={btn()} disabled={form.busy} title={TALK_HINT} onclick={press(form.talk)}>Talk it through</button>{/if}
 			{#if form.busy}<span class="self-center text-[length:var(--type-caption)] text-muted-foreground" role="status">Sending…</span>{/if}
 		</div>
 	</footer>

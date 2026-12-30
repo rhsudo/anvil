@@ -3,7 +3,7 @@
 	why one cannot run now, and the sheets that ask before a merge or a close. Its behaviour is actions.svelte.ts's.
 -->
 <script lang="ts">
-	import { PhoneRow, PhoneSheet, PhoneTextField, phone } from '@anvil/design-system';
+	import { PhoneRow, PhoneSheet, PhoneTextField, phone, press } from '@anvil/design-system';
 	import PhoneMergeSheet from './PhoneMergeSheet.svelte';
 	import type { PrView } from './state.svelte.ts';
 
@@ -46,7 +46,7 @@
 	<div class={phone.foot} data-testid="merge-foot">
 		{#if failed}<p role="alert" class="{alert} pb-2 font-sans">{failed}</p>{/if}
 		{#if main.why}<p class="pb-2 font-sans text-[14px] text-muted-foreground">{main.why}</p>{/if}
-		<button type="button" class="{phone.btn(main.id === 'cancel-auto-merge' ? 'default' : 'primary')} w-full" disabled={!!main.why || !!people.busy} onclick={() => does.act(main.id)}>{words(main)}</button>
+		<button type="button" class="{phone.btn(main.id === 'cancel-auto-merge' ? 'default' : 'primary')} w-full" disabled={!!main.why || !!people.busy} onclick={press(() => does.act(main.id))}>{words(main)}</button>
 	</div>
 {/if}
 
@@ -55,10 +55,11 @@
 	{#each rest as a (a.id)}
 		<PhoneRow
 			title={words(a)}
-			sub={people.busy === a.id ? 'Working…' : a.why}
+			sub={a.why}
 			tone={!a.why && (a.id === 'close' || a.id === 'delete-branch') ? 'danger' : undefined}
-			one={!a.why && people.busy !== a.id}
-			onclick={a.why ? undefined : () => choose(a.id)}
+			one={!a.why}
+			disabled={!!people.busy}
+			onclick={a.why ? undefined : press(() => choose(a.id))}
 		/>
 	{:else}
 		{#if !allowed}<p class="px-4 pb-3 {people.error ? alert : 'text-muted-foreground'}" role={people.error ? 'alert' : 'status'}>{people.error || 'Loading…'}</p>{/if}
@@ -80,6 +81,6 @@
 	<PhoneTextField label="Closing comment" multiline placeholder="Why close it? (optional)" bind:value={does.comment} />
 	<div class="px-4 pt-3">
 		{#if does.error}<p role="alert" class="{alert} pb-2">{does.error}</p>{/if}
-		<button type="button" class="{phone.btn('danger')} w-full" disabled={!!people.busy} onclick={does.close}>Close pull request</button>
+		<button type="button" class="{phone.btn('danger')} w-full" disabled={!!people.busy} onclick={press(does.close)}>Close pull request</button>
 	</div>
 </PhoneSheet>

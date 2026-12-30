@@ -5,7 +5,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { resolve } from '$app/paths';
-	import { PhoneSelect, PhoneSheet, phone, toneText, type Tone } from '@anvil/design-system';
+	import { PhoneSelect, PhoneSheet, phone, press, toneText, type Tone } from '@anvil/design-system';
 	import ChatView from '#lib/ChatView.svelte';
 	import { isLocal } from '#lib/comments.svelte.ts';
 	import type { Tabbed } from '#lib/pr/tabs.svelte.ts';
@@ -67,11 +67,10 @@
 	{:else if options}
 		<form
 			aria-label="AI review setup"
-			onsubmit={(e) => {
-				e.preventDefault();
+			onsubmit={press(() => {
 				again = false;
-				void review.run();
-			}}
+				return review.run();
+			})}
 		>
 			<div class={phone.fields}>
 				<PhoneSelect label="Model" bind:value={options.model} options={review.models} />
@@ -93,7 +92,7 @@
 			<p class="min-w-0 flex-1" role="status">
 				{#if running.waiting}Waiting for the model ({running.model})…{:else}Reviewing with {running.model}… <span class="font-mono tabular-nums">{review.elapsed}</span>{/if}
 			</p>
-			<button type="button" class={phone.btn('default', true)} onclick={review.cancel}>Cancel</button>
+			<button type="button" class={phone.btn('default', true)} onclick={press(review.cancel)}>Cancel</button>
 		</div>
 		{#if review.actionError}<p role="alert" class={alert}>{review.actionError}</p>{/if}
 		{#if review.error}<p role="alert" class={alert}>{review.error}</p><button type="button" class={phone.btn()} onclick={review.retry}>Retry</button>{/if}
@@ -134,7 +133,7 @@
 				<p class={quiet}>{result.model} · {result.prompt} · {review.written}</p>
 				{#if result.stale}<p role="status" class="text-[14px] text-[var(--ds-warning)]">Written before the latest changes: run again.</p>{/if}
 				<div class={phone.btns}>
-					<button type="button" class={phone.btn()} onclick={review.copy}>Copy as Markdown</button>
+					<button type="button" class={phone.btn()} onclick={press(review.copy)}>Copy as Markdown</button>
 					<button type="button" class={phone.btn()} aria-haspopup="dialog" onclick={() => (again = true)}>Run again</button>
 				</div>
 				{#if review.copied}<p role="status" class={quiet}>{review.copied}</p>{/if}

@@ -4,7 +4,7 @@
 	// it as a draft (⌘↩); "Comment now" posts it alone. "+ line above" and "+ line below" make it cover more lines.
 	// Escape closes it and keeps its text; Cancel drops it.
 	import { canWiden, close, comments, discard, isLocal, linesOf, postNow, saveDraft, typeText, widen } from '#lib/comments.svelte.ts';
-	import { btn } from '@anvil/design-system';
+	import { btn, press } from '@anvil/design-system';
 
 	const c = $derived(comments.composer);
 	const ready = $derived(!!c?.body.trim() && !comments.busy);
@@ -14,10 +14,7 @@
 	<form
 		class="flex flex-col gap-2 rounded-md border bg-background p-2 font-sans text-foreground"
 		data-testid="comment-composer"
-		onsubmit={(e) => {
-			e.preventDefault();
-			if (ready) void saveDraft(c);
-		}}
+		onsubmit={press(async () => ready && (await saveDraft(c)))}
 	>
 		{#if !c.replyTo && c.line}
 			<div class="flex items-center gap-1 text-[length:var(--type-caption)] text-muted-foreground">
@@ -46,7 +43,7 @@
 		<div class="flex items-center gap-2">
 			<button type="submit" class={btn('primary')} disabled={!ready}>{c.draft ? 'Save draft' : 'Add to review'}</button>
 			{#if !c.draft && !isLocal()}
-				<button type="button" class={btn()} disabled={!ready} onclick={() => postNow(c)}>{c.replyTo ? 'Reply now' : 'Comment now'}</button>
+				<button type="button" class={btn()} disabled={!ready} onclick={press(() => postNow(c))}>{c.replyTo ? 'Reply now' : 'Comment now'}</button>
 			{/if}
 			<button type="button" class={btn('ghost')} onclick={discard}>Cancel</button>
 		</div>

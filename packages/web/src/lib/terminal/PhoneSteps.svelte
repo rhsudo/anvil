@@ -1,15 +1,19 @@
 <!-- A group's steps on the phone, in a sheet: what is done, the next one with its tick, and each check's last output. The computer's are GroupSteps. -->
 <script lang="ts">
-	import { Icon, phone, PhoneTextField } from '@anvil/design-system';
+	import { Icon, phone, PhoneTextField, press } from '@anvil/design-system';
 	import LeadText from '#lib/LeadText.svelte';
+	import { shown } from '#lib/shown.svelte.ts';
 	import { StepTicks } from '#lib/steps.svelte.ts';
 	import { tickedLabel } from '#lib/ticked.ts';
 	import type { GoalStep } from '../../client/anvil/v1/goal_pb.ts';
 
-	let { goalId, steps, running, verifying, ontick }: { goalId: string; steps: GoalStep[]; running: boolean; verifying: string; ontick?: () => void } = $props();
+	let { goalId, steps, running, verifying, ontick }: { goalId: string; steps: GoalStep[]; running: boolean; verifying: string; ontick?: () => Promise<unknown> } = $props();
 
 	const next = $derived(steps.find((s) => !s.doneMs)?.id);
-	const ticks = new StepTicks(() => goalId, () => ontick?.());
+	const ticks = new StepTicks(
+		() => goalId,
+		(id) => (ontick ? ontick() : shown(() => !!steps.find((s) => s.id === id)?.doneMs))
+	);
 	const quiet = 'text-[13px] leading-[1.5] text-muted-foreground';
 </script>
 
@@ -37,13 +41,13 @@
 				{#if running && st.id === verifying}
 					<p role="status" class={quiet}>Checking… the agent is running its verify.</p>
 				{:else if open && st.manual}
-					<button type="button" class={phone.btn('primary')} disabled={ticks.busy} onclick={() => ticks.tick(st.id)}>Tick</button>
+					<button type="button" class={phone.btn('primary')} disabled={ticks.busy} onclick={press(() => ticks.tick(st.id))}>Tick</button>
 				{:else if open && ticks.past === st.id}
 					<p class={quiet}>Mark this step done without its verify. Use it only when the verify can't pass: your reason goes in the pull request instead of "verify passed".</p>
 					<div class="-mx-4"><PhoneTextField label="Why its verify can't pass" multiline bind:value={ticks.reason} /></div>
 					<div class={phone.btns}>
 						<button type="button" class={phone.btn()} onclick={ticks.stop}>Cancel</button>
-						<button type="button" class={phone.btn('primary')} disabled={ticks.busy || !ticks.reason.trim()} onclick={() => ticks.tick(st.id, ticks.reason)}>Tick</button>
+						<button type="button" class={phone.btn('primary')} disabled={ticks.busy || !ticks.reason.trim()} onclick={press(() => ticks.tick(st.id, ticks.reason))}>Tick</button>
 					</div>
 				{:else if open}
 					<button type="button" class={phone.btn()} onclick={() => (ticks.past = st.id)}>Tick with a reason…</button>

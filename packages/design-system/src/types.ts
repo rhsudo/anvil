@@ -294,7 +294,8 @@ export interface MenuItemData {
 	caption?: string;
 	/** A destination: the item is a link, so the router and middle-click work. */
 	href?: string;
-	onselect?: () => void;
+	/** A choice that calls Anvil returns its promise: the menu shows it working. */
+	onselect?: () => unknown;
 }
 
 export interface PaletteResultData {

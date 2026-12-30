@@ -1,7 +1,7 @@
 <!-- The work queue on a computer: Since you left, then a section for each repository. Its behaviour is state.svelte.ts's. -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { Banner, Button, EmptyState, IconButton, SelectField, Toolbar, tag } from '@anvil/design-system';
+	import { Banner, Button, EmptyState, IconButton, press, SelectField, Toolbar, tag } from '@anvil/design-system';
 	import { runsOnLabel } from '#lib/agents.ts';
 	import { assistant } from '#lib/mode.svelte.ts';
 	import { prHref, prLabel } from '#lib/prLinks.ts';
@@ -101,15 +101,15 @@
 				{#if r.prLimit > 0}<span class="font-mono text-[12px] text-muted-foreground" data-testid="open-prs">{r.openPrs} of {r.prLimit} PRs open</span>{/if}
 				<span class={tag} data-testid="work-control">{controlWord(r.control)}</span>
 				{#each CONTROLS as [control, label] (control)}
-					<Button disabled={isOn(r, control)} onclick={() => view.control(r.cwd, control)}>{label}</Button>
+					<Button disabled={view.busy || isOn(r, control)} onclick={press(() => view.control(r.cwd, control))}>{label}</Button>
 				{/each}
 				{#if o}
 					<span class="font-mono text-[12px] text-muted-foreground" data-testid="orchestrating">Orchestrating</span>
 					{#if contact}<span class={tag} data-testid="contact-agent">{kindLabel(contact.kind)}</span>{/if}
 					<a class="text-[length:var(--type-control)] underline-offset-2 hover:underline" data-testid="contact-session" href="{resolve('/local/terminal')}?id={encodeURIComponent(o.sessionId)}">{contact ? sessionName(contact) : 'its session'}</a>
-					<Button title="Stops adding issues and stops the queue after the current goal; nothing queued is removed" onclick={() => view.orchestrate(r.cwd, false)}>Stop orchestrating</Button>
+					<Button title="Stops adding issues and stops the queue after the current goal; nothing queued is removed" disabled={view.busy} onclick={press(() => view.orchestrate(r.cwd, false))}>Stop orchestrating</Button>
 				{:else}
-					<Button title="Starts the queue; your point of contact's session keeps the 3 most important issues queued and fields their questions, in inbox threads" onclick={() => view.orchestrate(r.cwd, true)}>Orchestrate</Button>
+					<Button title="Starts the queue; your point of contact's session keeps the 3 most important issues queued and fields their questions, in inbox threads" disabled={view.busy} onclick={press(() => view.orchestrate(r.cwd, true))}>Orchestrate</Button>
 				{/if}
 				{/if}
 			</div>
@@ -155,9 +155,9 @@
 							{#if assistant()}<span class={tag}>running</span>{/if}
 							{#if item.goalId && assistant()}<a class="text-[length:var(--type-control)]" href="{resolve('/local/goal')}?id={item.goalId}">Goal</a>{/if}
 						{:else}
-							<IconButton icon="arrow-up" label="Move {item.title} up" disabled={at === 0} onclick={() => view.move(item, at - 1)} />
-							<IconButton icon="arrow-down" label="Move {item.title} down" disabled={at === queued.length - 1} onclick={() => view.move(item, at + 1)} />
-							<IconButton icon="trash" label="Remove {item.title} from the queue" onclick={() => view.remove(item)} />
+							<IconButton icon="arrow-up" label="Move {item.title} up" disabled={view.busy || at === 0} onclick={press(() => view.move(item, at - 1))} />
+							<IconButton icon="arrow-down" label="Move {item.title} down" disabled={view.busy || at === queued.length - 1} onclick={press(() => view.move(item, at + 1))} />
+							<IconButton icon="trash" label="Remove {item.title} from the queue" disabled={view.busy} onclick={press(() => view.remove(item))} />
 						{/if}
 					</li>
 				{/each}

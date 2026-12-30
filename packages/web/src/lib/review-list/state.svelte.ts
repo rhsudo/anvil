@@ -109,7 +109,7 @@ export class ReviewList {
 		}
 	}
 
-	refresh = () => void this.#run(() => queue.refresh({}));
+	refresh = () => this.#run(() => queue.refresh({}));
 
 	// An edit sends every filter, so one made before the last one's snapshot came must carry it too, or it undoes it.
 	#edits: Partial<QueueFilters> = {};
@@ -145,7 +145,7 @@ export class ReviewList {
 	/** Sets one filter back, by its chip's key; every filter without one. */
 	clear = (key = '') => {
 		this.#forget();
-		void this.#inTurn(() => queue.clearQueueFilter({ key }));
+		return this.#inTurn(() => queue.clearQueueFilter({ key }));
 	};
 
 	search = (value: string) => {
@@ -215,8 +215,8 @@ export class ReviewList {
 		const name = this.newView.trim();
 		if (name && (await this.view({ case: 'create', value: { name } }))) this.newView = '';
 	};
-	rename = (name: string) => {
-		if (this.active && name) void this.view({ case: 'rename', value: { id: this.active.id, name } });
+	rename = async (name: string) => {
+		if (this.active && name) await this.view({ case: 'rename', value: { id: this.active.id, name } });
 	};
 
 	#url = (row: Row) => row.source.member?.url ?? '';

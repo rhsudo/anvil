@@ -4,7 +4,7 @@
 	The page shows the change when the server records it (WatchIssue), so nothing here is optimistic.
 -->
 <script lang="ts">
-	import { btn, pill, type Tone } from '@anvil/design-system';
+	import { btn, pill, press, type Tone } from '@anvil/design-system';
 	import Editor from './Editor.svelte';
 	import { IssueMoves } from './issue-page/moves.svelte.ts';
 	import type { Issue } from '../client/anvil/v1/issue_pb.ts';
@@ -27,13 +27,13 @@
 			<!-- The moves on a line of their own under the state, aligned with it. -->
 			<span class="flex basis-full flex-wrap gap-1.5 pt-1">
 			{#if issue.state === 'open'}
-				<button type="button" class={moveBtn} disabled={moves.busy} onclick={() => moves.move('in_progress')}>Start work</button>
+				<button type="button" class={moveBtn} disabled={moves.busy} onclick={press(() => moves.move('in_progress'))}>Start work</button>
 			{/if}
 			{#if issue.state === 'open' || issue.state === 'in_progress'}
 				<button type="button" class={moveBtn} aria-pressed={moves.pending === 'closed'} disabled={moves.busy} onclick={() => (moves.pending = moves.pending === 'closed' ? '' : 'closed')}>Close…</button>
 				<button type="button" class={moveBtn} aria-pressed={moves.pending === 'parked'} disabled={moves.busy} onclick={() => (moves.pending = moves.pending === 'parked' ? '' : 'parked')}>Park…</button>
 			{:else}
-				<button type="button" class={moveBtn} disabled={moves.busy} onclick={() => moves.move('open')}>Reopen</button>
+				<button type="button" class={moveBtn} disabled={moves.busy} onclick={press(() => moves.move('open'))}>Reopen</button>
 			{/if}
 			</span>
 		</div>
@@ -51,7 +51,7 @@
 					oncancel={() => moves.cancel()}
 				/>
 				<div class="flex gap-2">
-					<button type="button" class={btn()} disabled={moves.busy || !moves.note.trim()} onclick={() => moves.move(moves.pending)}>{moves.pending === 'closed' ? 'Close' : 'Park'}</button>
+					<button type="button" class={btn()} disabled={moves.busy || !moves.note.trim()} onclick={press(() => moves.move(moves.pending))}>{moves.pending === 'closed' ? 'Close' : 'Park'}</button>
 					<button type="button" class={btn('ghost')} onclick={() => moves.cancel()}>Cancel</button>
 				</div>
 			</div>

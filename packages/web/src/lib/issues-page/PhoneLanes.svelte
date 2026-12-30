@@ -4,7 +4,7 @@
 -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { PhoneRow, PhoneSheet, PhoneTextField, phone } from '@anvil/design-system';
+	import { PhoneRow, PhoneSheet, PhoneTextField, phone, press } from '@anvil/design-system';
 	import { folderName } from '#lib/terminals.svelte.ts';
 	import type { Edit, IssuesPage } from './state.svelte.ts';
 
@@ -64,11 +64,11 @@
 		<PhoneRow one title="Goal" onclick={() => edit('goal', l.goal)} />
 		{#if issues.byMilestone}
 			<PhoneRow one title="Due date" onclick={() => edit('due', l.due)} />
-			{#if l.due}<PhoneRow one title="Clear due date" onclick={() => issues.clearDue(l)} />{/if}
+			{#if l.due}<PhoneRow one title="Clear due date" disabled={issues.busy} onclick={press(() => issues.clearDue(l))} />{/if}
 		{/if}
-		{#if at > 0}<PhoneRow one title="Move up" onclick={() => issues.move(l, at - 1)} />{/if}
-		{#if at < lanes.length - 1}<PhoneRow one title="Move down" onclick={() => issues.move(l, at + 1)} />{/if}
-		{#if !issues.byMilestone}<PhoneRow one title="Archive" sub={l.done < l.total ? `${l.total - l.done} open` : undefined} tone="danger" onclick={() => issues.archive(l)} />{/if}
+		{#if at > 0}<PhoneRow one title="Move up" disabled={issues.busy} onclick={press(() => issues.move(l, at - 1))} />{/if}
+		{#if at < lanes.length - 1}<PhoneRow one title="Move down" disabled={issues.busy} onclick={press(() => issues.move(l, at + 1))} />{/if}
+		{#if !issues.byMilestone}<PhoneRow one title="Archive" sub={l.done < l.total ? `${l.total - l.done} open` : undefined} tone="danger" disabled={issues.busy} onclick={press(() => issues.archive(l))} />{/if}
 	{/if}
 </PhoneSheet>
 
@@ -83,7 +83,7 @@
 				<h3 class="{phone.heading} px-4 pt-5 pb-2">Archived lanes ({archived.length})</h3>
 				{#each archived as a (a.id)}
 					<PhoneRow one title={a.name} sub="{a.done} of {a.total}">
-						{#snippet right()}<button type="button" class={phone.btn('default', true)} aria-label="Restore {a.name}" disabled={issues.busy} onclick={() => issues.restore(a)}>Restore</button>{/snippet}
+						{#snippet right()}<button type="button" class={phone.btn('default', true)} aria-label="Restore {a.name}" disabled={issues.busy} onclick={press(() => issues.restore(a))}>Restore</button>{/snippet}
 					</PhoneRow>
 				{/each}
 			</section>
@@ -95,10 +95,7 @@
 	{#if issues.editing}
 		{@const e = issues.editing}
 		<form
-			onsubmit={(event) => {
-				event.preventDefault();
-				issues.save();
-			}}
+			onsubmit={press(() => issues.save())}
 		>
 			{#if e.what === 'goal'}
 				<PhoneTextField label="Goal" help="Markdown. Its first line shows under the name." multiline bind:value={e.value} />

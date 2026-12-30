@@ -82,7 +82,14 @@ test('the reader manages lanes on the board and sees their progress', async ({ p
 		// Archived: off the board and out of another issue's lane picker (its own issue still shows it as its lane),
 		// listed in Archived lanes.
 		await swimlane.getByRole('button', { name: 'Lane actions: Alpha' }).click();
+		// The menu stays, and the choice spins in it, until it is done.
+		let release!: () => void;
+		const held = new Promise<void>((r) => (release = r));
+		await page.route('**/anvil.v1.IssueService/ArchiveLane', async (route) => (await held, await route.continue()), { times: 1 });
 		await page.getByRole('menuitem', { name: 'Archive' }).click();
+		await expect(page.getByRole('menuitem', { name: 'Archive' })).toHaveAttribute('aria-busy', 'true');
+		release();
+		await expect(page.getByRole('menu')).toHaveCount(0);
 		await expect(names).toHaveText(['Second', 'No lane']);
 		const archived = swimlane.getByTestId('archived-lanes');
 		await archived.locator('summary').click();

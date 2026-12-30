@@ -105,14 +105,26 @@ test('a session is stopped, resumed and dismissed from the list', async ({ page 
 	await expect(row(page, plain)).toContainText('ended');
 	menu = await menuOf(page, 'an-ordinary-one');
 	await expect(menu.getByRole('button', { name: 'Stop' })).toHaveCount(0);
+	// While it resumes, it can't be dismissed too.
+	let release!: () => void;
+	const held = new Promise<void>((r) => (release = r));
+	await page.route(/TerminalService\/Resume(Session|Terminal)$/, async (route) => (await held, await route.continue()), { times: 1 });
 	await menu.getByRole('button', { name: 'Resume' }).tap();
+	await expect(menu.getByRole('button', { name: 'Resume' })).toHaveAttribute('aria-busy', 'true');
+	await expect(menu.getByRole('button', { name: /^Dismiss/ })).toBeDisabled();
+	release();
+	await expect(menu).toBeHidden();
 	await expect(row(page, plain)).toContainText('running');
 
 	// The repository's own pauses, to go on later.
 	const name = (await row(page, own).locator('span span').first().textContent())!;
-	await (await menuOf(page, name)).getByRole('button', { name: 'Pause' }).tap();
+	menu = await menuOf(page, name);
+	await menu.getByRole('button', { name: 'Pause' }).tap();
+	await expect(menu).toBeHidden();
 	await expect(row(page, own)).toContainText('paused');
-	await (await menuOf(page, name)).getByRole('button', { name: 'Resume' }).tap();
+	menu = await menuOf(page, name);
+	await menu.getByRole('button', { name: 'Resume' }).tap();
+	await expect(menu).toBeHidden();
 	await expect(row(page, own)).toContainText('running');
 
 	// Stop all asks first, and leaves those with a purpose.

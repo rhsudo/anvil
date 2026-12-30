@@ -1,7 +1,7 @@
 <!-- New issue on a phone: one box for the words, one button for the agent. Its behaviour is state.svelte.ts's. -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { PhoneSelect, PhoneTextField, phone } from '@anvil/design-system';
+	import { PhoneSelect, PhoneTextField, phone, press } from '@anvil/design-system';
 	import { assistant } from '#lib/mode.svelte.ts';
 	import { TYPES, type NewIssue } from './state.svelte.ts';
 
@@ -44,8 +44,8 @@
 			</div>
 		{/if}
 		<div class={phone.btns}>
-			<button type="button" class={phone.btn(assistant() ? 'default' : 'primary')} disabled={!form.ready} onclick={form.save}>Save as written</button>
-			{#if assistant()}<button type="button" class={phone.btn('primary')} disabled={!form.ready} onclick={() => form.start()}>{form.type === 'idea' ? 'Start the interview' : 'Write it up'}</button>{/if}
+			<button type="button" class={phone.btn(assistant() ? 'default' : 'primary')} disabled={!form.ready} onclick={press(form.save)}>Save as written</button>
+			{#if assistant()}<button type="button" class={phone.btn('primary')} disabled={!form.ready} onclick={press(() => form.start())}>{form.type === 'idea' ? 'Start the interview' : 'Write it up'}</button>{/if}
 		</div>
 	</div>
 </div>

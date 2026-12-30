@@ -405,7 +405,7 @@
 		mode.current === Mode.PAIR ? 'PAIR MODE' : mode.current === Mode.QUIET ? 'QUIET MODE' : 'ASSISTANT MODE'
 	);
 	const modeItems = $derived<MenuItemData[]>(
-		MODES.map((m) => ({ label: `${mode.current === m.mode ? '✓ ' : ''}${m.name}`, hint: m.hint, onselect: () => void chooseMode(m.mode) }))
+		MODES.map((m) => ({ label: `${mode.current === m.mode ? '✓ ' : ''}${m.name}`, hint: m.hint, onselect: () => chooseMode(m.mode) }))
 	);
 	const ai = $derived(runningSessions());
 	const statusItems = $derived.by(() => {
@@ -443,7 +443,7 @@
 				title: 'AI sessions running',
 				menu: ai.flatMap(({ s, elapsed, stop }) => [
 					{ ...sessionItem(s), label: `${sessionName(s)} · ${elapsed}` },
-					...(stop ? [{ label: `Stop ${sessionName(s)}`, onselect: () => void stopSession(stop, s.id).catch(() => {}) }] : [])
+					...(stop ? [{ label: `Stop ${sessionName(s)}`, onselect: () => stopSession(stop, s.id).catch(() => {}) }] : [])
 				])
 			});
 		const proposed = assistant() ? proposals.list.length : 0;

@@ -1,7 +1,7 @@
 <!-- The Inbox on a computer: the list on the left, what is open on the right. Its behaviour is state.svelte.ts's. -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { btn, EmptyState, Icon, iconBtn, input, menuItem, SelectField, tag, type IconName } from '@anvil/design-system';
+	import { btn, EmptyState, Icon, iconBtn, input, menuItem, press, SelectField, tag, type IconName } from '@anvil/design-system';
 	import { clock, short } from '#lib/duration.ts';
 	import Editor from '#lib/Editor.svelte';
 	import { assistant } from '#lib/mode.svelte.ts';
@@ -86,7 +86,7 @@
 					<button
 						class={btn('primary')}
 						disabled={inbox.busy}
-						onclick={() => inbox.rerun(ci)}>Rerun</button
+						onclick={press(() => inbox.rerun(ci))}>Rerun</button
 					>
 				{:else}
 					<p class="m-0 text-[12.5px] text-muted-foreground">Not every failure is a known flake: fix the cause, or file it as "Flaky …" with the test's name.</p>
@@ -124,7 +124,7 @@
 							<button
 								class={btn('primary')}
 								disabled={inbox.busy}
-								onclick={() => inbox.tick(step)}>Tick</button
+								onclick={press(() => inbox.tick(step))}>Tick</button
 							>
 						</div>
 					</fieldset>
@@ -168,7 +168,7 @@
 						type="button"
 						class={btn('ghost')}
 						disabled={inbox.busy}
-						onclick={() => inbox.close(thread)}>Close</button
+						onclick={press(() => inbox.close(thread))}>Close</button
 					>
 				{/if}
 			</header>
@@ -220,12 +220,12 @@
 							</fieldset>
 						{/each}
 						{#if m.questions.some((q) => !q.answer.length)}
-							<button type="button" class="{btn()} self-start" disabled={inbox.busy} onclick={() => inbox.answer(m)}>Answer</button>
+							<button type="button" class="{btn()} self-start" disabled={inbox.busy} onclick={press(() => inbox.answer(m))}>Answer</button>
 						{/if}
 						{#if m.held}
 							<div class="flex items-center gap-2 text-[12px] text-[var(--ds-warning)]">
 								<span>Held: agents wrote 3 messages here since you did. It reaches no one until you OK it.</span>
-								<button type="button" class={btn()} disabled={inbox.busy} onclick={() => inbox.release(m)}>Let it through</button>
+								<button type="button" class={btn()} disabled={inbox.busy} onclick={press(() => inbox.release(m))}>Let it through</button>
 							</div>
 						{/if}
 						</div>
@@ -261,7 +261,7 @@
 	</a>
 {/snippet}
 
-{#snippet composer(label: string, go: () => void, blocked: boolean)}
+{#snippet composer(label: string, go: () => Promise<unknown>, blocked: boolean)}
 	<div class="flex flex-col gap-2">
 		<Editor bind:value={inbox.body} label="Message" placeholder="Markdown. Link issues, PRs, goals and sessions. @ tags a session." height={120} autofocus={false} onkey={inbox.mentionKey} />
 		{#if inbox.choices.length}
@@ -285,6 +285,6 @@
 				<span class="text-[12px] text-muted-foreground">No running session to tag.</span>
 			{/each}
 		</div>
-		<button type="button" class="{btn()} self-start" disabled={inbox.busy || blocked || !inbox.body.trim()} onclick={go}>{label}</button>
+		<button type="button" class="{btn()} self-start" disabled={inbox.busy || blocked || !inbox.body.trim()} onclick={press(go)}>{label}</button>
 	</div>
 {/snippet}

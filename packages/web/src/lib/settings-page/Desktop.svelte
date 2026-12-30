@@ -6,7 +6,7 @@
 	import { nextScale } from '#lib/appScale.ts';
 	import { server } from '#lib/health.svelte.ts';
 	import { sessions } from '#lib/terminals.svelte.ts';
-	import { btn, CheckboxField, IconButton, navItem, SelectField, SettingsForm, TextArea, TextField, Toolbar, toolbarSub } from '@anvil/design-system';
+	import { btn, CheckboxField, IconButton, navItem, press, SelectField, SettingsForm, TextArea, TextField, Toolbar, toolbarSub } from '@anvil/design-system';
 	import type { SettingsSection } from '@anvil/design-system';
 	import { AgentKind } from '../../client/anvil/v1/settings_pb.ts';
 	import { levelOptions, levelsOf, modelOptions } from './ai.svelte.ts';
@@ -33,10 +33,7 @@
      this one by id, so Enter still submits it. -->
 <form
 	id="token-form"
-	onsubmit={(event) => {
-		event.preventDefault();
-		void forgejo.signIn();
-	}}
+	onsubmit={press(() => forgejo.signIn())}
 	hidden
 ></form>
 
@@ -88,7 +85,7 @@
 				<div role="group" aria-label="New project" class="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-3 border-b border-[var(--ds-line)] py-3.5">
 					<TextField id="project-name" label="Project name" bind:value={projects.name} />
 					<TextField id="project-prefix" label="Key prefix" placeholder="ANVI" bind:value={projects.prefix} />
-					<button type="button" class={btn()} onclick={projects.create}>Create</button>
+					<button type="button" class={btn()} onclick={press(projects.create)}>Create</button>
 				</div>
 				{#if projects.message}<p role="alert" class="m-0 pt-3.5 font-sans text-[12px] text-[var(--ds-danger)]">{projects.message}</p>{/if}
 				<ul class="m-0 grid list-none p-0" aria-label="Projects">
@@ -100,7 +97,7 @@
 								<span class="flex items-center gap-3 text-[12px]">
 									<span class="text-foreground">{folder(path)}</span>
 									<span class="min-w-0 truncate font-mono text-muted-foreground" title={path}>{path}</span>
-									<button type="button" class="{btn()} ml-auto" aria-label="Unlink {folder(path)}" onclick={() => projects.unlink(path)}
+									<button type="button" class="{btn()} ml-auto" aria-label="Unlink {folder(path)}" onclick={press(() => projects.unlink(path))}
 										>Unlink</button
 									>
 								</span>
@@ -117,7 +114,7 @@
 										projects.pick[id] = v;
 									}}
 								/>
-								<button type="button" class={btn()} disabled={!projects.pick[id]} onclick={() => projects.link(p)}>Link</button>
+								<button type="button" class={btn()} disabled={!projects.pick[id]} onclick={press(() => projects.link(p))}>Link</button>
 							</span>
 						</li>
 					{/each}
@@ -153,7 +150,7 @@
 					>
 					<span class="flex gap-2 justify-self-end">
 						{#if forgejo.status?.hasToken}
-							<button type="button" class={btn()} disabled={!page.loaded || forgejo.busy || !sessions.loaded} onclick={forgejo.signOut}>Sign out</button>
+							<button type="button" class={btn()} disabled={!page.loaded || forgejo.busy || !sessions.loaded} onclick={press(forgejo.signOut)}>Sign out</button>
 						{/if}
 						<button type="submit" form="token-form" class={btn('primary')} disabled={!page.loaded || forgejo.busy}>Sign in</button>
 					</span>
@@ -367,7 +364,7 @@
 						If a session's access token may have leaked, revoke them all. {LOSES_ACCESS}
 						<span role="status" class="block text-foreground" data-testid="revoked">{terminals.revokeMessage}</span>
 					</p>
-					<button type="button" class="{btn()} justify-self-end" disabled={terminals.revokeBusy} onclick={terminals.revoke}>Revoke agents' access</button>
+					<button type="button" class="{btn()} justify-self-end" disabled={terminals.revokeBusy} onclick={press(terminals.revoke)}>Revoke agents' access</button>
 				</div>
 			{:else if section.title === 'Session tools'}
 				<ul class="m-0 grid list-none gap-1 p-0 py-3.5 font-sans text-[13px]" aria-label="Session tools">
@@ -384,8 +381,8 @@
 				</ul>
 				{#if tools.error}<p role="alert" class="m-0 text-[13px] text-[var(--ds-danger)]">{tools.error}</p>{/if}
 				<span class="flex gap-2 pb-3.5">
-					<button type="button" class={btn()} disabled={!tools.now || tools.now.running} onclick={() => tools.run(false)}>Install missing</button>
-					<button type="button" class={btn()} disabled={!tools.now || tools.now.running} onclick={() => tools.run(true)}>Update</button>
+					<button type="button" class={btn()} disabled={!tools.now || tools.now.running} onclick={press(() => tools.run(false))}>Install missing</button>
+					<button type="button" class={btn()} disabled={!tools.now || tools.now.running} onclick={press(() => tools.run(true))}>Update</button>
 					{#if tools.now?.running}<span class="self-center text-[13px] text-muted-foreground">Running…</span>{/if}
 				</span>
 			{:else if section.title === 'Code intelligence'}

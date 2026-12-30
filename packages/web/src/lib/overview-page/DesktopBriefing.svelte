@@ -5,7 +5,7 @@
 	Its behaviour is briefing.svelte.ts's.
 -->
 <script lang="ts">
-	import { btn, IconButton, PaneTitle, SelectField } from '@anvil/design-system';
+	import { btn, IconButton, PaneTitle, press, SelectField } from '@anvil/design-system';
 	import AdapterHint from '#lib/AdapterHint.svelte';
 	import { ai, aiOff } from '#lib/ai.svelte.ts';
 	import PiLog from '#lib/PiLog.svelte';
@@ -34,9 +34,9 @@
 					<SelectField ariaLabel="Briefing window" compact value={briefing.choice} options={briefing.options} disabled={briefing.running} onchange={(v: string) => (briefing.picked = v)} />
 				</div>
 				{#if briefing.running}
-					<button type="button" class={btn()} onclick={briefing.stop}>Stop</button>
+					<button type="button" class={btn()} onclick={press(briefing.stop)}>Stop</button>
 				{:else}
-					<button type="button" class={btn()} onclick={briefing.generate}>{briefing.has ? 'Regenerate' : 'Generate'}</button>
+					<button type="button" class={btn()} onclick={press(briefing.generate)}>{briefing.has ? 'Regenerate' : 'Generate'}</button>
 				{/if}
 			{/if}
 		</PaneTitle>

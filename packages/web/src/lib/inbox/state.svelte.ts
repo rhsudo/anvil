@@ -2,7 +2,7 @@
 // the @ list, the picks and every call to the server. What the reader does in steps is the machine's (machine.ts); the
 // live lists are the server's (../inbox.svelte.ts).
 import { onDestroy, onMount, untrack } from 'svelte';
-import { createActor } from 'xstate';
+import { createActor, waitFor } from 'xstate';
 import { goto } from '$app/navigation';
 import { resolve } from '$app/paths';
 import { page } from '$app/state';
@@ -11,6 +11,7 @@ import { inboxList } from '#lib/inbox.svelte.ts';
 import { proposals } from '#lib/issues.svelte.ts';
 import { mentionAt, mentionCandidates, reachable, stillShut, tagLabel } from '#lib/mentions.ts';
 import { assistant, mode, pairAvailable } from '#lib/mode.svelte.ts';
+import { shown } from '#lib/shown.svelte.ts';
 import { keepTyped, takeTyped } from '#lib/signIn.ts';
 import { folderName, kindLabel, sessionName, sessions } from '#lib/terminals.svelte.ts';
 import type { InboxMessage, InboxQuestion, InboxThread } from '../../client/anvil/v1/inbox_pb.ts';
@@ -311,23 +312,37 @@ export class Inbox {
 		return true;
 	};
 
-	#call = (call: () => Promise<unknown>, then?: Partial<Draft>) => this.#actor.send({ type: 'CALL', call, then });
+	/** Ends when the call has, and the lists show it (`shows`). */
+	#call = async (call: () => Promise<unknown>, { then, shows }: { then?: Partial<Draft>; shows?: () => boolean } = {}) => {
+		const shownCall = async () => {
+			await call();
+			if (shows) await shown(shows);
+		};
+		this.#actor.send({ type: 'CALL', call: shownCall, then });
+		// The page can be left meanwhile, which stops the machine.
+		await waitFor(this.#actor, (s) => !s.matches({ call: 'calling' })).catch(() => {});
+	};
+	#threadOf = (id: string) => inboxList.threads.find((t) => t.id === id);
+	/** A message as the list has it now. */
+	#now = (id: string) => inboxList.threads.flatMap((t) => t.messages).find((m) => m.id === id);
 
-	send = () => {
+	send = async () => {
 		const { thread } = this;
 		if (!thread) return;
 		const { body, tags } = this.#draft;
-		this.#call(() => inbox.sendMessage({ threadId: thread.id, body, tags }), { body: '', tags: this.#ownTags(thread) });
+		const had = thread.messages.length;
+		await this.#call(() => inbox.sendMessage({ threadId: thread.id, body, tags }), { then: { body: '', tags: this.#ownTags(thread) }, shows: () => this.#threadOf(thread.id)?.messages.length !== had });
 	};
 
 	start = () => {
 		const { repo, subject, body, tags } = this.#draft;
-		this.#call(
+		return this.#call(
 			async () => {
 				const { threadId } = await inbox.startThread({ repo, subject, body, tags });
+				await shown(() => !!this.#threadOf(threadId));
 				if (this.kind === 'new') void goto(resolve(`/inbox?thread=${encodeURIComponent(threadId)}`));
 			},
-			{ body: '', subject: '', tags: [] }
+			{ then: { body: '', subject: '', tags: [] } }
 		);
 	};
 
@@ -345,16 +360,19 @@ export class Inbox {
 	/** Sends the picks of `questions`: a message's, or some of them. */
 	answer(m: InboxMessage, questions = m.questions) {
 		const answers = questions.filter((q) => !q.answer.length && this.#picks[pickKey(m, q)]?.length).map((q) => ({ questionId: q.id, optionIds: this.#picks[pickKey(m, q)] }));
-		this.#call(() => inbox.answerQuestions({ messageId: m.id, answers }));
+		return this.#call(() => inbox.answerQuestions({ messageId: m.id, answers }), {
+			shows: () => answers.every((a) => this.#now(m.id)?.questions.find((q) => q.id === a.questionId)?.answer.length !== 0)
+		});
 	}
 
 	release(m: InboxMessage) {
-		this.#call(() => inbox.releaseMessage({ messageId: m.id }));
+		return this.#call(() => inbox.releaseMessage({ messageId: m.id }), { shows: () => !this.#now(m.id)?.held });
 	}
 
 	close({ id }: InboxThread) {
-		this.#call(async () => {
+		return this.#call(async () => {
 			await inbox.closeThread({ threadId: id });
+			await shown(() => this.#threadOf(id)?.closed !== false);
 			// A closed thread leaves the open list, and the screen with it.
 			if (!this.showClosed && this.thread?.id === id) void goto(resolve('/inbox'));
 		});
@@ -362,10 +380,10 @@ export class Inbox {
 
 	tick({ goalId, stepId }: { goalId: string; stepId: string }) {
 		const reason = this.note.trim();
-		this.#call(() => goal.tickStep({ goalId, stepId, reason }), { note: '' });
+		return this.#call(() => goal.tickStep({ goalId, stepId, reason }), { then: { note: '' }, shows: () => !inboxList.steps.some((s) => s.goalId === goalId && s.stepId === stepId) });
 	}
 
 	rerun({ id }: { id: string }) {
-		this.#call(async () => (this.#rerun = { id, how: (await inbox.rerunCi({ id })).how }));
+		return this.#call(async () => (this.#rerun = { id, how: (await inbox.rerunCi({ id })).how }));
 	}
 }

@@ -2,7 +2,7 @@
 	// The merge confirmation (donor components/PrActions.tsx) as a sheet: style, commit title and message, and whether
 	// the branch goes after. Opened from the PR's inspector and the Overview's Merge rows. Its behaviour is
 	// pr/actions.svelte.ts's.
-	import { Button, CheckboxField, SelectField, Sheet, TextArea, TextField, btn } from '@anvil/design-system';
+	import { Button, CheckboxField, press, SelectField, Sheet, TextArea, TextField, btn } from '@anvil/design-system';
 	import type { MergeForm } from '#lib/pr/actions.svelte.ts';
 
 	let { form }: { form: MergeForm } = $props();
@@ -13,7 +13,7 @@
 </script>
 
 <Sheet bind:open={form.open} title={form.auto ? 'Merge when checks succeed' : 'Merge'} label="Merge #{form.number}">
-	<form {id} class="flex flex-col gap-3" onsubmit={form.submit} data-testid="merge-panel">
+	<form {id} class="flex flex-col gap-3" onsubmit={press(form.submit)} data-testid="merge-panel">
 		<SelectField label="Merge style" bind:value={form.method} options={form.methods} />
 		{#if form.titled}
 			<!-- Optional, as on Forgejo's page: left closed and empty, Forgejo writes its own title and message. -->

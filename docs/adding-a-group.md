@@ -267,6 +267,11 @@ Every job of the workflow needs the `if`. Without these lines CI runs on each gr
    settles when a snapshot reflects it, reverts on error, and never decides a domain result. An action whose own
    response is the answer (Viewed) uses `requestMachine` / `startRequest` in the same file
    (`packages/web/src/lib/review.svelte.ts`).
+   Every other button that calls Anvil: `onclick={press(() => view.queue())}`, a form's `onsubmit` too
+   (`packages/design-system/src/press.ts`). The pressed button spins and takes no second press until the action's promise
+   ends. End it when the page shows the result, not at the server's answer: `await shown(() => …)`
+   (`packages/web/src/lib/shown.svelte.ts`, 10 s at most). A `busy` flag turns off the buttons that conflict with it.
+   `source-guards.test.ts` fails on a button without `press`, and lists the exceptions with their reasons.
    Keyboard shortcuts: a `<svelte:window onkeydown>` on the page that owns them (the PR page's `v` / `n`); skip keys
    typed into inputs and keys with Ctrl / Meta / Alt.
 4. Styling: Tailwind v4 utilities on the donor's tokens (`packages/web/src/app.css`, `packages/web/src/tokens.css`), shared control classes

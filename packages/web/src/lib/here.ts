@@ -140,7 +140,7 @@ export function markSection(host: Element, start: number, end: number, signature
 }
 
 /** Rows still to come in `host`: a slice waiting its turn to draw, or a diff waiting for its parts. */
-const drawing = (host: Element) => !!host.querySelector('[data-pending], [aria-busy="true"]');
+const drawing = (host: Element) => !!host.querySelector('[data-pending], [aria-busy="true"]:not(button)');
 /** Stops the last jump's wait for its rows: a new jump replaces it. */
 let stopWaiting: (() => void) | undefined;
 

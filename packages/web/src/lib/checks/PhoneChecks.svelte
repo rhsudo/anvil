@@ -5,7 +5,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { untrack } from 'svelte';
-	import { PhoneRow, phone, toneText, type Tone } from '@anvil/design-system';
+	import { PhoneRow, phone, press, toneText, type Tone } from '@anvil/design-system';
 	import { noun } from '#lib/comments.svelte.ts';
 	import type { Tabbed } from '#lib/pr/tabs.svelte.ts';
 	import TopBar from '#lib/shell/TopBar.svelte';
@@ -46,10 +46,10 @@
 
 <!-- Running a failed check again, or why it can't, and the agent that fixes it. -->
 {#snippet again(c: PrCheck)}
-	{#if c.canRerun}<button type="button" class={phone.btn()} disabled={tab.acting} onclick={() => tab.again(c)}>Run again</button>{/if}
+	{#if c.canRerun}<button type="button" class={phone.btn()} disabled={tab.acting} onclick={press(() => tab.again(c))}>Run again</button>{/if}
 	{#if failed?.id === c.id}<p role="alert" class={alert}>{failed?.why}</p>
 	{:else if c.group === 'attention' && c.noRerun}<p class={quiet} data-testid="no-rerun">{c.noRerun}</p>{/if}
-	{#if tab.agents && c.canAskFix}<button type="button" class={phone.btn()} disabled={tab.acting} onclick={() => tab.askFix(c)}>Ask an agent to fix it</button>{/if}
+	{#if tab.agents && c.canAskFix}<button type="button" class={phone.btn()} disabled={tab.acting} onclick={press(() => tab.askFix(c))}>Ask an agent to fix it</button>{/if}
 	{#if tab.agents && c.fixSession}
 		<a href="{resolve('/local/terminal')}?id={encodeURIComponent(c.fixSession)}" class={phone.btn()}>Open the agent's session</a>
 		{#if c.fixNote}<p role="status" class={quiet}>{c.fixNote}</p>{/if}
@@ -117,8 +117,8 @@
 				{#if checks?.stale}<p role="status" class={quiet}>Ran on an earlier state of the files.</p>{/if}
 				{#if tab.runLine}<p role="status" class={quiet} data-testid="run-state">{tab.runLine}</p>{/if}
 				{#if failed && !failed.id}<p role="alert" class={alert}>{failed.why}</p>{/if}
-				{#if tab.live}<button type="button" class={phone.btn()} disabled={tab.acting} onclick={tab.stop}>Stop</button>
-				{:else}<button type="button" class={phone.btn()} disabled={tab.acting} onclick={tab.run}>{checks?.stale ? 'Run again' : 'Run checks'}</button>{/if}
+				{#if tab.live}<button type="button" class={phone.btn()} disabled={tab.acting} onclick={press(tab.stop)}>Stop</button>
+				{:else}<button type="button" class={phone.btn()} disabled={tab.acting} onclick={press(tab.run)}>{checks?.stale ? 'Run again' : 'Run checks'}</button>{/if}
 			</div>
 		{/if}
 		{#if tab.error}

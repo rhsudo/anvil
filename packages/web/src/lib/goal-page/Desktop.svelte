@@ -4,7 +4,7 @@
 -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { btn, Copyable, EmptyState, fieldLabel, IconButton, PanelSection, pill, PRTabs, SegmentedControl, SplitButton, tag, toneText, toolbar, toolbarSpacer } from '@anvil/design-system';
+	import { btn, Copyable, EmptyState, fieldLabel, IconButton, PanelSection, pill, press, PRTabs, SegmentedControl, SplitButton, tag, toneText, toolbar, toolbarSpacer } from '@anvil/design-system';
 	import BackLink from '#lib/BackLink.svelte';
 	import { GOAL_TONES, goalWords } from '#lib/board.ts';
 	import Challenges from '#lib/Challenges.svelte';
@@ -64,7 +64,7 @@
 		<span class={toolbarSpacer}></span>
 		{#if waiting && checking === id}<span role="status" class="text-[13px] text-muted-foreground">Checking its pull requests…</span>{/if}
 		{#if canFollowUp}
-			<button type="button" class={btn('ghost')} disabled={busy} title="A New issue session; its saved issue goes next in this repository's work queue" onclick={view.followUp}>Follow-up</button>
+			<button type="button" class={btn('ghost')} disabled={busy} title="A New issue session; its saved issue goes next in this repository's work queue" onclick={press(view.followUp)}>Follow-up</button>
 		{/if}
 		{#if got && g}<div class="-mr-1 flex"><IconButton icon="copy" label={copied ? 'Copied' : 'Copy as Markdown'} onclick={view.copyMarkdown} /></div>{/if}
 	</div>
@@ -123,9 +123,9 @@
 										<div class={nextWords}><span class="text-[12px] text-muted-foreground">Next · group {next.n} of {got.groups.length}</span><span class="text-[15px]">{next.title}</span></div>
 										{#if g.startsSession}
 											{#if cli === 'pi'}<PiModel bind:value={() => startModel, view.pickModel} disabled={busy} />{/if}
-											<SplitButton label="{verb} goal with {kindLabel(cli)}" items={cliItems} disabled={busy} onclick={() => view.startGroup(next.n)} />
+											<SplitButton label="{verb} goal with {kindLabel(cli)}" items={cliItems} disabled={busy} onclick={press(() => view.startGroup(next.n))} />
 										{:else}
-											<button type="button" class={btn('primary')} disabled={busy} title="Goes on in the goal's work session" onclick={() => view.startGroup(next.n)}>{verb} goal with {kindLabel(liveCli)}</button>
+											<button type="button" class={btn('primary')} disabled={busy} title="Goes on in the goal's work session" onclick={press(() => view.startGroup(next.n))}>{verb} goal with {kindLabel(liveCli)}</button>
 										{/if}
 									</div>
 								{/if}
@@ -134,7 +134,7 @@
 										<div class={nextWords}><span class="text-[12px] text-muted-foreground">{g.progress === 'done' ? 'Done' : 'Ended here'}</span><span class="text-[15px]">{g.endedReason || 'Every group is in.'}</span></div>
 										{#if g.progress === 'ended' || g.progress === 'done'}
 											{#if cli === 'pi'}<PiModel bind:value={() => continueModel, view.pickModel} disabled={busy} />{/if}
-											<SplitButton label="Continue as new goal with {view.continueLabel()}" items={cliItems} disabled={busy} onclick={view.continueGoal} />
+											<SplitButton label="Continue as new goal with {view.continueLabel()}" items={cliItems} disabled={busy} onclick={press(view.continueGoal)} />
 										{/if}
 									</div>
 								{/if}
@@ -200,10 +200,7 @@
 								<form
 									class="flex flex-col gap-2"
 									aria-label="End goal"
-									onsubmit={(e) => {
-										e.preventDefault();
-										void view.end();
-									}}
+									onsubmit={press(() => view.end())}
 								>
 									{#if merged.length || openPrs.length}
 										<div class="flex flex-col gap-1 text-[13px]" data-testid="end-keeps">
@@ -276,7 +273,7 @@
 															<!-- Any group not done yet: its work landed elsewhere, or it isn't needed. A closed group on an open PR
 															     is done by that PR's merge, so it has nothing to click. -->
 															{#if canBeDone(x)}
-																<button type="button" class={btn('ghost')} disabled={busy} onclick={() => view.groupDone(x.n)}>Group done</button>
+																<button type="button" class={btn('ghost')} disabled={busy} onclick={press(() => view.groupDone(x.n))}>Group done</button>
 															{/if}
 														</span>
 													</div>
@@ -325,7 +322,7 @@
 														{:else}
 															<p class="m-0 text-[13px]" role="status">review running in the background…</p>
 														{/if}
-														<button type="button" class={btn()} disabled={busy} onclick={view.stopFinish}>Stop</button>
+														<button type="button" class={btn()} disabled={busy} onclick={press(view.stopFinish)}>Stop</button>
 													</div>
 												{:else if x.finished && x.state === 'running'}
 													<p class="m-0 text-[13px]" data-testid="finished">finish_group passed, but its close refused (the session says why): fix it, then Close.</p>
@@ -366,7 +363,7 @@
 														{#if c.accepted}
 															<span class="text-muted-foreground">Accepted: review sessions check this wording.</span>
 														{:else if c.issueId && c.replaces}
-															<button type="button" class="{btn('ghost')} self-start" disabled={busy} onclick={() => view.acceptCorrection(c.issueId)}>Accept</button>
+															<button type="button" class="{btn('ghost')} self-start" disabled={busy} onclick={press(() => view.acceptCorrection(c.issueId))}>Accept</button>
 														{/if}
 													</div>
 												</Copyable>
@@ -374,10 +371,7 @@
 											{#if adding}
 												<form
 													class="flex flex-col gap-2"
-													onsubmit={(e) => {
-														e.preventDefault();
-														void view.addCorrection();
-													}}
+													onsubmit={press(() => view.addCorrection())}
 												>
 													<Editor bind:value={view.correction} label="Correction" placeholder="What the plan gets wrong, and what is right instead. Markdown." />
 													<div class="flex flex-col gap-1">

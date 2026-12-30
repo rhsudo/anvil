@@ -9,20 +9,22 @@ export class StepTicks {
 	past = $state<string>();
 	reason = $state('');
 	readonly #goalId: () => string;
-	readonly #ticked?: () => void;
+	/** Ends when the page shows the tick. */
+	readonly #ticked?: (stepId: string) => unknown;
 
-	constructor(goalId: () => string, ticked?: () => void) {
+	constructor(goalId: () => string, ticked?: (stepId: string) => unknown) {
 		this.#goalId = goalId;
 		this.#ticked = ticked;
 	}
 
 	tick = async (stepId: string, reason = '') => {
+		if (this.busy) return;
 		this.busy = true;
 		this.error = '';
 		try {
 			await goal.tickStep({ goalId: this.#goalId(), stepId, reason });
+			await this.#ticked?.(stepId);
 			this.stop();
-			this.#ticked?.();
 		} catch (e) {
 			this.error = ConnectError.from(e).rawMessage;
 		} finally {

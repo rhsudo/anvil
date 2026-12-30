@@ -20,9 +20,9 @@
 	{#if readonly}{:else}<form
 		class="flex items-end gap-2"
 		onsubmit={(e) => {
-			e.preventDefault();
-			run.send();
-		}}
+		e.preventDefault();
+		run.send();
+	}}
 	>
 		<div class="min-w-0 flex-1">
 			<Editor

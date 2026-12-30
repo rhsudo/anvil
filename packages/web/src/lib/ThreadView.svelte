@@ -6,7 +6,7 @@
 	import CommentComposer from '#lib/CommentComposer.svelte';
 	import DraftView from '#lib/DraftView.svelte';
 	import { comments, open, repliesTo, setResolved, threadHunk, threadPlace, threadStatus } from '#lib/comments.svelte.ts';
-	import { btn } from '@anvil/design-system';
+	import { btn, press } from '@anvil/design-system';
 	import type { ReviewThread } from '../client/anvil/v1/pr_pb.ts';
 
 	let { thread, onopen }: { thread: ReviewThread; /** Away from the diff: where it is, with a link to it. */ onopen?: () => void } = $props();
@@ -63,7 +63,7 @@
 				class="{btn('ghost')} ml-auto"
 				disabled={comments.busy}
 				title="Only you see this: Forgejo's API cannot resolve conversations."
-				onclick={() => setResolved(thread.id, !thread.localResolved)}>{thread.localResolved ? 'Unresolve (local)' : 'Resolve (local)'}</button
+				onclick={press(() => setResolved(thread.id, !thread.localResolved))}>{thread.localResolved ? 'Unresolve (local)' : 'Resolve (local)'}</button
 			>
 			{#if resolved}<button type="button" class={btn('ghost')} onclick={() => (expanded = false)}>Fold</button>{/if}
 		</div>

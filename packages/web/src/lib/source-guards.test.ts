@@ -4,6 +4,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { RouteId } from '$app/types';
+import { callers } from './pressed.ts';
 import { phonePage, PR_TABS } from './shell/pages.ts';
 
 const root = join(import.meta.dirname, '..');
@@ -196,4 +197,47 @@ void test("each of a pull request's tabs has a phone layout", () => {
 	assert.deepEqual(undrawn(text('lib/pr/Phone.svelte')), [], 'docs/adding-a-group.md, "Both layouts"');
 	// A local review has the same tabs, and nothing to sum up.
 	assert.deepEqual(undrawn(text('lib/local-review/Phone.svelte')), ['summary'], 'docs/adding-a-group.md, "Both layouts"');
+});
+
+/** Handlers that reach a call and don't go through `press`, each with why. Add one only for a reason like these. */
+const PRESS_EXCEPTIONS: [RegExp, string][] = [
+	[/\brun\.(send|stop|watch)\b|^pair\.start$/, 'a chat shows its own turn, with Stop'],
+	[/\btick\( prRef|\bchanges\.(mark|undo|readNext)\b|\bguide\.toggle\b|\blist\.(mute|unsnooze)\b|\bsnooze\(p\.|^snoozeCustom$/, 'an optimistic action: the page shows it at once (optimistic.ts)'],
+	[/\bterminals\.(move|remove|add)\b/, 'a setting shows at once and says how its save went (setting.svelte.ts)'],
+	[/\blist\.edit\(|^onSort: /, 'a filter or an order: the next one may be picked before the list follows'],
+	[/^onStar: /, 'an optimistic action: the page shows it at once (optimistic.ts)'],
+	[/^(onAction|onQueue|onRemove|onClear|onrefresh): /, "the component's own buttons go through press (design-system.test.ts, SyncLine)"],
+	[/\bloadPresets\(|\breadSection\(|^toggleSearch$/, 'opens something, and only reads for it'],
+	[/^\(\) => (show\(r\)|inbox\.(toggleTag|pickMention)\(s(\.id)?\)|\(\(commentOpen = false\).*)$/, 'calls nothing: another function has its name']
+];
+
+void test('a button that calls Anvil goes through press', () => {
+	const sample = (handler: string, script = '') =>
+		callers([
+			{ path: 'lib/api.ts', text: '' },
+			{ path: 'lib/a.svelte.ts', text: "import { work } from './api.ts';\nexport class A {\n\tshut = false;\n\t#act = (call: () => Promise<unknown>) => call();\n\tqueue = () => this.#act(() => work.addWork({}));\n\tread = () => this.#act(() => work.getWork({}));\n\ttoggle = () => (this.shut = !this.shut);\n}" },
+			{ path: 'lib/B.svelte', text: `<script lang="ts">\n\timport { A } from './a.svelte.ts';\n\timport { work } from './api.ts';\n\tconst view = new A();\n\t${script}\n</script>\n<div><button onclick={${handler}}>Go</button></div>` }
+		]).map((h) => h.pressed);
+	for (const handler of ['view.queue', '() => view.queue()', '() => work.addWork({})', '() => { void view.queue(); }']) assert.deepEqual(sample(handler), [false], handler);
+	assert.deepEqual(sample('go', 'async function go() { await view.queue(); }'), [false], "a component's own function");
+	assert.deepEqual(sample('press(() => view.queue())'), [true]);
+	assert.deepEqual(sample('then(view.queue)', 'const then = (act: () => Promise<unknown>) => press(async () => { await act(); });'), [true], 'made with press');
+	assert.deepEqual(sample('shut ? undefined : () => view.queue()'), [false], 'a choice between nothing and a call');
+	assert.deepEqual(sample('shut ? undefined : press(() => view.queue())'), [true]);
+	const far = [
+		{ path: 'lib/api.ts', text: '' },
+		{ path: 'lib/a.ts', text: "import { work } from './api.ts';\nexport class A {\n\tqueue = () => work.addWork({});\n}" },
+		{ path: 'lib/page.ts', text: "import { A } from './a.ts';\nexport class Page {\n\ta = new A();\n}" }
+	];
+	const over = (template: string) => callers([...far, { path: 'lib/B.svelte', text: `<script lang="ts">\n\timport type { Page } from './page.ts';\n\tlet { page }: { page: Page } = $props();\n\tasync function go() { await page.a.queue(); }\n</script>\n${template}` }]).map((h) => h.code);
+	assert.deepEqual(over('<button onclick={() => go()}>Go</button>'), ['() => go()'], "a component's function over its page's part");
+	assert.deepEqual(over('<Panel onAction={() => go()} onchange={() => go()} />'), ['onAction: () => go()'], 'handed to a component with buttons');
+	for (const handler of ['view.toggle', '() => view.read()', '() => (open = true)']) assert.deepEqual(sample(handler), [], handler);
+
+	const found = callers(sources.map((s) => ({ ...s, path: s.path.split('\\').join('/') })));
+	assert.ok(found.length > 300, `the scan sees the buttons: ${found.length}`);
+	assert.deepEqual(found.filter((h) => h.loose && h.pressed).map((h) => `${h.path}: ${h.code}`), [], 'a sheet stays open while its row works, so the other rows are off: disabled={view.busy}');
+	const loose = found.filter((h) => !h.pressed);
+	assert.deepEqual(loose.filter((h) => !PRESS_EXCEPTIONS.some(([what]) => what.test(h.code))).map((h) => `${h.path}: ${h.code}`), [], "wrap it: onclick={press(() => …)} (docs/adding-a-group.md, UI)");
+	assert.deepEqual(PRESS_EXCEPTIONS.filter(([what]) => !loose.some((h) => what.test(h.code))).map(([what]) => String(what)), [], 'an exception nothing needs any more');
 });

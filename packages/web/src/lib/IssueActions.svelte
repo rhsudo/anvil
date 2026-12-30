@@ -5,7 +5,7 @@
 	links there. Its behaviour is issue-page/properties.svelte.ts's.
 -->
 <script lang="ts">
-	import { btn, input, SelectField } from '@anvil/design-system';
+	import { btn, input, press, SelectField } from '@anvil/design-system';
 	import type { Issue } from '../client/anvil/v1/issue_pb.ts';
 	import { IssueProperties, PRIORITY_CHOICES, TYPES } from './issue-page/properties.svelte.ts';
 
@@ -30,7 +30,7 @@
 			<span class={label}>Record</span>
 			<div class="flex flex-wrap items-center gap-2">
 				<span class="text-[length:var(--type-control)] text-muted-foreground" data-testid="issue-progress">{issue.progress === 'approved' ? 'Approved, not saved yet.' : 'Saved in Anvil.'}</span>
-				{#if issue.progress === 'approved'}<button type="button" class={btn('primary')} disabled={!!form.busy} onclick={form.save}>Save</button>{/if}
+				{#if issue.progress === 'approved'}<button type="button" class={btn('primary')} disabled={!!form.busy} onclick={press(form.save)}>Save</button>{/if}
 				{#if form.busy}<span class="text-[length:var(--type-caption)] text-muted-foreground" role="status">{form.busy}…</span>{/if}
 			</div>
 		</div>
@@ -61,10 +61,7 @@
 				{#if form.naming}
 					<form
 						class="flex items-center gap-2"
-						onsubmit={(e) => {
-							e.preventDefault();
-							void form.addLane();
-						}}
+						onsubmit={press(() => form.addLane())}
 					>
 						<input class="{input} w-40" aria-label="New lane" placeholder="Lane name" bind:value={form.name} />
 						<button type="submit" class={btn()} disabled={!!form.busy || !form.name.trim()}>Add</button>

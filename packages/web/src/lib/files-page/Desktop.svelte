@@ -5,7 +5,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { btn, EmptyState, Icon, SearchField, SegmentedControl, SelectField, Sheet, Toolbar } from '@anvil/design-system';
+	import { btn, EmptyState, Icon, press, SearchField, SegmentedControl, SelectField, Sheet, Toolbar } from '@anvil/design-system';
 	import { appearance, saveAppearance, versions, wholeFile } from '#lib/diff.svelte.ts';
 	import Title from '#lib/Title.svelte';
 	import { FileGitState } from '../../client/anvil/v1/files_pb.ts';
@@ -103,7 +103,7 @@
 						</span>
 						{#if !page.conflict && page.editing}
 							<button type="button" class={btn('ghost')} onclick={page.cancel}>Cancel</button>
-							<button type="button" class={btn('primary')} disabled={page.saving || !page.dirty} onclick={page.save}>{page.saving ? 'Saving…' : 'Save'}</button>
+							<button type="button" class={btn('primary')} disabled={page.saving || !page.dirty} onclick={press(page.save)}>{page.saving ? 'Saving…' : 'Save'}</button>
 						{:else if page.editable && !page.conflict}
 							{#if page.markdown}<button type="button" class={btn()} aria-label="Raw text" aria-pressed={page.raw} onclick={page.toggleRaw}>Raw</button>{/if}
 							<button type="button" class={btn()} onclick={page.edit}>Edit</button>
@@ -121,7 +121,7 @@
 							</p>
 							<div class="flex flex-none items-center gap-1.5 px-3 pb-2">
 								<button type="button" class={btn('primary')} onclick={page.goOn}>Go on editing</button>
-								{#if page.keepable}<button type="button" class={btn()} disabled={page.saving} onclick={page.keepMine}>Keep mine</button>{/if}
+								{#if page.keepable}<button type="button" class={btn()} disabled={page.saving} onclick={press(page.keepMine)}>Keep mine</button>{/if}
 								<button type="button" class={btn()} disabled={page.saving} onclick={page.takeTheirs}>{now ? 'Take the Mac’s' : 'Leave it deleted'}</button>
 								<span class="flex-1"></span>
 								{#if now && page.keepable}<SegmentedControl label="Version" items={[{ id: 'both', label: 'Compared' }, { id: 'mac', label: 'On the Mac' }, { id: 'yours', label: 'Yours' }]} bind:value={version} />{/if}

@@ -162,7 +162,16 @@ test('draft, a label and a reviewer, then a merge from Summary', async ({ page }
 	await page.goto('/pr/team/act/1');
 	const side = page.getByTestId('pr-sidebar');
 
-	await side.getByRole('button', { name: 'Convert to draft' }).click();
+	// The pressed one spins until Forgejo has taken it; the others wait, and don't spin.
+	const draft = side.getByRole('button', { name: 'Convert to draft' });
+	let release!: () => void;
+	const held = new Promise<void>((r) => (release = r));
+	await page.route('**/anvil.v1.PrService/RunPrAction', async (route) => (await held, await route.continue()), { times: 1 });
+	await draft.click();
+	await expect(draft).toHaveAttribute('aria-busy', 'true');
+	await expect(side.getByRole('button', { name: 'Merge', exact: true })).toBeDisabled();
+	await expect(side.locator('[aria-busy=true]')).toHaveCount(1);
+	release();
 	await expect(page.getByRole('heading', { level: 1 })).toHaveText('WIP: Ship the button');
 	await expect(page.getByTestId('pr-state')).toHaveText('draft');
 	await expect(side.getByRole('button', { name: 'Merge', exact: true })).toBeDisabled();

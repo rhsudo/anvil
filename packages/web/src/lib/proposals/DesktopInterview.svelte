@@ -7,7 +7,7 @@
 	filled in as drafts and moves the talk to the terminal.
 -->
 <script lang="ts">
-	import { btn } from '@anvil/design-system';
+	import { btn, press } from '@anvil/design-system';
 	import type { Proposal } from '../../client/anvil/v1/issue_pb.ts';
 	import { TALK_HINT } from '../board.ts';
 	import NoteField from '../NoteField.svelte';
@@ -109,8 +109,8 @@
 		{#if form.error}<p role="alert" class="m-0 text-[var(--ds-danger)]">{form.error}</p>{/if}
 		<NoteField bind:value={draft.overall} label="Overall note" placeholder="Anything about the interview as a whole" />
 		<div class="flex flex-wrap items-center gap-2">
-			<button type="button" class={btn('primary')} disabled={form.busy} onclick={form.send}>Send answers</button>
-			<button type="button" class={btn()} disabled={form.busy} title={TALK_HINT} onclick={form.talk}>Talk it through</button>
+			<button type="button" class={btn('primary')} disabled={form.busy} onclick={press(form.send)}>Send answers</button>
+			<button type="button" class={btn()} disabled={form.busy} title={TALK_HINT} onclick={press(form.talk)}>Talk it through</button>
 			{#if form.busy}<span class="text-[length:var(--type-caption)] text-muted-foreground" role="status">Sending…</span>{/if}
 			{#if form.done < questions.length && !form.busy}<span class="text-[length:var(--type-caption)] text-muted-foreground">Unanswered ones go as skipped.</span>{/if}
 		</div>

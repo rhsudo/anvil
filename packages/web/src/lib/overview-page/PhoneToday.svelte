@@ -2,7 +2,7 @@
 	// The Overview's Today on a phone: the counts, the briefing, what waits for the reader, what runs now and next,
 	// priorities, milestones, the pull request lanes, the sessions and the starred repositories.
 	import { resolve } from '$app/paths';
-	import { PhoneRow, ProgressBar, phone, toneText, type LaneData } from '@anvil/design-system';
+	import { PhoneRow, ProgressBar, phone, toneText, type LaneData, press } from '@anvil/design-system';
 	import { runsOnLabel } from '#lib/agents.ts';
 	import { NO_MILESTONE, dueDate, overdue } from '#lib/board.ts';
 	import { assistant } from '#lib/mode.svelte.ts';
@@ -39,13 +39,13 @@
 				{#if waiting && l.rows.length}<button type="button" class="min-h-11 w-full touch-manipulation text-left" aria-expanded={open} onclick={() => page.setWaiting(!open)}>{open ? '▾' : '▸'} {l.label}</button>{:else}{l.label}{/if}
 			</h3>
 			{#if l.rows.length}
-				<button type="button" class="{phone.iconBtn} font-mono text-[14px]" aria-label="{l.label}: open all {l.rows.length} in the queue" onclick={() => page.showLane(l.id)}>{l.rows.length}</button>
+				<button type="button" class="{phone.iconBtn} font-mono text-[14px]" aria-label="{l.label}: open all {l.rows.length} in the queue" onclick={press(() => page.showLane(l.id))}>{l.rows.length}</button>
 			{:else}<span class="pr-2.5 text-[13px] text-muted-foreground">{l.empty}</span>{/if}
 		</div>
 		{#if l.rows.length && l.summary}<p class={quiet}>{l.summary}</p>{/if}
 		{#if open}
 			<ul>{#each l.rows.slice(0, LANE) as row (row.key)}<PhonePull {page} {row} />{/each}</ul>
-			{#if l.rows.length > LANE}<button type="button" class={fold} onclick={() => page.showLane(l.id)}>Show all {l.rows.length}</button>{/if}
+			{#if l.rows.length > LANE}<button type="button" class={fold} onclick={press(() => page.showLane(l.id))}>Show all {l.rows.length}</button>{/if}
 			{#if l.parked?.length}
 				<details>
 					<summary class={fold}>Parked ({l.parked.length})</summary>

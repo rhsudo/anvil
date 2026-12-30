@@ -10,7 +10,7 @@
 -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { btn, Checkbox, EmptyState, Toolbar } from '@anvil/design-system';
+	import { btn, Checkbox, EmptyState, press, Toolbar } from '@anvil/design-system';
 	import CancelSession from '#lib/CancelSession.svelte';
 	import { stateLabel } from '#lib/consoleLayout.ts';
 	import { mode } from '#lib/mode.svelte.ts';
@@ -45,14 +45,14 @@
 			{#if s.state === 'crashing' || s.state === 'awaiting' || s.state === 'waiting'}<span class="text-[length:var(--type-control)] {s.state === 'crashing' ? 'text-[var(--ds-warning)]' : 'text-muted-foreground'}" role="status">{stateLabel(s)}</span>{/if}
 		{/if}
 		{#if s}
-			{#if does.stop}<button type="button" class={btn()} onclick={() => act(does.stop!)}>Stop</button>{/if}
+			{#if does.stop}<button type="button" class={btn()} onclick={press(() => act(does.stop!))}>Stop</button>{/if}
 			<StartGoal {s} {act} />
-			{#if does.pause}<button type="button" class={btn()} onclick={() => act(does.pause!)}>Pause</button>{/if}
-			{#if does.restart}<button type="button" class={btn()} title="Ends the CLI and reopens the same conversation. A group it builds stays as it is." onclick={() => act(does.restart!)}>Restart</button>{/if}
-			{#if does.resume}<button type="button" class={btn()} onclick={() => act(does.resume!)}>Resume</button>{/if}
+			{#if does.pause}<button type="button" class={btn()} onclick={press(() => act(does.pause!))}>Pause</button>{/if}
+			{#if does.restart}<button type="button" class={btn()} title="Ends the CLI and reopens the same conversation. A group it builds stays as it is." onclick={press(() => act(does.restart!))}>Restart</button>{/if}
+			{#if does.resume}<button type="button" class={btn()} onclick={press(() => act(does.resume!))}>Resume</button>{/if}
 			{#if does.updates}<Checkbox class="gap-1.5 text-[13px]" title="Anvil types one line into the session when its group's CI, AI review or PR changes" checked={s.notify} onchange={(on: boolean) => act(() => does.updates!(on))}>PR updates</Checkbox>{/if}
 			{#if does.cancel}<CancelSession {s} {act} />{/if}
-			{#if does.close}<button type="button" class={btn('primary')} onclick={() => act(does.close!)}>Close</button>{/if}
+			{#if does.close}<button type="button" class={btn('primary')} onclick={press(() => act(does.close!))}>Close</button>{/if}
 		{/if}
 	</Toolbar>
 	<div class="flex min-h-0 min-w-0 flex-col gap-2">

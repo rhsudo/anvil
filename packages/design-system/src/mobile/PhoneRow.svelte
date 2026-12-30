@@ -16,6 +16,7 @@
 		dot,
 		tone,
 		one = false,
+		disabled = false,
 		right
 	}: {
 		title: string;
@@ -29,6 +30,8 @@
 		tone?: Tone;
 		/** A row of one line, centred. */
 		one?: boolean;
+		/** A button's: off while another action runs. */
+		disabled?: boolean;
 		right?: Snippet;
 	} = $props();
 </script>
@@ -46,7 +49,7 @@
 {#if href}
 	<a class={row(one)} {href} {onclick}>{@render content()}</a>
 {:else if onclick}
-	<button type="button" class={row(one)} {onclick}>{@render content()}</button>
+	<button type="button" class={row(one)} {disabled} {onclick}>{@render content()}</button>
 {:else}
 	<div class={row(one)}>{@render content()}</div>
 {/if}

@@ -12,7 +12,7 @@
 	import { markJump } from '#lib/here.ts';
 	import type { Place } from '#lib/review.svelte.ts';
 	import { tick as rendered } from 'svelte';
-	import { btn, Checkbox, fieldLabel, input, PaneTitle, SegmentedControl, SelectField } from '@anvil/design-system';
+	import { btn, Checkbox, fieldLabel, input, PaneTitle, press, SegmentedControl, SelectField } from '@anvil/design-system';
 	import ChangesDiff from '#lib/ChangesDiff.svelte';
 	import SvgIllustration from '#lib/illustration/SvgIllustration.svelte';
 	import DiffFileHeader from '#lib/DiffFileHeader.svelte';
@@ -97,7 +97,7 @@
 		<div class="flex min-h-0 flex-1 flex-col gap-3 rounded-lg border border-border/50 bg-card px-4 py-3">
 			<div class="flex items-center gap-3" role="status">
 				{#if writing.waiting}<span>Waiting for the model ({writing.model})…</span>{:else}<span>Writing the guide with {writing.model}… <span class="font-mono tabular-nums">{guide.elapsed}</span></span>{/if}
-				<button type="button" class="{btn()} ml-auto" onclick={guide.cancel}>Cancel</button>
+				<button type="button" class="{btn()} ml-auto" onclick={press(guide.cancel)}>Cancel</button>
 			</div>
 			{#if writing.chatId}{#key writing.chatId}<PiLog chatId={writing.chatId} fill />{/key}{/if}
 		</div>
@@ -128,10 +128,7 @@
 		<form
 			class="flex max-w-2xl flex-col gap-3 rounded-md border bg-card p-4"
 			aria-label="Guide setup"
-			onsubmit={(e) => {
-				e.preventDefault();
-				void guide.generate();
-			}}
+			onsubmit={press(() => guide.generate())}
 		>
 			<h2 class="font-medium">{current ? 'Write a new guide' : 'Write a guide for this PR'}</h2>
 			<p class={caption}>pi reads the changes and orders them into sections: the heart of the change first, glue last.</p>
@@ -202,13 +199,13 @@
 						<span class="rounded border border-border px-1.5 text-foreground/80" role="status" data-testid="pictures-progress"
 							>Pictures: {planned - drawing.length} of {planned} done, drawing “{current.sections[drawing[0]].title}”</span
 						>
-						<button type="button" class="underline hover:text-foreground" onclick={guide.cancel}>Stop</button>
+						<button type="button" class="underline hover:text-foreground" onclick={press(guide.cancel)}>Stop</button>
 					{:else if stopped}
 						<span>·</span>
 						<span class="rounded border border-border px-1.5 text-foreground/80" data-testid="pictures-stopped"
 							>{stopped} {stopped === 1 ? 'picture' : 'pictures'} stopped before {stopped === 1 ? 'it' : 'they'} finished</span
 						>
-						<button type="button" class="underline hover:text-foreground disabled:opacity-50" disabled={guide.redrawing} onclick={guide.drawAgain}>Draw again</button>
+						<button type="button" class="underline hover:text-foreground disabled:opacity-50" disabled={guide.redrawing} onclick={press(guide.drawAgain)}>Draw again</button>
 					{/if}
 					{#if current.stale}
 						<span class="rounded border border-[var(--ds-warning-border)] bg-[var(--ds-warning-bg)] px-1.5 text-[var(--ds-warning)]" role="status"

@@ -4,7 +4,7 @@
 -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { Badge, Banner, btn, ProgressBar, PRTabs, SelectField, SplitButton, textarea, toneText, Toolbar } from '@anvil/design-system';
+	import { Badge, Banner, btn, press, ProgressBar, PRTabs, SelectField, SplitButton, textarea, toneText, Toolbar } from '@anvil/design-system';
 	import { goalWords, runningGoals } from '#lib/board.ts';
 	import { short } from '#lib/duration.ts';
 	import { STAGE_TONES, STAGE_WORDS } from '#lib/goalStages.ts';
@@ -36,9 +36,9 @@
 <!-- Five rows: the toolbar, the error, the header, the tabs, then the tab that scrolls. -->
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_auto_auto_minmax(0,1fr)]">
 	<Toolbar title={lane?.name ?? 'Lane'} sub={got?.path ?? ''}>
-		{#if view.canSetUp && assistant() && view.starter.cli === 'pi'}<PiModel bind:value={view.starter.piModel} disabled={view.starting} />{/if}
-		{#if view.canSetUp && assistant()}<SplitButton label="Set up goal with {view.starter.label()}" items={setUpItems} disabled={view.starting} onclick={view.setUpGoal} />{/if}
-		{#if view.canQueue}<button class={btn('ghost')} onclick={view.addToQueue}>Add to queue</button>{/if}
+		{#if view.canSetUp && assistant() && view.starter.cli === 'pi'}<PiModel bind:value={view.starter.piModel} disabled={view.busy} />{/if}
+		{#if view.canSetUp && assistant()}<SplitButton label="Set up goal with {view.starter.label()}" items={setUpItems} disabled={view.busy} onclick={press(view.setUpGoal)} />{/if}
+		{#if view.canQueue}<button class={btn('ghost')} disabled={view.busy} onclick={press(view.addToQueue)}>Add to queue</button>{/if}
 		<a class={btn('ghost')} href={resolve('/issues')}>Board</a>
 	</Toolbar>
 	<div>{#if view.error}<Banner tone="danger" icon="alert">{view.error}</Banner>{/if}</div>
@@ -57,10 +57,7 @@
 				{#if view.goalDraft !== undefined}
 					<form
 						class="grid max-w-[720px] gap-2"
-						onsubmit={(e) => {
-							e.preventDefault();
-							void view.saveGoal();
-						}}
+						onsubmit={press(() => view.saveGoal())}
 					>
 						<textarea class="{textarea} min-h-40" aria-label="Lane goal (markdown)" bind:value={view.goalDraft}></textarea>
 						<div class="flex gap-2">
@@ -150,10 +147,7 @@
 				</ul>
 				<form
 					class="mt-4 flex items-center gap-2"
-					onsubmit={(e) => {
-						e.preventDefault();
-						void view.add(adding).then(() => (adding = ''));
-					}}
+					onsubmit={press(() => view.add(adding).then(() => (adding = '')))}
 				>
 					<div class="w-80">
 						<SelectField ariaLabel="Add an issue" bind:value={adding} options={[{ value: '', label: 'Add an issue from No lane…' }, ...got.unlaned.map((u) => ({ value: u.id, label: u.title }))]} />

@@ -12,7 +12,7 @@
 	import { onDestroy } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import { EmptyState, Icon, PhonePager, PhoneRow, PhoneSelect, PhoneSheet, PhoneSwitch, phone, type PhonePageData } from '@anvil/design-system';
+	import { EmptyState, Icon, PhonePager, PhoneRow, PhoneSelect, PhoneSheet, PhoneSwitch, phone, type PhonePageData, press } from '@anvil/design-system';
 	import { dueDate, laneLine, overdue, type Lane, type ReadyGroup } from '#lib/board.ts';
 	import { compact, short } from '#lib/duration.ts';
 	import { assistant } from '#lib/mode.svelte.ts';
@@ -134,7 +134,7 @@
 		{/if}
 		{#if group === 'queue'}
 			<!-- Only a ready issue queues: an approved goal whose issue isn't marked yet asks for the mark first. -->
-			<button type="button" class="{phone.btn('primary', true)} relative z-[1] mt-2 w-full" disabled={issues.busy} onclick={() => (c.issue?.ready ? issues.queue(c) : issues.markReady(c))}
+			<button type="button" class="{phone.btn('primary', true)} relative z-[1] mt-2 w-full" disabled={issues.busy} onclick={press(() => (c.issue?.ready ? issues.queue(c) : issues.markReady(c)))}
 				>{!c.issue?.ready ? 'Mark ready for work' : c.goal?.progress === 'ready' ? 'Queue' : 'Queue as one-shot'}</button
 			>
 		{:else if group === 'goal' && c.goal?.progress === 'setup'}

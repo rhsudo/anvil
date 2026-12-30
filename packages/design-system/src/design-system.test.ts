@@ -94,3 +94,11 @@ void test('a chart keys its legend and table rows by position, never by label: t
 		.map((s) => s.path);
 	assert.deepEqual(hits, []);
 });
+
+void test('a component whose prop starts work wraps the button that calls it in press', () => {
+	// Its type says so: `onAction?: (…) => Promise<unknown>`.
+	const works = components.flatMap((s) => [...s.text.matchAll(/\b(on\w+)\?: \([^)]*\) => Promise</g)].map((m) => ({ path: s.path, text: s.text, prop: m[1] })));
+	assert.ok(works.length > 3);
+	const hits = works.filter((w) => new RegExp(`onclick=\\{(?!press\\()[^\\n]*\\b${w.prop}\\b`).test(w.text)).map((w) => `${w.path}: ${w.prop}`);
+	assert.deepEqual(hits, []);
+});

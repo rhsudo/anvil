@@ -4,7 +4,7 @@
 -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { EmptyState, Icon, PhoneRow, PhoneSheet, PhoneSwitch, phone } from '@anvil/design-system';
+	import { EmptyState, Icon, PhoneRow, PhoneSheet, PhoneSwitch, phone, press } from '@anvil/design-system';
 	import { isLive, stateLabel } from '#lib/consoleLayout.ts';
 	import { finishingText } from '#lib/finishing.ts';
 	import { waiting } from '#lib/issues.svelte.ts';
@@ -49,9 +49,10 @@
 		];
 		return all.flatMap(({ call, ...row }) => (call ? [{ ...row, call }] : []));
 	});
-	function run(call: () => Promise<unknown>) {
+	/** The menu closes once it is done; a refusal shows on the page. */
+	async function run(call: () => Promise<unknown>) {
+		await session.act(call);
 		menu = false;
-		void session.act(call);
 	}
 	function select() {
 		menu = false;
@@ -86,7 +87,7 @@
 		{:else if s && !waiting(s.id) && approved.issue}
 			<section class="{phone.row(true)} flex-none" aria-label="Approved issue">
 				<a class="{phone.rowText} flex min-h-11 flex-col justify-center" href="{resolve('/local/issue')}?id={encodeURIComponent(approved.issue.id)}"><span class="truncate font-[550]">{approved.issue.title}</span><span class="text-[13px] text-muted-foreground" role="status">{approved.waits ? 'Approved, not saved yet.' : 'Saved in Anvil.'}</span></a>
-				{#if approved.waits}<button type="button" class={phone.btn('primary', true)} disabled={approved.busy} onclick={approved.save}>Save</button>{/if}
+				{#if approved.waits}<button type="button" class={phone.btn('primary', true)} disabled={approved.busy} onclick={press(approved.save)}>Save</button>{/if}
 			</section>
 			{#if approved.error}<p role="alert" class="{note} text-[var(--ds-danger)]">{approved.error}</p>{/if}
 		{/if}
@@ -110,7 +111,7 @@
 			<button type="button" class={phone.btn('default', true)} aria-label="Larger text" disabled={session.textSize >= TEXT_SIZES.most} onclick={() => session.resizeText(1)}>A+</button>
 		</div>
 		{#if !s || s.running}<PhoneRow one title="Select text" onclick={select} />{/if}
-		{#each rows as r (r.title)}<PhoneRow one title={r.title} sub={r.sub} onclick={() => run(r.call)} />{/each}
+		{#each rows as r (r.title)}<PhoneRow one title={r.title} sub={r.sub} disabled={session.busy} onclick={press(() => run(r.call))} />{/each}
 		{#if does.updates}
 			<PhoneSwitch label="PR updates" help="Anvil types one line into the session when its group's CI, AI review or PR changes" checked={s?.notify} onchange={(on: boolean) => session.act(() => does.updates!(on))} />
 		{/if}
@@ -121,13 +122,14 @@
 			<PhoneRow
 				one
 				tone="danger"
+				disabled={session.busy}
 				title={s.group ? `Cancel group ${s.group}` : 'Cancel'}
-				onclick={() => {
+				onclick={press(async () => {
 					asked = cancelQuestion(s);
 					if (!asked) return run(() => does.cancel!(0));
 					menu = false;
 					asking = true;
-				}}
+				})}
 			/>
 		{/if}
 	</PhoneSheet>
@@ -145,7 +147,7 @@
 		{#if finishing}
 			<div class="mb-3 flex items-center gap-3 border-b border-border pb-3" data-testid="finishing">
 				<p class="min-w-0 flex-1 text-[14px]" role="status">{finishing}</p>
-				<button type="button" class={phone.btn('danger', true)} onclick={session.stopFinish}>Stop</button>
+				<button type="button" class={phone.btn('danger', true)} onclick={press(session.stopFinish)}>Stop</button>
 			</div>
 		{/if}
 		{#if s}<PhoneSteps goalId={s.goalId} {steps} running={isLive(s)} verifying={s.verifying} />{/if}
@@ -164,11 +166,12 @@
 				<button
 					type="button"
 					class={phone.btn('danger')}
-					onclick={() => {
-						asking = false;
+					disabled={session.busy}
+					onclick={press(async () => {
 						const { cancel } = does;
-						if (cancel && asked) run(() => cancel(asked!.group));
-					}}>{asked?.go}</button
+						if (cancel && asked) await run(() => cancel(asked!.group));
+						asking = false;
+					})}>{asked?.go}</button
 				>
 			</div>
 		</div>

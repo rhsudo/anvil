@@ -5,7 +5,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { resolve } from '$app/paths';
-	import { PhoneRow, PhoneSelect, PhoneSwitch, PhoneTextField, phone } from '@anvil/design-system';
+	import { PhoneRow, PhoneSelect, PhoneSwitch, PhoneTextField, phone, press } from '@anvil/design-system';
 	import { fences } from '#lib/diagrams/fences.ts';
 	import SvgIllustration from '#lib/illustration/SvgIllustration.svelte';
 	import PiLog from '#lib/PiLog.svelte';
@@ -111,7 +111,7 @@
 			<p class="min-w-0 flex-1" role="status">
 				{#if writing.waiting}Waiting for the model ({writing.model})…{:else}Writing the guide with {writing.model}… <span class="font-mono tabular-nums">{guide.elapsed}</span>{/if}
 			</p>
-			<button type="button" class={phone.btn('default', true)} onclick={guide.cancel}>Cancel</button>
+			<button type="button" class={phone.btn('default', true)} onclick={press(guide.cancel)}>Cancel</button>
 		</div>
 		{#if guide.actionError}<p role="alert" class={alert}>{guide.actionError}</p>{/if}
 		{#if guide.error}<p role="alert" class={alert}>{guide.error}</p><button type="button" class={phone.btn()} onclick={guide.retry}>Retry</button>{/if}
@@ -150,10 +150,7 @@
 		{#if guide.showSetup}
 			<form
 				aria-label="Guide setup"
-				onsubmit={(e) => {
-					e.preventDefault();
-					void guide.generate();
-				}}
+				onsubmit={press(() => guide.generate())}
 			>
 				<div class="flex flex-col gap-3 p-4">
 					<h2 class="text-[19px] leading-[1.3] font-[650]">{current ? 'Write a new guide' : 'Write a guide for this PR'}</h2>
@@ -196,10 +193,10 @@
 				{#if current.stale}<p role="status" class="text-[14px] text-[var(--ds-warning)]">Written on an older head: new commits are not in it.</p>{/if}
 				{#if drawing.length}
 					<p role="status" class={quiet} data-testid="pictures-progress">Pictures: {planned - drawing.length} of {planned} done, drawing “{current.sections[drawing[0]].title}”</p>
-					<button type="button" class={phone.btn()} onclick={guide.cancel}>Stop drawing</button>
+					<button type="button" class={phone.btn()} onclick={press(guide.cancel)}>Stop drawing</button>
 				{:else if stopped}
 					<p class={quiet} data-testid="pictures-stopped">{s(stopped, 'picture')} stopped before {stopped === 1 ? 'it' : 'they'} finished</p>
-					<button type="button" class={phone.btn()} disabled={guide.redrawing} onclick={guide.drawAgain}>Draw again</button>
+					<button type="button" class={phone.btn()} disabled={guide.redrawing} onclick={press(guide.drawAgain)}>Draw again</button>
 				{/if}
 				{@render failures()}
 			</div>

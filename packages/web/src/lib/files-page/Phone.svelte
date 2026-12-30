@@ -4,7 +4,7 @@
 -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { EmptyState, Icon, PhoneRow, PhoneSheet, phone } from '@anvil/design-system';
+	import { EmptyState, Icon, PhoneRow, PhoneSheet, phone, press } from '@anvil/design-system';
 	import { phoneAppearance, savePhoneAppearance, versions, wholeFile } from '#lib/diff.svelte.ts';
 	import TopBar from '#lib/shell/TopBar.svelte';
 	import Title from '#lib/Title.svelte';
@@ -66,7 +66,7 @@
 			{#if page.error}<p role="alert" class="font-sans text-[14px] text-[var(--ds-danger)]">{page.error}</p>{/if}
 			<button type="button" class={phone.btn('primary')} onclick={page.goOn}>Go on editing</button>
 			<div class={phone.btns}>
-				{#if page.keepable}<button type="button" class={phone.btn()} disabled={page.saving} onclick={page.keepMine}>Keep mine</button>{/if}
+				{#if page.keepable}<button type="button" class={phone.btn()} disabled={page.saving} onclick={press(page.keepMine)}>Keep mine</button>{/if}
 				<button type="button" class={phone.btn()} disabled={page.saving} onclick={page.takeTheirs}>{now ? 'Take the Mac’s' : 'Leave it deleted'}</button>
 			</div>
 		</div>
@@ -76,7 +76,7 @@
 	<TopBar sub={page.dirty ? 'Not saved' : page.editing ? 'Editing' : parent(page.file) || where} back={at(page.root, { folder: page.up })}>
 		{#if page.editing}
 			<button type="button" class={word} onclick={page.cancel}>Cancel</button>
-			<button type="button" class={word} disabled={page.saving || !page.dirty} onclick={page.save}>{page.saving ? 'Saving…' : 'Save'}</button>
+			<button type="button" class={word} disabled={page.saving || !page.dirty} onclick={press(page.save)}>{page.saving ? 'Saving…' : 'Save'}</button>
 		{:else if page.editable}
 			{#if page.markdown}<button type="button" class="{word} aria-pressed:bg-muted" aria-label="Raw text" aria-pressed={page.raw} onclick={page.toggleRaw}>Raw</button>{/if}
 			{#if !page.markdown || page.raw}{@render wrapButton()}{/if}

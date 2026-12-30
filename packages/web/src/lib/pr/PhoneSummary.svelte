@@ -4,7 +4,7 @@
 -->
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { Icon, PhoneRow, PhoneSheet, PhoneTextField, phone, toneText, type InspectorField } from '@anvil/design-system';
+	import { Icon, PhoneRow, PhoneSheet, PhoneTextField, phone, press, toneText, type InspectorField } from '@anvil/design-system';
 	import { fences } from '../diagrams/fences.ts';
 	import PhoneThread from '#lib/PhoneThread.svelte';
 	import Stats from '#lib/Stats.svelte';
@@ -196,8 +196,8 @@
 </div>
 
 <!-- A choice shows what the server has: it changes once the forge has taken it. -->
-{#snippet option(role: 'checkbox' | 'radio', text: string, on: boolean, pick: () => unknown, color = '')}
-	<button type="button" {role} aria-checked={on} class={choice} disabled={!!people.busy} onclick={() => void pick()}>
+{#snippet option(role: 'checkbox' | 'radio', text: string, on: boolean, pick: () => Promise<unknown>, color = '')}
+	<button type="button" {role} aria-checked={on} class={choice} disabled={!!people.busy} onclick={press(pick)}>
 		{#if color}<span class="size-3 flex-none rounded-full" style:background="#{color}"></span>{/if}
 		<span class="{phone.rowText} {phone.rowTitle}">{text}</span>
 		{#if on}<Icon name="check" size={20} />{/if}

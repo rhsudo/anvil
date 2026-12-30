@@ -65,8 +65,7 @@ export class MergeForm {
 		this.error = '';
 	}
 
-	readonly submit = async (e: Event) => {
-		e.preventDefault();
+	readonly submit = async () => {
 		if (this.busy) return;
 		const turn = this.#turn;
 		const { prRef, headSha } = this.#at();

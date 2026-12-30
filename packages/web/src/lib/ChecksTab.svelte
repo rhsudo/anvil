@@ -2,7 +2,7 @@
 	// The Checks tab on a computer: one card per check, with its steps and their logs. Its behaviour is checks/state.svelte.ts's.
 	import { resolve } from '$app/paths';
 	import { tail } from './tail.ts';
-	import { btn, toneText } from '@anvil/design-system';
+	import { btn, press, toneText } from '@anvil/design-system';
 	import { Checks, about } from '#lib/checks/state.svelte.ts';
 	import type { CheckStep, PrCheck } from '../client/anvil/v1/pr_pb.ts';
 	import type { PrRef } from '#lib/review.svelte.ts';
@@ -82,8 +82,8 @@
 					{about(c)}
 				</p>
 			</button>
-			{#if c.canRerun}<button type="button" class={btn()} disabled={acting} onclick={() => tab.again(c)}>Run again</button>{/if}
-			{#if tab.agents && c.canAskFix}<button type="button" class={btn()} disabled={acting} onclick={() => tab.askFix(c)}>Ask an agent to fix it</button>{/if}
+			{#if c.canRerun}<button type="button" class={btn()} disabled={acting} onclick={press(() => tab.again(c))}>Run again</button>{/if}
+			{#if tab.agents && c.canAskFix}<button type="button" class={btn()} disabled={acting} onclick={press(() => tab.askFix(c))}>Ask an agent to fix it</button>{/if}
 			{#if tab.agents && c.fixSession}<a href="{resolve('/local/terminal')}?id={encodeURIComponent(c.fixSession)}" class={btn()}>Open the agent's session</a>{/if}
 			{#if c.url}
 				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the job on Forgejo, not an app route -->
@@ -159,9 +159,9 @@
 	{#if prRef.local}
 		<div class="mb-3 flex flex-wrap items-center gap-3">
 			{#if live}
-				<button type="button" class={btn()} disabled={acting} onclick={tab.stop}>Stop</button>
+				<button type="button" class={btn()} disabled={acting} onclick={press(tab.stop)}>Stop</button>
 			{:else}
-				<button type="button" class={btn()} disabled={acting} onclick={tab.run}>{checks?.stale ? 'Run again' : 'Run checks'}</button>
+				<button type="button" class={btn()} disabled={acting} onclick={press(tab.run)}>{checks?.stale ? 'Run again' : 'Run checks'}</button>
 			{/if}
 			{#if checks?.stale}<p class="m-0 text-[13px] text-muted-foreground" role="status">Ran on an earlier state of the files.</p>{/if}
 			{#if runLine}<p class="m-0 text-[13px] text-muted-foreground" role="status" data-testid="run-state">{runLine}</p>{/if}

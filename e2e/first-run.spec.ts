@@ -154,8 +154,21 @@ test('a repository with no origin, then two remotes, pushes on request', async (
 
 	// (3) Push to the first only.
 	await remotes.getByRole('button', { name: 'Push', exact: true }).click();
+	// While it runs, the menu's other choices are off: one push at a time.
+	let pushes = 0;
+	let release!: () => void;
+	const held = new Promise<void>((r) => (release = r));
+	const PUSH = '**/anvil.v1.LocalService/PushRepo';
+	await page.route(PUSH, async (route) => (pushes++, await held, await route.continue()));
 	await page.getByRole('menuitem', { name: /^one/ }).click();
+	await expect(page.getByRole('menuitem', { name: /^one/ })).toHaveAttribute('aria-busy', 'true');
+	await page.getByRole('menuitem', { name: 'All remotes' }).dispatchEvent('click');
+	await expect(page.getByRole('menuitem', { name: 'All remotes' })).toBeDisabled();
+	release();
 	await expect(region.getByText('Pushed to one')).toBeVisible();
+	await expect(page.getByRole('menu')).toHaveCount(0);
+	expect(pushes).toBe(1);
+	await page.unroute(PUSH);
 	expect(one('rev-parse', 'main')).toBe(git('rev-parse', 'main'));
 	expect(() => two('rev-parse', '--verify', '-q', 'main')).toThrow();
 

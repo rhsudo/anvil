@@ -4,7 +4,7 @@
 -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import { phone } from '@anvil/design-system';
+	import { phone, press } from '@anvil/design-system';
 	import { comments, open as compose, repliesTo, setResolved, threadHunk, threadPlace, threadStatus } from '#lib/comments.svelte.ts';
 	import { ago, full } from '#lib/pr/timeline.ts';
 	import type { ReviewThread } from '../client/anvil/v1/pr_pb.ts';
@@ -46,7 +46,7 @@
 <div class="flex flex-wrap gap-2">
 	{#if shown}
 		<button type="button" class={phone.btn('default', true)} onclick={() => compose({ path: thread.path, side: thread.side, line: thread.line, replyTo: thread.id, body: '' })}>Reply</button>
-		<button type="button" class={phone.btn('default', true)} disabled={comments.busy} onclick={resolve}>{thread.localResolved ? 'Unresolve (local)' : 'Resolve (local)'}</button>
+		<button type="button" class={phone.btn('default', true)} disabled={comments.busy} onclick={press(resolve)}>{thread.localResolved ? 'Unresolve (local)' : 'Resolve (local)'}</button>
 	{/if}
 	{#if status}
 		<button type="button" class={phone.btn('default', true)} aria-expanded={shown} onclick={() => (open = !open)}>{open ? 'Fold' : `Show ${thread.comments.length} ${thread.comments.length === 1 ? 'comment' : 'comments'}`}</button>

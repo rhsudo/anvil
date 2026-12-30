@@ -3,7 +3,7 @@
 	not sent yet being edited. One for the page: Changes and Summary open it through comments.svelte.ts. Closing it keeps its text.
 -->
 <script lang="ts">
-	import { PhoneSheet, PhoneTextField, phone } from '@anvil/design-system';
+	import { PhoneSheet, PhoneTextField, phone, press } from '@anvil/design-system';
 	import { canWiden, close, comments, commentable, discard, isLocal, linesOf, noun, postNow, saveDraft, typeText, widen } from '#lib/comments.svelte.ts';
 
 	const c = $derived(comments.composer);
@@ -42,8 +42,8 @@
 				{/if}
 				{#if comments.error}<p role="alert" class="pb-2 text-[14px] text-[var(--ds-danger)] [overflow-wrap:anywhere]">{comments.error}</p>{/if}
 				<div class={phone.btns}>
-					{#if !c.draft && !isLocal()}<button type="button" class={phone.btn()} disabled={!ready} onclick={() => postNow(c)}>{c.replyTo ? 'Reply now' : 'Comment now'}</button>{/if}
-					<button type="button" class={phone.btn('primary')} disabled={!ready} onclick={() => saveDraft(c)}>{c.draft ? 'Save' : 'Add to review'}</button>
+					{#if !c.draft && !isLocal()}<button type="button" class={phone.btn()} disabled={!ready} onclick={press(() => postNow(c))}>{c.replyTo ? 'Reply now' : 'Comment now'}</button>{/if}
+					<button type="button" class={phone.btn('primary')} disabled={!ready} onclick={press(() => saveDraft(c))}>{c.draft ? 'Save' : 'Add to review'}</button>
 				</div>
 				{#if c.body.trim() && c.body !== c.was}<button type="button" class="{phone.btn('default', true)} mt-2.5 w-full" onclick={discard}>Discard</button>{/if}
 				{#if !c.draft}<p class="pt-2 text-[13px] text-muted-foreground">{isLocal() ? 'Kept with this review: only you see it until you post it to the inbox.' : 'Added to the review, only you see it until you finish it.'}</p>{/if}

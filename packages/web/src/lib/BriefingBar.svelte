@@ -4,7 +4,7 @@
 	Briefings are plain text: model output is never rendered as Markdown.
 -->
 <script lang="ts">
-	import { btn } from '@anvil/design-system';
+	import { btn, press } from '@anvil/design-system';
 	import AdapterHint from './AdapterHint.svelte';
 	import type { ReviewList } from './review-list/state.svelte.ts';
 
@@ -21,11 +21,11 @@
 	<div class="flex flex-wrap items-center gap-2">
 		{#if list.briefingRun}
 			<span role="status" class="text-[length:var(--type-control)] text-muted-foreground">{list.briefingRun}</span>
-			<button type="button" class={btn('ghost')} onclick={list.cancelBriefing}>Cancel</button>
+			<button type="button" class={btn('ghost')} onclick={press(list.cancelBriefing)}>Cancel</button>
 		{:else if list.briefingsOff}
 			<AdapterHint text="Briefings are off: no model is set up." section="ai" caption={list.briefingsOff} />
 		{:else if b?.toBrief}
-			<button type="button" class={btn('primary')} onclick={list.briefAll}>Brief {b.toBrief} PR{b.toBrief === 1 ? '' : 's'}</button>
+			<button type="button" class={btn('primary')} onclick={press(list.briefAll)}>Brief {b.toBrief} PR{b.toBrief === 1 ? '' : 's'}</button>
 		{/if}
 		<div role="group" aria-label="Briefing" class="flex flex-wrap gap-1">
 			{#each list.briefingChips as c (c.value)}

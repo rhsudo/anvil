@@ -5,7 +5,7 @@
 -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { Icon, PhoneRow, PhoneSections, PhoneSelect, PhoneSheet, ProgressBar, phone, toneText } from '@anvil/design-system';
+	import { Icon, PhoneRow, PhoneSections, PhoneSelect, PhoneSheet, press, ProgressBar, phone, toneText } from '@anvil/design-system';
 	import { goalWords, matches, runningGoals } from '#lib/board.ts';
 	import { short } from '#lib/duration.ts';
 	import { STAGE_TONES, STAGE_WORDS } from '#lib/goalStages.ts';
@@ -80,10 +80,7 @@
 					{#if view.goalDraft !== undefined}
 						<form
 							class="grid gap-3 px-4 py-4"
-							onsubmit={(e) => {
-								e.preventDefault();
-								void view.saveGoal();
-							}}
+							onsubmit={press(() => view.saveGoal())}
 						>
 							<textarea class="{phone.textarea} min-h-60" aria-label="Lane goal (markdown)" bind:value={view.goalDraft}></textarea>
 							<div class={phone.btns}>
@@ -107,7 +104,7 @@
 					{#if (view.canSetUp && assistant()) || view.canQueue}
 						<div class="{phone.btns} px-4 pb-4">
 							{#if view.canSetUp && assistant()}<button type="button" class={phone.btn('primary')} onclick={view.choose}>Set up goal</button>{/if}
-							{#if view.canQueue}<button type="button" class={phone.btn('primary')} onclick={view.addToQueue}>Add to queue</button>{/if}
+							{#if view.canQueue}<button type="button" class={phone.btn('primary')} disabled={view.busy} onclick={press(view.addToQueue)}>Add to queue</button>{/if}
 						</div>
 					{/if}
 					<!-- Quiet mode hides the lane's goal (kept, and back in Assistant mode). -->
@@ -253,17 +250,17 @@
 </div>
 
 <PhoneSheet title="Set up goal" flush bind:open={view.choosing}>
-	<PhoneSelect label="Agent" bind:value={view.starter.choice} options={view.starter.choices} disabled={view.starting} />
+	<PhoneSelect label="Agent" bind:value={view.starter.choice} options={view.starter.choices} disabled={view.busy} />
 	{@render refused()}
-	<div class="px-4 pt-4"><button type="button" class="{phone.btn('primary')} w-full" disabled={view.starting} onclick={view.setUpGoal}>Start</button></div>
+	<div class="px-4 pt-4"><button type="button" class="{phone.btn('primary')} w-full" disabled={view.busy} onclick={press(view.setUpGoal)}>Start</button></div>
 </PhoneSheet>
 
 <PhoneSheet title="Move to" flush bind:open={() => !!moving, (open: boolean) => void (open || (moving = undefined))}>
 	{#if moving}
 		<p class="px-4 pb-2 {quiet} [overflow-wrap:anywhere]">{moving.title}</p>
 		{@render refused()}
-		{#each view.others as o (o.id)}<PhoneRow one title={o.name} onclick={() => moveTo(o.id)} />{/each}
-		<PhoneRow one title="No lane" onclick={() => moveTo(0n)} />
+		{#each view.others as o (o.id)}<PhoneRow one title={o.name} disabled={view.busy} onclick={press(() => moveTo(o.id))} />{/each}
+		<PhoneRow one title="No lane" disabled={view.busy} onclick={press(() => moveTo(0n))} />
 	{/if}
 </PhoneSheet>
 
@@ -275,6 +272,6 @@
 				<label class={phone.search}><Icon name="search" size={18} /><input type="search" class={phone.searchInput} aria-label="Search issues in no lane" bind:value={find} /></label>
 			</div>
 		{/if}
-		{#each unlaned as i (i.id)}<PhoneRow title={i.title} sub={[i.key, i.type].filter(Boolean).join(' · ')} onclick={() => add(i.id)} />{:else}<p class="px-4 py-3 {quiet}">{find.trim() ? `No issue matches “${find}”.` : 'No open issue is without a lane.'}</p>{/each}
+		{#each unlaned as i (i.id)}<PhoneRow title={i.title} sub={[i.key, i.type].filter(Boolean).join(' · ')} disabled={view.busy} onclick={press(() => add(i.id))} />{:else}<p class="px-4 py-3 {quiet}">{find.trim() ? `No issue matches “${find}”.` : 'No open issue is without a lane.'}</p>{/each}
 	{/if}
 </PhoneSheet>

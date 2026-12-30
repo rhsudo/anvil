@@ -10,7 +10,7 @@
 	import { stateLabel } from './consoleLayout.ts';
 	import { waiting } from './issues.svelte.ts';
 	import { SessionList } from './terminal/list.svelte.ts';
-	import { btn, PaneTitle } from '@anvil/design-system';
+	import { btn, PaneTitle, press } from '@anvil/design-system';
 
 	import type { TerminalSession } from '../client/anvil/v1/terminal_pb.ts';
 
@@ -25,7 +25,7 @@
 <!-- A pane in the dock, in place of a terminal: its title row, then the sessions scroll. -->
 <section class="grid min-h-0 grid-rows-[auto_auto_minmax(0,1fr)]" aria-label="Terminal sessions">
 	<PaneTitle title="Terminal sessions" count={list.length}>
-		{#if running > 1}<button type="button" class={btn('ghost')} onclick={does.stopAll}>Stop all</button>{/if}
+		{#if running > 1}<button type="button" class={btn('ghost')} onclick={press(does.stopAll)}>Stop all</button>{/if}
 	</PaneTitle>
 	<div>
 		{#if does.error}<p role="alert" class="m-0 px-3 py-2 font-sans text-[12px] text-[var(--ds-danger)]">{does.error}</p>{/if}
@@ -47,10 +47,10 @@
 							>
 						{/if}
 						{#if s.running}
-							{#if !s.state}<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" onclick={() => does.stop(s)}>Stop</button>{/if}
+							{#if !s.state}<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" onclick={press(() => does.stop(s))}>Stop</button>{/if}
 						{:else}
-							{#if s.resumable}<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" onclick={() => does.resume(s)}>Resume</button>{/if}
-							{#if dismissable(s)}<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" onclick={() => does.dismiss(s)}>Dismiss</button>{/if}
+							{#if s.resumable}<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" onclick={press(() => does.resume(s))}>Resume</button>{/if}
+							{#if dismissable(s)}<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" onclick={press(() => does.dismiss(s))}>Dismiss</button>{/if}
 						{/if}
 					</div>
 					{#if waiting(s.id)}<span class="font-sans text-[12px] font-medium text-[var(--ds-warning)]">waiting for you</span>{/if}

@@ -1,7 +1,7 @@
 <!-- An interview on a phone: one question at a time, then every answer on one page, with Send. Its behaviour is
      interview.svelte.ts's. -->
 <script lang="ts">
-	import { phone, PhoneCard, PhoneRow, PhoneTextField } from '@anvil/design-system';
+	import { phone, PhoneCard, PhoneRow, PhoneTextField, press } from '@anvil/design-system';
 	import type { Proposal } from '../../client/anvil/v1/issue_pb.ts';
 	import { TALK_HINT } from '../board.ts';
 	import { Interview } from './interview.svelte.ts';
@@ -86,8 +86,8 @@
 			{#if form.error}<p role="alert" class="pb-2.5 text-[14px] text-[var(--ds-danger)]">{form.error}</p>{/if}
 			{#if form.done < questions.length}<p class="pb-2.5 {quiet}">Unanswered ones go as skipped.</p>{/if}
 			<div class={phone.btns}>
-				<button type="button" class={phone.btn()} disabled={form.busy} onclick={form.talk}>Talk it through</button>
-				<button type="button" class={phone.btn('primary')} disabled={form.busy} onclick={form.send}>Send answers</button>
+				<button type="button" class={phone.btn()} disabled={form.busy} onclick={press(form.talk)}>Talk it through</button>
+				<button type="button" class={phone.btn('primary')} disabled={form.busy} onclick={press(form.send)}>Send answers</button>
 			</div>
 		</div>
 	{/if}

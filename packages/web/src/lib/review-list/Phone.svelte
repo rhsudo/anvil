@@ -9,7 +9,7 @@
 
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { EmptyState, Icon, PhoneRow, PhoneSelect, PhoneSheet, PhoneSwitch, PhoneTextField, briefingText, phone, prKey, type Tone } from '@anvil/design-system';
+	import { EmptyState, Icon, PhoneRow, PhoneSelect, PhoneSheet, PhoneSwitch, PhoneTextField, briefingText, phone, press, prKey, type Tone } from '@anvil/design-system';
 	import { assistant } from '#lib/mode.svelte.ts';
 	import PhoneSnooze from '#lib/PhoneSnooze.svelte';
 	import TopBar from '#lib/shell/TopBar.svelte';
@@ -43,11 +43,19 @@
 		snoozing = false;
 		menuKey = prKey(row);
 	}
+	/** One of the menu's actions runs: the others are off. */
+	let picking = $state(false);
 	/** Does it, then closes the menu: closed first, it would have no row. */
-	const pick = (act: () => unknown) => () => {
-		void act();
-		menuKey = '';
-	};
+	const pick = (act: () => unknown) =>
+		press(async () => {
+			picking = true;
+			try {
+				await act();
+			} finally {
+				picking = false;
+			}
+			menuKey = '';
+		});
 
 	const TAGS: Partial<Record<Tone, Parameters<typeof phone.tag>[0]>> = { ok: 'ok', warn: 'warn', danger: 'danger', info: 'info', review: 'info' };
 	const about = (r: Row) =>
@@ -116,7 +124,7 @@
 								<ul class="list-disc pl-5">{#each row.briefing.priorities as priority (priority)}<li>{priority}</li>{/each}</ul>
 							{/if}
 							{#if row.briefing.model}<p class="text-[13px] text-muted-foreground">Briefing model: {row.briefing.model}</p>{/if}
-							<button type="button" class={phone.btn()} disabled={briefing(row)} onclick={() => list.brief(row)}>{briefed(row) ? 'Brief again' : 'Brief'}</button>
+							<button type="button" class={phone.btn()} disabled={briefing(row)} onclick={press(() => list.brief(row))}>{briefed(row) ? 'Brief again' : 'Brief'}</button>
 						</div>
 					{/if}
 				</div>
@@ -161,15 +169,15 @@
 			<span class="min-w-0 flex-1" aria-live="polite" data-testid="sync">
 				{#if !s}Connecting…{:else if s.sync?.status === 'checking'}Checking Forgejo…{:else if !list.noForge}{s.sync?.message || s.sync?.freshness}{/if}
 			</span>
-			<button type="button" class={phone.btn('default', true)} onclick={list.refresh}>Refresh</button>
+			<button type="button" class={phone.btn('default', true)} onclick={press(list.refresh)}>Refresh</button>
 		</div>
 
 		{#if s?.chips.length}
 			<div class="flex flex-wrap gap-2 px-4 pt-2" role="group" aria-label="Filters that are on">
 				{#each s.chips as c (c.key)}
-					<button type="button" class="{phone.btn('default', true)} max-w-full" aria-label="Clear {c.label}" onclick={() => list.clear(c.key)}><span class="truncate">{c.label}</span><Icon name="close" size={16} /></button>
+					<button type="button" class="{phone.btn('default', true)} max-w-full" aria-label="Clear {c.label}" onclick={press(() => list.clear(c.key))}><span class="truncate">{c.label}</span><Icon name="close" size={16} /></button>
 				{/each}
-				<button type="button" class={phone.btn('default', true)} onclick={() => list.clear()}>Clear all</button>
+				<button type="button" class={phone.btn('default', true)} onclick={press(() => list.clear())}>Clear all</button>
 			</div>
 		{/if}
 
@@ -179,12 +187,12 @@
 				{#if list.briefingRun}
 					<div class="flex items-center gap-3 px-4 pb-3 font-sans text-[14px]">
 						<span role="status" class="min-w-0 flex-1">{list.briefingRun}</span>
-						<button type="button" class={phone.btn('default', true)} onclick={list.cancelBriefing}>Cancel</button>
+						<button type="button" class={phone.btn('default', true)} onclick={press(list.cancelBriefing)}>Cancel</button>
 					</div>
 				{:else if list.briefingsOff}
 					<PhoneRow title="Briefings are off: no model is set up" sub="{list.briefingsOff} Set one up in Settings." icon="info" href="{resolve('/')}?section=ai" />
 				{:else if b?.toBrief}
-					<div class="px-4 pb-3"><button type="button" class="{phone.btn('primary')} w-full" onclick={list.briefAll}>Brief {b.toBrief} PR{b.toBrief === 1 ? '' : 's'}</button></div>
+					<div class="px-4 pb-3"><button type="button" class="{phone.btn('primary')} w-full" onclick={press(list.briefAll)}>Brief {b.toBrief} PR{b.toBrief === 1 ? '' : 's'}</button></div>
 				{/if}
 				{#if list.briefingError || b?.error}<p role="alert" class={alert}>{list.briefingError || b?.error}</p>{/if}
 				<div class={phone.fields}>
@@ -237,13 +245,13 @@
 		{@const row = menu}
 		{@render refused()}
 		{#if snoozing}
-			<PhoneSnooze presets={list.presets} onsnooze={(until: bigint, on: string[]) => pick(() => list.snooze(row, until, on))()} />
+			<PhoneSnooze presets={list.presets} onsnooze={(until: bigint, on: string[]) => (list.snooze(row, until, on), (menuKey = ''))} />
 		{:else}
 			<div class="border-b border-border px-4 pb-3 [overflow-wrap:anywhere]">
 				<p class="font-[550]">{row.title}</p>
 				<p class="mt-1 text-[13px] text-muted-foreground">{[row.author, row.role, row.draft && 'draft', ...(row.labels ?? []), ...(row.review.details ?? [])].filter(Boolean).join(' · ')}</p>
 			</div>
-			<PhoneRow one title={row.starred ? 'Unstar' : 'Star'} icon="star" onclick={pick(() => list.star(row))} />
+			<PhoneRow one title={row.starred ? 'Unstar' : 'Star'} icon="star" disabled={picking} onclick={pick(() => list.star(row))} />
 			<PhoneRow
 				one
 				title="Snooze…"
@@ -253,8 +261,8 @@
 					snoozing = true;
 				}}
 			/>
-			<PhoneRow one title="Mute" icon="archive" onclick={pick(() => list.mute(row.source.member?.url ?? '', true))} />
-			{#if assistant() && !briefing(row)}<PhoneRow one title={briefed(row) ? 'Brief again' : 'Brief'} icon="comment" onclick={pick(() => list.brief(row))} />{/if}
+			<PhoneRow one title="Mute" icon="archive" disabled={picking} onclick={pick(() => list.mute(row.source.member?.url ?? '', true))} />
+			{#if assistant() && !briefing(row)}<PhoneRow one title={briefed(row) ? 'Brief again' : 'Brief'} icon="comment" disabled={picking} onclick={pick(() => list.brief(row))} />{/if}
 			{#if row.url?.startsWith('http')}
 				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the PR on Forgejo -->
 				<a class={phone.row(true)} href={row.url} target="_blank" rel="noreferrer"><Icon name="external" size={22} class="text-muted-foreground" /><span class="{phone.rowText} {phone.rowTitle}">Open in Forgejo</span></a>
@@ -280,21 +288,18 @@
 					{#key id}<PhoneTextField label="Name" value={active.name} onchange={(name: string) => list.rename(name.trim())} />{/key}
 					<div class="flex flex-wrap gap-2 border-b border-border px-4 py-3">
 						{#if list.modified}
-							<button type="button" class={phone.btn('primary', true)} onclick={() => list.view({ case: 'update', value: id })}>Update view</button>
-							<button type="button" class={phone.btn('default', true)} onclick={() => list.view({ case: 'reset', value: id })}>Reset</button>
+							<button type="button" class={phone.btn('primary', true)} onclick={press(() => list.view({ case: 'update', value: id }))}>Update view</button>
+							<button type="button" class={phone.btn('default', true)} onclick={press(() => list.view({ case: 'reset', value: id }))}>Reset</button>
 						{/if}
-						<button type="button" class={phone.btn('default', true)} onclick={() => list.view({ case: 'duplicate', value: id })}>Duplicate</button>
-						<button type="button" class={phone.btn('default', true)} onclick={() => list.view({ case: 'move', value: { id, offset: -1 } })}>Move up</button>
-						<button type="button" class={phone.btn('default', true)} onclick={() => list.view({ case: 'move', value: { id, offset: 1 } })}>Move down</button>
-						<button type="button" class={phone.btn('danger', true)} onclick={() => list.view({ case: 'delete', value: id })}>Delete view</button>
+						<button type="button" class={phone.btn('default', true)} onclick={press(() => list.view({ case: 'duplicate', value: id }))}>Duplicate</button>
+						<button type="button" class={phone.btn('default', true)} onclick={press(() => list.view({ case: 'move', value: { id, offset: -1 } }))}>Move up</button>
+						<button type="button" class={phone.btn('default', true)} onclick={press(() => list.view({ case: 'move', value: { id, offset: 1 } }))}>Move down</button>
+						<button type="button" class={phone.btn('danger', true)} onclick={press(() => list.view({ case: 'delete', value: id }))}>Delete view</button>
 					</div>
 				{/if}
 				<form
 					class="flex items-center gap-2 border-b border-border px-4 py-3"
-					onsubmit={(event) => {
-						event.preventDefault();
-						void list.saveView();
-					}}
+					onsubmit={press(() => list.saveView())}
 				>
 					<input class="{phone.input()} flex-1" aria-label="New view name" placeholder="Save as view…" maxlength="60" bind:value={list.newView} />
 					<button type="submit" class={phone.btn('default', true)}>Save view</button>
@@ -315,7 +320,7 @@
 			<PhoneSwitch label="Starred only" checked={f.starredOnly} onchange={(v: boolean) => list.edit({ starredOnly: v })} />
 		</div>
 		<div class="{phone.btns} px-4 pt-4">
-			<button type="button" class={phone.btn()} onclick={() => list.clear()}>Clear all</button>
+			<button type="button" class={phone.btn()} onclick={press(() => list.clear())}>Clear all</button>
 			<button type="button" class={phone.btn('primary')} onclick={() => (filtersOpen = false)}>Done</button>
 		</div>
 	{/if}

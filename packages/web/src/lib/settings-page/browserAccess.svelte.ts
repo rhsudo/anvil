@@ -105,9 +105,9 @@ export class BrowserAccess {
 			this.#offerFailed = '';
 			await accessCall(access.setAccess({ state: this.now?.state }));
 		});
-	turnOff = () => {
+	turnOff = async () => {
 		if (!confirm(this.inApp ? 'Turn browser access off? Every browser is signed out.' : 'Turn browser access off? Every browser is signed out, this one too. Only the Anvil app or “sudo anvil access on” turns it on again.')) return;
-		void this.#run('', async () => {
+		await this.#run('', async () => {
 			await accessCall(access.setAccess({ state: AccessState.OFF }));
 			if (!this.inApp) toSignIn();
 		});

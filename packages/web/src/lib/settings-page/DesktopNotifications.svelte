@@ -1,6 +1,6 @@
 <!-- Settings › Notifications on a computer. Its behaviour is notifications.svelte.ts's. -->
 <script lang="ts">
-	import { btn, CheckboxField } from '@anvil/design-system';
+	import { btn, CheckboxField, press } from '@anvil/design-system';
 	import { KINDS, type Notifications } from './notifications.svelte.ts';
 
 	let { notifications: n }: { notifications: Notifications } = $props();
@@ -15,8 +15,8 @@
 {:else if n.loaded}
 	<div class={row}>
 		<span class={label} data-testid="push-state">{n.switches ? 'On in this browser' : 'Off in this browser'}</span>
-		{#if n.switches}<button type="button" class={btn()} disabled={n.busy} onclick={n.turnOff}>Turn off</button>
-		{:else}<button type="button" class={btn('primary')} disabled={n.busy} onclick={n.turnOn}>Turn on</button>{/if}
+		{#if n.switches}<button type="button" class={btn()} disabled={n.busy} onclick={press(n.turnOff)}>Turn off</button>
+		{:else}<button type="button" class={btn('primary')} disabled={n.busy} onclick={press(n.turnOn)}>Turn on</button>{/if}
 	</div>
 	{#if n.switches}
 		{#each KINDS as k (k.kind)}
@@ -24,7 +24,7 @@
 		{/each}
 		<div class={row}>
 			<span class={small}>One notification to this browser, to see it arrive.</span>
-			<button type="button" class={btn()} disabled={n.busy} onclick={n.test}>Send a test</button>
+			<button type="button" class={btn()} disabled={n.busy} onclick={press(n.test)}>Send a test</button>
 		</div>
 	{/if}
 {/if}

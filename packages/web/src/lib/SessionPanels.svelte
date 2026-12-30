@@ -7,7 +7,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
-	import { btn } from '@anvil/design-system';
+	import { btn, press } from '@anvil/design-system';
 	import { goal } from './api.ts';
 	import { Approved } from './proposals/approved.svelte.ts';
 	import DesktopFacts from './proposals/DesktopFacts.svelte';
@@ -163,7 +163,7 @@
 				{#if s.finishing}
 					<div class="flex items-center gap-2" data-testid="finishing">
 						<span class="text-[length:var(--type-control)]" role="status">{finishingText(s.finishing, waitsFor)}</span>
-						<button type="button" class={btn()} onclick={() => act(() => goal.stopFinish({ goalId: s.goalId }))}>Stop</button>
+						<button type="button" class={btn()} onclick={press(() => act(() => goal.stopFinish({ goalId: s.goalId })))}>Stop</button>
 					</div>
 				{/if}
 				{/if}

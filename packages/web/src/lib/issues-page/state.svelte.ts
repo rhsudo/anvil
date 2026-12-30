@@ -13,6 +13,7 @@ import { board, boardCards, cardHref, followBoard, loadBoard, type Card as Board
 import { prParams } from '#lib/links.ts';
 import { assistant } from '#lib/mode.svelte.ts';
 import { goalPrHref } from '#lib/prLinks.ts';
+import { shown } from '#lib/shown.svelte.ts';
 import { keepTyped, takeTyped } from '#lib/signIn.ts';
 import { folderName, sessions } from '#lib/terminals.svelte.ts';
 import type { Lane as RepoLane } from '../../client/anvil/v1/issue_pb.ts';
@@ -398,11 +399,13 @@ export class IssuesPage {
 	}
 
 	/** Calls Anvil, then reads the board again; a refusal (a taken name, open issues) is the page's error. */
-	async #call(call: () => Promise<unknown>) {
+	async #call(call: () => Promise<unknown>, shows?: () => boolean) {
+		if (this.busy) return;
 		this.#refused = '';
 		this.busy = true;
 		try {
 			await call();
+			if (shows) await shown(shows);
 			this.editing = undefined;
 		} catch (e) {
 			this.#refused = ConnectError.from(e).rawMessage;
@@ -416,11 +419,11 @@ export class IssuesPage {
 		this.editing = next;
 		if (key) this.unfold(key);
 	}
-	save() {
+	async save() {
 		const e = this.editing;
 		if (!e) return;
 		const { id, what, value } = e;
-		void this.#call(() => {
+		return this.#call(() => {
 			if (e.repo === MILESTONES) return what === 'new' ? calls.createMilestone({ name: value }) : calls.updateMilestone({ id, change: { case: what, value } });
 			if (what === 'new') return calls.createLane({ cwd: e.repo, name: value });
 			return what === 'name' ? calls.renameLane({ id, name: value }) : calls.setLaneGoal({ id, goal: value });
@@ -428,28 +431,28 @@ export class IssuesPage {
 	}
 	/** Puts a lane or a milestone at this place among the shown ones, from 0. */
 	move(l: Group, position: number) {
-		void this.#call(() =>
+		return this.#call(() =>
 			this.byMilestone ? calls.updateMilestone({ id: l.id, change: { case: 'position', value: position } }) : calls.moveLane({ id: l.id, position })
 		);
 	}
 	archive(l: Group) {
-		void this.#call(() => calls.archiveLane({ id: l.id }));
+		return this.#call(() => calls.archiveLane({ id: l.id }));
 	}
 	restore(l: Group) {
-		void this.#call(() => calls.restoreLane({ id: l.id }));
+		return this.#call(() => calls.restoreLane({ id: l.id }));
 	}
 	cancelEdit() {
 		this.#refused = '';
 		this.editing = undefined;
 	}
 	clearDue(l: Group) {
-		void this.#call(() => calls.updateMilestone({ id: l.id, change: { case: 'due', value: '' } }));
+		return this.#call(() => calls.updateMilestone({ id: l.id, change: { case: 'due', value: '' } }));
 	}
 	queue(c: Card) {
-		void this.#call(() => work.addWork({ issueId: c.issue?.id ?? '', oneShot: c.goal?.progress !== 'ready' }));
+		return this.#call(() => work.addWork({ issueId: c.issue?.id ?? '', oneShot: c.goal?.progress !== 'ready' }), () => !!this.#queueItems[c.issue?.id ?? '']);
 	}
 	markReady(c: Card) {
-		void this.#call(() => calls.setIssueReady({ id: c.issue?.id ?? '', ready: true }));
+		return this.#call(() => calls.setIssueReady({ id: c.issue?.id ?? '', ready: true }));
 	}
 
 	// Where a card leads.

@@ -4,7 +4,7 @@
 -->
 <script lang="ts">
 	import { untrack, type Snippet } from 'svelte';
-	import { Icon, PhoneSheet, PhoneTextField, phone } from '@anvil/design-system';
+	import { Icon, PhoneSheet, PhoneTextField, phone, press } from '@anvil/design-system';
 	import { commentable, comments, open as compose, outdatedThreads, strayDrafts, unfinishedOn } from '#lib/comments.svelte.ts';
 	import { fileIcon } from '#lib/file-icons.ts';
 	import PhoneDraft from '#lib/PhoneDraft.svelte';
@@ -162,6 +162,6 @@
 	</div>
 	<div class="px-4 pt-3">
 		{#if comments.error}<p role="alert" class="{alert} pb-2">{comments.error}</p>{#if reread}<button type="button" class="{phone.btn()} mb-2 w-full" disabled={comments.busy} onclick={reread}>Load the pull request again</button>{/if}{/if}
-		<button type="button" class="{phone.btn('primary')} w-full" disabled={!finish.ready} onclick={changes.submit}>Submit review</button>
+		<button type="button" class="{phone.btn('primary')} w-full" disabled={!finish.ready} onclick={press(changes.submit)}>Submit review</button>
 	</div>
 </PhoneSheet>

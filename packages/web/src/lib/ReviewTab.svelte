@@ -7,7 +7,7 @@
 	import AdapterHint from '#lib/AdapterHint.svelte';
 	import { lines, placed, PROMPTS, split, type AiReview } from '#lib/ai-review/state.svelte.ts';
 	import { isLocal } from '#lib/comments.svelte.ts';
-	import { btn, fieldLabel, SelectField } from '@anvil/design-system';
+	import { btn, fieldLabel, press, SelectField } from '@anvil/design-system';
 	import type { ReviewDraft } from '../client/anvil/v1/pr_pb.ts';
 
 	let {
@@ -68,7 +68,7 @@
 		<div class="flex min-h-0 flex-1 flex-col gap-3 rounded-lg border border-border/50 bg-card px-4 py-3">
 			<div class="flex items-center gap-3" role="status">
 				{#if running.waiting}<span>Waiting for the model ({running.model})…</span>{:else}<span>Reviewing with {running.model}… <span class="font-mono tabular-nums">{review.elapsed}</span></span>{/if}
-				<button type="button" class="{btn()} ml-auto" onclick={review.cancel}>Cancel</button>
+				<button type="button" class="{btn()} ml-auto" onclick={press(review.cancel)}>Cancel</button>
 			</div>
 			<!-- pi's run as a chat: its thinking, each command and what it returned, its answer. Read only: Cancel stops it. -->
 			{#if running.chatId}<div class="flex min-h-0 flex-1 flex-col">{#key running.chatId}<ChatView chatId={running.chatId} readonly />{/key}</div>{/if}
@@ -77,10 +77,7 @@
 		<form
 			class="flex flex-wrap items-end gap-3 rounded-md border bg-card p-4"
 			aria-label="AI review setup"
-			onsubmit={(e) => {
-				e.preventDefault();
-				void review.run();
-			}}
+			onsubmit={press(() => review.run())}
 		>
 			<div class="min-w-56">
 				<SelectField label="Model" bind:value={options.model} options={review.models} />
@@ -129,7 +126,7 @@
 					<span class="text-[12.5px] font-semibold {ok ? 'text-[var(--ds-success)]' : 'text-[var(--ds-danger)]'}" data-testid="verdict">{result.correctness}</span>
 					<span class="text-[12px] text-muted-foreground">Confidence {Math.round(result.confidence * 100)}%</span>
 					{#if copied}<span class="ml-auto {caption}" role="status">{copied}</span>{/if}
-					<button type="button" class="{btn()} {copied ? '' : 'ml-auto'}" onclick={review.copy}>Copy as Markdown</button>
+					<button type="button" class="{btn()} {copied ? '' : 'ml-auto'}" onclick={press(review.copy)}>Copy as Markdown</button>
 				</div>
 				{#if result.explanation}<p class="mt-1.5 text-[12.5px] leading-relaxed text-foreground/80">{result.explanation}</p>{/if}
 				<p class="mt-2 font-mono text-[11px] text-muted-foreground/70">

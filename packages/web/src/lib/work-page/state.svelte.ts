@@ -9,6 +9,7 @@ import { ConnectError } from '@connectrpc/connect';
 import { tick, untrack } from 'svelte';
 import { agentKey, agentOf, agentOptions, type AgentLike } from '#lib/agents.ts';
 import { local, settings, work } from '#lib/api.ts';
+import { shown } from '#lib/shown.svelte.ts';
 import { folderName, sessions } from '#lib/terminals.svelte.ts';
 import {
 	SincePrState,
@@ -55,6 +56,8 @@ export class WorkPage {
 	 * issue filed from a goal's worktree named that worktree, a second, empty "anvil".) */
 	#added = $state<string[]>();
 	loaded = $state(false);
+	/** A change is on its way: the others wait. */
+	busy = $state(false);
 	error = $state('');
 	readonly repositories = $derived.by(() => {
 		const known = [...(this.#added ?? []), ...this.#orchestrations.map((o) => o.cwd)].filter((cwd, i, all) => all.indexOf(cwd) === i);
@@ -142,17 +145,24 @@ export class WorkPage {
 	/** The point of contact's session, while Anvil still lists it. */
 	contact = (o: Orchestration | undefined) => o && sessions.list.find((s) => s.id === o.sessionId);
 
-	async #act(call: () => Promise<unknown>) {
+	/** One at a time. `shows`: what the page shows once the stream brings the change; until then it isn't done. */
+	async #act(call: () => Promise<unknown>, shows?: () => boolean) {
+		if (this.busy) return;
+		this.busy = true;
 		this.error = '';
 		try {
 			await call();
+			if (shows) await shown(shows);
 		} catch (e) {
 			this.error = ConnectError.from(e).rawMessage;
+		} finally {
+			this.busy = false;
 		}
 	}
-	move = (item: WorkItem, to: number) => this.#act(() => work.moveWork({ ...which(item), to }));
-	remove = (item: WorkItem) => this.#act(() => work.removeWork(which(item)));
-	control = (cwd: string, control: WorkControl) => this.#act(() => work.setWorkControl({ cwd, control }));
+	#at = (item: WorkItem) => this.#watched.map((r) => queuedOf(r).findIndex((i) => itemKey(i) === itemKey(item))).find((at) => at >= 0) ?? -1;
+	move = (item: WorkItem, to: number) => this.#act(() => work.moveWork({ ...which(item), to }), () => [to, -1].includes(this.#at(item)));
+	remove = (item: WorkItem) => this.#act(() => work.removeWork(which(item)), () => this.#at(item) < 0);
+	control = (cwd: string, control: WorkControl) => this.#act(() => work.setWorkControl({ cwd, control }), () => this.repositories.some((r) => r.cwd === cwd && isOn(r, control)));
 	/** The repository's default agent: its work runs on it unless an issue or a start names another. */
 	defaultAgent = (cwd: string) => {
 		const agent = this.#defaults[cwd];
@@ -165,5 +175,5 @@ export class WorkPage {
 			if (outcome.case !== 'saved') throw new Error(outcome.case === 'refused' ? outcome.value : 'Anvil did not save the default agent.');
 			this.#defaults[cwd] = agent;
 		});
-	orchestrate = (cwd: string, on: boolean) => this.#act(() => work.setOrchestration({ cwd, on }));
+	orchestrate = (cwd: string, on: boolean) => this.#act(() => work.setOrchestration({ cwd, on }), () => !!this.orchestration(cwd) === on);
 }

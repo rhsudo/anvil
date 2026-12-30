@@ -10,6 +10,22 @@
 	@apply relative h-[18px] w-[30px] flex-none cursor-pointer appearance-none rounded-[var(--ds-radius)] border border-input bg-muted transition-colors duration-[var(--ds-motion)] ease-[var(--ds-ease)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background before:absolute before:left-[2px] before:top-[2px] before:size-3 before:rounded-[2px] before:bg-muted-foreground before:transition-transform before:duration-[var(--ds-motion)] before:ease-[var(--ds-ease)] checked:border-primary checked:bg-primary checked:before:translate-x-3 checked:before:bg-primary-foreground disabled:cursor-not-allowed disabled:opacity-50;
 }
 
+/* A pressed button at work (press.ts): its label keeps its room, so its width stays, and a ring turns over it. */
+@layer base {
+	button[data-working] {
+		position: relative;
+		pointer-events: none;
+		-webkit-text-fill-color: transparent;
+	}
+	button[data-working] svg {
+		visibility: hidden;
+	}
+	button[data-working]::after {
+		content: '';
+		@apply absolute inset-0 m-auto size-3.5 animate-spin rounded-full border-[1.5px] border-current border-t-transparent;
+	}
+}
+
 /*
   Anvil desktop design system — layout scale and semantic aliases.
 

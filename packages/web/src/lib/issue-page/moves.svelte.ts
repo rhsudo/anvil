@@ -2,6 +2,7 @@
 // records it (WatchIssue), so nothing here is optimistic.
 import { ConnectError } from '@connectrpc/connect';
 import { issue as issues } from '#lib/api.ts';
+import { shown } from '#lib/shown.svelte.ts';
 import type { Issue } from '../../client/anvil/v1/issue_pb.ts';
 
 export class IssueMoves {
@@ -18,13 +19,16 @@ export class IssueMoves {
 
 	/** Whether Anvil took it: it refuses a close without evidence and a park without a reason, and says why. */
 	async move(state: string) {
+		if (this.busy) return false;
+		const { id } = this.#issue();
 		this.busy = true;
 		this.error = '';
 		const text = this.note.trim();
 		// A url is the pull request that fixed it; anything else is a note.
 		const evidence = state === 'closed' ? { evidenceKind: /^https?:\/\//.test(text) ? 'pr' : 'note', evidence: text } : {};
 		try {
-			await issues.setIssueState({ id: this.#issue().id, state, reason: state === 'parked' ? text : '', ...evidence });
+			await issues.setIssueState({ id, state, reason: state === 'parked' ? text : '', ...evidence });
+			await shown(() => this.#issue()?.id !== id || this.#issue().state === state);
 			this.cancel();
 			return true;
 		} catch (e) {

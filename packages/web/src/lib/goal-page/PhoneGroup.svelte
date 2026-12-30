@@ -1,7 +1,7 @@
 <!-- One group of a goal on a phone: what it waits for, its pull request, times, steps, plan, notes and history. The row above
      it opens it. Its behaviour is state.svelte.ts's. -->
 <script lang="ts">
-	import { phone } from '@anvil/design-system';
+	import { phone, press } from '@anvil/design-system';
 	import { fences } from '#lib/diagrams/fences.ts';
 	import { finishingText } from '#lib/finishing.ts';
 	import { STAGE_TONES, STAGE_WORDS } from '#lib/goalStages.ts';
@@ -30,7 +30,7 @@
 	{#if x.finishing || x.reviewActive}
 		<div class="flex items-center gap-3" data-testid="finish-status">
 			<p class="min-w-0 flex-1 text-[14px]" role="status">{x.finishing ? finishingText(x.finishing, waitsFor) : waitsFor ? `Waiting: ${waitsFor}` : 'review running in the background…'}</p>
-			<button type="button" class={phone.btn('danger', true)} disabled={busy} onclick={view.stopFinish}>Stop</button>
+			<button type="button" class={phone.btn('danger', true)} disabled={busy} onclick={press(view.stopFinish)}>Stop</button>
 		</div>
 	{:else if x.finished && x.state === 'running'}
 		<p class="text-[14px]">finish_group passed, but its close refused (the session says why): fix it, then Close.</p>
@@ -47,7 +47,7 @@
 			{#if x.state === 'running' && x.sessionId}<button type="button" class={phone.btn('primary', true)} onclick={() => openSession(x.sessionId)}>Open session</button>{/if}
 			<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- prPage resolves the route -->
 			{#if x.prUrl}<a class={phone.btn('default', true)} href={prPage(x.prUrl)}>{localPr(x.prUrl) ? 'Local PR' : 'PR'} {prLabel(x.prUrl)}</a>{/if}
-			{#if canBeDone(x)}<button type="button" class={phone.btn('default', true)} disabled={busy} onclick={() => view.groupDone(x.n)}>Group done</button>{/if}
+			{#if canBeDone(x)}<button type="button" class={phone.btn('default', true)} disabled={busy} onclick={press(() => view.groupDone(x.n))}>Group done</button>{/if}
 		</div>
 	{/if}
 	{#if x.summary}

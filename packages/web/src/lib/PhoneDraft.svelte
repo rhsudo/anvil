@@ -3,7 +3,7 @@
 	severity, its lines and its reasoning. `away` from its line, it says where it is.
 -->
 <script lang="ts">
-	import { phone } from '@anvil/design-system';
+	import { phone, press } from '@anvil/design-system';
 	import { comments, deleteDraft, edit, intoText, isLocal, postToInbox } from '#lib/comments.svelte.ts';
 	import { assistant } from '#lib/mode.svelte.ts';
 	import type { ReviewDraft } from '../client/anvil/v1/pr_pb.ts';
@@ -49,7 +49,7 @@
 	{#if error}<p role="alert" class="text-[14px] text-[var(--ds-danger)] [overflow-wrap:anywhere]">{error}</p>{/if}
 	<div class="flex flex-wrap gap-2">
 		<button type="button" class={phone.btn('default', true)} disabled={posting} onclick={() => edit(draft)}>Edit</button>
-		<button type="button" class={phone.btn('default', true)} disabled={comments.busy} onclick={remove}>Delete</button>
-		{#if isLocal()}<button type="button" class={phone.btn('default', true)} disabled={comments.busy} onclick={post}>{posting ? 'Posting…' : 'Post to inbox'}</button>{/if}
+		<button type="button" class={phone.btn('default', true)} disabled={comments.busy} onclick={press(remove)}>Delete</button>
+		{#if isLocal()}<button type="button" class={phone.btn('default', true)} disabled={comments.busy} onclick={press(post)}>{posting ? 'Posting…' : 'Post to inbox'}</button>{/if}
 	</div>
 </div>

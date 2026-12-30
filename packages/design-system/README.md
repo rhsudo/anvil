@@ -82,6 +82,9 @@ and the tokens, not screens. The phone's screens are still being built: until th
 - A component takes data and callbacks; it never owns a domain transition (invariant 2). The words and flags that are
   domain decisions (a row's `reasons`, `stale`, `canMerge`) arrive in the data; the gallery's `stories/data.ts` plays the
   server.
+- A button that starts work goes through `press` (`src/press.ts`): `onclick={press(() => view.save())}`, or a form's
+  `onsubmit`. The pressed button spins and takes no second press until the action's promise ends. A component that takes
+  an action from its caller (`PhoneComposer`) does it itself.
 - Colour carries a word or a glyph, never colour alone. Status tones come from `--ds-*` aliases of the host's
   `--color-success/danger/warning/info`.
 - `npm run check`, `npm run lint`, `npm test` and `npm run build` run here, and in CI (`scripts/ci.sh`). The UI's

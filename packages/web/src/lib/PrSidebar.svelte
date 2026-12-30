@@ -3,7 +3,7 @@
 	// readiness and the PR actions, then reviewers with their verdicts, assignees, labels and milestone (pr/people.svelte.ts).
 	// The actions are pr/actions.svelte.ts's.
 	// The server says what each action may do now and why not; every action waits for Forgejo, then shows the PR as it is after.
-	import { btn, Button, Checkbox, input, Inspector, SelectField, TextArea, type InspectorAction, type InspectorField } from '@anvil/design-system';
+	import { btn, Button, Checkbox, input, Inspector, press, SelectField, TextArea, type InspectorAction, type InspectorField } from '@anvil/design-system';
 	import MergeSheet from '#lib/MergeSheet.svelte';
 	import type { PrView } from '#lib/pr/state.svelte.ts';
 
@@ -57,7 +57,7 @@
 		<div class="flex flex-col gap-2">
 			<TextArea label="Closing comment" rows={2} placeholder="Why close it? (optional)" bind:value={does.comment} />
 			<div class="flex gap-2">
-				<button type="button" class={btn('primary')} disabled={!!busy} onclick={does.close}>Close PR</button>
+				<button type="button" class={btn('primary')} disabled={!!busy} onclick={press(does.close)}>Close PR</button>
 				<Button variant="ghost" onclick={() => (does.closing = false)}>Cancel</Button>
 			</div>
 		</div>
