@@ -354,7 +354,9 @@ flowchart TD
 flowchart TD
     A[finish_group] --> B{tree clean, steps and conditions done?}
     B -- no --> X[refused, says what is open]
-    B -- yes --> C[touched tests: scripts/test-changed.sh in the container, picked by Anvil]
+    B -- yes --> H{every bug it fixes has a cause?}
+    H -- no --> W[refused, with the merged changes behind the fixed lines: bug_cause, call again]
+    H -- yes --> C[touched tests: scripts/test-changed.sh in the container, picked by Anvil]
     C --> D{green at the group's head?}
     D -- no --> Y[failing tests returned: fix, call again]
     D -- yes --> E[group review terminal: diff + facts + steps + group plan + deviations]
@@ -363,6 +365,10 @@ flowchart TD
     F -- no --> G[group closed: pushed to the WIP PR, no CI]
 ```
 
+- **A bug's fix names its cause** (`bug_cause`): one merged pull request, one commit pushed straight to the default
+  branch, or none with a reason. It is asked for the goal's own issue, a lane group's `Issues:`, and at the goal's last
+  group the issues the goal covers. Git lists the candidates; the session, which found the cause, decides. An agent
+  closing a bug with `issue_set_state` is asked the same; the reader and a merge never are.
 - **The tests are Anvil's choice, not the session's**: the ones the group's diff touches.
 - **The group review** reads the group's diff cold, in a dedicated read-only terminal. Its first message holds the
   group's facts, its steps with each check and output, its approval conditions, the approved group plan's decisions,

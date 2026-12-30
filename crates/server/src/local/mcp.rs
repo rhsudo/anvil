@@ -3,6 +3,7 @@
 //! and `anvil hook stop` (`relay`). Each connection opens with one line, a `Hello` naming its kind, its terminal
 //! session and that session's own MCP token (`cli_dirs`); both reach the CLI through the session's environment.
 
+use anvil_core::local::cause::Cause;
 use anvil_core::local::goal::{GoalState, SetupBy};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -25,6 +26,7 @@ use tokio::net::{UnixListener, UnixStream};
 use crate::actors::AppError;
 use crate::ai::review::AiReviews;
 use crate::forge::{Forge, Secret, forge_for};
+use crate::local::causes::{self, Causes, Fix};
 use crate::local::cli_dirs::CliDirs;
 use crate::local::goals::{Goals, OPEN_PR_LIMIT, OwnComment};
 use crate::local::issues::{Answer, Issues, NO_LANE, NO_MILESTONE, Resolved, same_name};
@@ -515,6 +517,7 @@ fn tools_for(purpose: crate::local::terminals::Purpose) -> Vec<Tool> {
         // A goal's groups run in its own work session: a repository session starts them, and sets up the goals it
         // created to set up itself, naming each.
         Purpose::Repo => {
+            tools.push(bug_cause_tool());
             tools.extend(repo_tools());
             tools.extend(setup_tools().into_iter().map(naming_its_goal));
         }
@@ -524,11 +527,13 @@ fn tools_for(purpose: crate::local::terminals::Purpose) -> Vec<Tool> {
             tools.extend(group_tools());
             // The group it builds, merged outside its Close.
             if purpose == Purpose::Work {
+                tools.push(bug_cause_tool());
                 tools.push(write_pr_description_tool());
                 tools.extend(repo_tools().into_iter().filter(|t| t.name == "group_adopt"));
             }
         }
-        Purpose::Ordinary => {}
+        // It may fix a bug straight on main and close it.
+        Purpose::Ordinary => tools.push(bug_cause_tool()),
     }
     tools.extend(ledger_tools());
     tools
@@ -554,6 +559,26 @@ pub fn repo_tool_names() -> Vec<String> {
         .into_iter()
         .map(|t| t.name.into_owned())
         .collect()
+}
+
+fn bug_cause_tool() -> Tool {
+    tool(
+        "bug_cause",
+        "Name what caused a bug you fixed: one of `pr`, `commit` or `none`. finish_group and an agent's close of a bug \
+         are refused until it is named. With none of them it lists the merged changes that last touched the lines the \
+         fix changes, by git blame: a hint, so name the change you found to be the cause, listed or not. The last \
+         answer wins, and each is in the bug's history.",
+        json!({
+            "type": "object",
+            "properties": {
+                "id": { "type": "string", "description": format!("The bug. {ID_DOC} A work session's own bug when left out.") },
+                "pr": { "type": ["string", "integer"], "description": "The merged pull request that caused it: its url as listed, or its number." },
+                "commit": { "type": "string", "description": "The commit that caused it, when it was pushed straight to the default branch." },
+                "none": { "type": "string", "description": "No merged change caused it: the reason (\"flaky\" for a flaky test; it never worked)." },
+                "fix": { "type": "string", "description": "To list the candidates of one commit, the fix, instead of the group's commits." }
+            }
+        }),
+    )
 }
 
 fn repo_tools() -> Vec<Tool> {
@@ -1148,7 +1173,8 @@ fn ledger_tools() -> Vec<Tool> {
         tool(
             "issue_set_state",
             "Move an Anvil issue: open, in_progress, closed or parked. Closing needs evidence (what fixed it, or the \
-             pull request's url); parking needs a reason.",
+             pull request's url), and a bug its cause first (bug_cause; without that tool, leave it open and \
+             say in an issue_comment what fixed it); parking needs a reason.",
             json!({
                 "type": "object",
                 "properties": {
@@ -1511,6 +1537,17 @@ impl Mcp {
             };
             return match done {
                 Ok(t) => text(t),
+                Err(AppError::Invalid(m) | AppError::Precondition(m)) => {
+                    Ok(CallToolResult::error(vec![ContentBlock::text(m)]).into())
+                }
+                Err(e) => Err(McpError::internal_error(format!("{e:?}"), None)),
+            };
+        }
+        if name == "bug_cause" {
+            let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
+            return match self.bug_cause(&args, &session).await {
+                Ok(t) => text(t),
+                // What the agent must fix is its tool result, not a protocol error.
                 Err(AppError::Invalid(m) | AppError::Precondition(m)) => {
                     Ok(CallToolResult::error(vec![ContentBlock::text(m)]).into())
                 }
@@ -2102,6 +2139,7 @@ impl Mcp {
                     &self.goals,
                     &self.inbox,
                     &self.terminals,
+                    (&self.issues, &self.causes()),
                     &session,
                     &field("notes"),
                 )
@@ -3778,6 +3816,74 @@ impl Mcp {
                 })
             }
             _ => Err(AppError::Invalid(format!("No tool named {name}"))),
+        }
+    }
+
+    fn causes(&self) -> Causes {
+        Causes::new(self.forges.clone(), self.local_prs.clone())
+    }
+
+    /// `bug_cause`: records what caused a bug, once its pull request or commit is found merged; with no answer, the
+    /// candidates.
+    async fn bug_cause(&self, args: &serde_json::Value, session: &str) -> Result<String, AppError> {
+        use crate::local::terminals::Purpose;
+        let agent = self.terminals.agent_session(session).await;
+        let Some((purpose @ (Purpose::Work | Purpose::Repo | Purpose::Ordinary), _, cwd)) = agent
+        else {
+            return Err(AppError::Precondition(
+                "bug_cause works only in a session that fixes bugs: a goal's work session, a repository session or an \
+                 ordinary one.".into(),
+            ));
+        };
+        let field = |k: &str| args[k].as_str().unwrap_or_default().trim().to_owned();
+        let cause = Cause::of_args(args).map_err(AppError::Invalid)?;
+        let fixing = match purpose {
+            Purpose::Work => self.goals.fixing(session).await.ok(),
+            _ => None,
+        };
+        let Some(cause) = cause else {
+            let (at, fix) = match (field("fix"), fixing) {
+                (fix, _) if !fix.is_empty() => (cwd, Fix::Commit(fix)),
+                (_, Some(f)) => (f.worktree, Fix::Since(f.base)),
+                _ => {
+                    return Err(AppError::Invalid(
+                        "Name the cause (`pr`, `commit`, or `none` with its reason), or the fix's commit in `fix` to \
+                         list the candidates."
+                            .into(),
+                    ));
+                }
+            };
+            let all = self.causes().candidates(&at, &fix).await?;
+            return Ok(causes::listed(&all));
+        };
+        let id = match field("id") {
+            id if !id.is_empty() => self.resolve_issue(&id).await?,
+            _ => self.own_bug(fixing).await?,
+        };
+        let got = self.issues.get(&id).await?;
+        let (key, folder) = (got.issue.key.clone(), got.issue.cwd.clone());
+        // Its own repository: a pull request's number means nothing in another.
+        let cause = self.causes().check(&folder, cause).await?;
+        let said = match &cause {
+            Cause::Pr(url) => format!("caused by {url}"),
+            Cause::Commit(sha) => format!("caused by commit {sha}"),
+            Cause::None(why) => format!("no merged change caused it ({why})"),
+        };
+        self.issues.set_cause(actor_of(session), &id, cause).await?;
+        Ok(format!("recorded: {}: {said}.", named(&id, &key)))
+    }
+
+    /// The bug a work session's group fixes, when there is only one it can mean: the one still without a cause.
+    async fn own_bug(
+        &self,
+        fixing: Option<crate::local::goals::Fixing>,
+    ) -> Result<String, AppError> {
+        let issues = fixing.map(|f| f.issues).unwrap_or_default();
+        let mut open = self.issues.uncaused(issues.clone()).await?;
+        match (open.len(), issues.as_slice()) {
+            (1, _) => Ok(open.remove(0).id),
+            (0, [only]) => Ok(only.clone()),
+            _ => Err(AppError::Invalid("Name the bug in `id`.".into())),
         }
     }
 

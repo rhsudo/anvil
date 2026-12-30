@@ -11,6 +11,7 @@ use crate::local::spans;
 use tokio::sync::watch;
 
 use super::*;
+use crate::local::causes::{Causes, Fix, listed};
 use crate::local::inbox::Inbox;
 use std::time::Duration;
 
@@ -33,6 +34,15 @@ pub struct Job {
     pool: SqlitePool,
     /// Turns true on Stop.
     stop: watch::Receiver<bool>,
+}
+
+/// What a group's work fixes, and where its commits are.
+#[derive(Clone, Debug)]
+pub struct Fixing {
+    /// The goal's own issue, a lane group's (`Issues:`) and, at the goal's last group, the issues the goal covers.
+    pub issues: Vec<String>,
+    pub worktree: String,
+    pub base: String,
 }
 
 /// The touched tests at a group's head, as its checkpoint records them.
@@ -293,6 +303,7 @@ pub async fn finish_group(
     goals: &Goals,
     inbox: &Inbox,
     terminals: &Terminals,
+    causes: (&Issues, &Causes),
     session: &str,
     notes: &str,
 ) -> Result<String, AppError> {
@@ -300,13 +311,55 @@ pub async fn finish_group(
     let job = goals.finish_begin(session, notes).await?;
     let (pool, goal, n, started) = (job.pool.clone(), job.goal.clone(), job.n, spans::now_ms());
     let ending = Ending::new(goals, session, &job.goal, job.n);
-    let done = finish(goals, inbox, terminals, session, job, began).await;
+    // Off the actors' loops: git reads the candidates, and the issues actor may be waiting on this one.
+    let done = match causes_named(goals, causes, session).await {
+        Ok(()) => finish(goals, inbox, terminals, session, job, began).await,
+        Err(e) => Err(e),
+    };
     ending.end().await;
     let span = spans::Span::Finish {
         refused: done.is_err(),
     };
     spans::ran(&pool, span, &goal, n, "", started).await;
     done
+}
+
+/// Refuses while a bug the group fixes has no cause, naming each and the changes git finds behind the fixed lines.
+async fn causes_named(
+    goals: &Goals,
+    (issues, causes): (&Issues, &Causes),
+    session: &str,
+) -> Result<(), AppError> {
+    let fixing = goals.fixing(session).await?;
+    let open = issues.uncaused(fixing.issues).await?;
+    if open.is_empty() {
+        return Ok(());
+    }
+    let bugs: Vec<String> = open
+        .iter()
+        .map(|b| {
+            let id = if b.key.is_empty() { &b.id } else { &b.key };
+            format!("- {id}: {}", b.title)
+        })
+        .collect();
+    // The hint never stands in the way of the answer.
+    let hint = match causes
+        .candidates(&fixing.worktree, &Fix::Since(fixing.base))
+        .await
+    {
+        Ok(all) => listed(&all),
+        Err(AppError::Invalid(m) | AppError::Precondition(m)) => {
+            format!("The candidates couldn't be read: {m}")
+        }
+        Err(e) => return Err(e),
+    };
+    Err(AppError::Precondition(format!(
+        "refused: name what caused each bug this group fixes, then call finish_group again. No test ran and no review \
+         started. Without a cause:\n{}\n\n{hint}\n\nCall bug_cause for each with its `id` and one of: `pr` (the merged \
+         pull request that caused it), `commit` (one pushed straight to the default branch), or `none` with the reason \
+         no merged change did (\"it never worked\", \"flaky\").",
+        bugs.join("\n")
+    )))
 }
 
 /// The group session is told this when the reader stops a review, in finish_group's answer or its inbox.
@@ -643,6 +696,25 @@ impl GoalsServer {
         Ok(())
     }
 
+    async fn fixing(&self, session: &str) -> Result<Fixing, AppError> {
+        let r = self.running_or_at_gate(session).await?;
+        let issues = sqlx::query_scalar(
+            "SELECT issue_id FROM goals WHERE id = ?1 AND issue_id IS NOT NULL UNION ALL \
+             SELECT issue_id FROM goal_group_issues WHERE goal_id = ?1 AND group_n = ?2 UNION ALL \
+             SELECT issue_id FROM goal_covers WHERE goal_id = ?1 \
+             AND ?2 = (SELECT MAX(n) FROM goal_groups WHERE goal_id = ?1)",
+        )
+        .bind(&r.goal)
+        .bind(r.n)
+        .fetch_all(self.pool())
+        .await?;
+        Ok(Fixing {
+            issues,
+            worktree: r.worktree,
+            base: r.base,
+        })
+    }
+
     async fn finish_begin(&mut self, session: &str, notes: &str) -> Result<Job, AppError> {
         let r = self.building(session).await?;
         if !self.has_steps(&r.goal, r.n).await? {
@@ -893,6 +965,16 @@ impl GoalsServer {
                 n,
                 head,
             }))
+    }
+}
+
+impl HandleCall<goal::ReadFixing> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        goal::ReadFixing(session): goal::ReadFixing,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::ReadFixing> {
+        Reply::now(self.fixing(&session).await)
     }
 }
 

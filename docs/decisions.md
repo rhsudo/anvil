@@ -1676,3 +1676,22 @@ main, or that a goal is finished. What leaves the Mac, and for whom: `docs/brows
   message while it isn't. So it can be behind after something is answered elsewhere, until either comes.
 - **A link to something settled says so** (`settled` in `packages/web/src/lib/inbox/state.svelte.ts`), since a
   notification can't be taken back once it was answered on another device.
+
+## Every bug fix names its cause (ANVIL-484, decided 2026-12-29)
+
+Did merged work hold up? `main` had no revert in 496 commits, so the signal is the bugs traced to a merged change.
+
+- **The session that fixed the bug names the cause** (`bug_cause`), one answer: a merged pull request, a commit pushed
+  straight to the default branch, or none with a reason. Two places refuse without it: `finish_group`, before its tests,
+  and an agent's close of a bug (`issue_set_state`), in the transaction that closes it. The reader's close and a merge's
+  aren't asked. The last answer wins, and each is an event in the bug's history. The issues actor owns `issue_causes`.
+- **Git gives candidates, code never blames** (`crates/server/src/local/causes.rs`). `git blame`, at the parent of each of
+  the fix's own commits, over the lines it changes or removes, and over the lines beside what it only adds. Left out:
+  tests, docs, lockfiles, fixtures, generated files, and commits not on the default branch. At most ten, the most lines
+  first. No AI runs. A move or a reformat can hide the cause, so an answer that isn't on the list counts too.
+- **A commit's pull request** is the Local PR that recorded it as its squash commit, else the `(#N)` that ends a forge's
+  squash subject. With neither it is shown as a commit.
+- **A pull request is kept by its url, never its number:** a repository can have a Local PR 5 and a forge's PR 5. The
+  number alone is taken when only one has it.
+- **A red default branch needs no rule of its own.** Its ticket is a bug, filed only after the rerun failed too. A flaky
+  test's cause is none, "flaky". A run that passed on its rerun files nothing.

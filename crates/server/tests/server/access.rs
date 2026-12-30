@@ -1816,16 +1816,15 @@ async fn vs_code_previews_use_an_address_the_caller_can_reach() {
     let taken = first.replace("http://", "");
     let again = port(free_again(&taken, dir.path()).await).await;
     assert_eq!(again, first);
-    wait_free(&taken).await;
-    let _other = std::net::TcpListener::bind(&taken).unwrap();
+    let _other = wait_free(&taken).await;
     assert_ne!(port(Binary::start(dir.path()).await).await, first);
 }
 
-/// Waits until a killed Anvil's port is free.
-async fn wait_free(addr: &str) {
+/// Waits until a killed Anvil's port is free and takes it, so no other test can in between.
+async fn wait_free(addr: &str) -> std::net::TcpListener {
     for _ in 0..200 {
-        if std::net::TcpListener::bind(addr).is_ok() {
-            return;
+        if let Ok(held) = std::net::TcpListener::bind(addr) {
+            return held;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -1833,7 +1832,7 @@ async fn wait_free(addr: &str) {
 }
 
 async fn free_again(addr: &str, dir: &Path) -> Binary {
-    wait_free(addr).await;
+    drop(wait_free(addr).await);
     Binary::start(dir).await
 }
 

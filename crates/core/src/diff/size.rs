@@ -25,7 +25,8 @@ pub fn changed_lines(numstat: &str) -> u64 {
     lines
 }
 
-fn counts(path: &str) -> bool {
+/// Whether a reader reads `path`: not a lockfile, a generated file or a fixture.
+pub(crate) fn counts(path: &str) -> bool {
     let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
     let stem = name.split('.').next().unwrap_or_default();
     // The generated TypeScript client's files: goal_pb.ts.

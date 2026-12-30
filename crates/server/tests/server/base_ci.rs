@@ -156,10 +156,10 @@ async fn the_merged_prs_page_carries_the_base_branch_status() {
 
 /// Overnight work (group 5): a repository with a work queue, its `main` at `mq1` whose one Actions job (80, run 8)
 /// is `status` on `attempt`; the watcher run by hand. No agents are set, so the queue starts nothing on its own.
-struct Queue {
-    a: Anvil,
+pub(crate) struct Queue {
+    pub(crate) a: Anvil,
     forge: Shared,
-    repo: std::path::PathBuf,
+    pub(crate) repo: std::path::PathBuf,
     _dir: tempfile::TempDir,
 }
 
@@ -188,12 +188,12 @@ impl Queue {
             .collect()
     }
 
-    fn main_run(&self, status: &str, attempt: i64) {
+    pub(crate) fn main_run(&self, status: &str, attempt: i64) {
         self.main_at("mq1", 8, status, attempt);
     }
 
     /// Main's head at `sha`, its one run `run` with job `run * 10` (named `test`) `status` on `attempt`.
-    fn main_at(&self, sha: &str, run: i64, status: &str, attempt: i64) {
+    pub(crate) fn main_at(&self, sha: &str, run: i64, status: &str, attempt: i64) {
         let mut f = self.forge.lock().unwrap();
         f.branches.insert(
             "o/r:main".into(),
@@ -263,7 +263,7 @@ impl Queue {
     }
 
     /// Forgejo refuses to rerun main's jobs (80 at mq1, 90 at mq2), so a red main files at once.
-    fn no_reruns(&self) {
+    pub(crate) fn no_reruns(&self) {
         let mut f = self.forge.lock().unwrap();
         for job in [80, 90] {
             f.refuse.insert(
@@ -287,7 +287,7 @@ impl Queue {
     }
 
     /// The issues the watcher's `base_fix` events name, in order.
-    async fn fixes(&self) -> Vec<String> {
+    pub(crate) async fn fixes(&self) -> Vec<String> {
         self.events("base_fix")
             .await
             .iter()
@@ -315,11 +315,11 @@ impl Queue {
         })
     }
 
-    async fn check(&self) {
+    pub(crate) async fn check(&self) {
         self.a.actors.notify.check().await.unwrap();
     }
 
-    fn reruns(&self) -> usize {
+    pub(crate) fn reruns(&self) -> usize {
         self.reruns_of(80)
     }
 
@@ -330,7 +330,7 @@ impl Queue {
     }
 }
 
-async fn queue_setup() -> Queue {
+pub(crate) async fn queue_setup() -> Queue {
     let dir = tempfile::tempdir().unwrap();
     let (base, forge) = start().await;
     forge.lock().unwrap().branches.insert(

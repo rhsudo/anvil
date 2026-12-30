@@ -20,13 +20,16 @@ use crate::proto::anvil::v1::{
 };
 use crate::{casts, requests};
 
+mod causes;
 pub mod dashboard;
 mod lanes;
 mod milestones;
 mod projects;
 pub mod start;
 use crate::proto::anvil::v1::{Lane, Milestone};
+use anvil_core::local::cause::Cause;
 use anvil_core::local::issue::{Grooming, Priority, TicketDecision};
+pub use causes::{Caused, Uncaused};
 pub use lanes::{LaneEdit, NO_LANE, priority, repo_key};
 pub use milestones::{MilestoneEdit, NO_MILESTONE, due_day, same_name};
 pub use projects::Resolved;
@@ -422,6 +425,27 @@ impl Issues {
         self.server.send(msg).await.map_err(down)?
     }
 
+    /// Records what caused bug `id` (the `bug_cause` tool, once its pull request or commit was found): the last answer
+    /// wins, each one an event in its history.
+    pub async fn set_cause(&self, actor: Actor, id: &str, cause: Cause) -> Result<(), AppError> {
+        let msg = issue::SetCause(actor, id.to_owned(), cause);
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// The causes named for the bugs of the repository at `repo` (its main checkout), oldest first.
+    pub async fn causes(&self, repo: &str) -> Result<Vec<Caused>, AppError> {
+        let msg = issue::Causes(repo.to_owned());
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Which of these issues are bugs whose cause nobody named.
+    pub async fn uncaused(&self, ids: Vec<String>) -> Result<Vec<Uncaused>, AppError> {
+        self.server
+            .send(issue::ListUncaused(ids))
+            .await
+            .map_err(down)?
+    }
+
     /// `owner/name` of `cwd`'s origin on the configured Forgejo; empty when it isn't there.
     pub async fn repo(&self, cwd: &str) -> Result<String, AppError> {
         self.server
@@ -561,6 +585,9 @@ pub mod issue {
         pub number: i64,
         pub url: String,
     }
+    pub struct SetCause(pub Actor, pub String, pub Cause);
+    pub struct Causes(pub String);
+    pub struct ListUncaused(pub Vec<String>);
     pub struct CheckLinks(pub String);
     pub struct LinkUrl(pub Actor, pub String, pub String);
     pub struct Repo(pub String);
@@ -618,6 +645,9 @@ pub mod issue {
         SetArchived => Result<Issue, AppError>, timeout = INFINITY;
         Create => Result<Issue, AppError>, timeout = INFINITY;
         Link => Result<(), AppError>, timeout = INFINITY;
+        SetCause => Result<(), AppError>, timeout = INFINITY;
+        Causes => Result<Vec<Caused>, AppError>, timeout = INFINITY;
+        ListUncaused => Result<Vec<Uncaused>, AppError>, timeout = INFINITY;
         CheckLinks => Result<(), AppError>, timeout = INFINITY;
         LinkUrl => Result<(), AppError>, timeout = INFINITY;
         Repo => String, timeout = INFINITY;
@@ -957,6 +987,36 @@ impl HandleCall<issue::Link> for IssuesServer {
                 .link(&m.actor, &m.id, &m.repo, m.number, &m.url)
                 .await,
         )
+    }
+}
+
+impl HandleCall<issue::SetCause> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::SetCause(actor, id, cause): issue::SetCause,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::SetCause> {
+        Reply::now(self.db.set_cause(&actor, &id, &cause).await)
+    }
+}
+
+impl HandleCall<issue::Causes> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::Causes(repo): issue::Causes,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::Causes> {
+        Reply::now(self.db.causes(&repo).await)
+    }
+}
+
+impl HandleCall<issue::ListUncaused> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::ListUncaused(ids): issue::ListUncaused,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::ListUncaused> {
+        Reply::now(self.db.uncaused(&ids).await)
     }
 }
 
@@ -2266,6 +2326,18 @@ async fn set_state_in(
     };
     anvil_core::local::issue::transition(from, to, reason, evidence)
         .map_err(AppError::Precondition)?;
+    // Only an agent is asked: the reader closes as they like, and a merge's bug had it asked by finish_group.
+    if to == State::Closed
+        && matches!(actor, Actor::Session(_))
+        && causes::is_uncaused(tx, id).await?
+    {
+        return Err(AppError::Precondition(
+            "Name what caused this bug first: call bug_cause with its `id` and one of `pr`, `commit`, or `none` with \
+             the reason (\"flaky\" for a flaky test); with `fix`, the commit that fixed it, it lists the candidates. \
+             Then close it. A session without that tool leaves the bug open and says in an issue_comment what fixed it."
+                .into(),
+        ));
+    }
     let now = now_ms();
     sqlx::query("UPDATE issues SET state = ?, updated_ms = ? WHERE id = ?")
         .bind(to.as_str())

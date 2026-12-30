@@ -16,7 +16,7 @@ mod work;
 pub use council::Resolution;
 pub use gate::{final_gate, gate_passed};
 pub(crate) use group::add_worktree;
-pub use group::finish::finish_group;
+pub use group::finish::{Fixing, finish_group};
 pub use group::sync::{Landed, Stop, sync};
 pub use group::trusted;
 pub use wait::{Wait, Waiting};
@@ -817,6 +817,12 @@ impl Goals {
             goal: goal.to_owned(),
             issues,
         };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// The issues the group `session` works on fixes, and where: whose causes finish_group asks for.
+    pub async fn fixing(&self, session: &str) -> Result<Fixing, AppError> {
+        let msg = goal::ReadFixing(session.to_owned());
         self.server.send(msg).await.map_err(down)?
     }
 
@@ -2250,6 +2256,7 @@ pub mod goal {
         /// Text and verify command (None: evidence).
         pub steps: Vec<(String, Option<String>)>,
     }
+    pub struct ReadFixing(pub String);
     pub struct FinishBegin {
         pub session: String,
         pub notes: String,
@@ -2572,6 +2579,7 @@ pub mod goal {
         // Starts a CLI.
         FollowUp => Result<String, AppError>, timeout = INFINITY;
         Cover => Result<usize, AppError>;
+        ReadFixing => Result<Fixing, AppError>, timeout = INFINITY;
     });
     casts!(GoalsServer, Cast {});
 }

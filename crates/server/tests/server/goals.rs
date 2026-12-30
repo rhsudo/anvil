@@ -3688,6 +3688,9 @@ async fn a_group_waits_for_its_plan_in_anvil_and_records_issues_through_its_tool
     );
     let r = tool("issue_set_state", json!({ "id": id, "state": "closed" })).await;
     assert!(r.contains("evidence"), "{r}");
+    // A bug: its cause first.
+    let r = tool("bug_cause", json!({ "id": id, "none": "flaky" })).await;
+    assert!(r.starts_with("recorded"), "{r}");
     let r = tool(
         "issue_set_state",
         json!({ "id": id, "state": "closed", "evidence": "A retry in the test." }),

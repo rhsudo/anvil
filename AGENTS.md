@@ -94,6 +94,8 @@ The repo is on Forgejo (`origin` = `git.example.com/rh/anvil`). You may commit, 
 
 - `main` is unprotected and there is one contributor: a fix outside a goal's group, up to about 1,000 lines, may go
   straight to `main` once `scripts/test-changed.sh` passes. Main's full CI reports afterwards; fix red at once. A
+  bug fixed that way names its cause before it is closed: `bug_cause` with the fix's commit in `fix` lists the
+  candidates, then `pr`, `commit`, or `none` with a reason (`docs/decisions.md`, Every bug fix names its cause). A
   change that adds state (a table, a column, an actor's field) goes through a PR, so a review sees it.
 - Before every push, read your diff against the Invariants: a table touched outside its owning actor, a state passed
   as a string, a pattern copied from nearby code without checking the rules allow it. Tests, fmt and clippy catch none

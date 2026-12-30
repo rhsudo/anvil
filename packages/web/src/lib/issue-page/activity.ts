@@ -71,6 +71,13 @@ function describe(e: IssueEvent): { text: string; body: string } {
 			return { text: 'unqueued', body: to.reason ? `Reason: ${text(to.reason)}` : '' };
 		case 'merge_mark':
 			return { text: to.readerMerges === true ? 'will merge its PR' : 'left its merge to the point of contact', body: '' };
+		case 'cause': {
+			// A Local PR's url is `local:<folder>#<number>`, a forge's ends in `/pulls/<number>`.
+			const named = text(to.text);
+			if (to.kind === 'pr') return { text: `named its cause: PR #${/\d+$/.exec(named)?.[0] ?? '?'}`, body: named };
+			if (to.kind === 'commit') return { text: `named its cause: commit ${named.slice(0, 10)}`, body: '' };
+			return { text: 'named its cause: no merged change', body: `Reason: ${named}` };
+		}
 		case 'linked':
 			return { text: `linked PR #${text(to.pr)}`, body: text(to.url) };
 		default:
@@ -125,6 +132,7 @@ export const ICONS: Record<string, IconName> = {
 	archived: 'archive',
 	unarchived: 'refresh',
 	linked: 'branch',
+	cause: 'search',
 	queued: 'play',
 	merge_mark: 'play'
 };

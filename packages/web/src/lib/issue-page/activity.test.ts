@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { groupsOf, isComment, timelineOf, type Entry } from './activity.ts';
+import { ICONS, groupsOf, isComment, timelineOf, type Entry } from './activity.ts';
 
 const event = (action: string, atMs: number, to: unknown, from: unknown = null) => ({ action, atMs: BigInt(atMs), actor: 'reader', actorRef: '', fromJson: JSON.stringify(from), toJson: JSON.stringify(to), bodyHtml: '' });
 const issue = {
@@ -22,4 +22,16 @@ void test('entries go under the state they happened in, one before the first sta
 	assert.deepEqual(at(true, false), [['open', [5, 20]], ['parked', [30]]]);
 	assert.deepEqual(at(true, true), [['parked', [30]], ['open', [20, 5]]]);
 	assert.deepEqual(at(false, true), [['', [30, 20, 5]]]);
+});
+
+void test('a cause names its pull request, its commit or its reason', () => {
+	const said = (to: unknown) => {
+		const [e] = timelineOf({ stages: [], events: [event('cause', 1, to)] } as unknown as Parameters<typeof timelineOf>[0]);
+		return e.kind === 'event' && [e.text, e.body];
+	};
+	assert.deepEqual(said({ kind: 'pr', text: 'local:/work/anvil#12' }), ['named its cause: PR #12', 'local:/work/anvil#12']);
+	assert.deepEqual(said({ kind: 'pr', text: 'https://forge.test/o/r/pulls/7' }), ['named its cause: PR #7', 'https://forge.test/o/r/pulls/7']);
+	assert.deepEqual(said({ kind: 'commit', text: '0123456789abcdef' }), ['named its cause: commit 0123456789', '']);
+	assert.deepEqual(said({ kind: 'none', text: 'flaky' }), ['named its cause: no merged change', 'Reason: flaky']);
+	assert.ok(ICONS.cause);
 });
