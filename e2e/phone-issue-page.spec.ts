@@ -389,7 +389,7 @@ test('a goal is set up and a pull request linked', async ({ page }) => {
 	expect(await call).toMatchObject({ issueId: id, kind: 'pi', model });
 	const first = await opened();
 	await page.goto(`/local/issue?id=${id}`);
-	const goal = region(page, 'Goal').getByRole('link');
+	const goal = region(page, 'Issue').getByRole('link', { name: /^Goal: / });
 	await expect(goal).toHaveAttribute('href', /^\/local\/goal\?id=/);
 	await expect(button(page, 'Set up goal')).toHaveCount(0);
 	await fits(page, 'an issue with a goal');

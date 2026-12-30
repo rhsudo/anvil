@@ -71,12 +71,12 @@ test('the repository session starts from the page, stays across pages, resumes, 
 		const expand = await panel(page).getByRole('link', { name: 'Session page' }).getAttribute('href');
 		sessions.push(new URL(expand ?? '', 'http://x').searchParams.get('id') ?? '');
 
-		// Issues (no repository: the last one stays) → the goal → its issue: the same session, the same socket.
+		// Issues (no repository: the last one stays) → the issue → its goal: the same session, the same socket.
 		await page.getByRole('link', { name: 'Issues', exact: true }).click();
 		await page.getByRole('link', { name: /Panel issue/ }).first().click();
-		await expect(page).toHaveURL(/\/local\/goal\?id=/);
-		await page.getByRole('link', { name: /Issue: Panel issue/ }).click();
 		await expect(page).toHaveURL(/\/local\/issue\?id=/);
+		await page.getByRole('link', { name: /Goal: Panel issue/ }).click();
+		await expect(page).toHaveURL(/\/local\/goal\?id=/);
 		await expect(screen(page)).toContainText('ready');
 		expect(sockets).toHaveLength(1);
 

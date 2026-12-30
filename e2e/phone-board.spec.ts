@@ -189,9 +189,9 @@ test('the board returns to its column and place', async ({ page }) => {
 	expect(await top('Shaping'), 'each column has its own place').toBe(0);
 	await scroll('Shaping', 90);
 
-	// Left for a card's goal, and back.
+	// Left for a card's issue, and back.
 	await column(page, 'Shaping').getByRole('link', { name: /^Shape/ }).nth(1).tap();
-	await expect(page).toHaveURL(/\/local\/goal\?id=/);
+	await expect(page).toHaveURL(/\/local\/issue\?id=/);
 	await back(page).tap();
 	await expect(page).toHaveURL('/issues');
 	await expect(columns(page).locator('[aria-current=page]')).toHaveText(/^Shaping/);
@@ -410,14 +410,15 @@ test('search and types narrow both views', async ({ page }) => {
 	await gone(page, dir);
 });
 
-test("a card says what the desktop's says and opens its goal or issue", async ({ page }) => {
+test("a card says what the desktop's says and opens its issue", async ({ page }) => {
 	test.setTimeout(120_000);
 	const dir = await added(page);
 	await agents(page);
 	const plain = await issue(page, dir, 'Fix the crash', 'bug');
 	await ok(page, 'IssueService/SetIssueLane', { id: plain, laneId: 0, priority: 'high' });
 	await ok(page, 'IssueService/SetIssueReady', { id: plain, ready: true });
-	const session = await setUp(page, await issue(page, dir, 'Faster reviews'));
+	const faster = await issue(page, dir, 'Faster reviews');
+	const session = await setUp(page, faster);
 
 	// The goal's facts wait for the reader: the desktop's card says so, and the phone's in the same words.
 	let phase = '';
@@ -443,7 +444,7 @@ test("a card says what the desktop's says and opens its goal or issue", async ({
 
 	// A tap anywhere on a card opens it.
 	await goal.getByTestId('card-about').tap({ force: true });
-	await expect(page).toHaveURL(/\/local\/goal\?id=/);
+	await expect(page).toHaveURL(`/local/issue?id=${faster}`);
 	await back(page).tap();
 	await bug.getByTestId('card-about').tap({ force: true });
 	await expect(page).toHaveURL(`/local/issue?id=${plain}`);

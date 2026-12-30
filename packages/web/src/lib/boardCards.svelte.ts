@@ -95,7 +95,8 @@ export function boardCards() {
 		return {
 			key: issue?.id ?? goal?.id ?? '',
 			repo: issue?.cwd ?? goal?.cwd ?? '',
-			title: issue?.title ?? goal?.issueTitle ?? goal?.title ?? '',
+			// A lane's goal has no issue: its issueTitle is empty.
+			title: issue?.title ?? (goal?.issueTitle || goal?.title || ''),
 			// Its lane (Anvil's own; "No lane" when none) and priority: the board groups and sorts by them.
 			initiative: issue?.lane || NO_LANE,
 			milestone: issue?.milestone || NO_MILESTONE,
@@ -117,6 +118,6 @@ export function boardCards() {
 }
 export type Card = ReturnType<typeof boardCards>[number];
 
-/** Where a card opens: its goal (not in Quiet mode, which hides goals), else its issue. */
+/** Where a card opens: its issue, whose page leads to its goal; a goal with no issue of its own (a lane's), the goal. */
 export const cardHref = (base: { goal: string; issue: string }, c: Card) =>
-	c.goal && assistant() ? `${base.goal}?id=${encodeURIComponent(c.goal.id)}` : `${base.issue}?id=${encodeURIComponent(c.issue?.id ?? '')}`;
+	c.issue ? `${base.issue}?id=${encodeURIComponent(c.issue.id)}` : `${base.goal}?id=${encodeURIComponent(c.goal?.id ?? '')}`;

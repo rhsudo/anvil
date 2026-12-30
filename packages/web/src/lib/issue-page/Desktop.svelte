@@ -1,6 +1,6 @@
 <!--
-	One issue on a computer: a reading column with the issue and its timeline, and its properties, goal, pull requests and
-	queue in a panel beside it. Its behaviour is state.svelte.ts's.
+	One issue on a computer: a reading column with the issue, its goal under the title, and its timeline; its properties,
+	a goal's start, pull requests and queue in a panel beside it. Its behaviour is state.svelte.ts's.
 -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
@@ -93,6 +93,14 @@
 							{#if i.automated}<span class="{tag} self-start" data-testid="issue-automated" title="Anvil made this issue; only you groom it for work">automated</span>{/if}
 							{#if view.deferred}<span class="{tag} self-start" data-testid="issue-deferred" title="The point of contact deferred it: the queue runs past its red commit">deferred</span>{/if}
 							{#if i.archivedMs}<p class="m-0 {caption}">Archived {new Date(Number(i.archivedMs)).toLocaleString()}</p>{/if}
+							{#if assistant()}
+								{#each goals as g (g.id)}
+									<a class="group/l -mx-2 flex min-w-0 flex-col gap-0.5 rounded-[var(--ds-radius)] px-2 py-1.5 hover:bg-accent" href="{resolve('/local/goal')}?id={encodeURIComponent(g.id)}">
+										<span class="line-clamp-2 text-[13px] group-hover/l:underline">Goal: {g.title}</span>
+										<span class={caption}>{goalWords(g.state)}{#if compact(g.stats, Date.now())}&nbsp;·&nbsp;<span data-testid="stats-line">{compact(g.stats, Date.now())}</span>{/if}</span>
+									</a>
+								{/each}
+							{/if}
 						</header>
 
 						<section aria-label="Issue">
@@ -115,19 +123,11 @@
 						{#if i.state}<IssueState issue={i} />{/if}
 						{#if workable}<button type="button" class="{btn('default')} w-fit" disabled={busy} onclick={press(view.startWork)} title="A worktree on a new branch for this issue, with a shell there">Start work</button>{/if}
 					</PanelSection>
-					{#if (goals.length || startable) && assistant()}
-						<PanelSection title="Goal" id="issue.goal" count={goals.length || undefined}>
+					{#if startable && assistant()}
+						<PanelSection title="Goal" id="issue.goal">
 							<section aria-label="Goal" class="flex flex-col gap-2">
-								{#each goals as g (g.id)}
-									<a class="group/l -mx-2 flex min-w-0 flex-col gap-0.5 rounded-[var(--ds-radius)] px-2 py-1.5 hover:bg-accent" href="{resolve('/local/goal')}?id={encodeURIComponent(g.id)}" aria-label="Goal: {g.title}">
-										<span class="line-clamp-2 text-[13px] group-hover/l:underline">{g.title}</span>
-										<span class={caption}>{goalWords(g.state)}{#if compact(g.stats, Date.now())}&nbsp;·&nbsp;<span data-testid="stats-line">{compact(g.stats, Date.now())}</span>{/if}</span>
-									</a>
-								{/each}
-								{#if startable}
-									{#if starter.cli === 'pi'}<PiModel bind:value={starter.piModel} disabled={busy} />{/if}
-									<div class="w-fit"><SplitButton label={startLabel} items={startItems} disabled={busy} onclick={press(view.start)} /></div>
-								{/if}
+								{#if starter.cli === 'pi'}<PiModel bind:value={starter.piModel} disabled={busy} />{/if}
+								<div class="w-fit"><SplitButton label={startLabel} items={startItems} disabled={busy} onclick={press(view.start)} /></div>
 							</section>
 						</PanelSection>
 					{/if}

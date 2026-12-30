@@ -1,6 +1,6 @@
 <!--
-	One issue on a phone, top to bottom: what it is, its properties, its goal, pull requests, queue, stats, details and
-	activity, over the comment at the foot of the screen. What needs a choice or a text asks in a sheet, and the rest of what
+	One issue on a phone, top to bottom: what it is with its goal under the title, its properties, a goal's start, pull
+	requests, queue, stats, details and activity, over the comment at the foot of the screen. What needs a choice or a text asks in a sheet, and the rest of what
 	can be done is in the top bar's menu. Its behaviour is state.svelte.ts's.
 -->
 <script lang="ts">
@@ -88,6 +88,13 @@
 					{#if view.deferred}<span class={phone.tag()} data-testid="issue-deferred">deferred</span>{/if}
 				</div>
 				{#if i.archivedMs}<p class={quiet}>Archived {new Date(Number(i.archivedMs)).toLocaleString()}</p>{/if}
+				{#if view.goals.length && assistant()}
+					<div class="-mx-4 border-t border-border">
+						{#each view.goals as g (g.id)}
+							<PhoneRow title="Goal: {g.title}" sub={[goalWords(g.state), compact(g.stats, Date.now())].filter(Boolean).join(' · ')} href="{resolve('/local/goal')}?id={encodeURIComponent(g.id)}" />
+						{/each}
+					</div>
+				{/if}
 				<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
 				<div {@attach fences} class="anvil-markdown [overflow-wrap:anywhere]" data-testid="issue-body">{@html got.bodyHtml}</div>
 				{#if i.replaces}<p class={quiet} data-testid="issue-replaces">Was: {i.replaces}</p>{/if}
@@ -104,13 +111,10 @@
 				{/if}
 			</section>
 
-			{#if (view.goals.length || view.startable) && assistant()}
+			{#if view.startable && assistant()}
 				<section class={section} aria-label="Goal">
 					{@render head('Goal')}
-					{#each view.goals as g (g.id)}
-						<PhoneRow title={g.title} sub={[goalWords(g.state), compact(g.stats, Date.now())].filter(Boolean).join(' · ')} href="{resolve('/local/goal')}?id={encodeURIComponent(g.id)}" />
-					{/each}
-					{#if view.startable}<div class="px-4 pt-1 pb-4"><button type="button" class="{phone.btn('primary')} w-full" aria-haspopup="dialog" onclick={view.choose}>{startWords}</button></div>{/if}
+					<div class="px-4 pt-1 pb-4"><button type="button" class="{phone.btn('primary')} w-full" aria-haspopup="dialog" onclick={view.choose}>{startWords}</button></div>
 				</section>
 			{/if}
 

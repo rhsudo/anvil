@@ -5,7 +5,7 @@
 	issue filed on Forgejo before Anvil stopped filing links there. Its corrections are a count on it. Done
 	issues are only in the list: its Done tab shows the last 14 days, the latest first, unless asked for all or searched,
 	and a board search that matches some links there. An open idea is in the first column, parked issues wait behind the
-	lane's "n parked", and a lane with nothing in a column is only its row. A card opens its goal, else its issue.
+	lane's "n parked", and a lane with nothing in a column is only its row. A card opens its issue, else its goal (a lane's).
 	Each repository folds, and in it each lane (Anvil's own, in the reader's order, empty ones too, no lane last); folds are
 	remembered. A lane's row shows its goal's first line, done of total, its age and its lead time; its menu renames it,
 	edits its goal or archives it, and it moves by drag or Alt+Up/Down. Archived lanes wait in a fold with Restore, and
@@ -146,7 +146,7 @@
 {/snippet}
 
 {#snippet toGoal(c: Card)}
-	<!-- Its page starts the setup, with the CLI the reader picks; one in setup is on its goal's page. -->
+	<!-- Its page starts the setup, with the CLI the reader picks; one in setup has its goal on its page. -->
 	{#if c.goal?.progress === 'setup'}
 		<span class="pt-0.5 text-[12px] whitespace-nowrap text-muted-foreground">Being set up</span>
 	{:else}
