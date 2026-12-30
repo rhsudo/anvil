@@ -3587,13 +3587,19 @@ pub struct ViewSize {
     pub rows: u16,
     /// This view was used last, so the size is its own.
     pub in_charge: bool,
+    /// How many of this view's inputs (`Input::Bytes`) the session's helper has taken.
+    pub received: u64,
 }
 
 impl ViewSize {
     /// As the page reads it, over the WebSocket and the app's IPC alike.
     pub fn json(&self) -> String {
-        serde_json::json!({ "size": [self.cols, self.rows], "inCharge": self.in_charge })
-            .to_string()
+        serde_json::json!({
+            "size": [self.cols, self.rows],
+            "inCharge": self.in_charge,
+            "received": self.received,
+        })
+        .to_string()
     }
 }
 
@@ -3761,20 +3767,22 @@ async fn view(
         id: id.clone(),
         n,
     };
-    let tell = async |now: Told| match now.size {
+    let mut received = 0;
+    let tell = async |now: Told, received: u64| match now.size {
         Some((cols, rows)) => {
             let size = ViewSize {
                 cols,
                 rows,
                 in_charge: now.in_charge,
+                received,
             };
             out.send(Output::Size(size)).await.is_ok()
         }
         None => true,
     };
     loop {
-        let drawn = *told.borrow_and_update();
-        if !tell(drawn).await {
+        let mut drawn = *told.borrow_and_update();
+        if !tell(drawn, received).await {
             return;
         }
         let Some((mut lines, mut write)) = helper_view(&helper, &id).await else {
@@ -3793,6 +3801,13 @@ async fn view(
                     n = write.write(&unsent), if !unsent.is_empty() => {
                         let Ok(n) = n else { return };
                         unsent.drain(..n);
+                        if unsent.is_empty() {
+                            received += 1;
+                            // With the size last told: a newer one comes only with the screen drawn at it.
+                            if !tell(drawn, received).await {
+                                return;
+                            }
+                        }
                         continue;
                     }
                     changed = told.changed(), if unsent.is_empty() => {
@@ -3804,7 +3819,8 @@ async fn view(
                         if now.change != drawn.change {
                             break;
                         }
-                        if !tell(now).await {
+                        drawn = now;
+                        if !tell(drawn, received).await {
                             return;
                         }
                         continue;

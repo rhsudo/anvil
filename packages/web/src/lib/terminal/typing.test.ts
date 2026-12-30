@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bytesOf, edit, keyOf, paste, withCtrl } from './typing.ts';
+import { bytesOf, edit, keyOf, paste, unsent, withCtrl } from './typing.ts';
 
 /** What the program is sent as the text box goes through `texts`, from the prototype's log on an iPhone. */
 function sent(texts: string[], shell = false) {
@@ -51,4 +51,18 @@ void test("a keyboard's own keys send what the row's do, and its letters go to t
 	assert.equal(keyOf({ ...held, key: 'd', ctrlKey: true }), '\x04');
 	for (const key of ['a', 'Backspace', 'Shift', 'Control']) assert.equal(keyOf({ ...held, key }), undefined, key);
 	assert.equal(keyOf({ ...held, key: 'v', metaKey: true }), undefined);
+});
+
+void test('what is on its way reads as it was typed', () => {
+	assert.equal(unsent([], false), '');
+	assert.equal(unsent(['r', 'e', 'flect', '\r'], false), 'reflect ⏎');
+	assert.equal(unsent(['one', '\r', 'two words', '\r'], false), 'one ⏎ two words ⏎');
+	assert.equal(unsent(['\x1b', '\x1b[Z', '\x1b[A', '\x03', '\x1b\r', '\x15'], false), 'Esc ⇧Tab ↑ ^C New line ^U');
+	assert.equal(unsent([paste('a\nb', true)], false), 'a ⏎ b');
+	// A delete takes back a letter on its way; one that already went, or a key, it can't.
+	assert.equal(unsent(['Right', '\x7f'.repeat(5) + 'Write'], false), 'Write');
+	assert.equal(unsent(['a', '\x7f\x7f'], false), '⌫');
+	assert.equal(unsent(['a', '\r', '\x7f'], false), 'a ⏎ ⌫');
+	assert.equal(unsent(['ok👨‍👩‍👧', '\x7f'], false), 'ok');
+	assert.equal(unsent(['ok👍🏽', '\x7f'], true), 'ok👍');
 });

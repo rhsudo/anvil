@@ -187,7 +187,7 @@ flowchart TD
 ```
 
 - *What a view says*: `{"resize":[cols,rows],"used":true}`, either alone too. Only the reader's own act is a use: opening the view, a click, a key, a paste. The bytes a terminal sends don't count, since it answers programs by itself. A view that reconnects says it was used only if it was in charge.
-- *What it is told*: `{"size":[cols,rows],"inCharge":bool}`, as it connects and at each change, in the same ordered stream as the output (a text frame; in the app, a `Frame::Size`). After a new size come a reset and the whole screen drawn at it: the view takes a new `attach` from the helper, once the old one has taken every key.
+- *What it is told*: `{"size":[cols,rows],"inCharge":bool,"received":n}`, as it connects, at each change and as the helper takes an input (`n` counts this connection's, so a page knows which of what it sent is still on its way), in the same ordered stream as the output (a text frame; in the app, a `Frame::Size`). After a new size come a reset and the whole screen drawn at it: the view takes a new `attach` from the helper, once the old one has taken every key.
 - *Decided in Anvil, not in the helper*: a changed helper protocol would make every update stop the running sessions (`pty::PROTOCOL`). Only the server resizes, so two views can't undo each other. It stores the size (`terminals.cols`, `rows`), since the helper never reports it: a restarted Anvil tells the first view that comes back, whichever that is, and a resumed session starts at it.
 - *A view that vanishes*: a locked phone closes nothing, so the WebSocket is pinged every 5 s and dropped after 15 s of silence.
 - *Claude Code* redraws its prompt a few rows off after a new size; the view in charge, and only it, sends Ctrl+L once.
@@ -238,8 +238,11 @@ holds the line being typed, and each change becomes "delete back to where the tw
   slows by time (0.998 per ms, an iPhone's own), not by frame, or it would stop twice as soon on a 120 Hz screen.
 - **A hidden page lets go of the session at once**, so the computer gets its size back, and connects again as it shows. A
   network can also go without a word: when typing has had no answer for 3 s, the page asks Anvil, and drops the
-  connection if it doesn't answer. Letters typed until then can be lost: they aren't sent again, since Anvil may have
-  had them, and a command typed twice is worse.
+  connection if it doesn't answer.
+- **What is on its way shows after half a second** ("Sending: reflect ⏎"), until the session's helper has taken it (the
+  view's `received`); output that arrives proves nothing. What still was as a connection ended shows as "May not have
+  arrived" until the reader dismisses it: it isn't sent again, since Anvil may have had it, and a command typed twice is
+  worse. Both strips show what was typed, a password at a prompt that doesn't echo included.
 - **While it reconnects, letters wait in the box and Return and the keys do nothing**, so nothing is sent unseen.
 - **Short notices lie over the terminal**: one that took its room would change the session's size on every screen.
 

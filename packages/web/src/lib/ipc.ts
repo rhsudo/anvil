@@ -8,7 +8,7 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 export type Message =
 	| ArrayBuffer
 	| { head: { status: number; headers: [string, string][] } }
-	| { size: [cols: number, rows: number]; inCharge: boolean }
+	| { size: [cols: number, rows: number]; inCharge: boolean; received: number }
 	| { end: true }
 	| { error: string };
 

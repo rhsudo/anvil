@@ -2584,13 +2584,16 @@ async fn say(s: &mut Socket, what: Value) {
 
 /// Reads until the view is told this size and gets the screen drawn anew at it; returns all output on the way.
 async fn drawn_at(s: &mut Socket, size: (u16, u16), in_charge: bool) -> String {
-    let want = json!({ "size": [size.0, size.1], "inCharge": in_charge });
+    let want = (json!([size.0, size.1]), json!(in_charge));
     let mut seen = String::new();
     let mut told = false;
     let read = async {
         while let Some(Ok(m)) = s.next().await {
             match m {
-                Message::Text(t) => told = serde_json::from_str::<Value>(&t).unwrap() == want,
+                Message::Text(t) => {
+                    let mut t: Value = serde_json::from_str(&t).unwrap();
+                    told = (t["size"].take(), t["inCharge"].take()) == want;
+                }
                 Message::Binary(b) => {
                     seen.push_str(&String::from_utf8_lossy(&b));
                     if told && b.starts_with(b"\x1bc") {
@@ -2606,7 +2609,7 @@ async fn drawn_at(s: &mut Socket, size: (u16, u16), in_charge: bool) -> String {
         .await
         .is_err()
     {
-        panic!("never drawn at {want}; saw {seen:?}");
+        panic!("never drawn at {want:?}; saw {seen:?}");
     }
     seen
 }
@@ -2673,6 +2676,37 @@ async fn the_view_used_last_sets_the_sessions_size() {
     say(&mut mac, json!({ "resize": [0, 0] })).await;
     let (told, _) = within_a_second(&mut phone).await;
     assert!(told.is_empty(), "{told:?}");
+}
+
+#[tokio::test]
+async fn a_view_is_told_how_much_of_its_input_was_passed_on() {
+    pty_or_skip!();
+    let (_dir, base, id) = sized().await;
+    let mut s = view(&base, &id).await;
+    say(&mut s, json!({ "resize": [100, 30], "used": true })).await;
+    let (told, _) = within_a_second(&mut s).await;
+    assert_eq!(told.last().unwrap()["received"], 0, "{told:?}");
+
+    type_in(&mut s, "a").await;
+    say(&mut s, json!({ "used": true })).await;
+    type_in(&mut s, "bc").await;
+    let (told, _) = within_a_second(&mut s).await;
+    let received: Vec<_> = told.iter().map(|t| t["received"].clone()).collect();
+    assert_eq!(received, [1, 2], "inputs, not bytes or sizes: {told:?}");
+
+    // It goes on counting where the view is drawn anew.
+    say(&mut s, json!({ "resize": [90, 25] })).await;
+    drawn_at(&mut s, (90, 25), true).await;
+    type_in(&mut s, "d").await;
+    let (told, _) = within_a_second(&mut s).await;
+    let want = json!({ "size": [90, 25], "inCharge": true, "received": 3 });
+    assert_eq!(told, [want]);
+
+    // Each view hears of its own.
+    let mut other = view(&base, &id).await;
+    say(&mut other, json!({ "resize": [90, 25] })).await;
+    let (told, _) = within_a_second(&mut other).await;
+    assert_eq!(told.last().unwrap()["received"], 0, "{told:?}");
 }
 
 #[tokio::test]

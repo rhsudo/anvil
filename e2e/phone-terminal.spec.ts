@@ -535,8 +535,7 @@ test('text is copied out of the terminal', async ({ page }) => {
 
 test('a lost connection comes back to the same session', async ({ page, context }) => {
 	test.setTimeout(120_000);
-	let sockets = 0;
-	page.on('websocket', (ws) => ws.url().includes('/terminal/') && sockets++);
+	const its = await link(page);
 	const id = await shell(page);
 	await open(page, id);
 	await line(page, 'for i in $(seq 1 300); do echo "line $i."; done; sleep 4; echo printed-meanwhile');
@@ -550,11 +549,11 @@ test('a lost connection comes back to the same session', async ({ page, context 
 	await show(page, false);
 	await expect(reconnecting(page)).toBeVisible();
 	await page.waitForTimeout(5000);
-	expect(sockets, 'a hidden page stays away').toBe(1);
+	expect(its.sockets, 'a hidden page stays away').toBe(1);
 	await show(page, true);
 	await expect(reconnecting(page)).toHaveCount(0);
-	expect(sockets).toBe(2);
-	expect(await first()).toBe(place);
+	expect(its.sockets).toBe(2);
+	await expect.poll(first).toBe(place);
 	await button(page, 'Latest').tap();
 	await expect(screen(page)).toContainText('printed-meanwhile');
 
@@ -567,13 +566,13 @@ test('a lost connection comes back to the same session', async ({ page, context 
 	await expect(screen(page)).toContainText('back-2');
 
 	// Gone without a word: typing gets no answer, and neither does Anvil.
-	const before = sockets;
-	await line(page, 'stty -echo; cat >/dev/null');
-	await page.waitForTimeout(500);
+	const before = its.sockets;
+	its.deaf = true;
 	await page.route('**/anvil.v1.TerminalService/MarkTerminalSeen', (r) => r.abort());
 	await page.keyboard.type('unanswered');
-	await expect.poll(() => sockets, { timeout: 15_000 }).toBeGreaterThan(before);
+	await expect.poll(() => its.sockets, { timeout: 15_000 }).toBeGreaterThan(before);
 	await expect(reconnecting(page)).toHaveCount(0);
+	await expect(page.getByRole('alert')).toContainText('May not have arrived: unanswered');
 	await page.unroute('**/anvil.v1.TerminalService/MarkTerminalSeen');
 	await expect(page, 'never the password').toHaveURL(url(id));
 
@@ -747,4 +746,76 @@ test('what a session asks for opens from its page', async ({ page }) => {
 
 	for (const id of [setup, writer, ...sessions]) await api(page, 'TerminalService/CancelSession', { id });
 	for (const path of [own, dir]) await api(page, 'LocalService/RemoveRepo', { path });
+});
+
+/** The terminal's connections, as a phone's can be: `delay` ms each way, or dead without a word until the next one (`deaf`). Call it before the page opens the session. */
+async function link(page: Page) {
+	const its = { sockets: 0, delay: 0, deaf: false, typed: '' };
+	await page.routeWebSocket(/\/terminal\//, (ws) => {
+		its.sockets++;
+		its.deaf = false;
+		const server = ws.connectToServer();
+		ws.onMessage((m) => {
+			if (its.deaf) return;
+			if (typeof m !== 'string') its.typed += m.toString();
+			setTimeout(() => server.send(m), its.delay);
+		});
+		server.onMessage((m) => void (its.deaf || setTimeout(() => ws.send(m), its.delay)));
+	});
+	return its;
+}
+const said = async (page: Page) => (await screen(page).innerText()).match(/you said: \w+/g);
+
+test('on a slow connection what is typed shows as sending until Anvil has it', async ({ page }) => {
+	await agents(page);
+	const its = await link(page);
+	const id = await start(page, repo(), {});
+	await open(page, id);
+	const sending = page.getByRole('status').filter({ hasText: 'Sending:' });
+	// Fast: never there, not even for a moment.
+	await page.evaluate(() => {
+		const seen = Object.assign(window, { flashed: false });
+		new MutationObserver(() => (seen.flashed ||= document.body.innerText.includes('Sending:'))).observe(document.body, { subtree: true, childList: true, characterData: true });
+	});
+	await line(page, 'fast');
+	await expect.poll(() => said(page)).toEqual(['you said: fast']);
+	await page.waitForTimeout(700);
+	expect(await page.evaluate(() => (window as unknown as { flashed: boolean }).flashed)).toBe(false);
+
+	its.delay = 1500;
+	its.typed = '';
+	await line(page, 'reflect');
+	await expect(sending).toHaveText('Sending: reflect ⏎');
+	await fits(page, 'a session on a slow connection');
+	await expect(sending).toHaveCount(0);
+	await expect.poll(() => said(page)).toEqual(['you said: fast', 'you said: reflect']);
+	expect(its.typed.replaceAll('\f', '')).toBe('reflect\r');
+	await ok(page, 'TerminalService/StopTerminal', { id });
+});
+
+test('what may not have arrived is shown, not sent again', async ({ page, context }) => {
+	await agents(page);
+	const its = await link(page);
+	const id = await start(page, repo(), {});
+	await open(page, id);
+	await line(page, 'had');
+	await expect.poll(() => said(page)).toEqual(['you said: had']);
+	await page.waitForTimeout(500);
+	its.typed = '';
+	its.deaf = true;
+	await line(page, 'gone');
+	await context.setOffline(true);
+	await expect(reconnecting(page)).toBeVisible();
+	await context.setOffline(false);
+	await expect(reconnecting(page)).toHaveCount(0);
+	const unsure = page.getByRole('alert').filter({ hasText: 'May not have arrived:' });
+	await expect(unsure.getByRole('paragraph')).toHaveText('May not have arrived: gone ⏎');
+	await fits(page, 'a session that may have lost what was typed');
+	await page.waitForTimeout(1000);
+	expect(its.typed, 'nothing is sent again').not.toContain('gone');
+	await button(page, 'Dismiss').tap();
+	await expect(unsure).toHaveCount(0);
+	await line(page, 'next');
+	await expect.poll(() => said(page)).toEqual(['you said: had', 'you said: next']);
+	await ok(page, 'TerminalService/StopTerminal', { id });
 });

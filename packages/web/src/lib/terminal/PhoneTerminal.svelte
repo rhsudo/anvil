@@ -10,7 +10,7 @@
 	import { aboveKeyboard } from '#lib/phone.svelte.ts';
 	import { drag } from './drag.ts';
 	import type { SessionPage } from './session.svelte.ts';
-	import { bytesOf, edit, KEYS, keyOf, paste, withCtrl } from './typing.ts';
+	import { bytesOf, edit, KEYS, keyOf, paste, unsent, withCtrl } from './typing.ts';
 	import { TerminalView } from './view.svelte.ts';
 
 	let { session }: { session: SessionPage } = $props();
@@ -27,6 +27,9 @@
 	let pasteFailed = $state(false);
 	/** Typed while the connection is away: it waits in the box, and goes in as it is back. */
 	let kept = $state('');
+	const shell = $derived(session.s?.kind === 'shell');
+	const sending = $derived(unsent(view.sending, shell));
+	const unsure = $derived(unsent(view.unsure, shell));
 
 	onMount(() => {
 		const end = view.mount(screen, { fontSize: session.textSize, phone: true });
@@ -54,7 +57,7 @@
 	function follow() {
 		// A dictated line's end is a Return, which waits for the reader.
 		if (kept && view.live && !view.bracketed()) box.value = box.value.replaceAll('\n', ' ');
-		const change = edit(sent, box.value, session.s?.kind === 'shell');
+		const change = edit(sent, box.value, shell);
 		kept = view.live ? '' : change.text;
 		if (!view.live) return void (ctrl = false);
 		if (ctrl && change.text) {
@@ -143,6 +146,13 @@
 		<div class="absolute inset-x-0 top-0">
 			{#if view.reconnecting}
 				<p role="status" class="{said} border-b border-border bg-background text-[var(--ds-warning)]">Reconnecting…{#if kept} Goes in once it is back: <span class="font-code text-foreground [overflow-wrap:anywhere]">{kept}</span>{/if}</p>
+			{/if}
+			{#if sending}<p role="status" class="{said} max-h-24 overflow-y-auto border-b border-border bg-background text-muted-foreground">Sending: <span class="font-code text-foreground [overflow-wrap:anywhere]">{sending}</span></p>{/if}
+			{#if unsure}
+				<div class="flex items-center gap-2 border-b border-border bg-background px-3 py-1.5 font-sans text-[14px]" role="alert">
+					<p class="max-h-24 min-w-0 flex-1 overflow-y-auto text-[var(--ds-warning)]">May not have arrived: <span class="font-code text-foreground [overflow-wrap:anywhere]">{unsure}</span></p>
+					<button type="button" class={phone.btn('default', true)} onmousedown={keep} onclick={() => (view.unsure = [])}>Dismiss</button>
+				</div>
 			{/if}
 			{#if pasteFailed}<p role="alert" class="{said} border-b border-border bg-background text-[var(--ds-danger)]">Could not read the clipboard. Tap Paste again and allow it.</p>{/if}
 			{#if view.copied}

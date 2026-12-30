@@ -25,6 +25,10 @@ export class TerminalView {
 	reconnecting = $state(false);
 	/** What the program copied, where only the reader's tap may write the clipboard (`mount`'s `phone`). */
 	copied = $state('');
+	/** What the reader typed (`type`) that Anvil hasn't said it took, once that takes a moment. */
+	sending = $state.raw<string[]>([]);
+	/** What was still on its way as a connection ended: it may have arrived or not. The reader's to dismiss. */
+	unsure = $state.raw<string[]>([]);
 	/** The session has the size of another view, which isn't this one's. */
 	elsewhere = $state(false);
 	/** Shows the view: connects the first time, else takes the session over, as any opening does. */
@@ -96,8 +100,27 @@ export class TerminalView {
 		/** Connections in a row that opened and closed without a byte: the helper cannot attach the session. */
 		let empty = 0;
 		const encoder = new TextEncoder();
-		const send = (data: string | Uint8Array<ArrayBuffer>) => {
-			if (ws?.readyState === WebSocket.OPEN) ws.send(data);
+		/** The inputs Anvil hasn't said it took, oldest first: the reader's, and what xterm answers by itself (no `typed`). */
+		let waiting: { typed: string; at: number }[] = [];
+		/** How many it took on this connection. */
+		let taken = 0;
+		let late: ReturnType<typeof setTimeout> | undefined;
+		/** Once shown, they stay until none waits: a strip that came and went with each letter would flicker. */
+		const showWaiting = () => {
+			clearTimeout(late);
+			const typed = waiting.filter((w) => w.typed);
+			const wait = typed.length && !this.sending.length ? typed[0].at + 500 - Date.now() : 0;
+			if (wait > 0) late = setTimeout(showWaiting, wait);
+			else this.sending = typed.map((w) => w.typed);
+		};
+		const send = (data: string | Uint8Array<ArrayBuffer>, typed = '') => {
+			const open = ws?.readyState === WebSocket.OPEN;
+			// Typed into a connection that is closing, it waits too, and `lost` says so.
+			if (typeof data !== 'string' && (open || typed)) {
+				waiting.push({ typed, at: Date.now() });
+				if (typed) showWaiting();
+			}
+			if (open) ws!.send(data);
 		};
 
 		/** The size this view has room for: the last one it had while its box isn't drawn. */
@@ -114,7 +137,12 @@ export class TerminalView {
 		};
 		const drawn = () => box.querySelector<HTMLElement>('.xterm-screen')!;
 		const shrink = () => (this.scale = this.elsewhere ? Math.min(1, box.clientWidth / drawn().offsetWidth, box.clientHeight / drawn().offsetHeight) : 1);
-		const say = (used: boolean) => send(JSON.stringify({ resize: room, used }));
+		/** The room last said: `measure` runs for more than a change of the box. */
+		let saidRoom = '';
+		const say = (used: boolean) => {
+			saidRoom = String(room);
+			send(JSON.stringify({ resize: room, used }));
+		};
 		this.use = () => {
 			measure();
 			say(true);
@@ -134,6 +162,11 @@ export class TerminalView {
 			this.reconnecting = true;
 			clearTimeout(doubt);
 			doubt = undefined;
+			// Never sent again: Anvil may have had it, and a command typed twice is worse.
+			this.unsure = [...this.unsure, ...waiting.flatMap((w) => w.typed || [])];
+			waiting = [];
+			taken = 0;
+			showWaiting();
 		};
 		const again = (ms: number) => {
 			clearTimeout(retry);
@@ -182,7 +215,10 @@ export class TerminalView {
 				clearTimeout(doubt);
 				doubt = undefined;
 				if (typeof e.data === 'string') {
-					const told = JSON.parse(e.data) as { size: Size; inCharge: boolean };
+					const told = JSON.parse(e.data) as { size: Size; inCharge: boolean; received: number };
+					waiting.splice(0, told.received - taken);
+					taken = told.received;
+					showWaiting();
 					if (String(told.size) !== String(size)) resized = true;
 					size = told.size;
 					inCharge = told.inCharge;
@@ -232,10 +268,8 @@ export class TerminalView {
 		this.type = (bytes) => {
 			used();
 			term.scrollToBottom();
-			send(encoder.encode(bytes));
+			send(encoder.encode(bytes), bytes);
 			// A network can go without a word, and the socket still looks open.
-			// shortcut: letters typed until it is noticed can be lost, since sending them again could type them twice; number
-			// what is sent when that is met in use.
 			doubt ??= setTimeout(() => {
 				const asked = tries;
 				terminal.markTerminalSeen({ id }, { timeoutMs: 5000 }).then(
@@ -332,9 +366,8 @@ export class TerminalView {
 		const observer = new ResizeObserver(() => {
 			clearTimeout(resting);
 			resting = setTimeout(() => {
-				const before = String(room);
 				measure();
-				if (String(room) !== before) say(false);
+				if (String(room) !== saidRoom) say(false);
 			}, 100);
 		});
 		observer.observe(box);
@@ -349,6 +382,7 @@ export class TerminalView {
 			clearTimeout(resting);
 			clearTimeout(retry);
 			clearTimeout(doubt);
+			clearTimeout(late);
 			document.removeEventListener('visibilitychange', shown);
 			window.removeEventListener('offline', offline);
 			window.removeEventListener('online', shown);

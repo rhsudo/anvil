@@ -53,3 +53,21 @@ export function keyOf(e: { key: string; shiftKey: boolean; ctrlKey: boolean; alt
 	const name = { Tab: e.shiftKey ? 'Shift-Tab' : 'Tab', Enter: e.shiftKey ? 'New line' : 'Enter' }[e.key] ?? e.key.replace('Arrow', '');
 	return KEYS.find((k) => k.name === name)?.bytes;
 }
+
+// A paste's brackets, a key of more than one byte, a control character.
+// eslint-disable-next-line no-control-regex
+const NOT_TEXT = /(\x1b\[20[01]~|\x1b\[[A-Z]|\x1b\r|[\0-\x1f\x7f])/;
+
+/** What the program was sent, as the reader typed it: `reflect ⏎`. A delete takes back what is still in it. */
+export function unsent(inputs: string[], shell: boolean): string {
+	const typed: { text: string; key?: boolean }[] = [];
+	for (const input of inputs) {
+		for (const [i, part] of input.split(NOT_TEXT).entries()) {
+			const last = typed.at(-1);
+			if (i % 2 === 0) typed.push(...units(part, shell).map((text) => ({ text })));
+			else if (part === '\x7f' && last && !last.key) typed.pop();
+			else if (!part.startsWith('\x1b[20')) typed.push({ key: true, text: part === '\x7f' ? '⌫' : (KEYS.find((k) => k.bytes === part)?.label ?? `^${String.fromCharCode(part.charCodeAt(0) + 64)}`) });
+		}
+	}
+	return typed.map(({ text, key }, i) => (i && (key || typed[i - 1].key) ? ' ' : '') + text).join('');
+}

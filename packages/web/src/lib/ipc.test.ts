@@ -136,10 +136,10 @@ void test('a terminal view opens on the head, passes output on, and closes when 
 void test("the app's terminal view hears the session's size", () => {
 	const { socket, events, send } = fakeView();
 	send(head);
-	send({ size: [53, 20], inCharge: false });
+	send({ size: [53, 20], inCharge: false, received: 2 });
 	send(new TextEncoder().encode('drawn').buffer);
 	// The text a browser's WebSocket gets, in its place before the screen drawn at that size; the view stays open.
-	assert.deepEqual(events, ['open', 'text:{"size":[53,20],"inCharge":false}', 'message:drawn']);
+	assert.deepEqual(events, ['open', 'text:{"size":[53,20],"inCharge":false,"received":2}', 'message:drawn']);
 	assert.equal(socket.readyState, WebSocket.OPEN);
 });
 
