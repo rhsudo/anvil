@@ -637,7 +637,23 @@ impl PrService for PrSvc {
                 shown_noise: r.shown_noise,
                 whole: r.whole,
                 commit: Some(r.commit).filter(|c| !c.is_empty()),
+                since_read: r.since_read,
             })
+            .await
+            .map_err(unavailable)?
+            .map_err(app_error)?;
+        Response::ok(response)
+    }
+
+    async fn get_since_read(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetSinceReadRequest>,
+    ) -> ServiceResult<GetSinceReadResponse> {
+        let (repo, number) = pr_ref(request.to_owned_message().pr.as_option())?;
+        let response = self
+            .actor
+            .send(GetSinceRead { repo, number })
             .await
             .map_err(unavailable)?
             .map_err(app_error)?;

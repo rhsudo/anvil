@@ -31,6 +31,7 @@ use crate::review::queue::{
     ClearFilter, EditFilters, Presets, QueueActor, Resync, SetMuted, SetStarred, Snooze,
     UndoSnooze, Unsnooze, ViewAction, filters_from_proto,
 };
+use crate::review::since::GetSinceRead;
 use anvil_core::code::semantic_noise::{NO_NOISE_FILTER, NoiseFilter};
 
 fn internal(e: impl std::fmt::Display) -> ConnectError {

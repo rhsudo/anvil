@@ -22,6 +22,7 @@ use serde::Serialize;
 use sqlx::SqlitePool;
 
 use crate::proto::anvil::v1 as pb;
+use crate::review::since::{self, Reading};
 
 /// A file's changed symbols as the Changes tree nests them (the donor's `useTreeSymbols`).
 #[derive(Clone, Debug)]
@@ -261,13 +262,14 @@ pub async fn marks(
     Ok(rows.into_iter().collect())
 }
 
-/// Ticks `add` and unticks `remove`, in one transaction.
-pub async fn write(
+/// Ticks `add` and unticks `remove`, and keeps what was read of the files ticked whole, in one transaction.
+pub(crate) async fn write(
     pool: &SqlitePool,
     account: &str,
     pr_url: &str,
     add: &[String],
     remove: &[String],
+    reading: &Reading,
     at: i64,
 ) -> Result<(), sqlx::Error> {
     let mut tx = crate::begin(pool).await?;
@@ -290,5 +292,10 @@ pub async fn write(
             .execute(&mut *tx)
             .await?;
     }
+    let unmarked: Vec<&str> = remove
+        .iter()
+        .filter_map(|m| m.strip_prefix("file:"))
+        .collect();
+    since::write(&mut tx, account, pr_url, reading, &unmarked).await?;
     tx.commit().await
 }

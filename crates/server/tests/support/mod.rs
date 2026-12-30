@@ -50,6 +50,8 @@ pub struct Forge {
     pub protections: HashMap<String, Value>,
     /// How many commits each `/compare/{basehead}` holds, by `owner/name:basehead`; a missing one answers 404.
     pub compares: HashMap<String, i64>,
+    /// The commits themselves (`Commit` JSON, with `parents`), by the same key; answered before `compares`.
+    pub compare_commits: HashMap<String, Vec<Value>>,
     /// Whole diffs (`/pulls/{n}.diff`) by `owner/name#n`.
     pub diffs: HashMap<String, String>,
     /// File texts (`/raw/{path}?ref=`) by `sha:path`.
@@ -692,7 +694,11 @@ pub async fn start() -> (String, Shared) {
         .route(
             "/api/v1/repos/{owner}/{name}/compare/{*basehead}",
             get(|State(forge): State<Shared>, Path((o, r, b)): Path<(String, String, String)>| async move {
-                match forge.lock().unwrap().compares.get(&format!("{o}/{r}:{b}")) {
+                let f = forge.lock().unwrap();
+                if let Some(c) = f.compare_commits.get(&format!("{o}/{r}:{b}")) {
+                    return Json(json!({"total_commits": c.len(), "commits": c})).into_response();
+                }
+                match f.compares.get(&format!("{o}/{r}:{b}")) {
                     Some(n) => Json(json!({"total_commits": n, "commits": []})).into_response(),
                     None => (StatusCode::NOT_FOUND, Json(json!({"message": "not found"}))).into_response(),
                 }

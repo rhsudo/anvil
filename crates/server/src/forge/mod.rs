@@ -219,6 +219,14 @@ pub trait Forge {
     ) -> impl Future<Output = Result<BaseRules, ForgeError>> + Send;
     /// How many commits the base has that the head lacks; `None` when the forge cannot compare them.
     fn behind_by(&self, member: &ReviewMember) -> impl Future<Output = Option<u32>> + Send;
+    /// The commit where `sha`, once a PR's head, left the branch `base`: their merge base. `None` when the forge no
+    /// longer has the commit or can't say.
+    fn fork_point(
+        &self,
+        repo: &str,
+        base: &str,
+        sha: &str,
+    ) -> impl Future<Output = Result<Option<String>, ForgeError>> + Send;
     /// The merge readiness the forge's rules give the PR.
     fn readiness(
         &self,

@@ -1,6 +1,6 @@
 //! The only module that talks to `forgejo_api`. An API bump touches this file alone.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use anvil_core::host_access::HostFailure;
 use anvil_core::host_actors::is_automation;
@@ -947,6 +947,76 @@ pub async fn behind_by(forgejo: &Forgejo, member: &ReviewMember) -> Option<u32> 
         .await
         .ok()?;
     compare.total_commits.map(|n| n.max(0) as u32)
+}
+
+/// More places than this where commits meet the base are not told apart.
+const FORK_CANDIDATES: usize = 8;
+
+/// The merge base of the branch `base` and `sha`, a commit that was a PR's head. Forgejo names one only for a PR's head
+/// now, so it is worked out: the parents of the commits `sha` has over `base` that are not among them are all on `base`,
+/// and the one that holds every other is the merge base. `None` when that can't be told.
+pub async fn fork_point(
+    forgejo: &Forgejo,
+    repo: &str,
+    base: &str,
+    sha: &str,
+) -> Result<Option<String>, HostFailure> {
+    let (owner, name) = split(repo);
+    // The commits `to` has over `from`; none when Forgejo lacks a side.
+    let over = async |from: &str, to: &str| {
+        let query = forgejo_api::structs::RepoCompareDiffQuery {
+            verification: Some(false),
+            files: Some(false),
+        };
+        match forgejo
+            .repo_compare_diff(owner, name, &format!("{from}...{to}"), query)
+            .await
+            .map_err(classify)
+        {
+            Ok(c) => Ok(Some(c)),
+            Err(HostFailure::NotFound) => Ok(None),
+            Err(e) => Err(e),
+        }
+    };
+    let Some(compare) = over(base, sha).await? else {
+        return Ok(None);
+    };
+    let commits = compare.commits.unwrap_or_default();
+    // A list cut short would name a commit of the PR's own as its fork point.
+    if compare.total_commits != Some(commits.len() as i64) {
+        return Ok(None);
+    }
+    let own: HashSet<&str> = commits.iter().filter_map(|c| c.sha.as_deref()).collect();
+    let mut outside: Vec<&str> = Vec::new();
+    for parent in commits.iter().flat_map(|c| c.parents.iter().flatten()) {
+        if let Some(p) = parent.sha.as_deref()
+            && !own.contains(p)
+            && !outside.contains(&p)
+        {
+            outside.push(p);
+        }
+    }
+    if outside.len() > FORK_CANDIDATES {
+        return Ok(None);
+    }
+    let mut outside = outside.into_iter();
+    let Some(mut fork) = outside.next() else {
+        return Ok(None);
+    };
+    let holds = async |from: &str, to: &str| {
+        let ahead = over(from, to).await?.and_then(|c| c.total_commits);
+        Ok::<_, HostFailure>(ahead == Some(0))
+    };
+    for other in outside {
+        if holds(fork, other).await? {
+            continue;
+        }
+        if !holds(other, fork).await? {
+            return Ok(None);
+        }
+        fork = other;
+    }
+    Ok(Some(fork.to_owned()))
 }
 
 /// The donor's readiness fields from what Forgejo reports: `mergeable`, the combined status, the official approvals

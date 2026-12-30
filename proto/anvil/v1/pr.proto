@@ -18,6 +18,9 @@ service PrService {
   // Matches moved code across the PR's files, once per head; answers when done. Files then ask for their parts with
   // `moves` set to get their notes.
   rpc GetMoves(GetMovesRequest) returns (GetMovesResponse);
+  // Each file against what the reader last read of it: by its last Viewed mark or their last submitted review,
+  // whichever is later.
+  rpc GetSinceRead(GetSinceReadRequest) returns (GetSinceReadResponse);
   // The Summary tab: the description rendered and sanitized, then one timeline of pushes, reviews, comments and
   // events, oldest first. Cached per head and update time.
   rpc GetSummary(GetSummaryRequest) returns (GetSummaryResponse);
@@ -151,6 +154,8 @@ message GetFilePartsRequest {
   bool whole = 10; // a renamed file with its contents unchanged: show the file whole, as one hunk of context
   // A commit of the PR (full sha): the file's diff in that commit, against its first parent. Quiet and moves are off.
   string commit = 11;
+  // Compare the file with what the reader last read of it (`since`, `DiffHunk.read_before`). Ignored with `commit`.
+  bool since_read = 12;
 }
 
 // Which quiet changes are hidden. Formatting covers whitespace.
@@ -214,6 +219,35 @@ message DiffHunk {
   repeated string quiet_lines = 15;
   repeated string moved_lines = 16;
   repeated MoveNote move_notes = 17;
+  // With `since_read`: nothing in the hunk changed since the reader read it. False when that isn't known.
+  bool read_before = 18;
+  repeated TakenBack taken_back = 19; // lines the reader read here that the hunk no longer shows
+}
+
+// Lines of the change the reader read that were taken back since.
+message TakenBack {
+  uint32 line = 1; // the new line they sat right above, or the first of those in their place
+  uint32 restored = 2; // how many new lines are in their place
+  repeated string lines = 3; // as they were read; empty when a deletion was taken back
+}
+
+// One file against what the reader last read of it.
+message SinceRead {
+  string path = 1;
+  // never-read | new (never read, and not in the PR when the reader last read any of it) | unchanged | changed |
+  // not-known (every hunk counts as new)
+  string status = 2;
+  string why = 3; // with not-known: the reason, in words
+  uint32 added = 4; // with changed: lines added and deleted since
+  uint32 deleted = 5;
+  repeated TakenBack taken_back = 6; // changes taken back that no hunk shows; in GetFilePartsResponse only
+}
+
+message GetSinceReadRequest {
+  PrRef pr = 1;
+}
+message GetSinceReadResponse {
+  repeated SinceRead files = 1; // every file of the PR, in its order
 }
 
 message DiffGapBar {
@@ -243,6 +277,7 @@ message GetFilePartsResponse {
   string outline_summary = 4; // "Changes 2 functions and 1 class"
   ViewedState viewed = 5;
   FileNoise noise = 6; // with structure, for a file the classifier read
+  SinceRead since = 7; // with `since_read`
 }
 
 // A file's quiet changes, under the request's filter.

@@ -53,6 +53,7 @@ mod repositories;
 mod search;
 mod session_tools;
 mod settings;
+mod since_read;
 mod socket;
 mod stalled_model;
 mod stats;

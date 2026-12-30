@@ -777,6 +777,16 @@ impl super::Forge for LocalForge {
             .ok()
     }
 
+    async fn fork_point(
+        &self,
+        repo: &str,
+        base: &str,
+        sha: &str,
+    ) -> Result<Option<String>, ForgeError> {
+        let base = format!("refs/heads/{base}");
+        Ok(git(&path_of(repo)?, &["merge-base", &base, sha]).await.ok())
+    }
+
     /// What the queue and the PR page show of the gates they can see: approval and WIP. The actor's gates decide the
     /// merge.
     fn readiness(

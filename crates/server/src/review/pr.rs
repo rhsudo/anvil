@@ -43,6 +43,7 @@ use anvil_core::diff::quiet_changes::quiet_header;
 use anvil_core::diff::show_scope::{
     SCOPE_CONTEXT_BUDGET, SCOPE_JOIN_LINES, ShownScope, show_scope_plan,
 };
+use anvil_core::diff::since_read::CantTell;
 use anvil_core::host_access::{HostFailure, access_message};
 use anvil_core::local::checks::RunState;
 use anvil_core::markdown::Links;
@@ -64,6 +65,7 @@ use crate::proto::anvil::v1 as pb;
 use crate::review::fix_check::Fixer;
 use crate::review::moves::{self, PrMoves};
 use crate::review::queue::{Account, MarkRead, QueueActor, convert};
+use crate::review::since::{self, Compared, ComparedFiles, GetSinceRead, Reading, ReviewAt, Since};
 use crate::review::viewed::{self, FileOutline, file_outline, symbol_rows, viewed_state};
 use crate::{casts, requests};
 use anvil_core::code::moved_marks::{MoveMark, move_marks};
@@ -113,6 +115,9 @@ pub struct PrActor {
     commits: HashMap<(String, u64, String), Arc<Loaded>>,
     /// The PR's commit list by PR url, with the head it was read at.
     commit_lists: HashMap<String, (String, Arc<Vec<PrCommit>>)>,
+    /// By `owner/name#index`: each file against what was read of it, and the reader's last submitted review.
+    pub(super) since: HashMap<String, ComparedFiles>,
+    pub(super) reviewed: HashMap<String, ReviewAt>,
 }
 
 impl PrActor {
@@ -138,6 +143,8 @@ impl PrActor {
             summaries: HashMap::new(),
             commits: HashMap::new(),
             commit_lists: HashMap::new(),
+            since: HashMap::new(),
+            reviewed: HashMap::new(),
         }
     }
 }
@@ -156,6 +163,7 @@ requests!(PrActor, Call {
     GetFileParts => Result<pb::GetFilePartsResponse, AppError>, timeout = INFINITY;
     SetViewed => Result<pb::SetViewedResponse, AppError>, timeout = INFINITY;
     GetMoves => Result<pb::GetMovesResponse, AppError>, timeout = INFINITY;
+    GetSinceRead => Result<pb::GetSinceReadResponse, AppError>, timeout = INFINITY;
     GetSummary => Result<pb::GetSummaryResponse, AppError>, timeout = INFINITY;
     GetCommits => Result<pb::GetCommitsResponse, AppError>, timeout = INFINITY;
     GetCommit => Result<pb::GetCommitResponse, AppError>, timeout = INFINITY;
@@ -209,7 +217,12 @@ pub(crate) async fn source(forges: &Handle<Forges>, repo: &str) -> Result<Src, A
 }
 
 /// A file's text at `sha` (for a local review, a commit or a working-tree or index token).
-async fn read_text(f: &Src, repo: &str, path: &str, sha: &str) -> Result<String, AppError> {
+pub(super) async fn read_text(
+    f: &Src,
+    repo: &str,
+    path: &str,
+    sha: &str,
+) -> Result<String, AppError> {
     match f {
         Src::Forge(f) => f.raw_file(repo, path, sha).await.map_err(host_error(repo)),
         Src::Local(r) => local::read_text(r, path, sha).await,
@@ -318,7 +331,7 @@ fn commit_file_marks(
 }
 
 /// The PR's Viewed marks for the signed-in account; none before sign-in.
-async fn marks_of(
+pub(super) async fn marks_of(
     queue: &Handle<QueueActor>,
     pool: &SqlitePool,
     pr_url: &str,
@@ -422,6 +435,8 @@ pub struct View<'a> {
     pub noise: &'a [NoiseBlock],
     pub filter: NoiseFilter,
     pub shown_noise: &'a [String],
+    /// The file against what the reader read of it, when asked for.
+    pub(crate) since: Option<&'a Since>,
 }
 
 fn reveal_of(r: &pb::DefinitionReveal) -> DefinitionReveal {
@@ -643,6 +658,10 @@ pub fn file_parts(
         .map(|b| (block_key(b.old_start, b.new_start), b.kind))
         .collect();
     let moved = moved_line_keys(marks);
+    let (since_here, _) = view
+        .since
+        .map(|s| since::split(file, s))
+        .unwrap_or_default();
     let name = file.filename.rsplit('/').next().unwrap_or(&file.filename);
     let line = |n: i64| u32::try_from(n).unwrap_or(0);
     parts
@@ -685,7 +704,11 @@ pub fn file_parts(
                             })
                         })
                     });
+                    let (read_before, taken_back) =
+                        since::hunk_since(view.since, &since_here, &hunk);
                     pb::diff_part::Part::Hunk(Box::new(pb::DiffHunk {
+                        read_before,
+                        taken_back,
                         key,
                         range_label: range.label,
                         range_spoken: range.spoken,
@@ -837,6 +860,8 @@ pub struct GetFileParts {
     pub whole: bool,
     /// One of the PR's commits (full sha): the file in that commit's diff. Quiet and moves are off.
     pub commit: Option<String>,
+    /// Compare it with what the reader last read of it. Not with `commit`.
+    pub since_read: bool,
 }
 
 /// What a request worked out off the actor: the PR, the file, its after lines, its structure, and what to cache.
@@ -855,6 +880,10 @@ struct Read {
     noise: Option<Arc<Vec<NoiseBlock>>>,
     /// Blocks classified by this request, to cache.
     classified: Option<Option<Arc<Vec<NoiseBlock>>>>,
+    since: Option<Since>,
+    /// The comparison and the review read by this request, to cache.
+    compared: Option<Compared>,
+    reviewed: Option<ReviewAt>,
 }
 
 pub struct SetViewed {
@@ -1179,7 +1208,18 @@ impl PrActor {
             let at = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as i64);
-            viewed::write(&pool, &account, &loaded.member.url, &add, &remove, at).await?;
+            // The reader saw that commit's change only: the file as the PR has it isn't read.
+            let none = Reading::default();
+            viewed::write(
+                &pool,
+                &account,
+                &loaded.member.url,
+                &add,
+                &remove,
+                &none,
+                at,
+            )
+            .await?;
             let marks = commit_file_marks(&marks, &sha);
             let files = msg
                 .paths
@@ -1317,6 +1357,7 @@ impl HandleCall<GetFileParts> for PrActor {
             shown_noise,
             whole,
             commit,
+            since_read,
         } = msg;
         // A commit is read as the donor's commit mode: no Quiet, no moves (they are matched across the whole PR).
         let (with_moves, quiet) = match commit {
@@ -1325,6 +1366,9 @@ impl HandleCall<GetFileParts> for PrActor {
         };
         let wants_reveal = !reveals.is_empty() || !shows.is_empty();
         let caching = commit.clone();
+        let since_read = since_read && commit.is_none();
+        let compared = self.since.get(&key).and_then(|s| s.get(&path)).cloned();
+        let since_sources = self.since_sources(&key);
         let job = async move {
             let find = |l: &Loaded| {
                 l.files
@@ -1530,7 +1574,24 @@ impl HandleCall<GetFileParts> for PrActor {
                 }
                 None => None,
             };
+            // The diff shows whatever becomes of the comparison: a read that failed is a reason.
+            let (mut since, mut newly, mut reviewed) = (None, None, None);
+            if since_read {
+                let f = source(&forges, &repo).await?;
+                match since::read_state(&since_sources, &f, &repo, number, &loaded).await {
+                    Ok((state, review)) => {
+                        let (s, keep) =
+                            since::since_of(&f, &repo, &loaded, &file, &state, compared.as_ref())
+                                .await;
+                        (since, newly, reviewed) = (Some(s), keep, review);
+                    }
+                    Err(_) => since = Some(Since::NotKnown(CantTell::Unreadable)),
+                }
+            }
             Ok::<_, AppError>(Read {
+                since,
+                compared: newly,
+                reviewed,
                 loaded,
                 file,
                 lines,
@@ -1565,6 +1626,11 @@ impl HandleCall<GetFileParts> for PrActor {
                     );
                 }
                 act.structures.extend(r.parsed);
+                act.keep_since(
+                    &key,
+                    r.reviewed,
+                    r.compared.map(|c| (r.file.filename.clone(), c)),
+                );
                 if let Some(blocks) = r.classified {
                     act.noise.insert(
                         (
@@ -1593,6 +1659,7 @@ impl HandleCall<GetFileParts> for PrActor {
                     noise: r.noise.as_deref().map_or(&[], Vec::as_slice),
                     filter: quiet,
                     shown_noise: &shown_noise,
+                    since: r.since.as_ref(),
                 };
                 let parts = file_parts(
                     &r.file,
@@ -1607,6 +1674,18 @@ impl HandleCall<GetFileParts> for PrActor {
                     symbols: r.outline.as_ref().map(symbol_rows).unwrap_or_default(),
                     outline_summary: r.outline.map(|o| o.summary).unwrap_or_default(),
                     viewed: r.viewed.into(),
+                    since: r
+                        .since
+                        .as_ref()
+                        .map(|s| pb::SinceRead {
+                            taken_back: since::split(&r.file, s)
+                                .1
+                                .iter()
+                                .map(since::taken_back_proto)
+                                .collect(),
+                            ..since::since_proto(&r.file.filename, s)
+                        })
+                        .into(),
                     noise: r
                         .noise
                         .as_deref()
@@ -1742,7 +1821,23 @@ impl HandleCall<SetViewed> for PrActor {
             let at = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as i64);
-            viewed::write(&pool, &account, &loaded.member.url, &add, &remove, at).await?;
+            let marked: Vec<&ChangedFile> = loaded
+                .files
+                .iter()
+                .filter(|f| add.contains(&file_mark(&content_key(f))))
+                .collect();
+            let f = source(&forges, &repo).await?;
+            let reading = since::reading(&f, &repo, &loaded, &marked, at).await;
+            viewed::write(
+                &pool,
+                &account,
+                &loaded.member.url,
+                &add,
+                &remove,
+                &reading,
+                at,
+            )
+            .await?;
             for m in remove {
                 marks.remove(&m);
             }

@@ -371,6 +371,18 @@ impl Forge for RepoForge {
         }
     }
 
+    async fn fork_point(
+        &self,
+        repo: &str,
+        base: &str,
+        sha: &str,
+    ) -> Result<Option<String>, ForgeError> {
+        match self {
+            Self::Forgejo(c) => host::fork_point(c.api(), repo, base, sha).await.map_err(H),
+            Self::Local(l) => l.fork_point(repo, base, sha).await,
+        }
+    }
+
     fn readiness(
         &self,
         member: &ReviewMember,

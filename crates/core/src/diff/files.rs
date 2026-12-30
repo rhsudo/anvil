@@ -30,6 +30,12 @@ impl FileStatus {
             Self::Renamed => "renamed",
         }
     }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::Added, Self::Modified, Self::Deleted, Self::Renamed]
+            .into_iter()
+            .find(|s| s.as_str() == name)
+    }
 }
 
 /// A changed file shaped like the donor's PR files list entry.
