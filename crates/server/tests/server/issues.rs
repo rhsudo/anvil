@@ -1612,6 +1612,17 @@ async fn issue_list_filters_by_lane_state_type_and_goal() {
     assert!(got.starts_with("No state Open: open, in_progress"), "{got}");
     let got = list(json!({ "type": "Bug" })).await;
     assert!(got.starts_with("No type Bug: bug, "), "{got}");
+    // So is a lane the repository doesn't have, saying how issues in none are asked for.
+    let got = list(json!({ "lane": "Inbox" })).await;
+    assert_eq!(
+        got,
+        "No lane \"Inbox\" in this repository: Workflow into Anvil. \"No lane\" is for issues with none."
+    );
+    // An archived lane is still the repository's: its issues are listed.
+    let gone = new_lane(&a.base, work.path(), "Gone").await;
+    put_in(&a.base, &ids[2], &gone).await;
+    ok(&a.base, "IssueService/ArchiveLane", json!({ "id": gone })).await;
+    assert_eq!(by(json!({ "lane": "gone" })).await, [ids[2].clone()]);
 }
 
 /// A session finds issues by key, id prefix or title words, each with its id, title, type, state, key, lane

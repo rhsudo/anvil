@@ -1224,7 +1224,7 @@ fn ledger_tools() -> Vec<Tool> {
             json!({
                 "type": "object",
                 "properties": {
-                    "lane": { "type": "string", "description": "The lane's name (any case); Inbox for issues with none." },
+                    "lane": { "type": "string", "description": "The lane's name (any case); \"No lane\" for issues with none." },
                     "milestone": { "type": "string", "description": "The milestone's name (any case); \"No milestone\" for issues with none." },
                     "state": { "type": "string", "description": "open | in_progress | closed | parked" },
                     "type": { "type": "string", "description": "bug | work | idea | correction" },
@@ -2349,8 +2349,8 @@ fn actor_of(session: &str) -> Actor {
 }
 
 impl Mcp {
-    /// `issue_set_lane`, and `issue_create`'s lane: the lane by its name among the repository's ("Inbox" or empty for
-    /// none), and the priority; a field left out keeps the issue's.
+    /// `issue_set_lane`, and `issue_create`'s lane: the lane by its name among the repository's ("No lane" or empty
+    /// for none), and the priority; a field left out keeps the issue's.
     async fn lane_by_name(
         &self,
         actor: Actor,
@@ -2367,7 +2367,7 @@ impl Mcp {
         let lane = match args["lane"].as_str().map(str::trim) {
             None => issue.lane_id,
             Some(name) if name.is_empty() || name.eq_ignore_ascii_case(NO_LANE) => 0,
-            Some(name) => self.lane_named(&issue.cwd, name).await?.id,
+            Some(name) => self.lane_named(&issue.cwd, name, false).await?.id,
         };
         let priority = match args["priority"].as_str() {
             None => Priority::parse(&issue.priority),
@@ -2387,14 +2387,15 @@ impl Mcp {
         Ok(format!("Lane {lane}, priority {priority}."))
     }
 
-    /// The repository's lane named `name`, case aside; an unknown name is refused with the lanes it has.
-    async fn lane_named(&self, cwd: &str, name: &str) -> Result<Lane, AppError> {
-        let lanes = self.issues.lanes(cwd, false, false).await?;
+    /// The repository's lane named `name`, case aside, among the archived ones too when `archived`; an unknown name
+    /// is refused with the lanes it has.
+    async fn lane_named(&self, cwd: &str, name: &str, archived: bool) -> Result<Lane, AppError> {
+        let lanes = self.issues.lanes(cwd, archived, false).await?;
         if let Some(l) = lanes.iter().find(|l| l.name.eq_ignore_ascii_case(name)) {
             return Ok(l.clone());
         }
         Err(AppError::Invalid(format!(
-            "No lane {name:?} in this repository: {}.",
+            "No lane {name:?} in this repository: {}. \"{NO_LANE}\" is for issues with none.",
             lane_names(&lanes)
         )))
     }
@@ -2746,12 +2747,15 @@ impl Mcp {
                     name if name.is_empty() => None,
                     name => Some(self.milestone_named(&name).await?),
                 };
+                let lane = match lane.as_str() {
+                    "" => None,
+                    name if name.eq_ignore_ascii_case(NO_LANE) => Some(0),
+                    name => Some(self.lane_named(&here, name, true).await?.id),
+                };
                 let mut lines = vec![];
                 for i in &all {
                     let matches = milestone.is_none_or(|m| i.milestone_id == m)
-                        && (lane.is_empty()
-                            || i.lane.eq_ignore_ascii_case(&lane)
-                            || (i.lane.is_empty() && lane.eq_ignore_ascii_case(NO_LANE)))
+                        && lane.is_none_or(|l| i.lane_id == l)
                         && (state.is_empty() || i.state == state)
                         && (kind.is_empty() || i.r#type == kind)
                         && (goal.is_empty()
