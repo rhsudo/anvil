@@ -1,0 +1,31 @@
+{
+	"set": { "publisher": "anvil", "buildType": "prod", "optionalDependencies": {} },
+	"cut": {
+		"languageModelTools": ["copilot_githubRepo", "copilot_githubTextSearch", "copilot_getVSCodeAPI"],
+		"languageModelChatProviders": ["copilotcli"],
+		"mcpServerDefinitionProviders": ["github"],
+		"chatSessions": ["copilotcli", "copilot-cloud-agent"],
+		"walkthroughs": ["copilotWelcome"],
+		"chatViewsWelcome": [".*"],
+		"commands": [
+			"github\\.copilot\\.chat\\.triggerPermissiveSignIn",
+			"(agents\\.)?github\\.copilot\\.(cli|cloud|sessions|sessionSync|nes)\\..*",
+			"github\\.copilot\\.chat\\..*(CopilotCLI|copilotCLI|cloudSessions|PullRequest).*",
+			"github\\.copilot\\.chat\\.(completions\\..*|openSuggestionsPanel|openModelPicker|toggleStatusMenu)",
+			"github\\.copilot\\.debug\\.(inlineEdit\\..*|validateNesRename|generateInlineEditTests|collectDiagnostics|collectWorkspaceIndexDiagnostics)",
+			"github\\.copilot\\.(buildRemoteWorkspaceIndex|deleteExternalIngestWorkspaceIndex|open\\.walkthrough|report)",
+			"github\\.copilot\\.interactiveSession\\.feedback"
+		]
+	},
+	"withModel": ["github.copilot.default", "github.copilot.editingSession", "github.copilot.editsAgent"],
+	"add": {
+		"chatViewsWelcome": [
+			{
+				"icon": "$(chat-sparkle)",
+				"title": "Add a model to chat",
+				"content": "Chat runs on your own models. Nothing is sent anywhere until you add one and ask.\n\n[Add a Model](command:workbench.action.chat.manage)\n\nOr edit the [list of models as JSON](command:workbench.action.openLanguageModelsJson).",
+				"when": "!github.copilot.hasByokModels"
+			}
+		]
+	}
+}

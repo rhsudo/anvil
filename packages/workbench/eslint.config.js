@@ -4,7 +4,8 @@ import globals from 'globals';
 import ts from 'typescript-eslint';
 
 export default defineConfig(
-	{ ignores: ['node_modules/'] },
+	{ // copilot/: what builds the bundled extension, not the client.
+	ignores: ['node_modules/', 'copilot/'] },
 	js.configs.recommended,
 	ts.configs.recommendedTypeChecked,
 	{

@@ -11,6 +11,7 @@ use anvil_core::ai::review::{FINDING_DESCRIPTION, FINDING_REASONING};
 use anvil_core::local::terminal::Kind;
 
 use crate::local::terminals::{Driver, Purpose};
+use crate::workbench::user_data;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
@@ -734,9 +735,9 @@ fn git_paths(cwd: &Path) -> Vec<PathBuf> {
 /// What no purpose session may read (issue 087b41f0): the reader's Forgejo token where tea and git keep it, gh's, where
 /// Anvil keeps it (`state_file`), and Anvil's database, whose backups from before that file hold it too. And the key
 /// every session's MCP token is made from: with it, a session could speak for any other. Anvil writes to Forgejo for
-/// its sessions. Nor what the reader typed in shells, REPLs and database clients, pi's folder (their conversations, memories and sign-ins) and
-/// Claude Code's config, which can hold MCP servers' keys. Claude Code's folder has exceptions: `beside_memory` for
-/// file tools, `Sandbox` for commands.
+/// its sessions. Nor the keys of the workbench's models. Nor what the reader typed in shells, REPLs and database
+/// clients, pi's folder (their conversations, memories and sign-ins) and Claude Code's config, which can hold MCP
+/// servers' keys. Claude Code's folder has exceptions: `beside_memory` for file tools, `Sandbox` for commands.
 pub(crate) fn private_paths() -> Vec<PathBuf> {
     let home = dirs::home_dir().unwrap_or_default();
     let db = crate::startup::db_path(std::env::var_os("ANVIL_DB"));
@@ -773,6 +774,7 @@ pub(crate) fn private_paths() -> Vec<PathBuf> {
         paths.push(db.with_file_name(name));
     }
     paths.push(db.with_file_name("cli").join("mcp-key"));
+    paths.push(db.with_file_name("workbench/user").join(user_data::SECRETS));
     paths
 }
 
@@ -1116,6 +1118,14 @@ fn merge(path: &Path, keys: &[&str], entry: Value) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_session_reads_the_workbenchs_secrets() {
+        let secrets = crate::startup::db_path(std::env::var_os("ANVIL_DB"))
+            .with_file_name("workbench")
+            .join("user/secrets");
+        assert!(private_paths().contains(&secrets));
+    }
 
     #[test]
     fn a_sessions_token_is_the_hmac_of_its_id() {

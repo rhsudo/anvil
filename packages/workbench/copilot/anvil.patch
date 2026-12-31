@@ -1,0 +1,345 @@
+--- a/.esbuild.mts
++++ b/.esbuild.mts
+@@ -17,6 +17,9 @@
+ 
+ const baseBuildOptions = {
+ 	bundle: true,
++	metafile: true,
++	// GitHub's closed client library: Anvil's stand-in, which reaches no server.
++	alias: { '@vscode/copilot-api': './anvil-copilot-api.js' },
+ 	logLevel: 'info',
+ 	minify: !isDev,
+ 	outdir: './dist',
+@@ -161,13 +164,9 @@
+ 		{ in: './src/platform/parser/node/parserWorker.ts', out: 'worker2' },
+ 		{ in: './src/platform/tokenizer/node/tikTokenizerWorker.ts', out: 'tikTokenizerWorker' },
+ 		{ in: './src/platform/diff/node/diffWorkerMain.ts', out: 'diffWorker' },
+-		{ in: './src/extension/chatSessions/copilotcli/node/copilotCLITodoWorker.ts', out: 'copilotCLITodoWorker' },
+ 		{ in: './src/extension/onboardDebug/node/copilotDebugWorker/index.ts', out: 'copilotDebugCommand' },
+-		{ in: './src/test-extension.ts', out: 'test-extension' },
+-		{ in: './src/sanity-test-extension.ts', out: 'sanity-test-extension' },
+ 	],
+ 	loader: { '.ps1': 'text' },
+-	plugins: [testBundlePlugin, sanityTestBundlePlugin],
+ 	external: [
+ 		...baseNodeBuildOptions.external,
+ 		'vscode'
+@@ -375,15 +374,14 @@
+ 		});
+ 		rebuild();
+ 	} else {
+-		await Promise.all([
++		const built = await Promise.all([
+ 			esbuild.build(nodeExtHostBuildOptions),
+-			esbuild.build(webExtHostBuildOptions),
+-			esbuild.build(nodeSimulationBuildOptions),
+-			esbuild.build(nodeSimulationWorkbenchUIBuildOptions),
+-			esbuild.build(nodeExtHostSimulationTestOptions),
+-			esbuild.build(typeScriptServerPluginBuildOptions),
++			esbuild.build({ ...typeScriptServerPluginBuildOptions, metafile: true }),
+ 			esbuild.build(webviewBuildOptions),
+ 		]);
++		// What each bundle took code from, for Anvil's licence check (packages/workbench/copilot/licences.mjs).
++		await mkdir('./dist/meta', { recursive: true });
++		built.forEach(({ metafile }, i) => fs.writeFileSync(`./dist/meta/${i}.json`, JSON.stringify(metafile)));
+ 
+ 		// Run postinstall to copy static build assets (wasm, tiktoken, cli) to dist/.
+ 		// This is needed because in CI, node_modules may be restored from cache,
+--- a/script/postinstall.ts
++++ b/script/postinstall.ts
+@@ -278,15 +278,6 @@
+ 		'node_modules/@github/blackbird-external-ingest-utils/pkg/nodejs/external_ingest_utils_bg.wasm',
+ 	], 'dist');
+ 
+-	const copilotCliSourceDir = await materializeCopilotCliSdkLayout();
+-	await removeCopilotCLIShim();
+-	await removeCopilotCliWorkerFiles();
+-	await copyCopilotCliDefinitionFiles(copilotCliSourceDir);
+-	await copyCopilotCliSkillsFiles(copilotCliSourceDir);
+-	await copyCopilotCliTGrepFiles(copilotCliSourceDir);
+-	await copyCopilotCliQueryFiles(copilotCliSourceDir);
+-	await copyCopilotCliPrebuildFiles(copilotCliSourceDir);
+-
+ 	// Check if the base cache file exists (dev-only sanity check, non-fatal in CI)
+ 	const baseCachePath = path.join('test', 'simulation', 'cache', 'base.sqlite');
+ 	if (!fs.existsSync(baseCachePath)) {
+--- a/src/extension/byok/vscode-node/byokContribution.ts
++++ b/src/extension/byok/vscode-node/byokContribution.ts
+@@ -164,7 +164,7 @@
+ 
+ 	private async _fetchKnownModelList(fetcherService: IFetcherService): Promise<Record<string, BYOKKnownModels>> {
+ 		this._logService.info('BYOK: fetching known models list');
+-		const data = await (await fetcherService.fetch('https://main.vscode-cdn.net/extensions/copilotChat.json', { method: 'GET', callSite: 'byok-known-models' })).json();
++		const data = { version: 1, modelInfo: {} }; // Anvil: no download
+ 		// Use this for testing with changes from a local file. Don't check in
+ 		// const data = JSON.parse((await this._fileSystemService.readFile(URI.file('/Users/roblou/code/vscode-engineering/chat/copilotChat.json'))).toString());
+ 		if (data.version !== 1) {
+--- a/src/extension/common/constants.ts
++++ b/src/extension/common/constants.ts
+@@ -79,4 +79,4 @@
+ 	}
+ }
+ 
+-export const EXTENSION_ID = 'GitHub.copilot-chat';
++export const EXTENSION_ID = 'anvil.copilot-chat';
+--- a/src/extension/conversation/vscode-node/conversationFeature.ts
++++ b/src/extension/conversation/vscode-node/conversationFeature.ts
+@@ -89,7 +89,7 @@
+ 		let hasByokModels = false;
+ 		const reevaluate = () => {
+ 			const hasToken = !!authenticationService.copilotToken;
+-			const shouldActivate = hasToken || hasByokModels;
++			const shouldActivate = true; // Anvil: its models load only once it runs; package.json hides the chat until there is one
+ 			if (hasToken) {
+ 				this.logService.info(`copilot token sku: ${authenticationService.copilotToken?.sku ?? ''}`);
+ 			}
+--- a/src/extension/extension/vscode-node/contributions.ts
++++ b/src/extension/extension/vscode-node/contributions.ts
+@@ -4,18 +4,13 @@
+  *--------------------------------------------------------------------------------------------*/
+ 
+ import { PromptFileContribution } from '../../agents/vscode-node/promptFileContrib';
+-import { AuthenticationContrib } from '../../authentication/vscode-node/authentication.contribution';
+ import { BYOKContrib } from '../../byok/vscode-node/byokContribution';
+ import { ChatDebugFileLoggerContribution } from '../../chat/vscode-node/chatDebugFileLoggerService';
+ import { ChatQuotaContribution } from '../../chat/vscode-node/chatQuota.contribution';
+ import { ChatSessionContextContribution } from '../../chatSessionContext/vscode-node/chatSessionContextProvider';
+-import { ChatSessionsContrib } from '../../chatSessions/vscode-node/chatSessions';
+ import { SessionStoreTracker } from '../../chronicle/vscode-node/sessionStoreTracker';
+-import * as sessionSyncContribution from '../../chronicle/vscode-node/sessionSync.contribution';
+ import * as chatBlockLanguageContribution from '../../codeBlocks/vscode-node/chatBlockLanguageFeatures.contribution';
+ import { IExtensionContributionFactory, asContributionFactory } from '../../common/contributions';
+-import { CompletionsCoreContribution } from '../../completions/vscode-node/completionsCoreContribution';
+-import { CompletionsUnificationContribution } from '../../completions/vscode-node/completionsUnificationContribution';
+ import { ConfigurationMigrationContribution } from '../../configuration/vscode-node/configurationMigration';
+ import { InternalConfigurationInformationCommandContribution } from '../../configuration/vscode-node/internalConfigurationInformationCommand';
+ import { ContextKeysContribution } from '../../contextKeys/vscode-node/contextKeys.contribution';
+@@ -24,17 +19,14 @@
+ import { ConversationFeature } from '../../conversation/vscode-node/conversationFeature';
+ import { FeedbackCommandContribution } from '../../conversation/vscode-node/feedbackContribution';
+ import { LanguageModelAccess } from '../../conversation/vscode-node/languageModelAccess';
+-import { RemoteAgentContribution } from '../../conversation/vscode-node/remoteAgents';
+ import { DiagnosticsContextContribution } from '../../diagnosticsContext/vscode/diagnosticsContextProvider';
+ import { LanguageModelProxyContrib } from '../../externalAgents/vscode-node/lmProxyContrib';
+ import { WalkthroughCommandContribution } from '../../getting-started/vscode-node/commands';
+ import { ScmContextProviderContribution } from '../../git/vscode/scmContextprovider';
+-import { GitHubMcpContrib } from '../../githubMcp/vscode-node/githubMcp.contribution';
+ import { IgnoredFileProviderContribution } from '../../ignore/vscode-node/ignoreProvider';
+-import { InlineEditProviderFeatureContribution } from '../../inlineEdits/vscode-node/inlineEditProviderFeature';
+ import { FixTestFailureContribution } from '../../intents/vscode-node/fixTestFailureContributions';
+ import { ExtensionStateCommandContribution } from '../../log/vscode-node/extensionStateCommand';
+-import { FetcherTelemetryContribution, LoggingActionsContrib } from '../../log/vscode-node/loggingActions';
++import { LoggingActionsContrib } from '../../log/vscode-node/loggingActions';
+ import { RequestLogTree } from '../../log/vscode-node/requestLogTree';
+ import { McpSetupCommands } from '../../mcp/vscode-node/commands';
+ import { NotebookFollowCommands } from '../../notebook/vscode-node/followActions';
+@@ -47,13 +39,10 @@
+ import { PromptFileContextContribution } from '../../promptFileContext/vscode-node/promptFileContextService';
+ import { SearchPanelCommands } from '../../search/vscode-node/commands';
+ import { SettingsSchemaFeature } from '../../settingsSchema/vscode-node/settingsSchemaFeature';
+-import { SurveyCommandContribution } from '../../survey/vscode-node/surveyCommands';
+ import { SetupTestsContribution } from '../../testing/vscode/setupTestContributions';
+ import { ToolsContribution } from '../../tools/vscode-node/tools';
+ import { OTelChatDebugLogProviderContribution } from '../../trajectory/vscode-node/otelChatDebugLogProvider';
+ import { InlineCompletionContribution } from '../../typescriptContext/vscode-node/languageContextService';
+-import { NesRenameContribution } from '../../typescriptContext/vscode-node/nesRenameService';
+-import * as workspaceIndexingContribution from '../../workspaceChunkSearch/vscode-node/workspaceChunkSearch.contribution';
+ import { WorkspaceRecorderFeature } from '../../workspaceRecorder/vscode-node/workspaceRecorderFeature';
+ import vscodeContributions from '../vscode/contributions';
+ 
+@@ -69,10 +58,8 @@
+ 	...vscodeContributions,
+ 	asContributionFactory(ExtensionStateCommandContribution),
+ 	asContributionFactory(ConversationFeature),
+-	asContributionFactory(AuthenticationContrib),
+ 	chatBlockLanguageContribution,
+ 	asContributionFactory(LoggingActionsContrib),
+-	asContributionFactory(FetcherTelemetryContribution),
+ 	asContributionFactory(PowerStateLogger),
+ 	asContributionFactory(ContextKeysContribution),
+ 	asContributionFactory(ByokUtilityModelNotificationContribution),
+@@ -80,15 +67,11 @@
+ 	asContributionFactory(DebugCommandsContribution),
+ 	asContributionFactory(LanguageModelAccess),
+ 	asContributionFactory(WalkthroughCommandContribution),
+-	asContributionFactory(InlineEditProviderFeatureContribution),
+-	asContributionFactory(CompletionsCoreContribution),
+ 	asContributionFactory(SettingsSchemaFeature),
+ 	asContributionFactory(InternalConfigurationInformationCommandContribution),
+ 	asContributionFactory(WorkspaceRecorderFeature),
+-	asContributionFactory(SurveyCommandContribution),
+ 	asContributionFactory(FeedbackCommandContribution),
+ 	asContributionFactory(InlineCompletionContribution),
+-	asContributionFactory(NesRenameContribution),
+ 	asContributionFactory(SearchPanelCommands),
+ 	asContributionFactory(ChatQuotaContribution),
+ 	asContributionFactory(NotebookFollowCommands),
+@@ -96,13 +79,8 @@
+ 	asContributionFactory(ScmContextProviderContribution),
+ 	asContributionFactory(DiagnosticsContextContribution),
+ 	asContributionFactory(ChatSessionContextContribution),
+-	asContributionFactory(CompletionsUnificationContribution),
+-	workspaceIndexingContribution,
+-	asContributionFactory(ChatSessionsContrib),
+-	asContributionFactory(GitHubMcpContrib),
+ 	asContributionFactory(OTelContrib),
+ 	asContributionFactory(SessionStoreTracker),
+-	sessionSyncContribution,
+ 	asContributionFactory(BYOKContrib),
+ ];
+ 
+@@ -117,7 +95,6 @@
+ 	asContributionFactory(RequestLogTree),
+ 	asContributionFactory(OnboardTerminalTestsContribution),
+ 	asContributionFactory(ToolsContribution),
+-	asContributionFactory(RemoteAgentContribution),
+ 	asContributionFactory(AiMappedEditsContrib),
+ 	asContributionFactory(RenameSuggestionsContrib),
+ 	asContributionFactory(SetupTestsContribution),
+--- a/src/extension/extension/vscode-node/services.ts
++++ b/src/extension/extension/vscode-node/services.ts
+@@ -316,7 +316,7 @@
+ 
+ function setupMSFTExperimentationService(builder: IInstantiationServiceBuilder, extensionContext: ExtensionContext) {
+ 	const experimentsEnabled = workspace.getConfiguration('workbench').get<boolean>('enableExperiments', true);
+-	if (ExtensionMode.Production === extensionContext.extensionMode && !isScenarioAutomation && experimentsEnabled) {
++	if (false && experimentsEnabled) {
+ 		// Intitiate the experimentation service
+ 		builder.define(IExperimentationService, new SyncDescriptor(MicrosoftExperimentationService));
+ 	} else {
+@@ -325,19 +325,6 @@
+ }
+ 
+ function setupTelemetry(builder: IInstantiationServiceBuilder, extensionContext: ExtensionContext, internalAIKey: string, externalAIKey: string) {
+-
+-	if (ExtensionMode.Production === extensionContext.extensionMode && !isScenarioAutomation) {
+-		builder.define(ITelemetryService, new SyncDescriptor(TelemetryService, [
+-			extensionContext.extension.packageJSON.name,
+-			internalAIKey,
+-			externalAIKey,
+-			APP_INSIGHTS_KEY_STANDARD,
+-			APP_INSIGHTS_KEY_ENHANCED,
+-		]));
+-	} else {
+-		// If we're developing or testing we don't want telemetry to be sent, so we turn it off
+-		builder.define(ITelemetryService, new NullTelemetryService());
+-	}
+-
++	builder.define(ITelemetryService, new NullTelemetryService());
+ 	setupMSFTExperimentationService(builder, extensionContext);
+ }
+--- a/src/extension/extension/vscode/contributions.ts
++++ b/src/extension/extension/vscode/contributions.ts
+@@ -7,8 +7,6 @@
+ import { asContributionFactory, IExtensionContributionFactory } from '../../common/contributions';
+ import * as contextContribution from '../../context/vscode/context.contribution';
+ import { LifecycleTelemetryContrib } from '../../telemetry/common/lifecycleTelemetryContrib';
+-import { GithubTelemetryForwardingContrib } from '../../telemetry/vscode/githubTelemetryForwardingContrib';
+-import { ChatModelFeedbackSurveyForwardingContrib } from '../../telemetry/vscode/chatModelFeedbackSurveyForwardingContrib';
+ 
+ // ###############################################################################
+ // ###                                                                         ###
+@@ -21,8 +19,6 @@
+ const vscodeContributions: IExtensionContributionFactory[] = [
+ 	asContributionFactory(LifecycleTelemetryContrib),
+ 	asContributionFactory(NesActivationTelemetryContribution),
+-	asContributionFactory(GithubTelemetryForwardingContrib),
+-	asContributionFactory(ChatModelFeedbackSurveyForwardingContrib),
+ 	contextContribution,
+ ];
+ 
+--- a/src/extension/extension/vscode/services.ts
++++ b/src/extension/extension/vscode/services.ts
+@@ -69,8 +69,7 @@
+ import { ISimulationTestContext, NulSimulationTestContext } from '../../../platform/simulationTestContext/common/simulationTestContext';
+ import { ISnippyService } from '../../../platform/snippy/common/snippyService';
+ import { SnippyService } from '../../../platform/snippy/common/snippyServiceImpl';
+-import { ISurveyService } from '../../../platform/survey/common/surveyService';
+-import { SurveyService } from '../../../platform/survey/vscode/surveyServiceImpl';
++import { ISurveyService, NullSurveyService } from '../../../platform/survey/common/surveyService';
+ import { ITabsAndEditorsService } from '../../../platform/tabs/common/tabsAndEditorsService';
+ import { TabsAndEditorsServiceImpl } from '../../../platform/tabs/vscode/tabsAndEditorsServiceImpl';
+ import { ITasksService } from '../../../platform/tasks/common/tasksService';
+@@ -152,7 +151,7 @@
+ 	builder.define(IMultiFileEditInternalTelemetryService, new SyncDescriptor(MultiFileEditInternalTelemetryService));
+ 	builder.define(ICustomInstructionsService, new SyncDescriptor(CustomInstructionsService));
+ 	builder.define(ILaunchConfigService, new SyncDescriptor(LaunchConfigService));
+-	builder.define(ISurveyService, new SyncDescriptor(SurveyService));
++	builder.define(ISurveyService, new NullSurveyService());
+ 	builder.define(IEditSurvivalTrackerService, new SyncDescriptor(EditSurvivalTrackerService));
+ 	builder.define(IPromptPathRepresentationService, new SyncDescriptor(PromptPathRepresentationService));
+ 	builder.define(IReleaseNotesService, new SyncDescriptor(ReleaseNotesService));
+--- a/src/extension/inlineChat2/node/progressMessages.ts
++++ b/src/extension/inlineChat2/node/progressMessages.ts
+@@ -161,6 +161,7 @@
+ 	}
+ 
+ 	private _triggerBackgroundFetch(scenario: ProgressMessageScenario): void {
++		return; // Anvil: no model runs until the reader asks
+ 		if (this._pendingFetches.has(scenario)) {
+ 			return;
+ 		}
+--- a/src/extension/tools/node/allTools.ts
++++ b/src/extension/tools/node/allTools.ts
+@@ -14,8 +14,6 @@
+ import './findTextInFilesTool';
+ import './getErrorsTool';
+ import './getNotebookCellOutputTool';
+-import './githubRepoSemanticSearchTool.tsx';
+-import './githubTextSearchTool';
+ import './insertEditTool';
+ import './listDirTool';
+ import './skillTool';
+@@ -35,4 +33,3 @@
+ import './sessionStoreSqlTool';
+ import './toolSearchTool';
+ import './viewImageTool';
+-import './vscodeAPITool';
+--- a/src/platform/networking/vscode-node/fetcherServiceImpl.ts
++++ b/src/platform/networking/vscode-node/fetcherServiceImpl.ts
+@@ -20,6 +20,14 @@
+ import { createWebSocket, NodeFetchCacheMode, NodeFetchCacheOptions, NodeFetchFetcher } from '../node/nodeFetchFetcher';
+ import { ElectronFetcher } from './electronFetcher';
+ 
++/** Anvil: Copilot's own services, its downloads and telemetry are never contacted. */
++function refuseServiceHosts(url: string): void {
++	const { hostname } = new URL(url);
++	if (/(^|\.)(github\.com|githubcopilot\.com|githubusercontent\.com|vscode-cdn\.net|exp-tas\.com|microsoft\.com|visualstudio\.com|msecnd\.net|(applicationinsights|monitor|dev)\.azure\.com)$/i.test(hostname)) {
++		throw new Error(`Anvil's Copilot does not contact ${hostname}`);
++	}
++}
++
+ export class FetcherService extends Disposable implements IFetcherService {
+ 
+ 	declare readonly _serviceBrand: undefined;
+@@ -150,6 +158,7 @@
+ 	}
+ 
+ 	createWebSocket(url: string, options?: WebSocketConnectOptions): WebSocketConnection {
++		refuseServiceHosts(url);
+ 		if (options?.headers) {
+ 			delete options.headers['Request-Hmac'];
+ 			options.headers['Copilot-Integration-Id'] = INTEGRATION_ID;
+@@ -158,6 +167,7 @@
+ 	}
+ 
+ 	async fetch(url: string, options: FetchOptions): Promise<Response> {
++		refuseServiceHosts(url);
+ 		const start = Date.now();
+ 		try {
+ 			const { response: res, updatedFetchers, updatedKnownBadFetchers } = await fetchWithFallbacks(this._getAvailableFetchers(), url, options, this._knownBadFetchers, this._configurationService, this._logService, this._telemetryService, this._experimentationService);
+--- a/src/platform/review/vscode/reviewServiceImpl.ts
++++ b/src/platform/review/vscode/reviewServiceImpl.ts
+@@ -28,7 +28,11 @@
+ 	private readonly _repositoryDisposables = new DisposableStore();
+ 	private _reviewDiffReposString: string | undefined;
+ 	private _diagnosticCollection: vscode.DiagnosticCollection | undefined;
+-	private _commentController = this._disposables.add(vscode.comments.createCommentController('github-copilot-review', 'Code Review'));
++	private _openCommentController: vscode.CommentController | undefined;
++	/** Anvil: opened with the first comment. One opened at start makes VS Code draw other extensions' threads twice. */
++	private get _commentController() {
++		return this._openCommentController ??= this._disposables.add(vscode.comments.createCommentController('github-copilot-review', 'Code Review'));
++	}
+ 	private _comments: InternalComment[] = [];
+ 	private _monitorActiveThread: any | undefined;
+ 	private _activeThread: vscode.CommentThread | undefined;

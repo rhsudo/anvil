@@ -18,6 +18,7 @@ import {
 import { Emitter, Event } from '@codingame/monaco-vscode-api/vscode/vs/base/common/event';
 import { Disposable, type IDisposable } from '@codingame/monaco-vscode-api/vscode/vs/base/common/lifecycle';
 import type { URI } from '@codingame/monaco-vscode-api/vscode/vs/base/common/uri';
+import { SECRETS_FOLDER } from './secrets.ts';
 
 /** Why a user-data call failed, as far as VS Code's file service cares. */
 export class UserDataError extends Error {
@@ -113,12 +114,14 @@ export class UserDataFileSystemProvider implements IFileSystemProviderWithFileRe
 	}
 }
 
-/** Puts `vscode-userdata:` on Anvil's disk, `/User` made first. Before the workbench's services start. */
+/** Puts `vscode-userdata:` on Anvil's disk, `/User` and the secrets' folder made first. Before the workbench's services start. */
 export async function registerUserData(data: UserData): Promise<void> {
 	const { registerCustomProvider } = await import('@codingame/monaco-vscode-files-service-override');
 	const provider = new UserDataFileSystemProvider(data);
-	await data.makeFolder('/User').catch((e: unknown) => {
-		if (!(e instanceof UserDataError && e.kind === 'exists')) throw e;
-	});
+	for (const folder of ['/User', SECRETS_FOLDER]) {
+		await data.makeFolder(folder).catch((e: unknown) => {
+			if (!(e instanceof UserDataError && e.kind === 'exists')) throw e;
+		});
+	}
 	registerCustomProvider('vscode-userdata', provider);
 }

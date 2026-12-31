@@ -7,10 +7,13 @@ import { buildServiceOverrides, initUserConfiguration } from '../platform/monaco
 import { hideUnsupportedCustomEditors } from '../platform/monaco/custom-editors.ts';
 import { explainMissingDebugger } from '../platform/monaco/debug.ts';
 import { logMissingServices } from '../platform/monaco/missing-services.ts';
+import { popupWhileThereIsAModel } from '../platform/monaco/popup.ts';
+import { secretStorage } from '../platform/secrets.ts';
 import { relaySocketFactory, type Relay } from '../platform/socket.ts';
 import { registerUserData, type UserData } from '../platform/user-data.ts';
 import { DEFAULT_COLOR_THEME, WORKBENCH_CONFIGURATION_DEFAULTS } from '../shell/layout.ts';
-import { productConfiguration, SAFETY_DEFAULTS } from '../shell/product.ts';
+import { CHAT_DEFAULTS, COPILOT_EXTENSION, productConfiguration, SAFETY_DEFAULTS } from '../shell/product.ts';
+import type { IConfigurationRegistry } from '@codingame/monaco-vscode-api/vscode/vs/platform/configuration/common/configurationRegistry';
 import pin from '../../server.json';
 
 /** The name the workspace's `vscode-remote` URIs carry; the relay ignores it. */
@@ -29,10 +32,12 @@ export type WorkbenchOptions = {
 	resources: string;
 	/** Anvil's webview host (`StartWorkbench`), where webviews load their frame. */
 	webviewOrigin: string;
+	/** Whether VS Code's chat and the bundled Copilot are there: not in Quiet mode. */
+	ai: boolean;
 };
 
 /** Starts VS Code's workbench in `container` on `folder`. Once per page: the services cannot start twice. */
-export async function startWorkbench(container: HTMLElement, { folder, trusted, relay, userData, resources, webviewOrigin }: WorkbenchOptions): Promise<void> {
+export async function startWorkbench(container: HTMLElement, { folder, trusted, relay, userData, resources, webviewOrigin, ai }: WorkbenchOptions): Promise<void> {
 	setupWorkers();
 	logMissingServices();
 	explainMissingDebugger();
@@ -49,7 +54,7 @@ export async function startWorkbench(container: HTMLElement, { folder, trusted, 
 	);
 	const [{ initialize }, services] = await Promise.all([
 		import('@codingame/monaco-vscode-api'),
-		hideUnsupportedCustomEditors().then(() => buildServiceOverrides(webviewOrigin)),
+		hideUnsupportedCustomEditors().then(() => buildServiceOverrides(webviewOrigin, ai)),
 		import('@codingame/monaco-vscode-theme-defaults-default-extension'),
 		import('@codingame/monaco-vscode-theme-seti-default-extension'),
 		import('@codingame/monaco-vscode-all-language-default-extensions')
@@ -71,7 +76,8 @@ export async function startWorkbench(container: HTMLElement, { folder, trusted, 
 				'files.simpleDialog.enable': true,
 				'remote.extensionKind': { 'vscode.git-base': ['workspace'], 'vscode.theme-seti': ['ui'] },
 				...WORKBENCH_CONFIGURATION_DEFAULTS,
-				...SAFETY_DEFAULTS
+				...SAFETY_DEFAULTS,
+				...CHAT_DEFAULTS
 			},
 			// What decides (nothing reads the provider's `trusted`): off, VS Code trusts every folder.
 			enableWorkspaceTrust: !trusted,
@@ -79,10 +85,25 @@ export async function startWorkbench(container: HTMLElement, { folder, trusted, 
 			webSocketFactory: relaySocketFactory(relay),
 			// An extension's file on the server (an icon, a theme) by URL: Anvil serves the extension folders' files.
 			resourceUriProvider: (uri) => Uri.parse(`${resources}?path=${encodeURIComponent(uri.path)}`),
-			disabledExtensions: ['vscode.github', 'vscode.github-authentication']
+			secretStorageProvider: secretStorage(userData),
+			disabledExtensions: ['vscode.github', 'vscode.github-authentication', ...(ai ? [] : [COPILOT_EXTENSION])]
 		},
 		{ userHome: Uri.file(folder) }
 	);
+	if (ai) await setUpChat();
+}
+
+/** What settings can't say: the popup follows the model list, and Copilot's status entry (GitHub's sign-in, plan and
+ * quota) stays hidden. */
+async function setUpChat(): Promise<void> {
+	const [{ getService, IStatusbarService }, { ILanguageModelsService }, { Registry }, { Extensions }] = await Promise.all([
+		import('@codingame/monaco-vscode-api'),
+		import('@codingame/monaco-vscode-api/vscode/vs/workbench/contrib/chat/common/languageModels.service'),
+		import('@codingame/monaco-vscode-api/vscode/vs/platform/registry/common/platform'),
+		import('@codingame/monaco-vscode-api/vscode/vs/platform/configuration/common/configurationRegistry')
+	]);
+	popupWhileThereIsAModel(await getService(ILanguageModelsService), Registry.as<IConfigurationRegistry>(Extensions.Configuration));
+	(await getService(IStatusbarService)).updateEntryVisibility('chat.statusBarEntry', false);
 }
 
 /** Saves the workbench's state (its open editors, layout) now: the page is about to go, and VS Code's own save on

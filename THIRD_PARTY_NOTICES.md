@@ -154,6 +154,91 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Copilot Chat (the workbench's assistant)
+
+The workbench carries Microsoft's Copilot Chat extension, built by `scripts/build-copilot.sh` from the MIT source in VS
+Code's repository (`extensions/copilot`, at the commit pinned in `packages/workbench/server.json`) with Anvil's changes
+(`packages/workbench/copilot/`), under the MIT License above (Copyright (c) Microsoft Corporation). GitHub's own packages
+(`@vscode/copilot-api`, `@github/copilot*`) are not in it. The archive holds the full text of each licence, its own in
+`LICENSE.txt` and these 277 npm packages' in `ThirdPartyNotices.txt`. The build prints this list and stops at a package
+without a permissive licence:
+
+- **MIT** (189): `@anthropic-ai/sdk@0.82.0`, `@azure/abort-controller@2.1.2`, `@azure/core-auth@1.10.1`,
+  `@azure/core-auth@1.7.2`, `@azure/core-rest-pipeline@1.16.3`, `@azure/core-tracing@1.3.1`,
+  `@azure/core-util@1.13.1`, `@azure/logger@1.3.0`, `@azure/opentelemetry-instrumentation-azure-sdk@1.0.0`,
+  `@babel/runtime@7.27.1`, `@github/blackbird-external-ingest-utils@0.3.0`, `@hono/node-server@1.19.17`,
+  `@js-sdsl/ordered-map@4.4.2`, `@microsoft/1ds-core-js@4.3.10`, `@microsoft/1ds-post-js@4.3.10`,
+  `@microsoft/applicationinsights-channel-js@3.3.10`, `@microsoft/applicationinsights-common@3.3.10`,
+  `@microsoft/applicationinsights-core-js@3.3.10`, `@microsoft/applicationinsights-shims@3.0.1`,
+  `@microsoft/applicationinsights-web-basic@3.3.10`, `@microsoft/applicationinsights-web-snippet@1.0.1`,
+  `@microsoft/dynamicproto-js@2.0.3`, `@microsoft/fast-element@1.14.0`, `@microsoft/fast-foundation@2.50.0`,
+  `@microsoft/fast-react-wrapper@0.3.25`, `@microsoft/fast-web-utilities@5.4.1`, `@microsoft/tiktokenizer@1.0.10`,
+  `@modelcontextprotocol/sdk@1.30.0`, `@nevware21/ts-async@0.5.4`, `@nevware21/ts-utils@0.14.0`,
+  `@shikijs/core@1.15.2`, `@sinclair/typebox@0.34.41`, `@types/node@22.16.3`, `@typespec/ts-http-runtime@0.3.9`,
+  `@vscode/copilot-typescript-server-plugin@1.0.0`, `@vscode/extension-telemetry@1.5.1`, `@vscode/l10n@0.0.18`,
+  `@vscode/prompt-tsx@0.4.0-alpha.8`, `@vscode/tree-sitter-wasm@0.0.5-php.2`, `@vscode/webview-ui-toolkit@1.4.0`,
+  `@xterm/headless@5.5.0`, `accepts@2.0.0`, `acorn-import-attributes@1.9.5`, `acorn@8.15.0`, `agent-base@7.1.3`,
+  `ajv-formats@3.0.1`, `ajv@8.18.0`, `ansi-regex@5.0.1`, `ansi-styles@4.3.0`, `applicationinsights@2.9.8`,
+  `async-hook-jl@1.7.6`, `balanced-match@4.0.3`, `base64-js@1.5.1`, `bignumber.js@9.3.1`, `body-parser@2.3.0`,
+  `brace-expansion@5.0.12`, `bytes@3.1.2`, `call-bind-apply-helpers@1.0.2`, `call-bound@1.0.4`,
+  `cjs-module-lexer@2.2.0`, `color-convert@2.0.1`, `color-name@1.1.4`, `content-disposition@1.0.1`,
+  `content-type@1.0.5`, `content-type@2.0.0`, `cookie-signature@1.2.2`, `cookie@0.7.2`, `cors@2.8.6`,
+  `cross-spawn@7.0.6`, `data-uri-to-buffer@4.0.1`, `debug@4.4.3`, `depd@2.0.0`, `diagnostic-channel-publishers@1.0.8`,
+  `diagnostic-channel@1.1.1`, `dunder-proto@1.0.1`, `ee-first@1.1.1`, `emoji-regex@8.0.0`, `encodeurl@2.0.0`,
+  `es-define-property@1.0.1`, `es-errors@1.3.0`, `es-object-atoms@1.1.1`, `escalade@3.1.1`, `escape-html@1.0.3`,
+  `etag@1.8.1`, `eventsource-parser@3.0.6`, `eventsource@3.0.7`, `exenv-es6@1.1.1`, `express-rate-limit@8.5.1`,
+  `express@5.2.1`, `extend@3.0.2`, `fast-deep-equal@3.1.3`, `fetch-blob@3.2.0`, `finalhandler@2.1.1`,
+  `formdata-polyfill@4.0.10`, `forwarded@0.2.0`, `fresh@2.0.0`, `function-bind@1.1.2`, `get-intrinsic@1.3.0`,
+  `get-proto@1.0.1`, `gopd@1.2.0`, `has-flag@4.0.0`, `has-symbols@1.1.0`, `hasown@2.0.4`, `hono@4.13.13`,
+  `http-errors@2.0.1`, `http-proxy-agent@7.0.2`, `https-proxy-agent@7.0.6`, `iconv-lite@0.7.2`, `ignore@7.0.5`,
+  `ip-address@10.7.2`, `ipaddr.js@1.9.1`, `is-fullwidth-code-point@3.0.0`, `is-promise@4.0.0`, `isbinaryfile@5.0.4`,
+  `jose@6.1.3`, `json-bigint@1.0.0`, `json-schema-to-ts@3.1.1`, `json-schema-traverse@1.0.0`, `jsonc-parser@3.3.1`,
+  `jwa@2.0.1`, `jws@4.0.1`, `linkify-it@5.0.2`, `lodash.camelcase@4.3.0`, `markdown-it@14.3.2`,
+  `math-intrinsics@1.1.0`, `mdurl@2.0.0`, `media-typer@1.1.0`, `merge-descriptors@2.0.0`, `mime-db@1.54.0`,
+  `mime-types@3.0.1`, `mime-types@3.0.2`, `module-details-from-path@1.0.4`, `ms@2.1.3`, `negotiator@1.0.0`,
+  `node-domexception@1.0.0`, `node-fetch@3.3.2`, `object-assign@4.1.1`, `object-inspect@1.13.4`, `on-finished@2.4.1`,
+  `parseurl@1.3.3`, `path-key@3.1.1`, `path-to-regexp@8.4.2`, `picomatch@4.0.4`, `pkce-challenge@5.0.1`,
+  `proxy-addr@2.0.7`, `punycode.js@2.3.1`, `range-parser@1.2.1`, `raw-body@3.0.2`, `require-directory@2.1.1`,
+  `require-from-string@2.0.2`, `require-in-the-middle@8.0.1`, `router@2.2.0`, `safe-buffer@5.1.2`,
+  `safer-buffer@2.1.2`, `send@1.2.1`, `serve-static@2.2.1`, `shebang-command@2.0.0`, `shebang-regex@3.0.0`,
+  `shiki@1.15.2`, `side-channel-list@1.0.1`, `side-channel-map@1.0.1`, `side-channel-weakmap@1.0.2`,
+  `side-channel@1.1.1`, `stack-chain@1.3.7`, `statuses@2.0.2`, `string-width@4.2.3`, `strip-ansi@6.0.1`,
+  `supports-color@7.2.0`, `tabbable@5.3.3`, `tas-client@0.4.6`, `toidentifier@1.0.1`, `ts-algebra@2.0.0`,
+  `type-is@2.1.0`, `uc.micro@2.1.0`, `undici-types@6.21.0`, `undici@7.29.1`, `unpipe@1.0.0`, `vary@1.1.2`,
+  `vscode-jsonrpc@8.2.0`, `vscode-languageserver-protocol@3.17.5`, `vscode-languageserver-textdocument@1.0.12`,
+  `vscode-languageserver-types@3.17.5`, `vscode-tas-client@0.3.3`, `web-streams-polyfill@3.3.3`,
+  `web-tree-sitter@0.23.2`, `wrap-ansi@7.0.0`, `ws@8.21.0`, `yargs@17.7.2`, `zod@3.25.76`.
+- **Apache-2.0** (46): `@google/genai@1.30.0`, `@grpc/grpc-js@1.14.5`, `@grpc/proto-loader@0.8.0`,
+  `@humanwhocodes/gitignore-to-minimatch@1.0.2`, `@opentelemetry/api-logs@0.211.0`, `@opentelemetry/api-logs@0.212.0`,
+  `@opentelemetry/api-logs@0.219.0`, `@opentelemetry/api@1.9.0`, `@opentelemetry/context-async-hooks@2.8.0`,
+  `@opentelemetry/core@1.30.1`, `@opentelemetry/core@2.5.1`, `@opentelemetry/core@2.8.0`,
+  `@opentelemetry/exporter-logs-otlp-grpc@0.219.0`, `@opentelemetry/exporter-logs-otlp-http@0.219.0`,
+  `@opentelemetry/exporter-logs-otlp-proto@0.219.0`, `@opentelemetry/exporter-metrics-otlp-grpc@0.219.0`,
+  `@opentelemetry/exporter-metrics-otlp-http@0.219.0`, `@opentelemetry/exporter-metrics-otlp-proto@0.219.0`,
+  `@opentelemetry/exporter-trace-otlp-grpc@0.219.0`, `@opentelemetry/exporter-trace-otlp-http@0.219.0`,
+  `@opentelemetry/exporter-trace-otlp-proto@0.219.0`, `@opentelemetry/instrumentation@0.211.0`,
+  `@opentelemetry/otlp-exporter-base@0.219.0`, `@opentelemetry/otlp-grpc-exporter-base@0.219.0`,
+  `@opentelemetry/otlp-transformer@0.219.0`, `@opentelemetry/resources@1.30.1`, `@opentelemetry/resources@2.5.1`,
+  `@opentelemetry/resources@2.8.0`, `@opentelemetry/sdk-logs@0.212.0`, `@opentelemetry/sdk-logs@0.219.0`,
+  `@opentelemetry/sdk-metrics@2.8.0`, `@opentelemetry/sdk-trace-base@1.30.1`, `@opentelemetry/sdk-trace-base@2.8.0`,
+  `@opentelemetry/sdk-trace-node@2.8.0`, `@opentelemetry/sdk-trace-web@2.8.0`,
+  `@opentelemetry/semantic-conventions@1.28.0`, `@opentelemetry/semantic-conventions@1.39.0`, `detect-libc@2.1.2`,
+  `ecdsa-sig-formatter@1.0.11`, `gaxios@7.3.0`, `gcp-metadata@8.1.2`, `google-auth-library@10.9.1`,
+  `google-logging-utils@1.1.3`, `import-in-the-middle@2.0.6`, `long@5.3.2`, `typescript@7.1.0-dev.20261027.1`.
+- **ISC** (15): `cliui@8.0.1`, `get-caller-file@2.0.5`, `inherits@2.0.4`, `isexe@2.0.0`, `lru-cache@11.1.0`,
+  `once@1.4.0`, `semver@5.7.2`, `semver@7.7.4`, `setprototypeof@1.2.0`, `which@2.0.2`, `wrappy@1.0.2`, `y18n@5.0.8`,
+  `yaml@2.8.3`, `yargs-parser@21.1.1`, `zod-to-json-schema@3.25.1`.
+- **BSD-3-Clause** (14): `@protobufjs/aspromise@1.1.2`, `@protobufjs/base64@1.1.2`, `@protobufjs/codegen@2.0.5`,
+  `@protobufjs/eventemitter@1.1.1`, `@protobufjs/fetch@1.1.1`, `@protobufjs/float@1.0.2`, `@protobufjs/path@1.1.2`,
+  `@protobufjs/pool@1.1.0`, `@protobufjs/utf8@1.1.1`, `buffer-equal-constant-time@1.0.1`, `diff@8.0.3`,
+  `fast-uri@3.1.8`, `protobufjs@7.6.5`, `qs@6.16.0`.
+- **BSD-2-Clause** (8): `async-listener@0.6.10`, `best-effort-json-parser@1.2.1`, `cls-hooked@4.2.2`,
+  `continuation-local-storage@3.2.1`, `emitter-listener@1.1.2`, `entities@4.5.0`, `json-schema-typed@8.0.2`,
+  `shimmer@1.2.1`.
+- **0BSD** (2): `tslib@1.14.1`, `tslib@2.8.1`.
+- **BlueOak-1.0.0** (2): `minimatch@10.2.4`, `tar@7.5.21`.
+- **Python-2.0** (1): `argparse@2.0.1`.
+
 ## metasearch2
 
 The in-process web search ports its search engine recipes, HTML parsing, URL normalization, ranking and postsearch

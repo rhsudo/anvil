@@ -9,7 +9,8 @@
 	import { page } from '$app/state';
 	import { Code, ConnectError } from '@connectrpc/connect';
 	import type { UserData, UserDataError } from '@anvil/workbench';
-	import { workbench } from '#lib/api.ts';
+	import { settings, workbench } from '#lib/api.ts';
+	import { Mode } from '../../client/anvil/v1/settings_pb.ts';
 	import OpenOnComputer from '#lib/OpenOnComputer.svelte';
 	import { isPhone } from '#lib/phone.ts';
 
@@ -64,7 +65,7 @@
 			try {
 				if (!folder) throw new Error('No folder to open');
 				// Starts the server (or says why it can't) and gives the browser's relay its token.
-				const { token, webviewOrigin, trusted } = await workbench.startWorkbench({ folder });
+				const [{ token, webviewOrigin, trusted }, { settings: kept }] = await Promise.all([workbench.startWorkbench({ folder }), settings.getSettings({})]);
 				const { runWorkbenchCommand, saveWorkbenchState, startWorkbench, UserDataError } = await import('@anvil/workbench');
 				// The pane asks before it moves to another folder, so this folder's open editors come back.
 				addEventListener('message', (event: MessageEvent<{ type?: string; id?: string } | null>) => {
@@ -83,6 +84,8 @@
 					trusted,
 					// Webviews run an extension's content: another origin than Anvil's pages (the same host, so WebKit renders them).
 					webviewOrigin,
+					// Quiet mode shows no AI: a workbench without it, from its next load.
+					ai: kept?.mode !== Mode.QUIET,
 					userData: userData(UserDataError),
 					resources: `${location.origin}/workbench/resource`,
 					relay: { token }
@@ -98,4 +101,7 @@
 
 <Title page="Workbench" />
 
-{#if phone}<OpenOnComputer />{:else}<div bind:this={host} class="h-dvh w-full"></div>{/if}
+{#if phone}<OpenOnComputer />{:else}
+	<!-- The class: VS Code 1.145 means a view that says how to add a model to hide the chat's box, but its rule misses it. -->
+	<div bind:this={host} class="h-dvh w-full [&_.chat-view-welcome-visible>.chat-controls-container]:hidden!"></div>
+{/if}

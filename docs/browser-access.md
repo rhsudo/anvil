@@ -85,6 +85,7 @@ Anvil is for one person, on that person's machine. It listens on this machine on
 | Sign-in cookie | One browser's access | That browser; its pages' scripts can't read it |
 | Terminal token | The terminals' WebSocket (not the live updates' at `/stream/…`, which give only what `/api` does), on top of the sign-in | Anvil's own page. New at each start |
 | Each agent session's MCP token | Anvil's tools, as that session | That agent only |
+| The workbench's model keys | Your accounts with the model servers you added | The workbench's page, in any signed-in browser, and its extensions through VS Code. Each is a file only you can read, in `workbench/user/secrets/` in Anvil's data folder; agents' sandboxes are denied it |
 | Notification signing key | The right to send to your browsers' push addresses | Nobody. It stays in Anvil's database |
 | A browser's push address and keys | Writing notifications to that browser | Anvil, from that browser; never shown or logged |
 
@@ -101,6 +102,7 @@ Anvil is for one person, on that person's machine. It listens on this machine on
 - **A password can be copied or guessed.** There is no second factor. After 3 wrong tries each next one waits, up to 5 minutes, but a short password is still a weak one: use **Generate**.
 - **Whoever signs in has a full terminal as you.** They can read, change and delete whatever you can.
 - **Another server under the same address name could receive a browser's sign-in.** Browsers send cookies by host name, whatever the port. Anything else served at this Mac's Tailscale name, or at `127.0.0.1`, gets the cookie when you open it in the same browser. Serve only what you trust there.
+- **A signed-in browser can read the workbench's model keys**, not only use them: the workbench runs in the page, so its secret store is read through the same calls as its settings. They are not encrypted on disk.
 - **One token serves every terminal** (ANVIL-58). A signed-in page can open any of them, not only the one it shows.
 
 ## Your checklist, once

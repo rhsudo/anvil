@@ -696,10 +696,11 @@ workspace is `vscode-remote`.
   app, `target/` for a cargo build) or at `ANVIL_WORKBENCH_SERVER`. Never at the checkout: group 1 baked
   `CARGO_MANIFEST_DIR` in as a shortcut and the built app worked only next to its source; CI now fails on that.
 - **No Copilot packages** (2026-12-26). GitHub's terms for `@vscode/copilot-api` forbid shipping it combined with
-  another application, and Anvil doesn't want its Copilot service. The build removes it and `@github/copilot*` from the
+  another application, and Anvil doesn't want its Copilot service. (Copilot Chat itself is MIT and is in: Copilot in the
+  workbench, below.) The build removes it and `@github/copilot*` from the
   server's `node_modules`, and fails if any is left anywhere in the server, so none is uploaded. The fetch removes
   nothing: it would hide a bad build. Revision 1.145.2-2 is the first without them. Only VS Code's agent host imports
-  them, so it can't start: VS Code's own chat may ask for it, Anvil doesn't.
+  them, so it can't start, and Anvil's page says it is off whatever the settings say (`AGENT_HOST_OFF`).
   `the_server_carries_no_copilot_packages` (crates/server/tests/workbench.rs) checks the whole fetched server.
 - **The build's revision** (2026-12-26). `revision` in `server.json` tells two builds of one VS Code version apart: it is
   in the tarball's name in the cache and in its upload path, so a new build never takes the old one's place and another
@@ -839,9 +840,52 @@ workspace is `vscode-remote`.
   keep a PR page's order. It mounts on first view and stays mounted, so switching to Changes and back keeps the
   workbench.
 
+## Copilot in the workbench (decided 2026-12-31)
+
+VS Code's chat works in the workbench on the reader's own models: nothing to install, no GitHub sign-in, no service of
+GitHub's or Microsoft's contacted. The assistant is Microsoft's Copilot Chat, whose source is MIT.
+
+- **What is built.** `scripts/build-copilot.sh` takes `extensions/copilot` from VS Code's source at the commit in
+  `packages/workbench/server.json`, applies `packages/workbench/copilot/anvil.patch` and the cuts in `manifest.json`, and
+  writes `copilot.tar.gz` with its sha256, both committed (about 8 MB). `scripts/fetch-workbench-server.sh` checks the sum
+  and unpacks it into the server's `extensions/`; an unpacked server is current only when both sums match.
+  - *Not built in CI or at install:* it needs VS Code's source and about 1,000 npm packages, for a file that changes with
+    VS Code's version only. *Not in the server's own build:* that runs on the Mac per platform; this has no native code.
+- **What is left out, and why.**
+  - `@vscode/copilot-api` and `@github/copilot*`: their terms forbid shipping them here. `copilot-api.js` stands in for the
+    first, with addresses that lead nowhere; the parts that need the second (Copilot CLI, its sessions) are cut.
+  - What needs GitHub's service: sign-in, cloud agents, GitHub's MCP server, GitHub search tools, remote indexing, code
+    completions and next-edit suggestions.
+  - Telemetry, experiments, surveys, the download of a list of known models, and "progress messages", which asked a model
+    before the reader did. The extension's fetcher also refuses GitHub's and Microsoft's hosts, should a part be missed.
+- **Its publisher is `anvil`**, so no gallery offers an update that would replace it, and VS Code's rules for
+  `GitHub.copilot-chat` don't apply.
+- **No Copilot product.** `monaco-vscode-api`'s own product names GitHub's service in `defaultChatAgent`, and VS Code merges
+  Anvil's over it, so `product.ts` sets it to `undefined`. Without it VS Code's sign-in, plan and quota parts never start.
+- **Defaults** (`CHAT_DEFAULTS` in `product.ts`): no telemetry, no suggestions while typing, no hooks (a folder's or Claude
+  Code's: they are programs), no GitHub agents; titles and other small requests go to the reader's own model. They are
+  defaults: the reader's settings win.
+- **With no model** the chat shows only how to add one: the extension's chat participants wait for
+  `github.copilot.hasByokModels` (`withModel` in `manifest.json`), and the popup on highlighted code
+  (`inlineChat.affordance`) follows VS Code's model list as a default, never written to the reader's settings.
+- **In Quiet mode** the page loads neither the chat's parts nor the extension, from the workbench's next load. VS Code's own
+  `chat.disableAIFeatures` hides nothing without `defaultChatAgent`.
+- **Keys** go to VS Code's secret store, which Anvil keeps in `<data>/workbench/user/secrets/`, one 0600 file per secret,
+  through the user-data calls. `chatLanguageModels.json` holds only a reference. Agent sessions can't read the folder
+  (`cli_dirs::private_paths`). Not the macOS keychain: the server also runs on Linux and in a browser tab.
+  `docs/browser-access.md` says who can read them.
+- **To bump** (with VS Code's version, Workbench server):
+  1. Set the new commit in `server.json` and run `scripts/build-copilot.sh`.
+  2. It stops when `anvil.patch` no longer applies, a name in `manifest.json` is gone, or a bundled package has no permissive
+     licence. Fix that file; for a new package, decide on its licence first.
+  3. Read VS Code's changes in `extensions/copilot` for new services, commands and settings: the build can't know them.
+  4. Run `e2e/workbench-copilot.spec.ts`: it records every address the server opens.
+  5. Put the printed licence list in `THIRD_PARTY_NOTICES.md` and commit it with the archive and its sum.
+
 ## Workbench extensions and keys (decided 2026-12-10; goal "Port Chase", group 3)
 
-- **Extensions are the reader's choice.** The gallery is Open VSX only (no Microsoft Marketplace, so no Copilot).
+- **Extensions are the reader's choice.** The gallery is Open VSX only (no Microsoft Marketplace). The one extension Anvil
+  brings is its own build of Copilot Chat (Copilot in the workbench, below).
   `extensions.autoUpdate` and `extensions.autoCheckUpdates` default to off, and nothing is preinstalled or
   recommended (`packages/workbench/src/shell/product.ts`, checked by its unit test). VS Code's publisher-trust dialog
   shows the publisher and whether it is verified before the first install from that publisher.

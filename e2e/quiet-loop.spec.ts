@@ -124,9 +124,16 @@ test('in Quiet mode with nothing set up, an issue goes by hand from New issue to
 		);
 		const wb = page.frameLocator('iframe[title="Workbench"]');
 		await expect(wb.getByRole('treeitem', { name: 'a.txt' })).toBeVisible({ timeout: 30_000 });
-		// The workbench ships no chat and no Copilot.
+		// In Quiet mode the workbench has no chat and no Copilot.
 		await expect(wb.getByRole('tab', { name: /\b(Chat|Copilot)\b/ })).toHaveCount(0);
 		await expect(wb.getByRole('button', { name: /\b(Chat|Copilot)\b/ })).toHaveCount(0);
+		await page.keyboard.press('F1');
+		await wb.locator('.quick-input-widget input').fill('>Chat: Open Chat');
+		// Longer than the list takes to offer it outside Quiet mode.
+		await page.waitForTimeout(3000);
+		await expect(wb.locator('.quick-input-list')).toBeVisible();
+		await expect(wb.locator('.quick-input-list')).not.toContainText('Open Chat');
+		await page.keyboard.press('Escape');
 		await wb.getByRole('treeitem', { name: 'a.txt' }).dblclick();
 		const lines = wb.locator('.editor-instance .view-lines');
 		await expect(lines).toContainText('a', { timeout: 30_000 });

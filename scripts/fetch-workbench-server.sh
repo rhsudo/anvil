@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Fetches the workbench server (Code - OSS's reh) pinned in packages/workbench/server.json for this platform: checks
 # the pair with monaco-vscode-api, downloads from Forgejo's generic packages, checks the sha256, unpacks into
-# target/workbench-server/<version>. `--check-pair` checks only the pair. VSCODE_VERSION overrides the pinned version
+# target/workbench-server/<version>, and adds Copilot from its archive in the repository (scripts/build-copilot.sh)
+# to the server's extensions. `--check-pair` checks only the pair. VSCODE_VERSION overrides the pinned version
 # (a mismatched pair must fail). `--if-missing` does nothing, offline, when the pinned server is already unpacked
 # (scripts/test-changed.sh plans it before the tests that start it). FORGEJO_TOKEN, when set, authenticates the download.
 set -euo pipefail
@@ -19,10 +20,13 @@ case "$(uname -s)-$(uname -m)" in
 esac
 sha="$(get "$pin" "sha256['$platform']")"
 dest="$root/target/workbench-server/$version"
-# The sha256 of the tarball $dest came from: a rebuild has the same version and commit. Not in the folder the app bundles.
+copilot="$root/packages/workbench/copilot/copilot.tar.gz"
+copilot_sha="$(cat "$copilot.sha256")"
+# The sha256 of the tarball and of the Copilot archive $dest came from: a rebuild has the same version and commit. Not in
+# the folder the app bundles.
 from="$root/target/workbench-server-sha256"
 current() {
-  [ -n "$sha" ] && [ "$(cat "$from" 2>/dev/null)" = "$sha" ] &&
+  [ -n "$sha" ] && [ "$(cat "$from" 2>/dev/null)" = "$sha $copilot_sha" ] &&
     [ "$(get "$dest/product.json" commit 2>/dev/null)" = "$commit" ]
 }
 if [ "${1:-}" = --if-missing ] && current; then
@@ -61,13 +65,17 @@ fi
 got="$(shasum -a 256 "$tarball" | cut -d' ' -f1)"
 [ "$got" = "$sha" ] || { echo "sha256 of $tarball is $got, pinned $sha" >&2; rm -f "$tarball"; exit 1; }
 
+got="$(shasum -a 256 "$copilot" | cut -d' ' -f1)"
+[ "$got" = "$copilot_sha" ] || { echo "sha256 of $copilot is $got, pinned $copilot_sha" >&2; exit 1; }
+
 tmp="$(mktemp -d "$root/target/workbench-server.XXXXXX" 2>/dev/null || { mkdir -p "$root/target" && mktemp -d "$root/target/workbench-server.XXXXXX"; })"
 tar xzf "$tarball" -C "$tmp"
 [ "$(get "$tmp/vscode-reh-$platform/product.json" commit)" = "$commit" ] || { echo "the server's commit is not $commit" >&2; rm -rf "$tmp"; exit 1; }
+tar xzf "$copilot" -C "$tmp/vscode-reh-$platform/extensions"
 rm -rf "$from" "$dest"
 mkdir -p "$(dirname "$dest")"
 mv "$tmp/vscode-reh-$platform" "$dest"
-echo "$sha" >"$from"
+echo "$sha $copilot_sha" >"$from"
 rmdir "$tmp"
 prune
 echo "unpacked $dest"

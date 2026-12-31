@@ -52,6 +52,8 @@ bash scripts/pr-workflow.test.sh
 bash scripts/sign-app.test.sh
 # The workbench server's fetch: the published build, unchanged, and never an older one, on a stand-in curl.
 bash scripts/fetch-workbench-server.test.sh
+# Copilot's build stops on a patch that no longer fits and on a licence that isn't permissive, on stand-in sources.
+bash scripts/build-copilot.test.sh
 # The container wrapper refuses files swapped for links, on stand-ins for Docker and act.
 ANVIL_IN_CONTAINER=1 ANVIL_SKIPPED="${ANVIL_SKIPPED:-/dev/null}" sh scripts/in-container.test.sh
 

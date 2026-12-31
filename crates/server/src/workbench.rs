@@ -471,6 +471,10 @@ async fn listening(child: &mut Child, socket: &Path, data: &Path) -> Result<(), 
 pub mod user_data {
     use std::io::{Error, ErrorKind, Result};
     use std::path::{Component, Path, PathBuf};
+    use tokio::io::AsyncWriteExt;
+
+    /// Holds the keys of the reader's models, one file each (packages/workbench/src/platform/secrets.ts).
+    pub const SECRETS: &str = "secrets";
 
     /// A settings file is small; this only stops a runaway write.
     const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
@@ -533,7 +537,8 @@ pub mod user_data {
         tokio::fs::read(path).await
     }
 
-    /// Written to a temporary file beside it, then renamed over it: a crash never leaves half a settings file.
+    /// Written to a temporary file beside it, then renamed over it: a crash never leaves half a settings file. A secret
+    /// is its owner's alone from the temporary file's first byte.
     pub async fn write(root: &Path, rel: &str, content: &[u8]) -> Result<()> {
         if content.len() > MAX_FILE_BYTES {
             return Err(Error::new(
@@ -554,9 +559,19 @@ pub mod user_data {
             name.to_string_lossy(),
             crate::local::terminals::random_hex(6)
         ));
-        tokio::fs::write(&tmp, content).await?;
-        if let Err(e) = tokio::fs::rename(&tmp, &path).await {
-            // The rename failed: the temporary copy is all that's left of this write.
+        let mut open = tokio::fs::OpenOptions::new();
+        open.write(true).create_new(true);
+        if path.starts_with(root.join(SECRETS)) {
+            open.mode(0o600);
+        }
+        let mut file = open.open(&tmp).await?;
+        let written = async {
+            file.write_all(content).await?;
+            file.flush().await?;
+            tokio::fs::rename(&tmp, &path).await
+        };
+        if let Err(e) = written.await {
+            // The write failed: the temporary copy is all that's left of this write.
             if let Err(cleanup) = tokio::fs::remove_file(&tmp).await {
                 eprintln!("anvil: removing {}: {cleanup}", tmp.display());
             }

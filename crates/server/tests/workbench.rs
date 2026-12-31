@@ -100,6 +100,21 @@ fn the_server_carries_no_copilot_packages() {
     assert!(found.is_empty(), "Copilot packages:\n{found}");
 }
 
+/// Copilot itself is there, as Anvil's build of its MIT source (scripts/build-copilot.sh), with its licences.
+#[test]
+fn the_server_carries_the_copilot_extension_anvil_built() {
+    let dir = server().join("extensions/copilot");
+    let manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("package.json")).unwrap()).unwrap();
+    assert_eq!(manifest["publisher"], "anvil");
+    assert_eq!(manifest["name"], "copilot-chat");
+    let main = manifest["main"].as_str().unwrap();
+    assert!(dir.join(format!("{main}.js")).is_file() || dir.join(main).is_file());
+    for licence in ["LICENSE.txt", "ThirdPartyNotices.txt"] {
+        assert!(dir.join(licence).is_file(), "{licence}");
+    }
+}
+
 #[tokio::test]
 async fn server_listens_on_a_private_socket() {
     let _one = ONE_AT_A_TIME.lock().await;
@@ -485,6 +500,61 @@ async fn the_server_skips_signature_checks_until_the_reader_says_otherwise() {
         std::fs::read_to_string(&settings).unwrap(),
         r#"{"extensions.verifySignature": true}"#
     );
+}
+
+/// The keys of the reader's models: their files are the owner's alone, a name can't leave their folder, and no answer
+/// says what a key is.
+#[tokio::test]
+async fn user_data_secrets_are_the_owners_alone() {
+    use anvil_server::workbench::user_data;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("user");
+    let key = b"sk-very-secret";
+    user_data::make_folder(&root, "/User").await.unwrap();
+    user_data::make_folder(&root, "/secrets").await.unwrap();
+    let mode = |rel: &str| {
+        let file = std::fs::metadata(root.join(rel)).unwrap();
+        file.permissions().mode() & 0o777
+    };
+    // Written again over a file others could read: private too.
+    std::fs::write(root.join("secrets/k.secret"), "old").unwrap();
+    std::fs::set_permissions(
+        root.join("secrets/k.secret"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    user_data::write(&root, "/secrets/k.secret", key)
+        .await
+        .unwrap();
+    assert_eq!(mode("secrets/k.secret"), 0o600);
+    assert_eq!(
+        user_data::read(&root, "/secrets/k.secret").await.unwrap(),
+        key
+    );
+    // Only the secrets: a settings file keeps the usual mode.
+    user_data::write(&root, "/User/settings.json", b"{}")
+        .await
+        .unwrap();
+    assert_ne!(mode("User/settings.json"), 0o600);
+
+    // Out of the folder, onto a folder, under a file: refused, and the failure doesn't say the key.
+    std::fs::create_dir(root.join("secrets/folder")).unwrap();
+    for path in [
+        "/secrets/../../k.secret",
+        "/secrets/folder",
+        "/secrets/k.secret/k",
+    ] {
+        let failed = user_data::write(&root, path, key).await.unwrap_err();
+        assert!(!format!("{failed:?}").contains("sk-very-secret"), "{path}");
+    }
+    assert!(!dir.path().join("k.secret").exists());
+    // Nothing left behind, the failed write's temporary copy included.
+    let mut left: Vec<_> = std::fs::read_dir(root.join("secrets"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["folder", "k.secret"]);
 }
 
 /// The workbench's settings live on disk, in `<data>/workbench/user/`, so a reload keeps them: written, read, listed

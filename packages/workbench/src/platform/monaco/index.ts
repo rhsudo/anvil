@@ -3,6 +3,8 @@
 // threads; Chase's Tauri file systems, dialogs, clipboard, request and terminal backends are gone: files, search, git
 // and the terminal run in the server, and the rest uses the browser's.
 import type { IEditorOverrideServices } from '@codingame/monaco-vscode-api';
+import { constObservable } from '@codingame/monaco-vscode-api/vscode/vs/base/common/observableInternal/observables/constObservable';
+import { IAgentHostEnablementService } from '@codingame/monaco-vscode-api/vscode/vs/platform/agentHost/common/agentHostEnablementService.service';
 import { getExtensionGalleryServiceOverride } from './extension-gallery.ts';
 import { getSignServiceOverride } from './sign.ts';
 import { getEditTelemetryServiceOverride } from './edit-telemetry.ts';
@@ -13,9 +15,18 @@ export async function initUserConfiguration(configurationJson: string): Promise<
 	await init(configurationJson);
 }
 
+/** VS Code's agent host starts GitHub Copilot's own program, which reads and writes `~/.copilot`: always off, whatever
+ * the settings say. */
+const AGENT_HOST_OFF: IAgentHostEnablementService = {
+	_serviceBrand: undefined,
+	enabled: constObservable(false),
+	managedSandboxEnforced: constObservable(false),
+	managedSandboxAllowsBypass: constObservable(false)
+};
+
 /** Merges the service overrides; literal imports keep each one code-split by Vite. */
-/** `webviewOrigin`: where webviews load their host files (Anvil's webview host). */
-export async function buildServiceOverrides(webviewOrigin: string): Promise<IEditorOverrideServices> {
+/** `webviewOrigin`: where webviews load their host files (Anvil's webview host). `ai`: with VS Code's chat. */
+export async function buildServiceOverrides(webviewOrigin: string, ai: boolean): Promise<IEditorOverrideServices> {
 	const overrides = await Promise.all([
 		import('@codingame/monaco-vscode-log-service-override').then((m) => m.default()),
 		import('@codingame/monaco-vscode-extensions-service-override').then((m) =>
@@ -61,11 +72,20 @@ export async function buildServiceOverrides(webviewOrigin: string): Promise<IEdi
 		import('@codingame/monaco-vscode-quickaccess-service-override').then((m) => m.default()),
 		import('@codingame/monaco-vscode-explorer-service-override').then((m) => m.default()),
 		import('@codingame/monaco-vscode-secret-storage-service-override').then((m) => m.default()),
-		import('@codingame/monaco-vscode-workbench-service-override').then((m) => m.default())
+		import('@codingame/monaco-vscode-workbench-service-override').then((m) => m.default()),
+		...(ai
+			? [
+					import('@codingame/monaco-vscode-chat-service-override').then((m) => m.default()),
+					import('@codingame/monaco-vscode-mcp-service-override').then((m) => m.default()),
+					// Chat asks for the notebook services, whose stand-ins throw.
+					import('@codingame/monaco-vscode-notebook-service-override').then((m) => m.default())
+				]
+			: [])
 	]);
 	return Object.assign(
 		{},
 		...overrides,
+		{ [IAgentHostEnablementService.toString()]: AGENT_HOST_OFF },
 		// No connection token: Anvil's relay does the checks (crates/server/src/workbench.rs).
 		getSignServiceOverride(undefined),
 		getEditTelemetryServiceOverride()
