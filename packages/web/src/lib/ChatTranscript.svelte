@@ -15,7 +15,9 @@
 	const caption = 'text-[length:var(--type-caption)] text-muted-foreground';
 </script>
 
-<ol class="min-h-0 flex-1 space-y-5 overflow-auto" aria-label="Conversation" use:tail data-testid="transcript">
+<!-- contain-strict: without it each flex box around the list lays out the whole text again for every piece that comes in.
+     The list takes its size from its container alone, so that needs a height. -->
+<ol class="min-h-0 flex-1 space-y-5 overflow-auto contain-strict" aria-label="Conversation" use:tail data-testid="transcript">
 	{#if !run.chat && !run.watchError}
 		<li class="{caption} py-8 text-center" role="status">Opening the chat…</li>
 	{:else if run.chat && !run.chat.turns.length}

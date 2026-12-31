@@ -61,8 +61,9 @@ test('a stalled review shows its stall on the goal page, its console tab and its
 
 		// The review session's console tab shows the same label in SessionPanels; its Session page link carries the id.
 		const opener = page.getByRole('button', { name: 'Open the console' });
-		if (await opener.isVisible()) await opener.click();
 		const dock = page.getByTestId('repo-side-panel');
+		await expect(opener.or(dock.filter({ visible: true }))).toBeVisible();
+		if (await opener.isVisible()) await opener.click();
 		const reviewTab = dock.getByRole('tab', { name: /^Review: / });
 		await expect(reviewTab).toBeVisible({ timeout: 15_000 });
 		await reviewTab.click();

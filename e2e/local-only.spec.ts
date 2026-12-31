@@ -90,6 +90,9 @@ test('an issue runs as a one-shot to a Local PR with local checks, merged locall
 		await expect(screen(page)).toContainText('committed');
 		await say(page, 'step 1.1');
 		await expect(screen(page)).toContainText('answer: passed');
+		// The issue is a bug: finish_group refuses it until its cause is named.
+		await say(page, `tool bug_cause ${JSON.stringify({ none: 'it never worked' })}`);
+		await expect(screen(page)).toContainText('answer: recorded');
 		await finishThroughAnvil(page);
 
 		// Its Local PR, marked ready: the repository's own workflow then runs as a local check, and passes.

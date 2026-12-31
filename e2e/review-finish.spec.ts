@@ -50,13 +50,9 @@ async function goalFinishing(page: Page) {
 async function openReviewTab(page: Page) {
 	const opener = page.getByRole('button', { name: 'Open the console' });
 	const dock = page.getByTestId('repo-side-panel');
-	if (await opener.isVisible()) {
-		await opener.click();
-		if (!(await dock.isVisible().catch(() => false))) {
-			await page.waitForTimeout(200);
-			if (!(await dock.isVisible().catch(() => false))) await opener.click();
-		}
-	}
+	// Neither is there until the console's code has loaded.
+	await expect(opener.or(dock.filter({ visible: true }))).toBeVisible();
+	if (await opener.isVisible()) await opener.click();
 	const tab = dock.getByRole('tab', { name: /^Review: / });
 	await expect(tab).toBeVisible({ timeout: 30_000 });
 	await tab.click();

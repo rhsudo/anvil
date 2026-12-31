@@ -64,6 +64,8 @@ export async function settingsSaved(page: Page) {
 export const screen = (page: Page) => page.getByTestId('terminal').locator('.xterm-rows');
 
 export async function say(page: Page, text: string) {
+	// What is typed before the terminal has connected is lost. A page just loaded draws a new one, empty until then.
+	await expect(screen(page)).toHaveText(/\S/);
 	await page.getByTestId('terminal').click();
 	await page.keyboard.type(text);
 	await page.keyboard.press('Enter');

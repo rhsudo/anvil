@@ -141,8 +141,20 @@ async function arrives(page: Page, origin: string, message: Told) {
 		})
 	);
 	await browser.send('ServiceWorker.enable');
+	// Read back while the browser is still putting it up, a notification can be lost: wait until the worker's own call is done.
+	await worker(page).evaluate(() => {
+		const { registration } = self as unknown as ServiceWorkerGlobalScope;
+		Object.assign(self, { put: false });
+		registration.showNotification = async (...what) => {
+			// Its own again: the prototype's.
+			Reflect.deleteProperty(registration, 'showNotification');
+			await registration.showNotification(...what);
+			Object.assign(self, { put: true });
+		};
+	});
 	await browser.send('ServiceWorker.deliverPushMessage', { origin, registrationId: await registered, data: JSON.stringify(message) });
-	await expect.poll(() => shown(page)).toContainEqual([message.title, message.body]);
+	await expect.poll(() => worker(page).evaluate(() => (self as unknown as { put: boolean }).put), 'the worker showed it').toBe(true);
+	expect(await shown(page)).toContainEqual([message.title, message.body]);
 	await browser.detach();
 }
 const shown = (page: Page) => page.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((n) => [n.title, n.body]));

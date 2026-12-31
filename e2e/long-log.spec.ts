@@ -96,6 +96,8 @@ test("an AI review's chat open from the start never blocks", async ({ page }) =>
 	await observe(page);
 	await page.goto(url('review'));
 	await expect(page.getByRole('form', { name: 'AI review setup' })).toBeVisible();
+	// Slowed: at full speed the text laid out again for each piece stays just under the limit on most runs.
+	await (await page.context().newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: 3 });
 	await ok(page, 'AiReviewService/StartAiReview', { pr, options: { ...model, prompt: 'standard' } });
 	await whole(page, page.getByTestId('thinking'));
 	await ok(page, 'AiReviewService/CancelAiReview', { pr });

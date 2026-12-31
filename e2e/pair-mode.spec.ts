@@ -392,6 +392,7 @@ test('model-free Search works in Pair and Quiet modes', async ({ page }) => {
 		await page.goto('/local');
 		await expect(toggle(page)).toHaveText(modeLabel);
 		const opener = page.getByRole('button', { name: 'Open the console' });
+		await expect(opener.or(dock(page).filter({ visible: true }))).toBeVisible();
 		if (await opener.isVisible()) await opener.click();
 		await expect(dock(page)).toBeVisible();
 		if ((await dock(page).getByTestId('search-pane').count()) === 0) {
