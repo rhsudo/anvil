@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import { webviewPatch } from './src/webview/patch.ts';
 import { missingServicesLog } from './src/workbench/missing-services.ts';
+import { storageFirst } from './src/workbench/storage-first.ts';
 
 const packageRoot = fileURLToPath(new URL('../design-system', import.meta.url));
 const workbenchRoot = fileURLToPath(new URL('../workbench', import.meta.url));
@@ -66,6 +67,7 @@ export default defineConfig({
 		xtermLigaturesStub(),
 		webviewPatch(),
 		missingServicesLog(),
+		storageFirst(),
 		tailwindcss(),
 		sveltekit({
 			compilerOptions: {

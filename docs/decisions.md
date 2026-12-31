@@ -908,6 +908,10 @@ GitHub's or Microsoft's contacted. The assistant is Microsoft's Copilot Chat, wh
     (`packages/web/src/workbench/missing-services.ts`), and the workbench writes it once to the window log
     (Developer: Show Window Log) and the console. A stand-in that quietly returns nothing is not logged. Builds only:
     `vite dev` doesn't patch.
+- **Storage opens first** (ANVIL-510). VS Code builds many services when the page is idle, and some read its storage as
+  they are built. `monaco-vscode-api` 40.1 opens the storage beside everything else that starts, so on a slow start the
+  notifications read it too early and the workbench did not start. The build makes its start wait for the storage
+  (`packages/web/src/workbench/storage-first.ts`), as VS Code's own does. An upgrade that no longer fits fails the build.
 - **Switching folders.** The one iframe moves to the new folder. First it asks the workbench to save its state, and
   waits at most 2 s. VS Code's own save on shutdown is not waited for, so without this a folder's open editors were
   lost.

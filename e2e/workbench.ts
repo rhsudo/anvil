@@ -48,7 +48,7 @@ async function withCookie(target: string, cookie: string) {
 /** The app's arrangement (docs/decisions.md, "Workbench on loopback HTTP"), in WebKit, the app's engine: its window on
  * another site (`tauri://localhost`; the dev server's address stands in, which may frame a debug build's), the workbench
  * on `dir` framed from 127.0.0.1 (`origin`), its webviews on a second port. */
-export async function inWebKit(baseURL: string, dir: string, use: (page: Page, wb: FrameLocator, origin: string) => Promise<void>) {
+export async function inWebKit(baseURL: string, dir: string, use: (page: Page, wb: FrameLocator, origin: string) => Promise<void>, init?: () => void) {
 	// The pane's cookie, from a real ticket: the frame has no sign-in.
 	const traded = cookieFrom(await fetch(`${baseURL}/workbench?ticket=${access('ticket')}`, { redirect: 'manual' }));
 	const cookie = `${traded.name}=${traded.value}`;
@@ -62,6 +62,7 @@ export async function inWebKit(baseURL: string, dir: string, use: (page: Page, w
 	const browser = await webkit.launch();
 	try {
 		const page = await browser.newPage({ viewport: { width: 1400, height: 800 }, storageState: { cookies: [], origins: [] } });
+		if (init) await page.addInitScript(init);
 		await page.route('**/StartWorkbench', (route) => route.fulfill({ json: { ...start, webviewOrigin: views.origin } }));
 		const window = 'http://localhost:5173/';
 		await page.route(window, (route) => route.fulfill({ contentType: 'text/html', body: '' }));

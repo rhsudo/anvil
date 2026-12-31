@@ -28,6 +28,30 @@ test('sub-tab: Changes is leftmost and the default; Commits, Guide, Review, Chec
 	await expect(page.getByTestId('workbench')).toBeHidden();
 });
 
+/** The browser opens VS Code's storage late, as on a slow start. */
+const slowStorage = () => {
+	const { open } = IDBFactory.prototype;
+	IDBFactory.prototype.open = function (...args) {
+		const real = open.apply(this, args);
+		if (!args[0].startsWith('vscode-web-state-db')) return real;
+		const late = { onsuccess: null, onerror: null, onupgradeneeded: null } as unknown as { -readonly [K in keyof IDBOpenDBRequest]: IDBOpenDBRequest[K] };
+		const answer = () => Object.assign(late, { result: real.result });
+		real.onupgradeneeded = (e) => late.onupgradeneeded?.call((answer(), real), e);
+		real.onerror = (e) => late.onerror?.call(real, e);
+		real.onsuccess = (e) => setTimeout(() => late.onsuccess?.call((answer(), real), e), 1500);
+		return late;
+	};
+};
+
+test('it starts when the browser is slow to open its storage', async ({ page, baseURL }) => {
+	test.setTimeout(150_000);
+	const dir = repo();
+	await page.addInitScript(slowStorage);
+	await openWorkbench(page, dir);
+	// The app's engine too.
+	await inWebKit(baseURL!, dir, async (_, wb) => void (await expect(wb.getByRole('treeitem', { name: 'README.md' })).toBeVisible({ timeout: 60_000 })), slowStorage);
+});
+
 test('loading: a skeleton and a status line while it starts; a failed start shows its error and a Retry', async ({ page }) => {
 	const dir = repo();
 	// The server's start, held: first until the skeleton is seen, then answered with a failure, then held again.
