@@ -466,6 +466,32 @@ async fn the_readers_merge_of_a_local_goal_pr_finishes_the_group() {
     );
 }
 
+/// A Local merge is Anvil's own: "Since you left" shows it at once, not at the watcher's next minute.
+#[tokio::test]
+async fn a_local_merge_reaches_since_you_left_at_once() {
+    let a = setup().await;
+    bare_repository(&a);
+    let (goal, _, url) = local_group_one(&a).await;
+    queued_at(&a, &goal, 1).await;
+    // The start's own look is over: only the merge can bring the next one.
+    a.notify.check().await.unwrap();
+    reader_merges(&a, &url).await;
+    let merged = async {
+        loop {
+            let report = a
+                .ok("WorkService/GetSinceReport", json!({ "sinceMs": 0 }))
+                .await;
+            if report["items"][0]["prState"] == "SINCE_PR_STATE_MERGED" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), merged)
+        .await
+        .expect("the report still shows the merged PR as open");
+}
+
 /// ANVIL-296 on Local: a step waits on a Local PR's merge, and is refused CI at a branch no local check runs for.
 #[tokio::test]
 async fn wait_for_works_on_a_local_pull_request() {

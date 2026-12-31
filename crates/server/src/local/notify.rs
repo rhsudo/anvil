@@ -125,6 +125,11 @@ impl Notify {
         self.server.send(watch::Check).await.map_err(down)?
     }
 
+    /// Has it look now, or once more after the look that runs: a merge Anvil made itself. Waits for nothing.
+    pub fn look(&self) {
+        self.server.cast(watch::Look).ok();
+    }
+
     /// What waits for `session`, for its hooks (Claude Code's PostToolUse and Stop, pi's inbox extension), so a busy
     /// session hears it at its next tool call, not when its turn ends. Only a look: it stays waiting until `given`.
     /// Empty when nothing waits, the session may not be told, or the watcher is busy: a hook waits `PEEK` at most, and
@@ -166,12 +171,14 @@ pub mod watch {
     pub struct Given(pub String, pub Vec<String>);
     /// One line for a session, typed whatever its toggle says.
     pub struct Tell(pub String, pub String);
+    /// Look now; nobody waits for it.
+    pub struct Look;
 
     requests!(NotifyServer, Call {
         Check => Result<usize, AppError>, timeout = INFINITY;
         Peek => Vec<String>;
     });
-    casts!(NotifyServer, Cast { Given, Tell });
+    casts!(NotifyServer, Cast { Given, Tell, Look });
 }
 
 pub enum Info {
@@ -212,8 +219,8 @@ pub struct NotifyServer {
     unchecked: HashMap<String, String>,
     /// Who waits for the pass that runs now; `None` while none does.
     passing: Option<Vec<Counts>>,
-    /// Who asked for a look while it ran: they get a pass of their own after it.
-    next: Vec<Counts>,
+    /// A look was asked for while it ran: a pass of its own follows, for whoever waits for it.
+    next: Option<Vec<Counts>>,
     local_prs: Handle<crate::local::prs::LocalPrs>,
 }
 
@@ -318,7 +325,7 @@ impl GenServer for NotifyServer {
             conflicting: HashMap::new(),
             unchecked: HashMap::new(),
             passing: None,
-            next: vec![],
+            next: None,
         })
     }
 
@@ -356,7 +363,7 @@ impl HandleCall<watch::Check> for NotifyServer {
         }
         Reply::hold(move |s: &mut Self, from| match &mut s.passing {
             Some(waiting) if !running => waiting.push(from),
-            _ => s.next.push(from),
+            _ => s.next.get_or_insert_default().push(from),
         })
     }
 }
@@ -419,6 +426,17 @@ impl HandleCast<watch::Tell> for NotifyServer {
         self.contacts.insert(session.clone());
         self.pending.entry(session).or_default().push(said);
         me.send_after(Duration::ZERO, Info::Flush);
+        Flow::Continue
+    }
+}
+
+impl HandleCast<watch::Look> for NotifyServer {
+    async fn handle_cast(&mut self, _: watch::Look, me: &Ctx<Self>) -> Flow {
+        if self.passing.is_some() {
+            self.next.get_or_insert_default();
+        } else {
+            self.pass(vec![], me);
+        }
         Flow::Continue
     }
 }
@@ -645,8 +663,7 @@ impl NotifyServer {
                 None => Ok(recorded.as_ref().copied().unwrap_or_default()),
             });
         }
-        if !self.next.is_empty() {
-            let next = std::mem::take(&mut self.next);
+        if let Some(next) = self.next.take() {
             self.pass(next, me);
         }
     }
@@ -1517,11 +1534,8 @@ mod tests {
         pub(super) static PANICS: Cell<bool> = const { Cell::new(false) };
     }
 
-    /// A pass that panics answers who asked for it, and who asked meanwhile gets the next one.
-    #[tokio::test]
-    async fn a_pass_that_panics_answers_and_the_next_one_runs() {
-        let dir = tempfile::tempdir().unwrap();
-        let pool = crate::open_db(&dir.path().join("anvil.db")).await.unwrap();
+    /// A watcher alone, its timer an hour away.
+    async fn started(pool: &SqlitePool) -> (Notify, crate::otp::Root) {
         let (notify, board) = (Notify::default(), crate::local::proposals::Board::default());
         let hour = Duration::from_secs(3600);
         let spec = notify.child_spec(
@@ -1535,9 +1549,30 @@ mod tests {
             hour,
             hour,
         );
-        let mut root = crate::otp::Root::start(crate::ROOT_FLAGS, vec![spec])
+        let root = crate::otp::Root::start(crate::ROOT_FLAGS, vec![spec])
             .await
             .unwrap();
+        (notify, root)
+    }
+
+    /// Waits until a pass takes `PANICS`, as each does when it starts.
+    async fn pass_started(whose: &str) {
+        let taken = async {
+            while PANICS.get() {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), taken)
+            .await
+            .unwrap_or_else(|_| panic!("no pass started for {whose}"));
+    }
+
+    /// A pass that panics answers who asked for it, and who asked meanwhile gets the next one.
+    #[tokio::test]
+    async fn a_pass_that_panics_answers_and_the_next_one_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::open_db(&dir.path().join("anvil.db")).await.unwrap();
+        let (notify, mut root) = started(&pool).await;
         // The start's own pass is over once this one is.
         assert_eq!(notify.check().await.unwrap(), 0);
         PANICS.set(true);
@@ -1546,6 +1581,25 @@ mod tests {
         assert!(why.contains("a bug in the look"), "{why}");
         assert_eq!(meanwhile.unwrap(), 0);
         assert_eq!(notify.check().await.unwrap(), 0);
+        root.shutdown().await;
+    }
+
+    /// A look nobody waits for, asked for while a pass runs: that pass may have read the PR already, so another follows.
+    #[tokio::test]
+    async fn a_look_asked_for_during_a_pass_gets_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::open_db(&dir.path().join("anvil.db")).await.unwrap();
+        let (notify, mut root) = started(&pool).await;
+        assert_eq!(notify.check().await.unwrap(), 0);
+        // Each pass takes the flag as it starts: set again once the first has, only the look's own pass is left to take it.
+        PANICS.set(true);
+        let (asked, ()) = tokio::join!(notify.check(), async {
+            notify.look();
+            pass_started("the look asked for first").await;
+            PANICS.set(true);
+        });
+        asked.unwrap_err();
+        pass_started("the look asked for during it").await;
         root.shutdown().await;
     }
 }

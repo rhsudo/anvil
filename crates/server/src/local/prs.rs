@@ -13,6 +13,7 @@ use crate::actors::AppError;
 use crate::local::checks::{self, AtHead, LocalChecks, Unwatch, Watch};
 use crate::local::goals::Goals;
 use crate::local::issues::Issues;
+use crate::local::notify::Notify;
 use crate::otp::{Ctx, GenServer, Handle, HandleCall, INFINITY, Reply};
 use crate::review::queue::{QueueActor, Resync};
 use crate::{casts, requests};
@@ -187,6 +188,8 @@ pub struct LocalPrs {
     checks: Handle<LocalChecks>,
     /// A PR from a Start work branch links itself to its issue; a merge closes the issues it was linked to.
     issues: Issues,
+    /// The PR watcher, which records a goal PR's merge: it looks at once after one.
+    notify: Notify,
 }
 
 impl GenServer for LocalPrs {
@@ -196,13 +199,14 @@ impl GenServer for LocalPrs {
         Handle<QueueActor>,
         Handle<LocalChecks>,
         Issues,
+        Notify,
     );
     type Call = msg::Call;
     type Cast = msg::Cast;
     type Info = ();
 
     async fn init(
-        (pool, goals, queue, checks, issues): Self::Args,
+        (pool, goals, queue, checks, issues, notify): Self::Args,
         _: &Ctx<Self>,
     ) -> Result<Self, String> {
         let me = Self {
@@ -211,6 +215,7 @@ impl GenServer for LocalPrs {
             queue,
             checks,
             issues,
+            notify,
         };
         // Started before this actor: it runs again what a restart interrupted.
         for pr in me.list(None, true).await.map_err(|e| format!("{e:?}"))? {
@@ -723,6 +728,7 @@ impl HandleCall<Merge> for LocalPrs {
         // Goals is asked off the loop: a Goals handler that asks this actor must not wait on it. The squash re-reads
         // the PR and its head on the loop, so what Goals answered for is still what merges.
         let (me, goals, issues) = (me.handle(), self.goals.clone(), self.issues.clone());
+        let notify = self.notify.clone();
         Reply::off(async move {
             let pr = me
                 .send(Get {
@@ -747,6 +753,8 @@ impl HandleCall<Merge> for LocalPrs {
                     pr.number
                 );
             }
+            // Not on a close: the watcher records one for good, and the reader may reopen the PR.
+            notify.look();
             // Off the loop too: a push waits on the network. A failed push leaves the merge as it is.
             let always = me.send(AlwaysSynced).await.map_err(down)??;
             let synced = match always.contains(&pr.repo) {

@@ -122,8 +122,8 @@ test('an issue runs as a one-shot to a Local PR with local checks, merged locall
 
 		await page.goto('/work');
 		const since = page.getByRole('region', { name: 'Since you left' }).getByTestId('since-item').filter({ hasText: 'Add the file' });
-		// The merge reaches the report through the PR watcher's next look (every 60s), even for a Local PR.
-		await expect(since).toContainText('#1 merged', { timeout: 75_000 });
+		// The merge has the PR watcher look at once, not at its next minute.
+		await expect(since).toContainText('#1 merged', { timeout: 15_000 });
 		expect(errors).toEqual([]);
 	} finally {
 		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });

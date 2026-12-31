@@ -332,8 +332,8 @@ pub async fn start_actors_with_push(
                 &local_checks,
                 (pool.clone(), inbox.clone(), data_dir.clone()),
             ),
-            // Before the queue, whose first sync reads it. It holds the queue's, Goals' and Issues' handles, made above,
-            // and calls them only on a change, a create or a merge, once they run.
+            // Before the queue, whose first sync reads it. It holds the queue's, Goals', Issues' and the PR watcher's
+            // handles, made above, and calls them only on a change, a create or a merge, once they run.
             ChildSpec::worker(
                 "local_prs",
                 &local_prs,
@@ -343,6 +343,7 @@ pub async fn start_actors_with_push(
                     queue.clone(),
                     local_checks.clone(),
                     issues.clone(),
+                    notify.clone(),
                 ),
             ),
             agent.child_spec(),

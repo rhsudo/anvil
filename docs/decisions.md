@@ -608,7 +608,8 @@ recorded as before; only "an agent per step" goes. Anvil issue `ae34ec31`, plan 
   Add repository there; it replaced New session's checkbox. A session's `worktree` names the group worktree it works
   in, so the review page of that worktree lists it too.
 - **Anvil tells it what changed** (group 4, `local/notify.rs`). One watcher looks at each group with a PR that isn't
-  done, every minute and once at start: the PR's state (`host::pull`), its head's CI (`GetChecks`, as `ci_status`)
+  done, every minute, once at start and right after a Local PR merges (`Notify::look`; a close waits for the minute,
+  since a recorded one is final and the reader may reopen the PR): the PR's state (`host::pull`), its head's CI (`GetChecks`, as `ci_status`)
   and the AI review Anvil stored. Each change is one ledger event on the goal (`System("forgejo")`, action
   `pr_event`, `to.kind` one of `ci`, `rerun` (a finished run on a head that had one), `review`, `merged`, `closed`),
   compared with the group's earlier ones, so it fires once, across restarts too. A group the goal page saw merge
