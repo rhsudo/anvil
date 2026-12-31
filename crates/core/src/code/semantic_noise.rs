@@ -343,7 +343,7 @@ pub const COMMENTS: [&str; 6] = [
 /// Extras that only join lines. Python's `\` continuation changes nothing once the tree is the same.
 const LAYOUT_EXTRAS: [&str; 1] = ["line_continuation"];
 
-const STRINGS: [&str; 15] = [
+pub(crate) const STRINGS: [&str; 15] = [
     "string",
     "template_string",
     "string_literal",
@@ -1456,7 +1456,8 @@ fn layout(
     }
     result
 }
-fn starts(text: &str) -> Vec<usize> {
+/// The byte each line of `text` starts at.
+pub(crate) fn starts(text: &str) -> Vec<usize> {
     let mut result = vec![0];
     result.extend(text.match_indices('\n').map(|(i, _)| i + 1));
     result

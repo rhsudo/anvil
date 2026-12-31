@@ -867,7 +867,7 @@ fn file_noise_blocks_answers_a_noise_job_with_imports() {
         patch: &hunks,
         before: None,
     };
-    let blocks = file_noise_blocks(
+    let view = file_noise_blocks(
         anvil_core::code::syntax_scope::SyntaxLanguage::Typescript,
         &after,
         &hunks,
@@ -875,7 +875,7 @@ fn file_noise_blocks_answers_a_noise_job_with_imports() {
     )
     .expect("within the size limit");
     assert_eq!(
-        blocks.iter().map(|b| b.kind).collect::<Vec<_>>(),
+        view.blocks.iter().map(|b| b.kind).collect::<Vec<_>>(),
         [NoiseKind::Imports]
     );
     let plain = file_noise_blocks(
@@ -886,7 +886,7 @@ fn file_noise_blocks_answers_a_noise_job_with_imports() {
     )
     .expect("blocks");
     assert_eq!(
-        plain.iter().map(|b| b.kind).collect::<Vec<_>>(),
+        plain.blocks.iter().map(|b| b.kind).collect::<Vec<_>>(),
         [NoiseKind::Code]
     );
 }

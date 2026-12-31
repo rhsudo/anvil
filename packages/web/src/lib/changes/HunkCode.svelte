@@ -2,7 +2,7 @@
 <script lang="ts">
 	import { rangesIn, spotsIn, type Spot } from '#lib/comments.svelte.ts';
 	import type { Appearance } from '#lib/appearance.ts';
-	import { sharedScroll, slice, sliceLines, type SliceNote } from '#lib/diff.svelte.ts';
+	import { marksIn, sharedScroll, slice, sliceLines, type SliceNote } from '#lib/diff.svelte.ts';
 	import type { Component } from 'svelte';
 	import type { DiffHunk, MoveNote, PrFile } from '../../client/anvil/v1/pr_pb.ts';
 
@@ -45,6 +45,7 @@
 		<!-- Strings, so the structure pass (a new hunk object, the same lines) keeps the drawn slice instead of redrawing it. -->
 		{@const quiet = hunk.quietLines.join(' ')}
 		{@const moved = hunk.movedLines.join(' ')}
+		{@const marks = marksIn(hunk.tokenMarks, rows)}
 		{@const notes = noteJson(hunk.moveNotes.filter((n) => n.line > 0))}
 		<!-- Not on the phone, which draws one file: Safari's engine at times holds the page for over a second as such slices are first laid out. -->
 		<div
@@ -62,6 +63,7 @@
 				wrap: view.wrap,
 				quiet,
 				moved,
+				marks,
 				notes,
 				go,
 				comments: commit ? undefined : under ? 'tap' : 'gutter',

@@ -235,6 +235,10 @@ message DiffHunk {
   // With `since_read`: nothing in the hunk changed since the reader read it. False when that isn't known.
   bool read_before = 18;
   repeated TakenBack taken_back = 19; // lines the reader read here that the hunk no longer shows
+  // What changed inside its changed lines, a line each, as `a12:18:10-17,20-22`: new line 12, 18 UTF-16 units long, has
+  // changes in columns 10 to 17 and 20 to 22. Nothing after the length: only the line's layout changed. A changed line
+  // that isn't here keeps the renderer's own marks.
+  repeated string token_marks = 20;
 }
 
 // Lines of the change the reader read that were taken back since.

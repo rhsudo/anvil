@@ -27,6 +27,7 @@ use crate::code::semantic_noise::{
 };
 use crate::code::syntax_scope::{SyntaxLanguage, syntax_language};
 use crate::diff::gaps::{GapHunk, RowKind};
+use crate::diff::token_marks::{LineMarks, line_marks};
 
 fn regex(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
     cell.get_or_init(|| Regex::new(pattern).expect("a valid pattern"))
@@ -673,10 +674,11 @@ pub struct NoiseImports {
     pub after_text: String,
 }
 
-/// A comparison's blocks, with the import nodes it read when asked.
+/// A comparison's blocks, with the marks inside them and the import nodes it read when asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoiseResult {
     pub blocks: Vec<NoiseBlock>,
+    pub marks: LineMarks,
     pub imports: Option<NoiseImports>,
 }
 
@@ -689,9 +691,14 @@ pub fn noise(
     with_imports: WithImports,
 ) -> NoiseResult {
     let mut imports: Option<NoiseImports> = None;
+    let mut marks = LineMarks::new();
     let Some(mut parser) = noise_parser(language) else {
         let blocks = classify_without_parser(hunks);
-        return NoiseResult { blocks, imports };
+        return NoiseResult {
+            blocks,
+            marks,
+            imports,
+        };
     };
     let mut read = |texts: &crate::code::semantic_noise::ComparisonTexts,
                     before: Option<&tree_sitter::Tree>,
@@ -699,6 +706,10 @@ pub fn noise(
         let (Some(before_tree), Some(after_tree)) = (before, now) else {
             return;
         };
+        marks = line_marks(texts, &change_blocks(hunks), before_tree, after_tree);
+        if with_imports == WithImports::None {
+            return;
+        }
         let after_nodes = import_nodes(after_tree, language, &texts.after);
         let before_nodes = if with_imports == WithImports::Both {
             import_nodes(before_tree, language, &texts.before)
@@ -716,12 +727,12 @@ pub fn noise(
             });
         }
     };
-    let blocks = if with_imports == WithImports::None {
-        classify_noise(&mut parser, language, after, hunks, None)
-    } else {
-        classify_noise(&mut parser, language, after, hunks, Some(&mut read))
-    };
-    NoiseResult { blocks, imports }
+    let blocks = classify_noise(&mut parser, language, after, hunks, Some(&mut read));
+    NoiseResult {
+        blocks,
+        marks,
+        imports,
+    }
 }
 
 /// Every block code, for a grammar that would not load.
@@ -798,15 +809,23 @@ pub struct ImportsRequest<'a> {
     pub before: Option<&'a str>,
 }
 
+/// What comparing a file's two sides says of its changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileComparison {
+    pub blocks: Vec<NoiseBlock>,
+    pub marks: LineMarks,
+}
+
 /// One file's Quiet changes, as the donor's syntax worker answers a `noise` job: each change block of `hunks` (the
 /// view's) classified from the new side's text, with Imports by the rule when `imports` is given and a patch hunk could
-/// be import-only or only reorder them, and what must always show kept as code. None for a file the comparison skips: larger than `NOISE_MAX_CHARACTERS`.
+/// be import-only or only reorder them, and what must always show kept as code; and the marks inside them. None for a
+/// file the comparison skips: larger than `NOISE_MAX_CHARACTERS`.
 pub fn file_noise_blocks(
     language: SyntaxLanguage,
     after: &str,
     hunks: &[GapHunk],
     imports: Option<ImportsRequest<'_>>,
-) -> Option<Vec<NoiseBlock>> {
+) -> Option<FileComparison> {
     if after.len() > NOISE_MAX_CHARACTERS {
         return None;
     }
@@ -823,5 +842,8 @@ pub fn file_noise_blocks(
         Some(r) => with_import_blocks(language, r.path, r.patch, r.before, &result),
         None => result.blocks,
     };
-    Some(kept_open(path, hunks, blocks))
+    Some(FileComparison {
+        blocks: kept_open(path, hunks, blocks),
+        marks: result.marks,
+    })
 }

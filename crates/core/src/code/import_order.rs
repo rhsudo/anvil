@@ -250,7 +250,8 @@ mod tests {
         };
         let blocks =
             file_noise_blocks(syntax_language(path).unwrap(), after, &patch, Some(imports))
-                .unwrap();
+                .unwrap()
+                .blocks;
         blocks.iter().all(|b| b.kind == NoiseKind::SortedImports)
     }
 

@@ -92,6 +92,8 @@ export interface SliceView {
 	 * over unchanged. */
 	quiet?: string;
 	moved?: string;
+	/** What changed inside its lines, space-separated, as `DiffHunk.token_marks` writes them. */
+	marks?: string;
 	/** Notes under a line (a move's "Moved from …"), as JSON `SliceNote[]`; `go` follows one's link. */
 	notes?: string;
 	go?: (note: SliceNote) => void;
@@ -125,6 +127,14 @@ export function sliceLines(patch: string): string[] {
 	return out;
 }
 
+/** The marks of these lines alone (`sliceLines`), as one string. */
+export function marksIn(marks: string[], rows: string[]): string {
+	if (!marks.length) return '';
+	// eslint-disable-next-line svelte/prefer-svelte-reactivity -- built and read here, never changed
+	const lines = new Set(rows.map((r) => r.replace('after:', 'a').replace('before:', 'b')));
+	return marks.filter((m) => lines.has(m.slice(0, m.indexOf(':')))).join(' ');
+}
+
 export interface SliceNote {
 	side: string;
 	line: number;
@@ -147,6 +157,45 @@ function markRows(root: ShadowRoot, keys: string | undefined, attribute: string)
 		const column = row.closest('[data-code]') ?? root;
 		if (index) column.querySelector(`[data-column-number][data-line-index="${index}"]`)?.setAttribute(attribute, '');
 	}
+}
+
+/** Puts the server's marks on the changed lines that have them, in place of the renderer's word marks and as the same
+ * element, so they look and dim as those do. A line of another length is not the text that was compared: it keeps the
+ * renderer's. */
+function paintMarks(root: ShadowRoot, marks: string | undefined) {
+	if (!marks) return;
+	const byLine = new Map(marks.split(' ').map((m) => [m.slice(0, m.indexOf(':')), m]));
+	for (const row of root.querySelectorAll('[data-line-type^="change-"][data-line]')) {
+		const mark = byLine.get(rowKeys(row)[0]);
+		if (!mark) continue;
+		const [, length, spans] = mark.split(':');
+		if (row.textContent.replace(/\r?\n$/, '').length !== Number(length)) continue;
+		for (const own of row.querySelectorAll('[data-diff-span]')) own.replaceWith(...own.childNodes);
+		// From the last, so the columns before it stay true.
+		for (const span of spans ? spans.split(',').reverse() : []) {
+			const [start, end] = span.split('-').map(Number);
+			const range = document.createRange();
+			range.setStart(...textAt(row, start, true));
+			range.setEnd(...textAt(row, end));
+			const wrapper = document.createElement('span');
+			wrapper.dataset.diffSpan = '';
+			// A token cut in two keeps its colour on both sides.
+			wrapper.append(range.extractContents());
+			range.insertNode(wrapper);
+		}
+	}
+}
+
+/** The text node and offset at a column of a line; where two nodes meet, the end of the first, or with `next` the start
+ * of the second. */
+function textAt(row: Element, column: number, next = false): [Text, number] {
+	const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+	let node = walker.nextNode() as Text;
+	while (column > node.length || (next && column === node.length)) {
+		column -= node.length;
+		node = walker.nextNode() as Text;
+	}
+	return [node, column];
 }
 
 /** A move note's row, under its line: the text, and its place as a link to the other end. */
@@ -292,6 +341,7 @@ function draw(view: SliceView, node: HTMLElement): (() => void) | undefined {
 		onPostRender: (container, _, phase) => {
 			if (phase !== 'unmount' && container.shadowRoot?.querySelector('[data-line]')) node.removeAttribute('data-pending');
 			if (phase !== 'unmount' && container.shadowRoot) {
+				paintMarks(container.shadowRoot, view.marks);
 				markRows(container.shadowRoot, view.quiet, 'data-noise-line');
 				markRows(container.shadowRoot, view.moved, 'data-moved-line');
 				markRows(container.shadowRoot, view.ranged, 'data-draft-range');

@@ -14,12 +14,11 @@ use sqlx::SqlitePool;
 
 use anvil_core::ai::overview::updated_label;
 use anvil_core::ai::summary::{SummaryInput, summarize};
-use anvil_core::code::import_noise::{ImportsRequest, file_noise_blocks};
+use anvil_core::code::import_noise::{FileComparison, ImportsRequest, file_noise_blocks};
 use anvil_core::code::intelligence::{CodeIntelligenceSettings, path_enabled};
 use anvil_core::code::semantic_noise::NO_NOISE_FILTER;
 use anvil_core::code::semantic_noise::{
-    NoiseBlock, NoiseFilter, block_key, file_noise, hidden, hunk_noise, noise_filter_on,
-    noise_label,
+    NoiseBlock, NoiseFilter, block_key, file_noise, hidden, hunk_noise, noise_label,
 };
 use anvil_core::code::syntax_contents::{
     SYNTAX_CONTENTS_MAX_CHARACTERS, patch_whole_side, syntax_contents_plan, whole_file_text,
@@ -76,6 +75,7 @@ use anvil_core::code::moved_symbols_view::moved_line_keys;
 use anvil_core::code::symbol_outline::line_key;
 use anvil_core::code::tree_symbol_review::{FileMark, file_after_tick, review_stops};
 use anvil_core::diff::files::is_unchanged_move;
+use anvil_core::diff::token_marks::LineMarks;
 use anvil_core::diff::viewed::{content_key, file_mark, symbol_mark};
 use anvil_core::pr::checks::{NoRerun, PrCheck, can_rerun, failed, strip_ansi};
 
@@ -85,6 +85,12 @@ pub struct Loaded {
     /// The commit the diff is taken from: the old side of a file is read here.
     pub(crate) merge_base: String,
     pub(crate) files: Vec<ChangedFile>,
+}
+impl Loaded {
+    /// The two commits the diff is between: a commit's diff and its PR's can end at the same one.
+    fn range(&self) -> String {
+        format!("{}..{}", self.merge_base, self.member.head_sha)
+    }
 }
 
 /// (repo, commit sha, path)
@@ -107,8 +113,9 @@ pub struct PrActor {
     afters: HashMap<AtCommit, Arc<Vec<String>>>,
     /// Parsed definitions of a file's text at a commit; none when it would not parse.
     structures: HashMap<AtCommit, Option<Definitions>>,
-    /// A file's quiet-change blocks at a commit; none when it was not classified (too large).
-    noise: HashMap<AtCommit, Option<Arc<Vec<NoiseBlock>>>>,
+    /// A file's quiet-change blocks and the marks inside them, by (repo, `Loaded::range`, path); none when it was not
+    /// compared (too large).
+    noise: HashMap<AtCommit, Option<Arc<FileComparison>>>,
     /// The PR's moves by (repo, head sha, merge base).
     moves: HashMap<AtCommit, Arc<PrMoves>>,
     /// The Summary tab by (PR url, updated at, head sha): a comment moves `updated_at`, a push the head.
@@ -464,6 +471,8 @@ pub struct View<'a> {
     /// The file's quiet blocks, the reader's filter, and the hunks (keys, or "file") the reader opened anyway.
     pub noise: &'a [NoiseBlock],
     pub filter: NoiseFilter,
+    /// What changed inside the file's changed lines.
+    pub marks: Option<&'a LineMarks>,
     pub shown_noise: &'a [String],
     /// The file against what the reader read of it, when asked for.
     pub(crate) since: Option<&'a Since>,
@@ -614,6 +623,28 @@ fn noise_proto(
         hidden_lines: n(noise.added + noise.deleted),
         ..Default::default()
     })
+}
+
+/// The marks of a hunk's changed lines, as `DiffHunk.token_marks` writes them.
+fn token_marks(hunk: &GapHunk, marks: &LineMarks) -> Vec<String> {
+    let (mut old, mut new) = (hunk.old_start, hunk.new_start);
+    let mut out = Vec::new();
+    for row in &hunk.rows {
+        let at = match row.kind {
+            RowKind::Context => None,
+            RowKind::Del => Some((Side::Before, old)),
+            RowKind::Add => Some((Side::After, new)),
+        };
+        old += i64::from(row.kind != RowKind::Add);
+        new += i64::from(row.kind != RowKind::Del);
+        let Some((side, line)) = at else { continue };
+        if let Some(mark) = marks.get(&(side, line)) {
+            let spans: Vec<_> = mark.spans.iter().map(|(a, b)| format!("{a}-{b}")).collect();
+            let key = line_key(side, line);
+            out.push(format!("{key}:{}:{}", mark.length, spans.join(",")));
+        }
+    }
+    out
 }
 
 /// One file's hunks and gaps, after the reader's clicks and shows, with each hunk's breadcrumb when `structure` has
@@ -779,6 +810,10 @@ pub fn file_parts(
                             0
                         },
                         quiet_lines,
+                        token_marks: view
+                            .marks
+                            .map(|marks| token_marks(&hunk, marks))
+                            .unwrap_or_default(),
                         ..Default::default()
                     }))
                 }
@@ -918,9 +953,9 @@ struct Read {
     outline: Option<FileOutline>,
     viewed: Option<pb::ViewedState>,
     marks: Vec<MoveMark>,
-    noise: Option<Arc<Vec<NoiseBlock>>>,
-    /// Blocks classified by this request, to cache.
-    classified: Option<Option<Arc<Vec<NoiseBlock>>>>,
+    noise: Option<Arc<FileComparison>>,
+    /// The comparison made by this request, to cache.
+    classified: Option<Option<Arc<FileComparison>>>,
     since: Option<Since>,
     /// The comparison and the review read by this request, to cache.
     compared: Option<Compared>,
@@ -1183,7 +1218,7 @@ pub struct GuideSource {
     pub files: Vec<ChangedFile>,
     /// The files that may not (they look like secrets, or could not be checked), with why.
     pub withheld: Vec<(String, String)>,
-    pub noise: HashMap<String, Arc<Vec<NoiseBlock>>>,
+    pub noise: HashMap<String, Arc<FileComparison>>,
 }
 
 pub struct GetGuideSource {
@@ -1388,13 +1423,13 @@ impl HandleCall<GetFileParts> for PrActor {
                     .collect()
             })
             .unwrap_or_default();
-        // The file's quiet blocks and the PR's moves at every commit known, picked in the job by the commit it reads:
-        // a reload there (the PR moved) must not use the old head's.
-        let noise_at: HashMap<String, Option<Arc<Vec<NoiseBlock>>>> = self
+        // The file's comparison and the PR's moves at every commit known, picked in the job by the commit it reads: a
+        // reload there (the PR moved) must not use the old head's.
+        let noise_at: HashMap<String, Option<Arc<FileComparison>>> = self
             .noise
             .iter()
             .filter(|((r, _, p), _)| *r == msg.repo && *p == msg.path)
-            .map(|((_, sha, _), v)| (sha.clone(), v.clone()))
+            .map(|((_, range, _), v)| (range.clone(), v.clone()))
             .collect();
         let moves_at: HashMap<(String, String), Arc<PrMoves>> = self
             .moves
@@ -1575,18 +1610,17 @@ impl HandleCall<GetFileParts> for PrActor {
             // With structure: the file's changed symbols and what the reader has marked in it.
             let pr_moves =
                 moves_at.get(&(loaded.member.head_sha.clone(), loaded.merge_base.clone()));
-            let known_noise = noise_at.get(&loaded.member.head_sha).cloned();
+            let known_noise = noise_at.get(&loaded.range()).cloned();
             let marks = match (with_moves, pr_moves) {
                 (true, Some(m)) => move_marks(&m.moves, &file.filename),
                 _ => Vec::new(),
             };
-            // Quiet: the file's blocks classified once per head, from its new side.
+            // Quiet changes and the marks inside lines: the file compared once per head, from its new side.
             let mut classified = None;
             let noise = match (known_noise, &lines, syntax_language(&file.filename)) {
                 (Some(known), _, _) => known,
                 (None, Some(after), Some(language))
-                    if noise_filter_on(&quiet)
-                        && matches!(file.status, FileStatus::Modified | FileStatus::Renamed)
+                    if matches!(file.status, FileStatus::Modified | FileStatus::Renamed)
                         && file.patch.is_some() =>
                 {
                     let (text, hunks) = (
@@ -1612,7 +1646,7 @@ impl HandleCall<GetFileParts> for PrActor {
             };
             let hidden_blocks: Vec<NoiseBlock> = noise
                 .iter()
-                .flat_map(|b| b.iter())
+                .flat_map(|c| &c.blocks)
                 .filter(|b| hidden(Some(b.kind), &quiet))
                 .cloned()
                 .collect();
@@ -1696,7 +1730,7 @@ impl HandleCall<GetFileParts> for PrActor {
                     act.noise.insert(
                         (
                             key.split('#').next().unwrap_or_default().to_owned(),
-                            r.loaded.member.head_sha.clone(),
+                            r.loaded.range(),
                             r.file.filename.clone(),
                         ),
                         blocks,
@@ -1717,7 +1751,8 @@ impl HandleCall<GetFileParts> for PrActor {
                     collapsed: &collapsed,
                     show_scope: r.settings.show_scope,
                     provisional: r.wanted,
-                    noise: r.noise.as_deref().map_or(&[], Vec::as_slice),
+                    noise: r.noise.as_deref().map_or(&[], |c| &c.blocks),
+                    marks: r.noise.as_deref().map(|c| &c.marks),
                     filter: quiet,
                     shown_noise: &shown_noise,
                     since: r.since.as_ref(),
@@ -1750,7 +1785,7 @@ impl HandleCall<GetFileParts> for PrActor {
                     noise: r
                         .noise
                         .as_deref()
-                        .and_then(|blocks| noise_proto(&r.file, blocks, &quiet))
+                        .and_then(|c| noise_proto(&r.file, &c.blocks, &quiet))
                         .into(),
                     ..Default::default()
                 })
@@ -2631,12 +2666,12 @@ impl HandleCall<GetGuideSource> for PrActor {
                         && syntax_language(&file.filename).is_some()
                 })
                 .collect();
-            let classified: Vec<(String, Option<Arc<Vec<NoiseBlock>>>)> = futures::stream::iter(
+            let classified: Vec<(String, Option<Arc<FileComparison>>)> = futures::stream::iter(
                 (classifiable)
                     .into_iter()
                     .map(|file| {
                         let (f, repo, head) = (&f, &repo, &head);
-                        let at = (repo.clone(), head.clone(), file.filename.clone());
+                        let at = (repo.clone(), loaded.range(), file.filename.clone());
                         let known = known.get(&at).cloned();
                         async move {
                             if let Some(blocks) = known {
@@ -2684,7 +2719,7 @@ impl HandleCall<GetGuideSource> for PrActor {
                 let mut noise = HashMap::new();
                 for (path, blocks) in classified {
                     act.noise.insert(
-                        (msg_repo.clone(), head.clone(), path.clone()),
+                        (msg_repo.clone(), loaded.range(), path.clone()),
                         blocks.clone(),
                     );
                     if let Some(blocks) = blocks {

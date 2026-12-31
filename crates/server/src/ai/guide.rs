@@ -76,7 +76,7 @@ fn build(source: &GuideSource, options: &GuideOptions, nonce: &str) -> Built {
                 source
                     .noise
                     .get(&f.filename)
-                    .map_or(&empty, |b| b.as_slice())
+                    .map_or(&empty, |b| b.blocks.as_slice())
             } else {
                 &empty
             },

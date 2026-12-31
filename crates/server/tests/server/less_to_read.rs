@@ -615,3 +615,36 @@ async fn everything_hidden_is_listed_with_its_reason() {
     assert_eq!(mixed[0]["readBefore"], true, "{r:?}");
     assert_eq!(mixed[1]["reason"], "read-before", "{r:?}");
 }
+
+#[tokio::test]
+async fn a_changed_line_says_which_of_its_words_changed() {
+    let pr = Pr::of(&[
+        ("a.ts", Some("call(alpha);\n"), Some("call(alpha, beta);\n")),
+        ("space.ts", Some("f(1,2);\n"), Some("f(1, 2);\n")),
+        ("a.zig", Some("call(a);\n"), Some("call(a, b);\n")),
+    ])
+    .await;
+    let repo = std::path::PathBuf::from(pr.pr["local"]["path"].as_str().unwrap());
+    write(&repo, "a.ts", Some("call(alpha, beta, gamma);\n"));
+    git(&repo, &["commit", "-qam", "more"]);
+    let marks = |file: &Value| hunks(file)[0]["tokenMarks"].clone();
+
+    // With nothing hidden too: marks hide nothing.
+    let file = pr.hiding("a.ts", json!({})).await;
+    assert_eq!(marks(&file), json!(["b1:12:", "a1:25:10-23"]));
+    let spaced = pr.hiding("space.ts", json!({})).await;
+    assert_eq!(marks(&spaced), json!(["b1:7:", "a1:8:"]));
+    assert_eq!(bars(&spaced), [""]);
+    assert_eq!(bars(&pr.file("space.ts").await), ["Whitespace only"]);
+    assert_eq!(marks(&pr.file("a.zig").await), Value::Null);
+
+    // The last commit's diff ends where the PR's does, and has marks of its own.
+    let sha = git(&repo, &["rev-parse", "HEAD"]);
+    let commit = pr
+        .call(
+            "PrService/GetFileParts",
+            json!({"path": "a.ts", "structure": true, "commit": sha.trim()}),
+        )
+        .await;
+    assert_eq!(marks(&commit), json!(["b1:18:", "a1:25:16-23"]));
+}

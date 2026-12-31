@@ -142,7 +142,7 @@ They also share its memory: two Rust builds at once ran it out, and the kernel k
 
 ## Performance
 
-`e2e/perf.spec.ts` measures the donor's perf checks against large synthetic data it makes itself: a queue of 502 PRs, a PR of 600 files with a 3,000-line file and 50 hunks with crumbs, a timeline of 500 comments. It runs only on request, never in CI: a run takes about a minute, and timing on a shared runner is noise.
+`e2e/perf.spec.ts` measures the donor's perf checks against large synthetic data it makes itself: a queue of 502 PRs, a PR of 600 files with a 3,000-line file and 50 hunks with crumbs, a timeline of 500 comments, and coming back to that PR after a push that touches every file. It runs only on request, never in CI: a run takes about eight minutes, most of it reading 600 files' structure twice, and timing on a shared runner is noise.
 
 ```sh
 just perf    # ANVIL_PERF=1 npx playwright test e2e/perf.spec.ts, in the container (scripts/in-container.sh)

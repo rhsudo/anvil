@@ -286,3 +286,33 @@ test('everything hidden is listed with why and can be shown, on a computer and a
 		await says(list, 4, 4);
 	});
 });
+
+test('a reflowed call marks only its new argument, on a computer and a phone', async ({ page }) => {
+	const url = await localPr(page, {
+		'src/call.ts': ['const total = combine(alpha, beta);\n', 'const total = combine(\n  alpha,\n  beta,\n  gamma\n);\n'],
+		// No grammar reads it: the renderer marks the words that differ, line by line.
+		'src/call.zig': ['const total = combine(alpha, beta);\n', 'const total = combine(alpha, gamma);\n']
+	});
+	/** The marked words of the added lines, line by line. */
+	const marked = (diff: Locator) =>
+		diff.locator('[data-line-type="change-addition"][data-line]').evaluateAll((rows) => rows.map((r) => [...r.querySelectorAll('[data-diff-span]')].map((s) => s.textContent)));
+	const only = [[], [], [','], ['gamma'], []];
+
+	const diff = page.getByTestId('changes-diff');
+	await page.goto(`${url}&file=${encodeURIComponent('src/call.ts')}`);
+	await expect.poll(() => marked(diff)).toEqual(only);
+	// The line reads as it did, and its tokens keep their colours.
+	const line = diff.locator('[data-line-type="change-addition"][data-line="4"]');
+	await expect(line).toHaveText('  gamma');
+	await expect(line.locator('[data-diff-span]')).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+	await expect(diff.locator('[data-line-type="change-deletion"] [data-diff-span]')).toHaveCount(0);
+	await page.goto(`${url}&file=${encodeURIComponent('src/call.zig')}`);
+	await expect(diff).toHaveAttribute('data-path', 'src/call.zig');
+	await expect.poll(() => marked(diff)).toEqual([['gamma']]);
+
+	await onComputer(page, async () => {
+		await page.goto(url);
+		await expect.poll(() => marked(page.getByRole('region', { name: 'src/call.ts' }))).toEqual(only);
+		await expect.poll(() => marked(page.getByRole('region', { name: 'src/call.zig' }))).toEqual([['gamma']]);
+	});
+});

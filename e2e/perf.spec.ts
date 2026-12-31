@@ -20,6 +20,9 @@ const TOKEN = 'e2e-perf-token-6a1f';
 const QUEUE = 500;
 const SMALL = 598;
 const HEAD = 'headbig';
+/** The large PR's head after a push that touches every file. */
+const NEXT = 'headbig2';
+let pushed = false;
 
 let forgejo: Server;
 let base = '';
@@ -27,33 +30,34 @@ let base = '';
 const START = Date.now();
 
 // src/big.ts: 100 functions of 30 lines; every other one changed at its 15th line, so 50 hunks with crumbs.
-const big = (changed: boolean) =>
+// The push changes every other one of those again.
+const big = (changed: boolean, again = false) =>
 	Array.from({ length: 100 }, (_, f) => [
 		`export function f${f}(): number {`,
-		...Array.from({ length: 28 }, (_, j) => `  let v${j} = ${changed && f % 2 === 0 && j === 13 ? 1300 + f : j};`),
+		...Array.from({ length: 28 }, (_, j) => `  let v${j} = ${changed && f % 2 === 0 && j === 13 ? (again && f % 4 === 0 ? 1400 : 1300) + f : j};`),
 		'}'
 	]).flat();
-const [bigBefore, bigAfter] = [big(false), big(true)];
+const [bigBefore, bigAfter, bigNext] = [big(false), big(true), big(true, true)];
 const huge = Array.from({ length: 3000 }, (_, i) => `export const h${i} = ${i};`);
+const hugeNext = huge.map((l, i) => (i % 100 === 50 ? `export const h${i} = -1;` : l));
+const small = (i: number, next = false) => [`export const g${i} = ${i};`, `export const k${i} = '${next ? 'next' : 'k'}';`];
 
 const added = (path: string, lines: string[]) =>
 	[`diff --git a/${path} b/${path}`, 'new file mode 100644', 'index 0000000..1111111', '--- /dev/null', `+++ b/${path}`, `@@ -0,0 +1,${lines.length} @@`, ...lines.map((l) => `+${l}`)].join('\n');
-const modified = () => {
+const modified = (after: string[]) => {
 	const hunks = [];
 	for (let f = 0; f < 100; f += 2) {
 		const line = f * 30 + 15; // 1-based: the function's 15th line
 		const from = line - 3;
-		const rows = bigAfter.slice(from - 1, line + 3).flatMap((text, i) => (from + i === line ? [`-${bigBefore[line - 1]}`, `+${text}`] : [` ${text}`]));
+		const rows = after.slice(from - 1, line + 3).flatMap((text, i) => (from + i === line ? [`-${bigBefore[line - 1]}`, `+${text}`] : [` ${text}`]));
 		hunks.push(`@@ -${from},7 +${from},7 @@`, ...rows);
 	}
 	return ['diff --git a/src/big.ts b/src/big.ts', 'index 2222222..3333333 100644', '--- a/src/big.ts', '+++ b/src/big.ts', ...hunks].join('\n');
 };
-const bigDiff = [
-	modified(),
-	...Array.from({ length: SMALL }, (_, i) => added(`gen/f${String(i).padStart(3, '0')}.ts`, [`export const g${i} = ${i};`, `export const k${i} = 'k';`])),
-	added('zz/huge.ts', huge),
-	''
-].join('\n');
+const smallPath = (i: number) => `gen/f${String(i).padStart(3, '0')}.ts`;
+const diffOf = (next: boolean) =>
+	[modified(next ? bigNext : bigAfter), ...Array.from({ length: SMALL }, (_, i) => added(smallPath(i), small(i, next))), added('zz/huge.ts', next ? hugeNext : huge), ''].join('\n');
+const [bigDiff, nextDiff] = [diffOf(false), diffOf(true)];
 const timelineDiff = [added('src/one.ts', ['export const one = 1;']), ''].join('\n');
 
 const repo = (name: string) => ({ full_name: `team/${name}`, name, owner: { login: 'team' } });
@@ -74,13 +78,13 @@ const pr = (name: string, n: number, title: string, extra: Record<string, unknow
 	comments: 0,
 	review_comments: 0,
 	base: { ref: 'main', sha: 'base', repo: repo(name) },
-	head: { ref: `b${n}`, sha: name === 'big' ? HEAD : `h${n}`, repo: repo(name) },
+	head: { ref: `b${n}`, sha: name === 'big' ? (pushed ? NEXT : HEAD) : `h${n}`, repo: repo(name) },
 	...extra
 });
 /** Made on each read: their URLs need the fake's address, known only once it listens. */
 const members = () => [
 	...Array.from({ length: QUEUE }, (_, i) => pr('q', i + 1, `Change ${i + 1} to the queue`)),
-	pr('big', 1, 'A very large change', { additions: 3000 + 2 * SMALL + 50, deletions: 50, changed_files: SMALL + 2 }),
+	pr('big', 1, 'A very large change', { ...(pushed && { updated_at: new Date(START).toISOString() }), additions: 3000 + 2 * SMALL + 50, deletions: 50, changed_files: SMALL + 2 }),
 	pr('big', 2, 'A long conversation', { comments: 500 })
 ];
 const comments = () =>
@@ -127,14 +131,14 @@ test.beforeAll(async () => {
 			const found = members().find((x) => x.base.repo.name === m![1] && x.number === Number(m![2]));
 			if (!found) return json({ message: 'not found' }, 0);
 			if (!m[3]) return json(found);
-			return res.end(m[1] === 'q' ? added(`src/q${m[2]}.ts`, [`export const q = ${m[2]};`]) + '\n' : m[2] === '1' ? bigDiff : timelineDiff);
+			return res.end(m[1] === 'q' ? added(`src/q${m[2]}.ts`, [`export const q = ${m[2]};`]) + '\n' : m[2] === '1' ? (pushed ? nextDiff : bigDiff) : timelineDiff);
 		}
 		if ((m = /^\/api\/v1\/repos\/team\/big\/raw\/(.+)$/.exec(path))) {
 			const ref = new URLSearchParams(req.url?.split('?')[1] ?? '').get('ref');
-			if (m[1] === 'src/big.ts') return res.end(`${(ref === HEAD ? bigAfter : bigBefore).join('\n')}\n`);
-			if (m[1] === 'zz/huge.ts') return res.end(`${huge.join('\n')}\n`);
+			if (m[1] === 'src/big.ts') return res.end(`${(ref === NEXT ? bigNext : ref === HEAD ? bigAfter : bigBefore).join('\n')}\n`);
+			if (m[1] === 'zz/huge.ts') return res.end(`${(ref === NEXT ? hugeNext : huge).join('\n')}\n`);
 			const g = /^gen\/f(\d+)\.ts$/.exec(m[1]);
-			if (g) return res.end(`export const g${Number(g[1])} = ${Number(g[1])};\nexport const k${Number(g[1])} = 'k';\n`);
+			if (g) return res.end(`${small(Number(g[1]), ref === NEXT).join('\n')}\n`);
 		}
 		// Summary reads comments from the timeline.
 		if (path === '/api/v1/repos/team/big/issues/2/timeline') return json(paged(req, comments()), 500);
@@ -456,4 +460,73 @@ test('the heap after five more visits to the large PR, and a resize sweep on its
 	logPerf('resize: layouts per step', (after.LayoutCount - before.LayoutCount) / steps.length, 3.5, 'layouts');
 	logPerf('resize: style recalcs per step', (after.RecalcStyleCount - before.RecalcStyleCount) / steps.length, 4.5, 'recalcs');
 	logPerf('resize: longest task in a step', Math.max(...steps));
+});
+
+// Last: the push changes the large PR for whatever runs after it.
+test('coming back to a big pull request: every file Viewed, then a push that touches them all', async ({ page }) => {
+	// Every file's structure is read twice, in turn: about two minutes each in the container.
+	test.setTimeout(600_000);
+	const pr = { owner: 'team', repo: 'big', index: 1 };
+	const paths = ['src/big.ts', ...Array.from({ length: SMALL }, (_, i) => smallPath(i)), 'zz/huge.ts'];
+	const api = async (method: string, data: object) => {
+		const r = await page.request.post(`/api/anvil.v1.PrService/${method}`, { data });
+		expect(r.ok(), await r.text()).toBe(true);
+		return (await r.json()) as { viewed?: { viewed?: boolean }; since?: { status: string } };
+	};
+	const tree = page.getByTestId('tree-file');
+	/** Opens the PR's Changes, waits until every diff is drawn, scrolls src/big.ts and zz/huge.ts while the files' structure
+	 * is read, then waits for all of it. */
+	const read = async (when: string) => {
+		const from = performance.now();
+		const open = await during(page, async () => {
+			await page.goto('/pr/team/big/1?tab=changes');
+			await expect(tree).toHaveCount(SMALL + 2, { timeout: 60_000 });
+		});
+		logPerf(`${when}: open Changes (to its 600 files)`, open.wall);
+		await expect
+			.poll(
+				() =>
+					page.evaluate(() => {
+						const diffs = [...document.querySelectorAll('[data-testid="changes-diff"]')];
+						return document.querySelector('[data-pending]') ? 0 : diffs.length;
+					}),
+				{ timeout: 60_000, intervals: [100] }
+			)
+			.toBe(SMALL + 2);
+		logPerf(`${when}: every diff drawn`, performance.now() - from);
+		for (const path of ['src/big.ts', 'zz/huge.ts']) {
+			await tree.filter({ hasText: path.split('/')[1] }).click();
+			const line = page.getByRole('region', { name: path }).locator('[data-line]').first();
+			await expect(line).toBeVisible({ timeout: 60_000 });
+			await line.hover();
+			const scroll = await during(page, async () => {
+				for (let i = 0; i < 40; i++) await page.mouse.wheel(0, 600);
+			});
+			logPerf(`${when}: scrolling ${path}`, scroll.wall);
+			logPerf(`${when}: scrolling ${path}, longest task`, scroll.longest, 100);
+		}
+		await expect(page.locator('[data-testid="changes-diff"][data-structured]')).toHaveCount(SMALL + 2, { timeout: 240_000 });
+		logPerf(`${when}: every file's structure read`, performance.now() - from);
+		logPerf(`${when}: longest task from opening to there`, await page.evaluate(() => Math.max(0, ...(window as unknown as { __perf: { tasks: { ms: number }[] } }).__perf.tasks.map((t) => t.ms))));
+	};
+	// The phone's test ticked one.
+	await api('SetViewed', { pr, paths, viewed: false });
+	await read('never read');
+
+	await api('SetViewed', { pr, paths, viewed: true });
+	pushed = true;
+	try {
+		await page.goto('/queue');
+		await queue(page);
+		// Reads the PR's new head.
+		await api('GetPr', { pr });
+		const again = await api('GetFileParts', { pr, path: 'src/big.ts', structure: true, sinceRead: true });
+		expect(again.viewed?.viewed ?? false).toBe(false);
+		// An Anvil from before "since your review" has no comparison to answer with.
+		expect([undefined, 'changed']).toContain(again.since?.status);
+		await read('coming back');
+		await queue(page);
+	} finally {
+		pushed = false;
+	}
 });
