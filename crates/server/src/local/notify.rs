@@ -18,7 +18,7 @@ use sqlx::SqlitePool;
 
 use crate::actors::AppError;
 use crate::forge::{Forge, Forges, forge_for};
-use crate::local::goals::{CiEnd, Goals, OPEN_PR_LIMIT};
+use crate::local::goals::{CiEnd, Goals, OPEN_PR_LIMIT, orchestrating};
 use crate::local::inbox::{Inbox, Settles};
 use crate::local::issues::Issues;
 use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
@@ -827,14 +827,13 @@ impl NotifyServer {
         }
     }
 
-    /// Each orchestrating session (Orchestrate switch on), told one fixed line when its turn comes: first when the switch
-    /// goes on, then whenever an issue leaves its queue. Its own queueing wakes it for nothing.
+    /// Each orchestrating session (Orchestrate switch on, its queue started), told one fixed line when its turn comes:
+    /// first when the switch goes on or its queue starts again, then whenever an issue leaves its queue. Its own queueing
+    /// wakes it for nothing.
     async fn tell_orchestrators(&mut self, me: &Ctx<Self>) -> Result<(), AppError> {
         let list = self.goals.watch_work().borrow().clone();
         let sessions = self.terminals.watch().borrow().sessions.clone();
-        let on: HashSet<&str> = list
-            .orchestrations
-            .iter()
+        let on: HashSet<&str> = orchestrating(&list)
             .map(|o| o.session_id.as_str())
             .collect();
         let off: Vec<String> = self
@@ -850,7 +849,7 @@ impl NotifyServer {
                 .execute(&self.pool)
                 .await?;
         }
-        for o in &list.orchestrations {
+        for o in orchestrating(&list) {
             let Some(kind) = sessions
                 .iter()
                 .find(|s| s.id == o.session_id)

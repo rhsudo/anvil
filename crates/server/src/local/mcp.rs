@@ -28,7 +28,7 @@ use crate::ai::review::AiReviews;
 use crate::forge::{Forge, Secret, forge_for};
 use crate::local::causes::{self, Causes, Fix};
 use crate::local::cli_dirs::CliDirs;
-use crate::local::goals::{Goals, OPEN_PR_LIMIT, OwnComment};
+use crate::local::goals::{Goals, OPEN_PR_LIMIT, OwnComment, orchestrating};
 use crate::local::issues::{Answer, Issues, NO_LANE, NO_MILESTONE, Resolved, same_name};
 use crate::local::ledger::Actor;
 use crate::local::terminals::{Terminals, same_folder};
@@ -586,8 +586,8 @@ fn repo_tools() -> Vec<Tool> {
     vec![
         tool(
             "queue_list",
-            "For the orchestrator (Orchestrate switch on): this repository's work queue, running first, then queued in \
-             order, and how many of its PRs are open of the limit.",
+            "For the orchestrator (Orchestrate switch on, the work queue started): this repository's work queue, \
+             running first, then queued in order, and how many of its PRs are open of the limit.",
             json!({ "type": "object", "properties": {} }),
         ),
         tool(
@@ -1036,7 +1036,8 @@ fn ledger_tools() -> Vec<Tool> {
         tool(
             "contact_status",
             "Read-only: whether this session is its repository's point of contact, and whether \"answers \
-             everything\" and \"merges PRs\" are on in Settings › Agents, read now. Call it instead of recalling them.",
+             everything\" and \"merges PRs\" are on in Settings › Agents, and whether Orchestrate is on in this \
+             repository, read now. Call it instead of recalling them.",
             json!({ "type": "object", "properties": {} }),
         ),
         tool(
@@ -2888,8 +2889,22 @@ impl Mcp {
                     None => "no (none set: the reader answers)".to_owned(),
                 };
                 let on = |b: bool| if b { "on" } else { "off" };
+                let repo = crate::local::main_checkout(&cwd).await.unwrap_or(cwd);
+                let list = self.goals.watch_work().borrow().clone();
+                let orchestrate = if orchestrating(&list).any(|o| same_folder(&o.cwd, &repo)) {
+                    "on"
+                } else if list
+                    .orchestrations
+                    .iter()
+                    .any(|o| same_folder(&o.cwd, &repo))
+                {
+                    "on, but it does nothing until the reader starts the work queue again"
+                } else {
+                    "off"
+                };
                 Ok(format!(
-                    "point of contact: {who}\nanswers everything: {}\nmerges PRs: {}",
+                    "point of contact: {who}\nanswers everything: {}\nmerges PRs: {}\n\
+                     Orchestrate in this repository: {orchestrate}",
                     on(c.is_some_and(|c| c.decides)),
                     on(c.is_some_and(|c| c.merges)),
                 ))
@@ -3686,7 +3701,8 @@ impl Mcp {
         ))
     }
 
-    /// The orchestrator's queue tools: only the session orchestrating its repository, while the switch is on.
+    /// The orchestrator's queue tools: only the session orchestrating its repository, while the switch is on and
+    /// the queue is started.
     async fn queue_tool(
         &self,
         name: &str,
@@ -3695,10 +3711,10 @@ impl Mcp {
     ) -> Result<String, AppError> {
         use crate::proto::anvil::v1::WorkState;
         let list = self.goals.watch_work().borrow().clone();
-        let Some(o) = list.orchestrations.iter().find(|o| o.session_id == session) else {
+        let Some(o) = orchestrating(&list).find(|o| o.session_id == session) else {
             return Err(AppError::Precondition(
                 "Only the orchestrating session uses the queue tools, while its repository's Orchestrate switch is \
-                 on."
+                 on and its work queue is started."
                     .into(),
             ));
         };

@@ -302,7 +302,7 @@ async fn queued_shows_only_for_a_goal_the_queue_holds() {
     let said = mcp(&a.socket(), &a.token(), &contact, "goal_status", args).await;
     assert!(said.contains(not), "{said}");
 
-    // Stopped (which ends Orchestrate too), so what is queued stays queued.
+    // Stopped, so what is queued stays queued.
     let stop = json!({ "cwd": a.work.path(), "control": "WORK_CONTROL_STOPPED" });
     a.ok("WorkService/SetWorkControl", stop).await;
     let item = json!({ "issueId": issue });

@@ -88,6 +88,17 @@ pub(super) fn watch_board(
 /// below it.
 pub(crate) const OPEN_PR_LIMIT: i64 = 3;
 
+/// The orchestrations that act now: a stopped (or stopping) queue keeps its switch on for its next Start, and its
+/// orchestrator does nothing until then.
+pub(crate) fn orchestrating(list: &WatchWorkResponse) -> impl Iterator<Item = &Orchestration> {
+    list.orchestrations.iter().filter(|o| {
+        list.repositories.iter().any(|r| {
+            r.control.as_known() == Some(WorkControl::WORK_CONTROL_STARTED)
+                && crate::local::terminals::same_folder(&r.cwd, &o.cwd)
+        })
+    })
+}
+
 /// An item's state, as `work_queue.state` stores it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Stage {
@@ -620,9 +631,10 @@ impl GoalsServer {
             r.control = control.wire().into();
             r.open_prs = u32::try_from(self.open_prs(&r.cwd).await?).unwrap_or_default();
             r.pr_limit = OPEN_PR_LIMIT as u32;
-            let contact = on
-                .iter()
-                .any(|(cwd, _)| crate::local::terminals::same_folder(cwd, &r.cwd));
+            let contact = control == Control::Started
+                && on
+                    .iter()
+                    .any(|(cwd, _)| crate::local::terminals::same_folder(cwd, &r.cwd));
             let status = self.status(r, control, contact, &proposals, &steps).await?;
             r.status = Some(status.wire()).into();
         }
@@ -856,14 +868,13 @@ impl GoalsServer {
         issue_id: &str,
         one_shot: bool,
     ) -> Result<String, AppError> {
-        let row: Option<(String,)> =
-            sqlx::query_as("SELECT cwd FROM orchestration WHERE session_id = ?")
-                .bind(session)
-                .fetch_optional(&self.pool)
-                .await?;
-        let Some((repo,)) = row else {
+        let repo = orchestrating(&self.work.borrow())
+            .find(|o| o.session_id == session)
+            .map(|o| o.cwd.clone());
+        let Some(repo) = repo else {
             return Err(AppError::Precondition(
-                "Only the orchestrating session queues work, while its repository's Orchestrate switch is on."
+                "Only the orchestrating session queues work, while its repository's Orchestrate switch is on and its \
+                 work queue is started."
                     .into(),
             ));
         };
@@ -1277,7 +1288,7 @@ impl GoalsServer {
         })
     }
 
-    /// The repositories with Orchestrate on.
+    /// The repositories with Orchestrate's switch on, their queue started or not.
     pub(super) async fn orchestrated(&self) -> Result<Vec<String>, sqlx::Error> {
         sqlx::query_scalar("SELECT cwd FROM orchestration")
             .fetch_all(&self.pool)
@@ -1296,8 +1307,8 @@ impl GoalsServer {
     }
 
     /// The queued items whose PR is the point of contact's to merge, as (issue, goal): "merges PRs" and Orchestrate are
-    /// on, its session runs, the reader didn't mark the item, and a closed group's PR isn't merged yet. The one rule for
-    /// waking the contact and for whether "Ready to merge" asks the reader.
+    /// on, the queue is started, its session runs, the reader didn't mark the item, and a closed group's PR isn't
+    /// merged yet. The one rule for waking the contact and for whether "Ready to merge" asks the reader.
     pub(super) async fn merge_candidates(&self) -> Result<Vec<(String, String)>, AppError> {
         let Some(contact) = crate::actors::contact(&self.pool)
             .await?
@@ -1307,12 +1318,13 @@ impl GoalsServer {
         };
         let rows: Vec<(String, String, String)> = sqlx::query_as(
             "SELECT w.issue_id, w.goal_id, w.cwd FROM work_queue w WHERE w.issue_id IS NOT NULL AND w.goal_id != '' \
-             AND NOT w.reader_merges AND EXISTS \
+             AND NOT w.reader_merges AND w.cwd IN (SELECT cwd FROM work_control WHERE state = ?) AND EXISTS \
              (SELECT 1 FROM goal_groups gg WHERE gg.goal_id = w.goal_id AND gg.state = 'closed' AND gg.pr_number IS NOT NULL \
              AND NOT EXISTS (SELECT 1 FROM events e WHERE e.subject = 'goal' AND e.subject_id = w.goal_id \
                AND e.action = 'pr_event' AND json_extract(e.to_json, '$.pr') = gg.pr_number \
                AND json_extract(e.to_json, '$.kind') = 'merged'))",
         )
+        .bind(Control::Started.as_str())
         .fetch_all(&self.pool)
         .await?;
         let on = self.orchestrated().await?;
@@ -1936,11 +1948,7 @@ impl HandleCall<goal::SetWorkControl> for GoalsServer {
             Some(Control::Started) if self.terminals.pauses_ai() => {
                 self.terminals.refuse_ai_start()
             }
-            Some(to) => match self.set_control(&m.cwd, to, &Actor::Reader).await {
-                // The reader stopping the queue stops its orchestration too (issue 2759b5fe).
-                Ok(()) if to != Control::Started => self.orchestration_off(&m.cwd).await,
-                r => r,
-            },
+            Some(to) => self.set_control(&m.cwd, to, &Actor::Reader).await,
             None => Err(AppError::Invalid("Name the queue's state.".into())),
         };
         self.run_queue(me).await;

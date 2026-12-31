@@ -782,6 +782,17 @@ async fn an_orchestrator_is_told_when_the_switch_goes_on_and_when_an_issue_leave
     let out = told(&mut s, "Orchestrate is on").await;
     assert!(out.contains("0 waiting, 0 of 3 PRs open"), "{out:?}");
 
+    // ANVIL-481: a stopped queue's orchestrator hears nothing (looked at every 5 s), and is told again at its Start.
+    let control = |to: &str| {
+        let body = json!({ "cwd": repo, "control": to });
+        t.a.call("WorkService/SetWorkControl", body)
+    };
+    control("WORK_CONTROL_STOPPED").await;
+    let quiet = read_for(&mut s, Duration::from_secs(7)).await;
+    assert!(!quiet.contains("[Anvil]"), "{quiet:?}");
+    control("WORK_CONTROL_STARTED").await;
+    told(&mut s, "Orchestrate is on").await;
+
     sqlx::query(
         "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, state, created_ms, updated_ms, ready, \
          type) VALUES ('q', ?, 'n', 'claude', 'T', 'B', 'saved', 'open', 0, 0, 1, 'bug')",
@@ -1040,6 +1051,11 @@ async fn the_point_of_contact_is_told_once_per_head_when_a_queued_pr_may_merge()
         .execute(pool)
         .await
         .unwrap();
+    let control = |to: &str| {
+        let body = json!({ "cwd": repo, "control": to });
+        t.a.call("WorkService/SetWorkControl", body)
+    };
+    control("WORK_CONTROL_STARTED").await;
     t.check().await;
     let out = told(&mut s, "merge gate").await;
     assert!(
@@ -1052,7 +1068,13 @@ async fn the_point_of_contact_is_told_once_per_head_when_a_queued_pr_may_merge()
     t.check().await;
     let again = read_for(&mut s, Duration::from_secs(6)).await;
     assert!(!again.contains("merge gate"), "{again:?}");
+    // ANVIL-481: a new head passes while the queue is stopped: said once it starts again.
+    control("WORK_CONTROL_STOPPED").await;
     approve("headnext01xx").await;
+    t.check().await;
+    let stopped = read_for(&mut s, Duration::from_secs(6)).await;
+    assert!(!stopped.contains("merge gate"), "{stopped:?}");
+    control("WORK_CONTROL_STARTED").await;
     t.check().await;
     told(&mut s, "merge gate at headnext01").await;
 

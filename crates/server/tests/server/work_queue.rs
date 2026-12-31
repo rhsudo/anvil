@@ -2910,11 +2910,19 @@ async fn orchestrate_on_starts_the_queue_and_off_stops_it_after_the_running_item
     control_until(&mut rx, &here, "WORK_CONTROL_STOPPED").await;
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     assert_eq!(item(&a, &second).await.0, "queued");
+
+    control(&a, &second, "WORK_CONTROL_STARTED").await;
+    assert_eq!(
+        orchestrations_when(&mut rx, &here, "WORK_CONTROL_STARTED").await,
+        0,
+        "Start alone leaves it off"
+    );
 }
 
-/// Issue 2759b5fe: the reader's Stop or "Stop after the current goal" turns Orchestrate off; Start alone leaves it off.
+/// ANVIL-481: the reader's Stop or "Stop after the current goal" keeps Orchestrate's switch for the next Start, with the
+/// same session, which has no queue tool until then. A switch that was off stays off.
 #[tokio::test]
-async fn stopping_the_queue_turns_orchestrate_off() {
+async fn stopping_the_queue_keeps_orchestrate_for_its_next_start() {
     let a = setup().await;
     crate::goals::repository(&a);
     contact_with(&a, &[]).await;
@@ -2922,35 +2930,38 @@ async fn stopping_the_queue_turns_orchestrate_off() {
     let here = a.work.path().to_string_lossy().into_owned();
     let one = issue_of(&a, "bug").await;
     add(&a, &one).await;
-    let switch = |on: bool| json!({ "cwd": here, "on": on });
 
-    a.ok("WorkService/SetOrchestration", switch(true)).await;
-    assert_eq!(
-        orchestrations_when(&mut rx, &here, "WORK_CONTROL_STARTED").await,
-        1
-    );
-    control(&a, &one, "WORK_CONTROL_STOPPING").await;
-    assert_eq!(
-        orchestrations_when(&mut rx, &here, "WORK_CONTROL_STOPPED").await,
-        0
-    );
+    for to in [
+        "WORK_CONTROL_STARTED",
+        "WORK_CONTROL_STOPPED",
+        "WORK_CONTROL_STARTED",
+    ] {
+        control(&a, &one, to).await;
+        assert_eq!(orchestrations_when(&mut rx, &here, to).await, 0, "{to}");
+    }
 
-    a.ok("WorkService/SetOrchestration", switch(true)).await;
-    assert_eq!(
-        orchestrations_when(&mut rx, &here, "WORK_CONTROL_STARTED").await,
-        1
-    );
-    control(&a, &one, "WORK_CONTROL_STOPPED").await;
-    assert_eq!(
-        orchestrations_when(&mut rx, &here, "WORK_CONTROL_STOPPED").await,
-        0
-    );
-
-    control(&a, &one, "WORK_CONTROL_STARTED").await;
-    assert_eq!(
-        orchestrations_when(&mut rx, &here, "WORK_CONTROL_STARTED").await,
-        0
-    );
+    let on = json!({ "cwd": here, "on": true });
+    let r = a.ok("WorkService/SetOrchestration", on).await;
+    let session = r["sessionId"].as_str().unwrap().to_owned();
+    let tool = async |name: &str, args| a.tool(&session, name, args).await.unwrap();
+    let got = tool("queue_list", json!({})).await;
+    assert!(got.starts_with("Work queue of"), "{got}");
+    for stop in ["WORK_CONTROL_STOPPED", "WORK_CONTROL_STOPPING"] {
+        control(&a, &one, stop).await;
+        for (name, args) in [
+            ("queue_list", json!({})),
+            ("queue_add", json!({ "issue": one })),
+        ] {
+            let refused = tool(name, args).await;
+            assert!(
+                refused.contains("Only the orchestrating session"),
+                "{stop}, {name}: {refused}"
+            );
+        }
+        control(&a, &one, "WORK_CONTROL_STARTED").await;
+        let got = tool("queue_list", json!({})).await;
+        assert!(got.starts_with("Work queue of"), "{stop}: {got}");
+    }
     assert_eq!(item(&a, &one).await.0, "queued");
 }
 

@@ -168,6 +168,14 @@ test('the queue is reordered, controlled and orchestrated', async ({ page }) => 
 	await expect(section.getByTestId('contact-session')).toHaveAttribute('href', /\/local\/terminal\?id=.+/);
 	await expect(state).toHaveText('Started');
 	await fits(page, 'an orchestrated queue');
+	// Stop keeps the switch on for the next Start, and it can still be turned off meanwhile.
+	await button('Stop').tap();
+	await expect(state).toHaveText('Stopped');
+	await expect(section.getByTestId('orchestrating')).toHaveText('Orchestrating');
+	await expect(button('Stop orchestrating')).toBeEnabled();
+	await button('Start').tap();
+	await expect(state).toHaveText('Started');
+	await expect(section.getByTestId('orchestrating')).toHaveText('Orchestrating');
 	await button('Stop orchestrating').tap();
 	await expect(section.getByTestId('orchestrating')).toHaveCount(0);
 	// Nothing runs, so stopping after the current goal is stopped at once.

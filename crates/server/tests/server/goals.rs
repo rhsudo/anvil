@@ -9610,6 +9610,39 @@ async fn the_point_of_contact_reads_its_switches() {
     assert!(got.contains("the claude repository session"), "{got}");
 }
 
+/// ANVIL-481: `contact_status` says whether Orchestrate is on in the calling session's repository, and that a stopped
+/// queue holds it until its Start.
+#[tokio::test]
+async fn contact_status_says_whether_orchestrate_is_on() {
+    let a = setup().await;
+    repository(&a);
+    let session = contact(&a).await;
+    let says = async |want: &str| {
+        let got = a.tool(&session, "contact_status", json!({})).await.unwrap();
+        let line = got.lines().last().unwrap_or_default();
+        assert_eq!(line, format!("Orchestrate in this repository: {want}"));
+    };
+    let switch = |on: bool| {
+        let body = json!({ "cwd": a.work.path(), "on": on });
+        a.ok("WorkService/SetOrchestration", body)
+    };
+    let control = |to: &str| {
+        let body = json!({ "cwd": a.work.path(), "control": to });
+        a.ok("WorkService/SetWorkControl", body)
+    };
+    says("off").await;
+    switch(true).await;
+    says("on").await;
+    for stop in ["WORK_CONTROL_STOPPED", "WORK_CONTROL_STOPPING"] {
+        control(stop).await;
+        says("on, but it does nothing until the reader starts the work queue again").await;
+        control("WORK_CONTROL_STARTED").await;
+        says("on").await;
+    }
+    switch(false).await;
+    says("off").await;
+}
+
 /// 28e7c740: the point of contact that answers everything decides a waiting proposal in the reader's place, recorded
 /// as its own decision. With the toggle off, or from another session, it's refused. (A goal's setup is never its to
 /// decide: the_contact_cannot_decide_a_goals_setup.)

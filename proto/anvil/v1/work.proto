@@ -26,7 +26,7 @@ service WorkService {
   rpc SetWorkMerge(SetWorkMergeRequest) returns (SetWorkMergeResponse);
   // Starts or stops a repository's queue, or stops it once its running item leaves the queue. Stopped, it starts nothing
   // new, pauses its running item's agent sessions and holds that goal's next group; started again, it reopens what it
-  // paused. Stopping either way also turns orchestration off; starting leaves it as it is.
+  // paused. Orchestration keeps its switch either way, and does nothing until the queue is started again.
   rpc SetWorkControl(SetWorkControlRequest) returns (SetWorkControlResponse);
   // Names a queued issue's agent (a copy of one in the pool now), or clears it: the pool's turn picks.
   rpc SetWorkAgent(SetWorkAgentRequest) returns (SetWorkAgentResponse);
@@ -236,7 +236,7 @@ message WatchWorkRequest {}
 
 message WatchWorkResponse {
   repeated WorkRepository repositories = 1;
-  // The repositories whose orchestration is on.
+  // The repositories whose orchestration is switched on; it acts only while the repository's queue is started.
   repeated Orchestration orchestrations = 2;
   // The status of a repository the list doesn't carry (nothing queued).
   WorkStatus idle = 3;

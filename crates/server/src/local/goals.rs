@@ -22,7 +22,7 @@ pub use group::sync::{Landed, Stop, sync};
 pub use group::trusted;
 pub use wait::{Wait, Waiting};
 pub(crate) use wait::{ref_head, repo_key};
-pub(crate) use work::{OPEN_PR_LIMIT, pool_pick, ready_agent};
+pub(crate) use work::{OPEN_PR_LIMIT, orchestrating, pool_pick, ready_agent};
 
 use std::collections::{HashMap, HashSet};
 

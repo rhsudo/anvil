@@ -525,7 +525,7 @@ export type WatchWorkResponse = Message<"anvil.v1.WatchWorkResponse"> & {
   repositories: WorkRepository[];
 
   /**
-   * The repositories whose orchestration is on.
+   * The repositories whose orchestration is switched on; it acts only while the repository's queue is started.
    *
    * @generated from field: repeated anvil.v1.Orchestration orchestrations = 2;
    */
@@ -1253,7 +1253,7 @@ export const WorkService: GenService<{
   /**
    * Starts or stops a repository's queue, or stops it once its running item leaves the queue. Stopped, it starts nothing
    * new, pauses its running item's agent sessions and holds that goal's next group; started again, it reopens what it
-   * paused. Stopping either way also turns orchestration off; starting leaves it as it is.
+   * paused. Orchestration keeps its switch either way, and does nothing until the queue is started again.
    *
    * @generated from rpc anvil.v1.WorkService.SetWorkControl
    */

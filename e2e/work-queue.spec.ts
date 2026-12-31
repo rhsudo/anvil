@@ -302,6 +302,15 @@ test('Orchestrate on the Work queue page: refused with no point of contact, then
 	await expect(section.getByTestId('contact-agent')).toHaveText('Claude Code');
 	await expect(section.getByTestId('contact-session')).toHaveAttribute('href', /\/local\/terminal\?id=.+/);
 
+	// Stop keeps the switch on for the next Start, and it can still be turned off meanwhile.
+	await section.getByRole('button', { name: 'Stop', exact: true }).click();
+	await expect(section.getByTestId('work-control')).toHaveText('Stopped');
+	await expect(section.getByTestId('orchestrating')).toHaveText('Orchestrating');
+	await expect(section.getByRole('button', { name: 'Stop orchestrating' })).toBeEnabled();
+	await section.getByRole('button', { name: 'Start', exact: true }).click();
+	await expect(section.getByTestId('work-control')).toHaveText('Started');
+	await expect(section.getByTestId('orchestrating')).toHaveText('Orchestrating');
+
 	// The Goals lane has no switch: only "Orchestrating", a link to its section here.
 	await page.goto('/issues');
 	const lane = page.getByTestId('swimlane').filter({ hasText: basename(dir) });

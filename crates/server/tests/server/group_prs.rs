@@ -1201,14 +1201,13 @@ async fn blocked(a: &Anvil, pr: Value) -> String {
 async fn orchestrated(a: &Anvil, goal: &str) -> (String, String) {
     queued_at(a, goal, 1).await;
     let session = contact(a, true).await;
-    sqlx::query(
-        "INSERT INTO orchestration (cwd, session_id, on_ms) SELECT cwd, ?, 0 FROM goals WHERE id = ?",
-    )
-    .bind(&session)
-    .bind(goal)
-    .execute(&a.pool().await)
-    .await
-    .unwrap();
+    for sql in [
+        "INSERT INTO orchestration (cwd, session_id, on_ms) SELECT cwd, ?1, 0 FROM goals WHERE id = ?2",
+        "INSERT INTO work_control (cwd, state) SELECT cwd, 'started' FROM goals WHERE id = ?2 AND ?1 != ''",
+    ] {
+        let query = sqlx::query(sql).bind(&session).bind(goal);
+        query.execute(&a.pool().await).await.unwrap();
+    }
     (session, issue_of(a, goal).await)
 }
 
