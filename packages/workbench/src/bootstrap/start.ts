@@ -5,20 +5,19 @@ import { Uri } from '@codingame/monaco-vscode-editor-api';
 import { setupWorkers } from './workers.ts';
 import { buildServiceOverrides, initUserConfiguration } from '../platform/monaco/index.ts';
 import { hideUnsupportedCustomEditors } from '../platform/monaco/custom-editors.ts';
+import { registerAnvilTools, type AnvilTools } from '../platform/monaco/anvil-tools.ts';
 import { explainMissingDebugger } from '../platform/monaco/debug.ts';
 import { logMissingServices } from '../platform/monaco/missing-services.ts';
 import { popupWhileThereIsAModel } from '../platform/monaco/popup.ts';
+import { showReferencesInAgentMode } from '../platform/monaco/references.ts';
 import { vsCodeModels, type VsCodeModelGroup } from '../platform/monaco/vscode-models.ts';
 import { secretStorage } from '../platform/secrets.ts';
 import { relaySocketFactory, type Relay } from '../platform/socket.ts';
 import { registerUserData, type UserData } from '../platform/user-data.ts';
 import { DEFAULT_COLOR_THEME, WORKBENCH_CONFIGURATION_DEFAULTS } from '../shell/layout.ts';
-import { CHAT_DEFAULTS, COPILOT_EXTENSION, productConfiguration, SAFETY_DEFAULTS } from '../shell/product.ts';
+import { CHAT_DEFAULTS, COPILOT_EXTENSION, productConfiguration, REMOTE_AUTHORITY, SAFETY_DEFAULTS } from '../shell/product.ts';
 import type { IConfigurationRegistry } from '@codingame/monaco-vscode-api/vscode/vs/platform/configuration/common/configurationRegistry';
 import pin from '../../server.json';
-
-/** The name the workspace's `vscode-remote` URIs carry; the relay ignores it. */
-const REMOTE_AUTHORITY = 'anvil';
 
 export type WorkbenchOptions = {
 	/** The folder to open, as a path on the reader's machine. */
@@ -37,10 +36,12 @@ export type WorkbenchOptions = {
 	ai: boolean;
 	/** The Custom Endpoint models of the VS Code on Anvil's machine, for the offer to copy them. */
 	vsCodeModels: () => Promise<VsCodeModelGroup[]>;
+	/** What gives the chat Anvil's tools (`StartWorkbench`). */
+	tools: AnvilTools | undefined;
 };
 
 /** Starts VS Code's workbench in `container` on `folder`. Once per page: the services cannot start twice. */
-export async function startWorkbench(container: HTMLElement, { folder, trusted, relay, userData, resources, webviewOrigin, ai, vsCodeModels: theirs }: WorkbenchOptions): Promise<void> {
+export async function startWorkbench(container: HTMLElement, { folder, trusted, relay, userData, resources, webviewOrigin, ai, vsCodeModels: theirs, tools }: WorkbenchOptions): Promise<void> {
 	setupWorkers();
 	logMissingServices();
 	explainMissingDebugger();
@@ -58,6 +59,7 @@ export async function startWorkbench(container: HTMLElement, { folder, trusted, 
 	const [{ initialize }, services] = await Promise.all([
 		import('@codingame/monaco-vscode-api'),
 		hideUnsupportedCustomEditors().then(() => buildServiceOverrides(webviewOrigin, ai)),
+		ai && showReferencesInAgentMode(),
 		import('@codingame/monaco-vscode-theme-defaults-default-extension'),
 		import('@codingame/monaco-vscode-theme-seti-default-extension'),
 		import('@codingame/monaco-vscode-all-language-default-extensions')
@@ -93,7 +95,7 @@ export async function startWorkbench(container: HTMLElement, { folder, trusted, 
 		},
 		{ userHome: Uri.file(folder) }
 	);
-	if (ai) await setUpChat(userData, theirs);
+	if (ai) await Promise.all([setUpChat(userData, theirs), tools && registerAnvilTools(tools)]);
 }
 
 /** What settings can't say: the popup follows the model list, and Copilot's status entry (GitHub's sign-in, plan and

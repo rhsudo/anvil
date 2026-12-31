@@ -29,7 +29,13 @@ pub fn subcommand(args: &[String]) -> Option<io::Result<()>> {
         (Some("pty"), _) => Some(
             path(2, "anvil pty <socket>").and_then(|s| crate::local::pty::run(s.to_path_buf())),
         ),
-        (Some("mcp"), _) => Some(path(2, "anvil mcp <socket>").and_then(mcp)),
+        (Some("mcp"), _) => Some(path(2, "anvil mcp <socket>").and_then(|socket| {
+            let hello = match (word(3), word(4)) {
+                (Some("editor"), Some(folder)) => hello("editor", json!({ "folder": folder })),
+                _ => hello("mcp", Value::Null),
+            };
+            mcp(socket, &hello)
+        })),
         (Some("hook"), Some("stop")) => Some(path(3, "anvil hook stop <socket>").map(stop)),
         (Some("hook"), Some("inbox")) => Some(path(3, "anvil hook inbox <socket>").map(inbox)),
         (Some("hook"), Some("plan")) => Some(path(3, "anvil hook plan <socket>").map(plan)),
@@ -199,11 +205,11 @@ fn restarted(id: &Value) -> String {
     .to_string()
 }
 
-/// `mcp <socket>`: relays the CLI's stdio to Anvil, line by line, until the CLI closes stdin. The CLI keeps this one
+/// `mcp <socket>`, or `mcp <socket> editor <folder>` for the workbench's chat: relays the CLI's stdio to Anvil, line by line, until the CLI closes stdin. The CLI keeps this one
 /// MCP server for its whole session, so it outlives Anvil: when Anvil goes away, the calls it held get an error, and
 /// the relay reconnects (replaying the CLI's handshake) for the next ones. A refused hello exits with Anvil's reason.
-fn mcp(socket: &Path) -> io::Result<()> {
-    let (answer, mut read) = open(socket, &hello("mcp", Value::Null))?;
+fn mcp(socket: &Path, hello: &Hello) -> io::Result<()> {
+    let (answer, mut read) = open(socket, hello)?;
     refused(&answer)?;
     let link = Arc::new(Mutex::new(Link {
         anvil: Some(read.get_ref().try_clone()?),
@@ -227,7 +233,7 @@ fn mcp(socket: &Path) -> io::Result<()> {
             return Ok(());
         }
         drop(gone);
-        match reconnect(socket, &link)? {
+        match reconnect(socket, hello, &link)? {
             // A restarted Anvil may be a rebuilt one with other tools: the CLI reads its list again.
             Some(again) => {
                 read = again;
@@ -296,13 +302,17 @@ fn to_cli(read: &mut BufReader<UnixStream>, link: &Mutex<Link>, out: &Mutex<Stdo
 }
 
 /// Connects again once Anvil is back, replaying the CLI's handshake; `None` when the CLI closed stdin meanwhile.
-fn reconnect(socket: &Path, link: &Mutex<Link>) -> io::Result<Option<BufReader<UnixStream>>> {
+fn reconnect(
+    socket: &Path,
+    hello: &Hello,
+    link: &Mutex<Link>,
+) -> io::Result<Option<BufReader<UnixStream>>> {
     let mut wait = Duration::from_millis(100);
     loop {
         if lock(link).closed {
             return Ok(None);
         }
-        if let Ok((answer, read)) = open(socket, &hello("mcp", Value::Null)) {
+        if let Ok((answer, read)) = open(socket, hello) {
             refused(&answer)?;
             let mut link = lock(link);
             let replayed = read.get_ref().try_clone().and_then(|mut anvil| {

@@ -726,7 +726,8 @@ workspace is `vscode-remote`.
 - **No token reaches it.** Its environment is cleared down to `PATH`, `HOME` and `LANG`; the server sets its own
   `VSCODE_*`. Its extensions run arbitrary code, so they must not inherit Anvil's MCP token or any Forgejo
   secret. `no_token_reaches_the_server` (crates/server/tests/workbench.rs) runs it with those set and checks `ps eww`
-  and the data directory.
+  and the data directory. The editor's own token isn't in its environment either: only the program its page starts gets
+  it ("The workbench's chat reads Anvil").
 - **VS Code's CSS** sits beside Tailwind inside the workbench. Invariant 5 binds Anvil's components, not a vendored
   workbench; Anvil's own markup around it stays on Tailwind.
 
@@ -878,6 +879,12 @@ GitHub's or Microsoft's contacted. The assistant is Microsoft's Copilot Chat, wh
   Copy Models from VS Code" stays. `ListVsCodeModels` takes no path and only reads. It gives known fields only, so a key
   or a field VS Code adds later is left out; so are request headers, which can hold keys. The reader types each key once.
   VS Code's default profile only, and no other vendor's models.
+- **The reader's own instructions, skills, agents and prompts** come from the folders Copilot and Claude Code use, in the
+  home folder and the open one. VS Code leaves out two of the home folder's: `CHAT_DEFAULTS` adds `~/.agents/agents` and
+  `~/.copilot/prompts`. The answer's "Used N references" names the instruction files; VS Code hides that list in agent mode,
+  so `references.ts` shows it.
+- **The reader's MCP servers** (Copilot's, a folder's, the workbench's own settings) run on Anvil's machine, and each asks
+  before its first start: `mcp.ts` marks them so, since VS Code trusts those in its settings without asking.
 - **To bump** (with VS Code's version, Workbench server):
   1. Set the new commit in `server.json` and run `scripts/build-copilot.sh`.
   2. It stops when `anvil.patch` no longer applies, a name in `manifest.json` is gone, or a bundled package has no permissive
@@ -885,6 +892,21 @@ GitHub's or Microsoft's contacted. The assistant is Microsoft's Copilot Chat, wh
   3. Read VS Code's changes in `extensions/copilot` for new services, commands and settings: the build can't know them.
   4. Run `e2e/workbench-copilot.spec.ts`: it records every address the server opens.
   5. Put the printed licence list in `THIRD_PARTY_NOTICES.md` and commit it with the archive and its sum.
+
+## The workbench's chat reads Anvil (decided 2026-12-31)
+
+The chat has five of the agents' tools: `issue_find`, `issue_list`, `issue_history`, `goal_status` and `code_search`. It can
+read this repository's issues, goals and code, and change nothing in Anvil.
+
+- **A token of its own**, not a session's: a session's opens every tool its purpose has, and its hooks. The `Editor` actor
+  (`workbench::editor`) keeps it in memory alone and makes a new one each time the workbench's server starts, so nothing an
+  earlier server ran still has it. After that server restarts, an open page needs a reload.
+- **How it travels.** `StartWorkbench` gives the page the token and the program to run: `anvil mcp <socket> editor <folder>`,
+  the agents' relay. The page registers it as an MCP server (`anvil-tools.ts`). VS Code tells every extension which servers
+  are registered, so the token isn't in that: it joins as the server starts, in that one program's environment.
+- **What the socket checks** (`local::mcp::editor`): the token at the start and at each call, the tool's name against the
+  five, and the mode: nothing in Quiet, as for the chat itself. The token opens no session, no hook and no other tool.
+- **No question before a call:** the tools say they only read. The server is Anvil's, so none before its start either.
 
 ## Workbench extensions and keys (decided 2026-12-10; goal "Port Chase", group 3)
 

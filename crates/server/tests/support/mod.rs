@@ -1110,8 +1110,31 @@ pub async fn mcp_relay(
     session: &str,
     body: &Value,
 ) -> Result<Value, String> {
+    let child = relay(&["mcp", &socket.to_string_lossy()], token, session);
+    relayed(child, body).await
+}
+
+/// As `mcp_relay`, for the workbench's chat: `anvil mcp <socket> editor <folder>` with the editor's token.
+pub async fn editor_relay(
+    socket: &std::path::Path,
+    token: &str,
+    folder: &str,
+    body: &Value,
+) -> Result<Value, String> {
+    let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_anvil"))
+        .args(["mcp", &socket.to_string_lossy(), "editor", folder])
+        .env("ANVIL_MCP_TOKEN", token)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    relayed(child, body).await
+}
+
+async fn relayed(mut child: tokio::process::Child, body: &Value) -> Result<Value, String> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
-    let mut child = relay(&["mcp", &socket.to_string_lossy()], token, session);
     let mut stdin = child.stdin.take().unwrap();
     stdin
         .write_all(format!("{body}\n").as_bytes())

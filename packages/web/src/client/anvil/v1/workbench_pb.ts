@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/workbench.proto.
  */
 export const file_anvil_v1_workbench: GenFile = /*@__PURE__*/
-  fileDesc("ChhhbnZpbC92MS93b3JrYmVuY2gucHJvdG8SCGFudmlsLnYxIicKFVN0YXJ0V29ya2JlbmNoUmVxdWVzdBIOCgZmb2xkZXIYASABKAkiUAoWU3RhcnRXb3JrYmVuY2hSZXNwb25zZRINCgV0b2tlbhgBIAEoCRIWCg53ZWJ2aWV3X29yaWdpbhgCIAEoCRIPCgd0cnVzdGVkGAMgASgIIiMKE1N0YXRVc2VyRGF0YVJlcXVlc3QSDAoEcGF0aBgBIAEoCSJJChRTdGF0VXNlckRhdGFSZXNwb25zZRIOCgZmb2xkZXIYASABKAgSDAoEc2l6ZRgCIAEoAxITCgttb2RpZmllZF9tcxgDIAEoAyIjChNMaXN0VXNlckRhdGFSZXF1ZXN0EgwKBHBhdGgYASABKAkiLQoNVXNlckRhdGFFbnRyeRIMCgRuYW1lGAEgASgJEg4KBmZvbGRlchgCIAEoCCJAChRMaXN0VXNlckRhdGFSZXNwb25zZRIoCgdlbnRyaWVzGAEgAygLMhcuYW52aWwudjEuVXNlckRhdGFFbnRyeSIjChNSZWFkVXNlckRhdGFSZXF1ZXN0EgwKBHBhdGgYASABKAkiJwoUUmVhZFVzZXJEYXRhUmVzcG9uc2USDwoHY29udGVudBgBIAEoDCI1ChRXcml0ZVVzZXJEYXRhUmVxdWVzdBIMCgRwYXRoGAEgASgJEg8KB2NvbnRlbnQYAiABKAwiFwoVV3JpdGVVc2VyRGF0YVJlc3BvbnNlIikKGU1ha2VVc2VyRGF0YUZvbGRlclJlcXVlc3QSDAoEcGF0aBgBIAEoCSIcChpNYWtlVXNlckRhdGFGb2xkZXJSZXNwb25zZSI4ChVEZWxldGVVc2VyRGF0YVJlcXVlc3QSDAoEcGF0aBgBIAEoCRIRCglyZWN1cnNpdmUYAiABKAgiGAoWRGVsZXRlVXNlckRhdGFSZXNwb25zZSJEChVSZW5hbWVVc2VyRGF0YVJlcXVlc3QSDAoEZnJvbRgBIAEoCRIKCgJ0bxgCIAEoCRIRCglvdmVyd3JpdGUYAyABKAgiGAoWUmVuYW1lVXNlckRhdGFSZXNwb25zZSIZChdMaXN0VnNDb2RlTW9kZWxzUmVxdWVzdCJiChBWc0NvZGVNb2RlbEdyb3VwEgwKBG5hbWUYASABKAkSGgoSY29uZmlndXJhdGlvbl9qc29uGAIgASgJEg8KB2hhc19rZXkYAyABKAgSEwoLaGFzX2hlYWRlcnMYBCABKAgiRgoYTGlzdFZzQ29kZU1vZGVsc1Jlc3BvbnNlEioKBmdyb3VwcxgBIAMoCzIaLmFudmlsLnYxLlZzQ29kZU1vZGVsR3JvdXAyjAYKEFdvcmtiZW5jaFNlcnZpY2USUwoOU3RhcnRXb3JrYmVuY2gSHy5hbnZpbC52MS5TdGFydFdvcmtiZW5jaFJlcXVlc3QaIC5hbnZpbC52MS5TdGFydFdvcmtiZW5jaFJlc3BvbnNlEk0KDFN0YXRVc2VyRGF0YRIdLmFudmlsLnYxLlN0YXRVc2VyRGF0YVJlcXVlc3QaHi5hbnZpbC52MS5TdGF0VXNlckRhdGFSZXNwb25zZRJNCgxMaXN0VXNlckRhdGESHS5hbnZpbC52MS5MaXN0VXNlckRhdGFSZXF1ZXN0Gh4uYW52aWwudjEuTGlzdFVzZXJEYXRhUmVzcG9uc2USTQoMUmVhZFVzZXJEYXRhEh0uYW52aWwudjEuUmVhZFVzZXJEYXRhUmVxdWVzdBoeLmFudmlsLnYxLlJlYWRVc2VyRGF0YVJlc3BvbnNlElAKDVdyaXRlVXNlckRhdGESHi5hbnZpbC52MS5Xcml0ZVVzZXJEYXRhUmVxdWVzdBofLmFudmlsLnYxLldyaXRlVXNlckRhdGFSZXNwb25zZRJfChJNYWtlVXNlckRhdGFGb2xkZXISIy5hbnZpbC52MS5NYWtlVXNlckRhdGFGb2xkZXJSZXF1ZXN0GiQuYW52aWwudjEuTWFrZVVzZXJEYXRhRm9sZGVyUmVzcG9uc2USUwoORGVsZXRlVXNlckRhdGESHy5hbnZpbC52MS5EZWxldGVVc2VyRGF0YVJlcXVlc3QaIC5hbnZpbC52MS5EZWxldGVVc2VyRGF0YVJlc3BvbnNlElMKDlJlbmFtZVVzZXJEYXRhEh8uYW52aWwudjEuUmVuYW1lVXNlckRhdGFSZXF1ZXN0GiAuYW52aWwudjEuUmVuYW1lVXNlckRhdGFSZXNwb25zZRJZChBMaXN0VnNDb2RlTW9kZWxzEiEuYW52aWwudjEuTGlzdFZzQ29kZU1vZGVsc1JlcXVlc3QaIi5hbnZpbC52MS5MaXN0VnNDb2RlTW9kZWxzUmVzcG9uc2ViBnByb3RvMw");
+  fileDesc("ChhhbnZpbC92MS93b3JrYmVuY2gucHJvdG8SCGFudmlsLnYxIicKFVN0YXJ0V29ya2JlbmNoUmVxdWVzdBIOCgZmb2xkZXIYASABKAkidgoWU3RhcnRXb3JrYmVuY2hSZXNwb25zZRINCgV0b2tlbhgBIAEoCRIWCg53ZWJ2aWV3X29yaWdpbhgCIAEoCRIPCgd0cnVzdGVkGAMgASgIEiQKBXRvb2xzGAQgASgLMhUuYW52aWwudjEuRWRpdG9yVG9vbHMiOwoLRWRpdG9yVG9vbHMSDwoHY29tbWFuZBgBIAEoCRIMCgRhcmdzGAIgAygJEg0KBXRva2VuGAMgASgJIiMKE1N0YXRVc2VyRGF0YVJlcXVlc3QSDAoEcGF0aBgBIAEoCSJJChRTdGF0VXNlckRhdGFSZXNwb25zZRIOCgZmb2xkZXIYASABKAgSDAoEc2l6ZRgCIAEoAxITCgttb2RpZmllZF9tcxgDIAEoAyIjChNMaXN0VXNlckRhdGFSZXF1ZXN0EgwKBHBhdGgYASABKAkiLQoNVXNlckRhdGFFbnRyeRIMCgRuYW1lGAEgASgJEg4KBmZvbGRlchgCIAEoCCJAChRMaXN0VXNlckRhdGFSZXNwb25zZRIoCgdlbnRyaWVzGAEgAygLMhcuYW52aWwudjEuVXNlckRhdGFFbnRyeSIjChNSZWFkVXNlckRhdGFSZXF1ZXN0EgwKBHBhdGgYASABKAkiJwoUUmVhZFVzZXJEYXRhUmVzcG9uc2USDwoHY29udGVudBgBIAEoDCI1ChRXcml0ZVVzZXJEYXRhUmVxdWVzdBIMCgRwYXRoGAEgASgJEg8KB2NvbnRlbnQYAiABKAwiFwoVV3JpdGVVc2VyRGF0YVJlc3BvbnNlIikKGU1ha2VVc2VyRGF0YUZvbGRlclJlcXVlc3QSDAoEcGF0aBgBIAEoCSIcChpNYWtlVXNlckRhdGFGb2xkZXJSZXNwb25zZSI4ChVEZWxldGVVc2VyRGF0YVJlcXVlc3QSDAoEcGF0aBgBIAEoCRIRCglyZWN1cnNpdmUYAiABKAgiGAoWRGVsZXRlVXNlckRhdGFSZXNwb25zZSJEChVSZW5hbWVVc2VyRGF0YVJlcXVlc3QSDAoEZnJvbRgBIAEoCRIKCgJ0bxgCIAEoCRIRCglvdmVyd3JpdGUYAyABKAgiGAoWUmVuYW1lVXNlckRhdGFSZXNwb25zZSIZChdMaXN0VnNDb2RlTW9kZWxzUmVxdWVzdCJiChBWc0NvZGVNb2RlbEdyb3VwEgwKBG5hbWUYASABKAkSGgoSY29uZmlndXJhdGlvbl9qc29uGAIgASgJEg8KB2hhc19rZXkYAyABKAgSEwoLaGFzX2hlYWRlcnMYBCABKAgiRgoYTGlzdFZzQ29kZU1vZGVsc1Jlc3BvbnNlEioKBmdyb3VwcxgBIAMoCzIaLmFudmlsLnYxLlZzQ29kZU1vZGVsR3JvdXAyjAYKEFdvcmtiZW5jaFNlcnZpY2USUwoOU3RhcnRXb3JrYmVuY2gSHy5hbnZpbC52MS5TdGFydFdvcmtiZW5jaFJlcXVlc3QaIC5hbnZpbC52MS5TdGFydFdvcmtiZW5jaFJlc3BvbnNlEk0KDFN0YXRVc2VyRGF0YRIdLmFudmlsLnYxLlN0YXRVc2VyRGF0YVJlcXVlc3QaHi5hbnZpbC52MS5TdGF0VXNlckRhdGFSZXNwb25zZRJNCgxMaXN0VXNlckRhdGESHS5hbnZpbC52MS5MaXN0VXNlckRhdGFSZXF1ZXN0Gh4uYW52aWwudjEuTGlzdFVzZXJEYXRhUmVzcG9uc2USTQoMUmVhZFVzZXJEYXRhEh0uYW52aWwudjEuUmVhZFVzZXJEYXRhUmVxdWVzdBoeLmFudmlsLnYxLlJlYWRVc2VyRGF0YVJlc3BvbnNlElAKDVdyaXRlVXNlckRhdGESHi5hbnZpbC52MS5Xcml0ZVVzZXJEYXRhUmVxdWVzdBofLmFudmlsLnYxLldyaXRlVXNlckRhdGFSZXNwb25zZRJfChJNYWtlVXNlckRhdGFGb2xkZXISIy5hbnZpbC52MS5NYWtlVXNlckRhdGFGb2xkZXJSZXF1ZXN0GiQuYW52aWwudjEuTWFrZVVzZXJEYXRhRm9sZGVyUmVzcG9uc2USUwoORGVsZXRlVXNlckRhdGESHy5hbnZpbC52MS5EZWxldGVVc2VyRGF0YVJlcXVlc3QaIC5hbnZpbC52MS5EZWxldGVVc2VyRGF0YVJlc3BvbnNlElMKDlJlbmFtZVVzZXJEYXRhEh8uYW52aWwudjEuUmVuYW1lVXNlckRhdGFSZXF1ZXN0GiAuYW52aWwudjEuUmVuYW1lVXNlckRhdGFSZXNwb25zZRJZChBMaXN0VnNDb2RlTW9kZWxzEiEuYW52aWwudjEuTGlzdFZzQ29kZU1vZGVsc1JlcXVlc3QaIi5hbnZpbC52MS5MaXN0VnNDb2RlTW9kZWxzUmVzcG9uc2ViBnByb3RvMw");
 
 /**
  * @generated from message anvil.v1.StartWorkbenchRequest
@@ -55,6 +55,13 @@ export type StartWorkbenchResponse = Message<"anvil.v1.StartWorkbenchResponse"> 
    * @generated from field: bool trusted = 3;
    */
   trusted: boolean;
+
+  /**
+   * How the workbench's chat gets Anvil's tools.
+   *
+   * @generated from field: anvil.v1.EditorTools tools = 4;
+   */
+  tools?: EditorTools | undefined;
 };
 
 /**
@@ -63,6 +70,38 @@ export type StartWorkbenchResponse = Message<"anvil.v1.StartWorkbenchResponse"> 
  */
 export const StartWorkbenchResponseSchema: GenMessage<StartWorkbenchResponse> = /*@__PURE__*/
   messageDesc(file_anvil_v1_workbench, 1);
+
+/**
+ * The program that gives the workbench's chat Anvil's five read-only tools over MCP, run on Anvil's machine.
+ *
+ * @generated from message anvil.v1.EditorTools
+ */
+export type EditorTools = Message<"anvil.v1.EditorTools"> & {
+  /**
+   * @generated from field: string command = 1;
+   */
+  command: string;
+
+  /**
+   * @generated from field: repeated string args = 2;
+   */
+  args: string[];
+
+  /**
+   * The program's ANVIL_MCP_TOKEN: the editor's own, which opens those five tools and nothing else. New each time the
+   * workbench's server starts. The page keeps it in memory only.
+   *
+   * @generated from field: string token = 3;
+   */
+  token: string;
+};
+
+/**
+ * Describes the message anvil.v1.EditorTools.
+ * Use `create(EditorToolsSchema)` to create a new message.
+ */
+export const EditorToolsSchema: GenMessage<EditorTools> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_workbench, 2);
 
 /**
  * @generated from message anvil.v1.StatUserDataRequest
@@ -79,7 +118,7 @@ export type StatUserDataRequest = Message<"anvil.v1.StatUserDataRequest"> & {
  * Use `create(StatUserDataRequestSchema)` to create a new message.
  */
 export const StatUserDataRequestSchema: GenMessage<StatUserDataRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_workbench, 2);
+  messageDesc(file_anvil_v1_workbench, 3);
 
 /**
  * @generated from message anvil.v1.StatUserDataResponse
@@ -106,7 +145,7 @@ export type StatUserDataResponse = Message<"anvil.v1.StatUserDataResponse"> & {
  * Use `create(StatUserDataResponseSchema)` to create a new message.
  */
 export const StatUserDataResponseSchema: GenMessage<StatUserDataResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_workbench, 3);
+  messageDesc(file_anvil_v1_workbench, 4);
 
 /**
  * @generated from message anvil.v1.ListUserDataRequest
@@ -123,7 +162,7 @@ export type ListUserDataRequest = Message<"anvil.v1.ListUserDataRequest"> & {
  * Use `create(ListUserDataRequestSchema)` to create a new message.
  */
 export const ListUserDataRequestSchema: GenMessage<ListUserDataRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_workbench, 4);
+  messageDesc(file_anvil_v1_workbench, 5);
 
 /**
  * @generated from message anvil.v1.UserDataEntry
@@ -145,7 +184,7 @@ export type UserDataEntry = Message<"anvil.v1.UserDataEntry"> & {
  * Use `create(UserDataEntrySchema)` to create a new message.
  */
 export const UserDataEntrySchema: GenMessage<UserDataEntry> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_workbench, 5);
+  messageDesc(file_anvil_v1_workbench, 6);
 
 /**
  * @generated from message anvil.v1.ListUserDataResponse
@@ -162,7 +201,7 @@ export type ListUserDataResponse = Message<"anvil.v1.ListUserDataResponse"> & {
  * Use `create(ListUserDataResponseSchema)` to create a new message.
  */
 export const ListUserDataResponseSchema: GenMessage<ListUserDataResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_workbench, 6);
+  messageDesc(file_anvil_v1_workbench, 7);
 
 /**
  * @generated from message anvil.v1.ReadUserDataRequest
@@ -179,7 +218,7 @@ export type ReadUserDataRequest = Message<"anvil.v1.ReadUserDataRequest"> & {
  * Use `create(ReadUserDataRequestSchema)` to create a new message.
  */
 export const ReadUserDataRequestSchema: GenMessage<ReadUserDataRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_workbench, 7);
+  messageDesc(file_anvil_v1_workbench, 8);
 
 /**
  * @generated from message anvil.v1.ReadUserDataResponse
@@ -196,7 +235,7 @@ export type ReadUserDataResponse = Message<"anvil.v1.ReadUserDataResponse"> & {
  * Use `create(ReadUserDataResponseSchema)` to create a new message.
  */
 export const ReadUserDataResponseSchema: GenMessage<ReadUserDataResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_workbench, 8);
+  messageDesc(file_anvil_v1_workbench, 9);
 
 /**
  * @generated from message anvil.v1.WriteUserDataRequest
@@ -218,7 +257,7 @@ export type WriteUserDataRequest = Message<"anvil.v1.WriteUserDataRequest"> & {
  * Use `create(WriteUserDataRequestSchema)` to create a new message.
  */
 export const WriteUserDataRequestSchema: GenMessage<WriteUserDataRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_workbench, 9);
+  messageDesc(file_anvil_v1_workbench, 10);
 
 /**
  * @generated from message anvil.v1.WriteUserDataResponse
@@ -231,7 +270,7 @@ export type WriteUserDataResponse = Message<"anvil.v1.WriteUserDataResponse"> & 
  * Use `create(WriteUserDataResponseSchema)` to create a new message.
  */
 export const WriteUserDataResponseSchema: GenMessage<WriteUserDataResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_workbench, 10);
+  messageDesc(file_anvil_v1_workbench, 11);
 
 /**
  * @generated from message anvil.v1.MakeUserDataFolderRequest
@@ -248,7 +287,7 @@ export type MakeUserDataFolderRequest = Message<"anvil.v1.MakeUserDataFolderRequ
  * Use `create(MakeUserDataFolderRequestSchema)` to create a new message.
  */
 export const MakeUserDataFolderRequestSchema: GenMessage<MakeUserDataFolderRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_workbench, 11);
+  messageDesc(file_anvil_v1_workbench, 12);
 
 /**
  * @generated from message anvil.v1.MakeUserDataFolderResponse
@@ -261,7 +300,7 @@ export type MakeUserDataFolderResponse = Message<"anvil.v1.MakeUserDataFolderRes
  * Use `create(MakeUserDataFolderResponseSchema)` to create a new message.
  */
 export const MakeUserDataFolderResponseSchema: GenMessage<MakeUserDataFolderResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_workbench, 12);
+  messageDesc(file_anvil_v1_workbench, 13);
 
 /**
  * @generated from message anvil.v1.DeleteUserDataRequest
@@ -285,7 +324,7 @@ export type DeleteUserDataRequest = Message<"anvil.v1.DeleteUserDataRequest"> & 
  * Use `create(DeleteUserDataRequestSchema)` to create a new message.
  */
 export const DeleteUserDataRequestSchema: GenMessage<DeleteUserDataRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_workbench, 13);
+  messageDesc(file_anvil_v1_workbench, 14);
 
 /**
  * @generated from message anvil.v1.DeleteUserDataResponse
@@ -298,7 +337,7 @@ export type DeleteUserDataResponse = Message<"anvil.v1.DeleteUserDataResponse"> 
  * Use `create(DeleteUserDataResponseSchema)` to create a new message.
  */
 export const DeleteUserDataResponseSchema: GenMessage<DeleteUserDataResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_workbench, 14);
+  messageDesc(file_anvil_v1_workbench, 15);
 
 /**
  * @generated from message anvil.v1.RenameUserDataRequest
@@ -327,7 +366,7 @@ export type RenameUserDataRequest = Message<"anvil.v1.RenameUserDataRequest"> & 
  * Use `create(RenameUserDataRequestSchema)` to create a new message.
  */
 export const RenameUserDataRequestSchema: GenMessage<RenameUserDataRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_workbench, 15);
+  messageDesc(file_anvil_v1_workbench, 16);
 
 /**
  * @generated from message anvil.v1.RenameUserDataResponse
@@ -340,7 +379,7 @@ export type RenameUserDataResponse = Message<"anvil.v1.RenameUserDataResponse"> 
  * Use `create(RenameUserDataResponseSchema)` to create a new message.
  */
 export const RenameUserDataResponseSchema: GenMessage<RenameUserDataResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_workbench, 16);
+  messageDesc(file_anvil_v1_workbench, 17);
 
 /**
  * @generated from message anvil.v1.ListVsCodeModelsRequest
@@ -353,7 +392,7 @@ export type ListVsCodeModelsRequest = Message<"anvil.v1.ListVsCodeModelsRequest"
  * Use `create(ListVsCodeModelsRequestSchema)` to create a new message.
  */
 export const ListVsCodeModelsRequestSchema: GenMessage<ListVsCodeModelsRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_workbench, 17);
+  messageDesc(file_anvil_v1_workbench, 18);
 
 /**
  * @generated from message anvil.v1.VsCodeModelGroup
@@ -391,7 +430,7 @@ export type VsCodeModelGroup = Message<"anvil.v1.VsCodeModelGroup"> & {
  * Use `create(VsCodeModelGroupSchema)` to create a new message.
  */
 export const VsCodeModelGroupSchema: GenMessage<VsCodeModelGroup> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_workbench, 18);
+  messageDesc(file_anvil_v1_workbench, 19);
 
 /**
  * @generated from message anvil.v1.ListVsCodeModelsResponse
@@ -408,7 +447,7 @@ export type ListVsCodeModelsResponse = Message<"anvil.v1.ListVsCodeModelsRespons
  * Use `create(ListVsCodeModelsResponseSchema)` to create a new message.
  */
 export const ListVsCodeModelsResponseSchema: GenMessage<ListVsCodeModelsResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_workbench, 19);
+  messageDesc(file_anvil_v1_workbench, 20);
 
 /**
  * The Workbench sub-tab's server (docs/decisions.md, Workbench relay). The page reaches it over the WebSocket at

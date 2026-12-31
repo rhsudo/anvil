@@ -94,17 +94,22 @@ async fn git(path: &str, args: &[&str]) -> Result<String, ForgeError> {
     git_text(path, args).await.map_err(refused)
 }
 
-/// A finished PR whose head branch was deleted in Git: its page still opens, with no code to show.
-async fn head_gone(pr: &LocalPr) -> bool {
-    pr.state != LocalPrState::Open && prs::branch_sha(&pr.repo, &pr.head).await.is_err()
+/// The head's commit; none for a finished PR whose branch was deleted in Git: its page still opens, with no code to
+/// show. Looked up once per read: a merge's clean-up can delete the branch between two calls, and the commit stays.
+async fn head_sha(pr: &LocalPr) -> Result<Option<String>, ForgeError> {
+    match prs::branch_sha(&pr.repo, &pr.head).await {
+        Ok(sha) => Ok(Some(sha)),
+        Err(_) if pr.state != LocalPrState::Open => Ok(None),
+        Err(e) => Err(refused(e)),
+    }
 }
 
 /// Where the PR's head left its base: what its diff and commits start from. The base itself once the head is gone.
 async fn merge_base(pr: &LocalPr) -> Result<String, ForgeError> {
-    if head_gone(pr).await {
-        return prs::branch_sha(&pr.repo, &pr.base).await.map_err(refused);
+    match head_sha(pr).await? {
+        Some(head) => git(&pr.repo, &["merge-base", &pr.base, &head]).await,
+        None => prs::branch_sha(&pr.repo, &pr.base).await.map_err(refused),
     }
-    git(&pr.repo, &["merge-base", &pr.base, &pr.head]).await
 }
 
 /// The PR's line and file counts, as Forgejo gives them: `base...head`, a binary file counting no lines.
@@ -637,11 +642,10 @@ impl Forge for LocalForge {
 
     async fn pull_diff(&self, repo: &str, number: u64) -> Result<String, ForgeError> {
         let pr = self.get(repo, number).await?;
-        if head_gone(&pr).await {
+        let Some(head) = head_sha(&pr).await? else {
             return Ok(String::new());
-        }
-        let from = merge_base(&pr).await?;
-        let head = prs::branch_sha(&pr.repo, &pr.head).await.map_err(refused)?;
+        };
+        let from = git(&pr.repo, &["merge-base", &pr.base, &head]).await?;
         crate::local::diff(&pr.repo, &[from, head])
             .await
             .map_err(refused)
@@ -649,11 +653,11 @@ impl Forge for LocalForge {
 
     async fn pull_commits(&self, repo: &str, number: u64) -> Result<Vec<Value>, ForgeError> {
         let pr = self.get(repo, number).await?;
-        if head_gone(&pr).await {
+        let Some(head) = head_sha(&pr).await? else {
             return Ok(vec![]);
-        }
-        let from = merge_base(&pr).await?;
-        commits(&pr.repo, &format!("{from}..refs/heads/{}", pr.head)).await
+        };
+        let from = git(&pr.repo, &["merge-base", &pr.base, &head]).await?;
+        commits(&pr.repo, &format!("{from}..{head}")).await
     }
 
     async fn commit_diff(&self, repo: &str, sha: &str) -> Result<String, ForgeError> {

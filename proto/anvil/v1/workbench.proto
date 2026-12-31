@@ -41,6 +41,17 @@ message StartWorkbenchResponse {
   // Whether VS Code may trust the folder from the start. False for a goal's worktree, whose files its sessions write: it
   // opens in Restricted Mode until the reader trusts it. False too for a folder that is missing or not named.
   bool trusted = 3;
+  // How the workbench's chat gets Anvil's tools.
+  EditorTools tools = 4;
+}
+
+// The program that gives the workbench's chat Anvil's five read-only tools over MCP, run on Anvil's machine.
+message EditorTools {
+  string command = 1;
+  repeated string args = 2;
+  // The program's ANVIL_MCP_TOKEN: the editor's own, which opens those five tools and nothing else. New each time the
+  // workbench's server starts. The page keeps it in memory only.
+  string token = 3;
 }
 
 message StatUserDataRequest {

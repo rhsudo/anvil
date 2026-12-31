@@ -25,6 +25,7 @@
     "@codingame/monaco-vscode-extension-gallery-service-override": "40.1.0",
     "@codingame/monaco-vscode-extensions-service-override": "40.1.0",
     "@codingame/monaco-vscode-files-service-override": "40.1.0",
+    "@codingame/monaco-vscode-katex-common": "40.1.0",
     "@codingame/monaco-vscode-keybindings-service-override": "40.1.0",
     "@codingame/monaco-vscode-languages-service-override": "40.1.0",
     "@codingame/monaco-vscode-lifecycle-service-override": "40.1.0",

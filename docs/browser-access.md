@@ -85,6 +85,7 @@ Anvil is for one person, on that person's machine. It listens on this machine on
 | Sign-in cookie | One browser's access | That browser; its pages' scripts can't read it |
 | Terminal token | The terminals' WebSocket (not the live updates' at `/stream/…`, which give only what `/api` does), on top of the sign-in | Anvil's own page. New at each start |
 | Each agent session's MCP token | Anvil's tools, as that session | That agent only |
+| The workbench chat's token | Reading this Mac's Anvil issues, goals and code with five tools. It can change nothing, and opens no session | The workbench's page, in memory, and the one program that page starts. New each time the workbench's server starts; never on disk, in a log or on a page |
 | The workbench's model keys | Your accounts with the model servers you added | The workbench's page, in any signed-in browser, and its extensions through VS Code. Each is a file only you can read, in `workbench/user/secrets/` in Anvil's data folder; agents' sandboxes are denied it |
 | Notification signing key | The right to send to your browsers' push addresses | Nobody. It stays in Anvil's database |
 | A browser's push address and keys | Writing notifications to that browser | Anvil, from that browser; never shown or logged |
@@ -106,6 +107,9 @@ Anvil is for one person, on that person's machine. It listens on this machine on
 - **A signed-in browser can read which models your VS Code has**: the names, addresses and settings of its Custom Endpoint
   models, from that one file, never its keys or request headers. An address is given as it is, so a key written into one
   would be too.
+- **The workbench's chat sends what it reads to the model you chose**: an issue's text or a goal's state, once a question
+  makes it look. Its token isn't tied to one folder, so its holder can read any repository's issues, goals and code index.
+  Extensions run as you, so one that looks through running programs can find it, as it can your files.
 - **One token serves every terminal** (ANVIL-58). A signed-in page can open any of them, not only the one it shows.
 
 ## Your checklist, once

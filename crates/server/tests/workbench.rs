@@ -10,6 +10,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use anvil_server::access::{PaneTicket, TradeTicket};
+use anvil_server::workbench::editor::Token;
 use anvil_server::workbench::{Workbench, pinned_version, server_beside};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Mutex;
@@ -240,8 +241,19 @@ async fn no_token_reaches_the_server() {
         unsafe { std::env::set_var(k, v) };
     }
     let dir = tempfile::tempdir().unwrap();
-    let workbench = Workbench::new(dir.path(), server());
+    let pool = anvil_server::open_db(&dir.path().join("anvil.db"))
+        .await
+        .unwrap();
+    let actors = anvil_server::start_actors(pool, Duration::from_secs(60))
+        .await
+        .unwrap();
+    let workbench = Workbench::new(dir.path(), server()).with_editor(actors.editor.clone());
     workbench.socket().await.unwrap();
+    // The editor's token goes to the page alone; the server's programs get it only from there.
+    let editor = actors.editor.send(Token).await.unwrap().0;
+    let tokens = tokens
+        .into_iter()
+        .chain([("the editor's token", editor.as_str())]);
     let pid = workbench.pid().await.unwrap();
     // Let it settle, so a child started after listening is seen too.
     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -258,7 +270,7 @@ async fn no_token_reaches_the_server() {
     for (k, v) in tokens {
         assert!(!seen.contains(v), "{k} reached the server: {seen}");
         let mut found = Vec::new();
-        files_containing(workbench.data_dir(), v, &mut found);
+        files_containing(dir.path(), v, &mut found);
         assert!(found.is_empty(), "{k} is in {found:?}");
     }
 }
@@ -277,7 +289,7 @@ async fn serve(server: std::path::PathBuf) -> (String, tempfile::TempDir) {
     let mut actors = anvil_server::start_actors(pool, Duration::from_secs(60))
         .await
         .unwrap();
-    actors.workbench = Workbench::new(dir.path(), server);
+    actors.workbench = Workbench::new(dir.path(), server).with_editor(actors.editor.clone());
     anvil_server::start_webview_host(&actors.access)
         .await
         .unwrap();

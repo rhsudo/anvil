@@ -5,6 +5,7 @@
 import type { IEditorOverrideServices } from '@codingame/monaco-vscode-api';
 import { constObservable } from '@codingame/monaco-vscode-api/vscode/vs/base/common/observableInternal/observables/constObservable';
 import { IAgentHostEnablementService } from '@codingame/monaco-vscode-api/vscode/vs/platform/agentHost/common/agentHostEnablementService.service';
+import { getMcpServiceOverride } from './mcp.ts';
 import { getExtensionGalleryServiceOverride } from './extension-gallery.ts';
 import { getSignServiceOverride } from './sign.ts';
 import { getEditTelemetryServiceOverride } from './edit-telemetry.ts';
@@ -76,7 +77,7 @@ export async function buildServiceOverrides(webviewOrigin: string, ai: boolean):
 		...(ai
 			? [
 					import('@codingame/monaco-vscode-chat-service-override').then((m) => m.default()),
-					import('@codingame/monaco-vscode-mcp-service-override').then((m) => m.default()),
+					getMcpServiceOverride(),
 					// Chat asks for the notebook services, whose stand-ins throw.
 					import('@codingame/monaco-vscode-notebook-service-override').then((m) => m.default())
 				]

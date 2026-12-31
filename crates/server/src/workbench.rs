@@ -21,6 +21,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
 use crate::access::{SignedIn, http};
+use crate::otp::Handle;
 
 /// The only variables the server gets from Anvil's environment; it sets its own (`VSCODE_*`) itself.
 const KEPT_ENV: [&str; 3] = ["PATH", "HOME", "LANG"];
@@ -31,6 +32,8 @@ const MACHINE_SETTINGS: &str = "{\n\t\"extensions.verifySignature\": false\n}\n"
 #[derive(Clone)]
 pub struct Workbench {
     inner: Arc<Inner>,
+    /// The token its chat reads Anvil with, made anew at each start of the server. Never given to the server.
+    editor: Handle<editor::Editor>,
 }
 
 struct Inner {
@@ -128,7 +131,12 @@ impl Workbench {
                 token: crate::local::terminals::random_hex(32),
                 child: Mutex::new(None),
             }),
+            editor: Handle::new(),
         }
+    }
+
+    pub fn with_editor(self, editor: Handle<editor::Editor>) -> Self {
+        Self { editor, ..self }
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -207,6 +215,10 @@ impl Workbench {
         }
         *child = None;
         *child = Some(self.start().await?);
+        // Its owner is down only when it lost the old token too.
+        if let Err(e) = self.editor.send(editor::Renew).await {
+            eprintln!("anvil: making the editor's token failed: {e:?}");
+        }
         Ok(self.inner.socket.clone())
     }
 
@@ -465,6 +477,7 @@ async fn listening(child: &mut Child, socket: &Path, data: &Path) -> Result<(), 
         .map_err(|e| format!("the workbench server: its socket: {e}"))
 }
 
+pub mod editor;
 pub mod vscode_models;
 
 /// The workbench's user data (`vscode-userdata:`: settings, keybindings, snippets, profiles) on disk, in

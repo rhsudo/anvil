@@ -1,10 +1,12 @@
 use super::*;
 use crate::access::{At, Previews};
+use crate::workbench::editor::{Editor, Token};
 use crate::workbench::{user_data, vscode_models};
 
 pub struct WorkbenchSvc {
     pub workbench: crate::workbench::Workbench,
     pub access: crate::otp::Handle<crate::access::Access>,
+    pub editor: crate::otp::Handle<Editor>,
     /// Anvil's data folder, where goals' worktrees live.
     pub data: std::path::PathBuf,
 }
@@ -49,13 +51,26 @@ impl WorkbenchService for WorkbenchSvc {
             true => webview_origin.replace("127.0.0.1", "localhost"),
             false => webview_origin,
         };
+        let folder = request.to_owned_message().folder;
+        let socket = crate::local::mcp::socket_path(&self.data.join("anvil.db"));
+        let tools = EditorTools {
+            command: crate::local::terminals::helper_bin()
+                .to_string_lossy()
+                .into_owned(),
+            args: vec![
+                "mcp".into(),
+                socket.to_string_lossy().into_owned(),
+                "editor".into(),
+                folder.clone(),
+            ],
+            token: self.editor.send(Token).await.map_err(unavailable)?.0,
+            ..Default::default()
+        };
         Response::ok(StartWorkbenchResponse {
             token: self.workbench.token().to_owned(),
             webview_origin,
-            trusted: crate::local::goals::trusted(
-                &self.data,
-                std::path::Path::new(&request.to_owned_message().folder),
-            ),
+            trusted: crate::local::goals::trusted(&self.data, std::path::Path::new(&folder)),
+            tools: tools.into(),
             ..Default::default()
         })
     }

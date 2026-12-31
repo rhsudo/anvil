@@ -1,7 +1,7 @@
 // VS Code's chat in the workbench on the reader's own models: Microsoft's MIT Copilot, built by scripts/build-copilot.sh.
 // The model is a fake on this machine, and a recorder notes every address the workbench's server opens.
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -635,4 +635,156 @@ test('in WebKit: a chat answer, a change in the box and an agent run', async ({ 
 		await chat(wb).getByRole('button', { name: /^Keep All/ }).click();
 		await expect.poll(() => readFileSync(file, 'utf8')).toBe('# From the agent\n');
 	});
+});
+
+/** Puts `files` (by path) in `under`. */
+const put = (under: string, files: Record<string, string>) => {
+	for (const [path, text] of Object.entries(files)) {
+		mkdirSync(join(under, path, '..'), { recursive: true });
+		writeFileSync(join(under, path), text);
+	}
+};
+
+test('instructions, skills, agents, prompts and MCP servers from their folders are used', async ({ page }) => {
+	models('messages');
+	const dir = repo();
+	const skill = (name: string) => `---\nname: ${name}\ndescription: Words of ${name}\n---\nx\n`;
+	// An MCP server with one tool, which leaves a file once it runs.
+	const server = join(own, 'mcp.cjs');
+	writeFileSync(
+		server,
+		`const name = process.argv[2];
+require('fs').writeFileSync(${JSON.stringify(own)} + '/started-' + name, '');
+require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+	const { id, method, params } = JSON.parse(line);
+	if (id === undefined) return;
+	const result = method === 'initialize' ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name, version: '1' } }
+		: method === 'tools/list' ? { tools: [{ name: 'speak', description: 'Speaks', inputSchema: { type: 'object', properties: {} } }] } : {};
+	console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
+});`
+	);
+	const started = (name: string) => existsSync(join(own, `started-${name}`));
+	const mcp = (name: string) => ({ [name]: { type: 'stdio', command: process.execPath, args: [server, name] } });
+	const mine = {
+		'.copilot/instructions/mine.instructions.md': '---\napplyTo: "**"\n---\nWords of my instructions\n',
+		'.claude/CLAUDE.md': 'Words of my CLAUDE.md\n',
+		'.agents/skills/skill-agents/SKILL.md': skill('skill-agents'),
+		'.copilot/skills/skill-copilot/SKILL.md': skill('skill-copilot'),
+		'.claude/skills/skill-claude/SKILL.md': skill('skill-claude'),
+		'.agents/agents/first.agent.md': skill('AgentAgents'),
+		'.copilot/agents/second.agent.md': skill('AgentCopilot'),
+		'.claude/agents/third.md': skill('AgentClaude'),
+		'.copilot/prompts/greet.prompt.md': 'Words of my prompt\n',
+		'.copilot/mcp-config.json': JSON.stringify({ mcpServers: mcp('copilots') })
+	};
+	put(home, mine);
+	put(dir, { 'AGENTS.md': 'Words of the folder\n' });
+	put(userData('User'), { 'mcp.json': JSON.stringify({ servers: mcp('settings') }) });
+	const wb = await openWorkbench(page, dir);
+	await agentReady(page, wb);
+	// The answer names the instruction files, and no other.
+	await chat(wb).getByRole('button', { name: 'Used 3 references' }).filter({ visible: true }).last().click();
+	const used = chat(wb).locator('.chat-used-context-list .monaco-list-row').filter({ visible: true });
+	await expect(used).toHaveCount(3);
+	for (const name of ['mine.instructions.md', 'CLAUDE.md', 'AGENTS.md']) await expect(used.filter({ hasText: name })).toHaveCount(1);
+
+	await chat(wb).getByRole('button', { name: 'Start them now?' }).filter({ visible: true }).last().click();
+	for (const name of ['settings', 'copilots']) {
+		const question = wb.getByRole('dialog', { name: `Trust and run MCP server ${name}?` });
+		await expect(question).toBeVisible();
+		// Longer than it takes to start once trusted.
+		await page.waitForTimeout(3000);
+		expect(started(name)).toBe(false);
+		await question.getByRole('button', { name: 'Trust', exact: true }).click();
+		await expect.poll(() => started(name)).toBe(true);
+	}
+	const latest = () => asked.findLast((a) => offered(a).length);
+	await ask(page, wb, 'With tools?');
+	await expect.poll(() => latest()?.text).toContain('With tools?');
+	const sent = latest()?.text ?? '';
+	const words = ['my instructions', 'my CLAUDE.md', 'the folder', 'skill-agents', 'skill-copilot', 'skill-claude', 'AgentAgents', 'AgentCopilot', 'AgentClaude'];
+	expect(words.filter((w) => !sent.includes(`Words of ${w}`))).toEqual([]);
+	expect(offered({ text: sent }).filter((t) => t.startsWith('mcp_') && !t.startsWith('mcp_anvil_')).sort()).toEqual(['mcp_copilots_speak', 'mcp_settings_speak']);
+
+	await ask(page, wb, '/greet ');
+	await expect.poll(() => latest()?.text).toContain('Words of my prompt');
+	for (const path of Object.keys(mine)) rmSync(join(home, path.split('/')[0]), { recursive: true, force: true });
+	rmSync(userData('User/mcp.json'));
+});
+
+test('no hook runs until it is turned on', async ({ page }) => {
+	models('messages');
+	const dir = repo();
+	const ran = join(own, 'hooks-ran.txt');
+	const hook = (name: string) => ({ type: 'command', command: `echo ${name} >> ${ran}` });
+	const copilots = (name: string) => JSON.stringify({ hooks: { UserPromptSubmit: [hook(name)] } });
+	const claudes = (name: string) => JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [hook(name)] }] } });
+	put(home, { '.copilot/hooks/mine.json': copilots('copilot-home'), '.claude/settings.json': claudes('claude-home') });
+	put(dir, { '.github/hooks/ours.json': copilots('copilot-folder'), '.claude/settings.json': claudes('claude-folder') });
+	const main = { 'chat.useHooks': true };
+	const claude = { 'chat.useClaudeHooks': true };
+	for (const [settings, runs] of [
+		[{}, []],
+		[claude, []],
+		[main, ['copilot-folder', 'copilot-home']],
+		[{ ...main, ...claude }, ['claude-folder', 'claude-home', 'copilot-folder', 'copilot-home']]
+	] as const) {
+		put(userData('User'), { 'settings.json': JSON.stringify(settings) });
+		writeFileSync(ran, '');
+		const wb = await openWorkbench(page, dir);
+		const lines = () => readFileSync(ran, 'utf8').split('\n').filter(Boolean).sort();
+		await agentReady(page, wb);
+		// It asks as often as it needs to, and each question runs them.
+		expect([...new Set(lines())], JSON.stringify(settings)).toEqual(runs);
+		writeFileSync(ran, '');
+		await ask(page, wb, 'Any hooks?');
+		await expect.poll(() => asked.some((a) => a.text.includes('Any hooks?')), ANSWER).toBe(true);
+		// They run before the question goes out: by now, those that would have.
+		await page.waitForTimeout(3000);
+		// Once each for one question.
+		expect(lines(), JSON.stringify(settings)).toEqual(runs);
+	}
+	for (const path of ['.copilot', '.claude']) rmSync(join(home, path), { recursive: true });
+	rmSync(userData('User/settings.json'));
+});
+
+test("a question uses Anvil's five tools, whose token is written nowhere", async ({ page, request }) => {
+	models('messages');
+	const dir = repo();
+	const { issue } = (await (await request.post('/api/anvil.v1.IssueService/CreateIssue', { data: { cwd: dir, type: 'bug', title: 'Lamp flickers at dusk', body: 'Seen twice' } })).json()) as { issue: { id: string } };
+	const started = page.waitForResponse((r) => r.url().endsWith('/StartWorkbench'));
+	const wb = await openWorkbench(page, dir);
+	const { token } = ((await (await started).json()) as { tools: { token: string } }).tools;
+	expect(token).toMatch(/^[0-9a-f]{64}$/);
+	await agentReady(page, wb);
+
+	next.push({ tool: 'mcp_anvil_issue_find', input: { query: 'Lamp flickers' } }, 'Found the lamp');
+	asked.length = 0;
+	await ask(page, wb, 'Which issue is about the lamp?');
+	// No question first: the tools say they only read.
+	await expect(chat(wb).getByText('Found the lamp')).toBeVisible(ANSWER);
+	const [first, second] = asked.filter((a) => offered(a).length);
+	expect(offered(first).filter((t) => t.startsWith('mcp_')).sort()).toEqual(['code_search', 'goal_status', 'issue_find', 'issue_history', 'issue_list'].map((t) => `mcp_anvil_${t}`));
+	expect(first.text).not.toContain(issue.id);
+	expect(second.text).toContain(issue.id);
+
+	// The server's own log, as the reader opens it.
+	await run(page, wb, 'MCP: List Servers');
+	const picks = wb.locator('.quick-input-list .monaco-list-row');
+	await picks.filter({ hasText: 'Anvil' }).click();
+	await expect(picks.filter({ hasText: 'Stop Server' })).toBeVisible();
+	await wb.locator('.quick-input-widget input').fill('Show Output');
+	await picks.filter({ hasText: 'Show Output' }).click();
+	const output = wb.locator('.panel .view-lines').first();
+	await expect(output).toContainText('Discovered 5 tools');
+	expect(await output.innerText()).not.toContain(token);
+	// Only the lines in view are drawn: its top too.
+	await output.getByText('Discovered').click();
+	await page.keyboard.press('ControlOrMeta+Home');
+	await expect(output).toContainText('Starting server');
+	expect(await wb.locator('body').innerText()).not.toContain(token);
+	expect(JSON.stringify(await page.context().storageState({ indexedDB: true }))).not.toContain(token);
+	expect(JSON.stringify(asked)).not.toContain(token);
+	// Its data folder holds the user data and every log of the workbench's server. grep: 1 is "nowhere".
+	expect(spawnSync('grep', ['-rlaF', token, data()], { encoding: 'utf8' })).toMatchObject({ status: 1, stdout: '' });
 });

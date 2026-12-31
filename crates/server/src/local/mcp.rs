@@ -20,7 +20,7 @@ use rmcp::model::{
 use rmcp::service::{NotificationContext, RequestContext, RoleServer};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 
 use crate::actors::AppError;
@@ -39,6 +39,8 @@ use anvil_core::ai::review::{FINDING_DESCRIPTION, FINDING_REASONING, Severity};
 use anvil_core::local::goal::Owner;
 use anvil_core::local::issue::{Evidence, Priority, TicketDecision};
 use std::collections::HashMap;
+
+mod editor;
 
 #[derive(Clone)]
 pub struct Mcp {
@@ -68,6 +70,8 @@ pub struct Mcp {
     cli: CliDirs,
     /// Pair programmer: verifies its per-chat token and answers its two web tools.
     pair: crate::ai::pair::Pair,
+    /// Checks the workbench's own token.
+    editor: Handle<crate::workbench::editor::Editor>,
     /// Settings › Agents' contact switches, for contact_status.
     settings: Handle<crate::actors::SettingsActor>,
     /// The calls this connection's client cancelled. A call's own `ct` also ends when the connection drops.
@@ -96,6 +100,7 @@ const NOT_RUNNING: &str = "Anvil refused the call: this session isn't running. I
 pub struct Hello {
     /// `mcp`: the rest of the connection is an MCP session. `stop`: `input` is the Stop hook's input.
     /// `conversation`: `input` is a `Reported`. `access`: `input` is an `access::Command`, from root alone.
+    /// `editor`: an MCP session of the workbench's chat (`editor`), `input` its folder.
     pub kind: String,
     pub token: String,
     pub session: String,
@@ -143,6 +148,7 @@ pub fn serve(path: &Path, actors: &crate::Actors) -> std::io::Result<()> {
         token: Secret(String::new()),
         cli: actors.terminals.cli().clone(),
         pair: actors.pair.clone(),
+        editor: actors.editor.clone(),
         settings: actors.settings.clone(),
         cancelled: tokio::sync::watch::Sender::default(),
     };
@@ -203,6 +209,11 @@ async fn connection(stream: UnixStream, mut mcp: Mcp) {
             eprintln!("anvil: answering Pair's tool call: {e}");
         }
         return;
+    }
+    // The workbench's, with a token of its own that opens five read-only tools and no session's.
+    if hello.kind == "editor" {
+        let token = mcp.editor.clone();
+        return editor::connection(mcp, token, hello, read, write).await;
     }
     // `sudo anvil access`: no session's, so no token. An agent's session runs as the reader, never as root.
     if hello.kind == "access" {
@@ -381,7 +392,7 @@ pub async fn plan(mcp: &Mcp, session: &str) -> serde_json::Value {
 }
 
 /// Compares in time that does not depend on where the inputs differ.
-fn same(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
@@ -2511,6 +2522,158 @@ impl Mcp {
         }
     }
 
+    /// The tools that only read this machine's issues, goals and code; `cwd` is "this repository". The editor's
+    /// (`editor`) are these alone.
+    async fn read_tool(
+        &self,
+        name: &str,
+        args: &serde_json::Value,
+        cwd: &str,
+    ) -> Result<String, AppError> {
+        let field = |k: &str| args[k].as_str().unwrap_or_default().trim().to_owned();
+        match name {
+            "issue_history" => {
+                let id = self.resolve_issue(&field("id")).await?;
+                Ok(self.issues.get(&id).await?.markdown)
+            }
+            "issue_list" => {
+                let all = self.issues.list(false).await?;
+                // This repository: the session's and each issue's folder, as their main checkout (a worktree is its
+                // repository's); a folder that is no checkout stands for itself.
+                let repo = |dir: String| async move {
+                    crate::local::main_checkout(&dir).await.unwrap_or(dir)
+                };
+                let here = repo(cwd.to_owned()).await;
+                let mut repos = std::collections::HashMap::<String, String>::new();
+                let (lane, state, kind, goal) =
+                    (field("lane"), field("state"), field("type"), field("goal"));
+                // A wrong value is refused, not answered with "no issue": the agent would take that as the answer.
+                if !state.is_empty() && anvil_core::local::issue::State::parse(&state).is_none() {
+                    return Err(AppError::Invalid(format!(
+                        "No state {state}: open, in_progress, closed or parked."
+                    )));
+                }
+                if !kind.is_empty() && anvil_core::local::issue::Type::parse(&kind).is_none() {
+                    let all: Vec<&str> = anvil_core::local::issue::Type::ALL
+                        .iter()
+                        .map(|t| t.as_str())
+                        .collect();
+                    return Err(AppError::Invalid(format!(
+                        "No type {kind}: {}.",
+                        all.join(", ")
+                    )));
+                }
+                // Asked by its name, "No milestone" too: 0 is an issue with none.
+                let milestone = match field("milestone") {
+                    name if name.is_empty() => None,
+                    name => Some(self.milestone_named(&name).await?),
+                };
+                let lane = match lane.as_str() {
+                    "" => None,
+                    name if name.eq_ignore_ascii_case(NO_LANE) => Some(0),
+                    name => Some(self.lane_named(&here, name, true).await?.id),
+                };
+                let mut lines = vec![];
+                for i in &all {
+                    let matches = milestone.is_none_or(|m| i.milestone_id == m)
+                        && lane.is_none_or(|l| i.lane_id == l)
+                        && (state.is_empty() || i.state == state)
+                        && (kind.is_empty() || i.r#type == kind)
+                        && (goal.is_empty()
+                            || (!i.goal_id.is_empty() && i.goal_id.starts_with(&goal)));
+                    if !matches {
+                        continue;
+                    }
+                    if !repos.contains_key(&i.cwd) {
+                        repos.insert(i.cwd.clone(), repo(i.cwd.clone()).await);
+                    }
+                    if repos[&i.cwd] == here {
+                        lines.push(issue_line(i));
+                    }
+                }
+                // The reader's backlog order comes first: the queue ranks by it, never by a number in a name.
+                let order = format!(
+                    "Lanes, in order: {}.",
+                    lane_names(&self.issues.lanes(&here, false, false).await?)
+                );
+                Ok(if lines.is_empty() {
+                    format!("{order}\nNo issue in this repository matches.")
+                } else {
+                    format!("{order}\n{}", lines.join("\n"))
+                })
+            }
+            "issue_find" => {
+                let query = field("query");
+                if query.trim().is_empty() {
+                    return Err(AppError::Invalid(
+                        "issue_find needs a query: an id prefix, a key or title words.".into(),
+                    ));
+                }
+                let all = self.issues.list(false).await?;
+                let found = find_issues(&all, &query);
+                if found.is_empty() {
+                    return Ok(format!("No issue matches {query:?}."));
+                }
+                Ok(found
+                    .iter()
+                    .map(|i| issue_line(i))
+                    .collect::<Vec<_>>()
+                    .join("\n"))
+            }
+            "code_search" => {
+                let query = field("query");
+                if query.is_empty() {
+                    return Err(AppError::Invalid("code_search needs a query.".into()));
+                }
+                // A relative folder is the session's; only a Git repository's top level is ever indexed.
+                let folder = Path::new(cwd).join(field("repository"));
+                let root = crate::local::top_level(&folder.to_string_lossy()).await?;
+                let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 100) as u32;
+                let hits = self
+                    .code_index
+                    .search(Path::new(&root), &query, limit)
+                    .await?;
+                if hits.is_empty() {
+                    return Ok(format!("none: nothing in {root} matches {query}."));
+                }
+                Ok(hits
+                    .iter()
+                    .map(|h| format!("{}:{}: {}", h.path, h.line, h.snippet))
+                    .collect::<Vec<_>>()
+                    .join("\n"))
+            }
+            "goal_status" => {
+                let all = self.goals.list().await?;
+                let (goal, issue) = (field("goal"), field("issue"));
+                let id = if !goal.is_empty() {
+                    goal
+                } else if !issue.is_empty() {
+                    let issue = self.resolve_issue(&issue).await?;
+                    let of_issue = || all.iter().filter(|g| g.issue_id == issue);
+                    let Some(g) = of_issue().find(|g| live(g)).or_else(|| of_issue().next()) else {
+                        return Err(AppError::Invalid(format!("Issue {issue} has no goal.")));
+                    };
+                    g.id.clone()
+                } else {
+                    let lines: String = all.iter().filter(|g| live(g)).map(goal_line).collect();
+                    return Ok(if lines.is_empty() {
+                        "No goal is running.\n".into()
+                    } else {
+                        lines
+                    });
+                };
+                let got = self.goals.checked(&id).await?;
+                let keys = self.issues.keys().await?;
+                let mut out = goal_status(&got, &keys);
+                if let Some(what) = self.terminals.goal_waits_for(&id) {
+                    out += &format!("Waiting: {what}\n");
+                }
+                Ok(out)
+            }
+            _ => Err(AppError::Invalid(format!("{name} is not a tool."))),
+        }
+    }
+
     /// The issue and CI tools, for any session Anvil started for an agent. Every change is the session's.
     async fn call_ledger_tool(
         &self,
@@ -2750,9 +2913,8 @@ impl Mcp {
                 self.issues.link_url(actor, &id, &field("url")).await?;
                 Ok("linked.".into())
             }
-            "issue_history" => {
-                let id = self.resolve_issue(&field("id")).await?;
-                Ok(self.issues.get(&id).await?.markdown)
+            "issue_history" | "issue_list" | "issue_find" | "code_search" | "goal_status" => {
+                self.read_tool(name, args, &cwd).await
             }
             "timings" => {
                 let id = self.resolve_issue(&field("id")).await?;
@@ -2764,112 +2926,6 @@ impl Mcp {
                 out["key"] = json!(key.unwrap_or_default());
                 out["goals"] = json!(self.goals.timings(&id).await?);
                 Ok(out.to_string())
-            }
-            "issue_list" => {
-                let all = self.issues.list(false).await?;
-                // This repository: the session's and each issue's folder, as their main checkout (a worktree is its
-                // repository's); a folder that is no checkout stands for itself.
-                let repo = |dir: String| async move {
-                    crate::local::main_checkout(&dir).await.unwrap_or(dir)
-                };
-                let here = repo(cwd.clone()).await;
-                let mut repos = std::collections::HashMap::<String, String>::new();
-                let (lane, state, kind, goal) =
-                    (field("lane"), field("state"), field("type"), field("goal"));
-                // A wrong value is refused, not answered with "no issue": the agent would take that as the answer.
-                if !state.is_empty() && anvil_core::local::issue::State::parse(&state).is_none() {
-                    return Err(AppError::Invalid(format!(
-                        "No state {state}: open, in_progress, closed or parked."
-                    )));
-                }
-                if !kind.is_empty() && anvil_core::local::issue::Type::parse(&kind).is_none() {
-                    let all: Vec<&str> = anvil_core::local::issue::Type::ALL
-                        .iter()
-                        .map(|t| t.as_str())
-                        .collect();
-                    return Err(AppError::Invalid(format!(
-                        "No type {kind}: {}.",
-                        all.join(", ")
-                    )));
-                }
-                // Asked by its name, "No milestone" too: 0 is an issue with none.
-                let milestone = match field("milestone") {
-                    name if name.is_empty() => None,
-                    name => Some(self.milestone_named(&name).await?),
-                };
-                let lane = match lane.as_str() {
-                    "" => None,
-                    name if name.eq_ignore_ascii_case(NO_LANE) => Some(0),
-                    name => Some(self.lane_named(&here, name, true).await?.id),
-                };
-                let mut lines = vec![];
-                for i in &all {
-                    let matches = milestone.is_none_or(|m| i.milestone_id == m)
-                        && lane.is_none_or(|l| i.lane_id == l)
-                        && (state.is_empty() || i.state == state)
-                        && (kind.is_empty() || i.r#type == kind)
-                        && (goal.is_empty()
-                            || (!i.goal_id.is_empty() && i.goal_id.starts_with(&goal)));
-                    if !matches {
-                        continue;
-                    }
-                    if !repos.contains_key(&i.cwd) {
-                        repos.insert(i.cwd.clone(), repo(i.cwd.clone()).await);
-                    }
-                    if repos[&i.cwd] == here {
-                        lines.push(issue_line(i));
-                    }
-                }
-                // The reader's backlog order comes first: the queue ranks by it, never by a number in a name.
-                let order = format!(
-                    "Lanes, in order: {}.",
-                    lane_names(&self.issues.lanes(&here, false, false).await?)
-                );
-                Ok(if lines.is_empty() {
-                    format!("{order}\nNo issue in this repository matches.")
-                } else {
-                    format!("{order}\n{}", lines.join("\n"))
-                })
-            }
-            "issue_find" => {
-                let query = field("query");
-                if query.trim().is_empty() {
-                    return Err(AppError::Invalid(
-                        "issue_find needs a query: an id prefix, a key or title words.".into(),
-                    ));
-                }
-                let all = self.issues.list(false).await?;
-                let found = find_issues(&all, &query);
-                if found.is_empty() {
-                    return Ok(format!("No issue matches {query:?}."));
-                }
-                Ok(found
-                    .iter()
-                    .map(|i| issue_line(i))
-                    .collect::<Vec<_>>()
-                    .join("\n"))
-            }
-            "code_search" => {
-                let query = field("query");
-                if query.is_empty() {
-                    return Err(AppError::Invalid("code_search needs a query.".into()));
-                }
-                // A relative folder is the session's; only a Git repository's top level is ever indexed.
-                let folder = Path::new(&cwd).join(field("repository"));
-                let root = crate::local::top_level(&folder.to_string_lossy()).await?;
-                let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 100) as u32;
-                let hits = self
-                    .code_index
-                    .search(Path::new(&root), &query, limit)
-                    .await?;
-                if hits.is_empty() {
-                    return Ok(format!("none: nothing in {root} matches {query}."));
-                }
-                Ok(hits
-                    .iter()
-                    .map(|h| format!("{}:{}: {}", h.path, h.line, h.snippet))
-                    .collect::<Vec<_>>()
-                    .join("\n"))
             }
             "contact_status" => {
                 let c = self
@@ -2912,34 +2968,6 @@ impl Mcp {
             "work_queue" => {
                 let keys = self.issues.keys().await?;
                 Ok(work_queue(&self.goals.watch_work().borrow(), &keys))
-            }
-            "goal_status" => {
-                let all = self.goals.list().await?;
-                let (goal, issue) = (field("goal"), field("issue"));
-                let id = if !goal.is_empty() {
-                    goal
-                } else if !issue.is_empty() {
-                    let issue = self.resolve_issue(&issue).await?;
-                    let of_issue = || all.iter().filter(|g| g.issue_id == issue);
-                    let Some(g) = of_issue().find(|g| live(g)).or_else(|| of_issue().next()) else {
-                        return Err(AppError::Invalid(format!("Issue {issue} has no goal.")));
-                    };
-                    g.id.clone()
-                } else {
-                    let lines: String = all.iter().filter(|g| live(g)).map(goal_line).collect();
-                    return Ok(if lines.is_empty() {
-                        "No goal is running.\n".into()
-                    } else {
-                        lines
-                    });
-                };
-                let got = self.goals.checked(&id).await?;
-                let keys = self.issues.keys().await?;
-                let mut out = goal_status(&got, &keys);
-                if let Some(what) = self.terminals.goal_waits_for(&id) {
-                    out += &format!("Waiting: {what}\n");
-                }
-                Ok(out)
             }
             "review_status" | "review_findings" => {
                 let (repo, number) = self.review_ref(&cwd, args).await?;

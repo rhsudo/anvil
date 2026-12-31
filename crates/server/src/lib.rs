@@ -137,6 +137,8 @@ pub struct Actors {
     /// The repositories' code indexes, for the agents' code_search.
     pub code_index: local::code_index::CodeIndex,
     pub files: local::files::Files,
+    /// The token the workbench's chat reads Anvil with: its one owner.
+    pub editor: Handle<workbench::editor::Editor>,
     /// The workbench's server, beside the database; started on first use and stopped with Anvil.
     pub workbench: workbench::Workbench,
 }
@@ -239,6 +241,7 @@ pub async fn start_actors_with_push(
     );
     let search_actor = Handle::<search::actor::SearchActor>::new();
     let access = Handle::<access::Access>::new();
+    let editor = Handle::<workbench::editor::Editor>::new();
     // The mode as stored, before any server starts: the supervisor's first tick already sees Quiet mode.
     let mode = actors::mode(&pool).await.map_err(|e| format!("{e:?}"))?;
     let (mode_tx, mode_rx) = tokio::sync::watch::channel(mode);
@@ -315,6 +318,8 @@ pub async fn start_actors_with_push(
                 &access,
                 (pool.clone(), now.clone(), Default::default()),
             ),
+            // As the sign-ins: a crash elsewhere must not end an open workbench's token.
+            ChildSpec::worker("editor", &editor, ()),
             ChildSpec::worker("event_bus", &bus, tick_every),
             ChildSpec::worker(
                 "settings",
@@ -491,7 +496,9 @@ pub async fn start_actors_with_push(
         repos,
         code_index,
         files,
-        workbench: workbench::Workbench::new(&data_dir, workbench::default_server()),
+        workbench: workbench::Workbench::new(&data_dir, workbench::default_server())
+            .with_editor(editor.clone()),
+        editor,
     })
 }
 
@@ -640,6 +647,7 @@ fn api(actors: &Actors) -> connectrpc::Router {
     Arc::new(rpc::WorkbenchSvc {
         workbench: actors.workbench.clone(),
         access: actors.access.clone(),
+        editor: actors.editor.clone(),
         data: actors
             .pool
             .connect_options()

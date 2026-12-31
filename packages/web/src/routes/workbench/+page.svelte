@@ -65,7 +65,7 @@
 			try {
 				if (!folder) throw new Error('No folder to open');
 				// Starts the server (or says why it can't) and gives the browser's relay its token.
-				const [{ token, webviewOrigin, trusted }, { settings: kept }] = await Promise.all([workbench.startWorkbench({ folder }), settings.getSettings({})]);
+				const [{ token, webviewOrigin, trusted, tools }, { settings: kept }] = await Promise.all([workbench.startWorkbench({ folder }), settings.getSettings({})]);
 				const { runWorkbenchCommand, saveWorkbenchState, startWorkbench, UserDataError } = await import('@anvil/workbench');
 				// The pane asks before it moves to another folder, so this folder's open editors come back.
 				addEventListener('message', (event: MessageEvent<{ type?: string; id?: string } | null>) => {
@@ -92,7 +92,8 @@
 							r.groups.map(({ name, configurationJson, hasKey, hasHeaders }) => ({ name, configuration: JSON.parse(configurationJson) as Record<string, unknown>, hasKey, hasHeaders }))
 						),
 					resources: `${location.origin}/workbench/resource`,
-					relay: { token }
+					relay: { token },
+					tools
 				});
 				tell({ type: 'ready' });
 			} catch (e) {

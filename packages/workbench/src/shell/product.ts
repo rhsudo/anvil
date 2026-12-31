@@ -35,6 +35,9 @@ export const SAFETY_DEFAULTS = {
 	'extensions.autoCheckUpdates': false
 };
 
+/** The name the workspace's `vscode-remote` URIs carry; the relay ignores it. */
+export const REMOTE_AUTHORITY = 'anvil';
+
 /** The bundled extension: Microsoft's MIT Copilot, built by scripts/build-copilot.sh. */
 export const COPILOT_EXTENSION = 'anvil.copilot-chat';
 
@@ -47,6 +50,9 @@ export const CHAT_DEFAULTS = {
 	'github.copilot.enable': { '*': false },
 	'github.copilot.nextEditSuggestions.enabled': false,
 	'github.copilot.renameSuggestions.triggerAutomatically': false,
+	// Copilot's folders VS Code doesn't read by itself; its own stay (promptFileLocations.js).
+	'chat.agentFilesLocations': { '~/.agents/agents': true },
+	'chat.promptFilesLocations': { '~/.copilot/prompts': true },
 	// A folder's hooks, and the reader's Claude Code hooks, are programs: not run by a chat.
 	'chat.useHooks': false,
 	'chat.useClaudeHooks': false,
