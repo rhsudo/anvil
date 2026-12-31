@@ -465,6 +465,8 @@ async fn listening(child: &mut Child, socket: &Path, data: &Path) -> Result<(), 
         .map_err(|e| format!("the workbench server: its socket: {e}"))
 }
 
+pub mod vscode_models;
+
 /// The workbench's user data (`vscode-userdata:`: settings, keybindings, snippets, profiles) on disk, in
 /// `<data>/workbench/user/` (ported in spirit from Chase's `HostDirectoryFileSystemProvider`, which kept it in the
 /// app's data folder). Each path is relative to that folder; one that would leave it is refused.

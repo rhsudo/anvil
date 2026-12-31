@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FrameLocator, Page } from '@playwright/test';
 import { expect, restart, test } from './anvil.ts';
-import { installExtension, openWorkbench, repo, uninstallExtension } from './workbench.ts';
+import { installExtension, inWebKit, openWorkbench, repo, uninstallExtension } from './workbench.ts';
 
 const root = join(import.meta.dirname, '..');
 const { vscode } = JSON.parse(readFileSync(join(root, 'packages/workbench/server.json'), 'utf8')) as { vscode: { version: string } };
@@ -53,6 +53,12 @@ require('module').syncBuiltinESMExports();`
 
 /** What the model server was asked: over which API, with which key. */
 const asked: { path: string; key: string; text: string }[] = [];
+type Call = { tool: string; input: object };
+/** What the model says next to a request that offers it tools (over Messages): some text, a tool it calls, or text it
+ * never ends (`open`). With nothing here, and to the small requests beside a question (a title), it says `SAID`. */
+const next: (string | Call | { open: string })[] = [];
+/** The requests it was still answering when the other side hung up. */
+let hungUp = 0;
 const model = createServer((req, res) => {
 	let raw = '';
 	req.on('data', (d) => (raw += d)).on('end', () => {
@@ -62,10 +68,14 @@ const model = createServer((req, res) => {
 		if (path.endsWith('/messages')) {
 			const send = (type: string, data: object) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
 			send('message_start', { message: { id: 'm', type: 'message', role: 'assistant', model: 'fake', content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 1 } } });
-			send('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
-			send('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'Said over Messages' } });
+			const reply = ((JSON.parse(raw) as { tools?: object[] }).tools?.length ? next.shift() : undefined) ?? SAID.messages;
+			const call = typeof reply !== 'string' && 'tool' in reply ? reply : undefined;
+			const text = typeof reply === 'string' ? reply : 'open' in reply ? reply.open : '';
+			send('content_block_start', { index: 0, content_block: call ? { type: 'tool_use', id: `call${asked.length}`, name: call.tool, input: {} } : { type: 'text', text: '' } });
+			send('content_block_delta', { index: 0, delta: call ? { type: 'input_json_delta', partial_json: JSON.stringify(call.input) } : { type: 'text_delta', text } });
+			if (typeof reply !== 'string' && 'open' in reply) return void res.on('close', () => hungUp++);
 			send('content_block_stop', { index: 0 });
-			send('message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 5 } });
+			send('message_delta', { delta: { stop_reason: call ? 'tool_use' : 'end_turn' }, usage: { output_tokens: 5 } });
 			send('message_stop', {});
 		} else {
 			const send = (choice: object) => res.write(`data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', created: 1, model: 'fake', choices: [{ index: 0, ...choice }] })}\n\n`);
@@ -116,6 +126,9 @@ const chat = (wb: FrameLocator) => wb.locator('.chat-viewpane');
 /** The popup on highlighted code. */
 const popup = (wb: FrameLocator) => wb.locator('.inline-chat-content-widget');
 
+/** Playwright's WebKit says it is a Mac on Linux too, and VS Code takes a Mac's keys there. */
+const selectAll = (page: Page) => page.keyboard.press(page.context().browser()?.browserType().name() === 'webkit' ? 'Meta+a' : 'ControlOrMeta+a');
+
 /** Runs a command that is there only once the extension has started. */
 const run = (page: Page, wb: FrameLocator, name: string) =>
 	expect(async () => {
@@ -133,10 +146,11 @@ async function ask(page: Page, wb: FrameLocator, question: string) {
 	// drawn anew and empty.
 	await expect(async () => {
 		await chat(wb).locator('.interactive-input-part .monaco-editor').first().click({ timeout: 1000 });
-		await page.keyboard.press('ControlOrMeta+a');
+		await selectAll(page);
 		await page.keyboard.type(question);
 		await page.keyboard.press('Enter');
-		await expect(chat(wb).locator('.interactive-request', { hasText: question })).toBeVisible({ timeout: 3000 });
+		// VS Code can draw one question twice.
+		await expect(chat(wb).locator('.interactive-request', { hasText: question }).filter({ visible: true }).first()).toBeVisible({ timeout: 3000 });
 	}).toPass({ timeout: 30_000 });
 }
 
@@ -145,7 +159,7 @@ async function highlight(page: Page, wb: FrameLocator) {
 	const lines = wb.locator('.editor-instance .view-lines');
 	await expect(lines).toContainText('Hello');
 	await lines.click();
-	await page.keyboard.press('ControlOrMeta+a');
+	await selectAll(page);
 }
 
 // The first model answers only once the extension has started.
@@ -306,4 +320,319 @@ test('no agent host runs with the chat open, and nothing is written in ~/.copilo
 	expect(processes).toContain('--type=extensionHost');
 	expect(processes).not.toMatch(/--type=agentHost|@github\/copilot/);
 	expect(existsSync(join(home, '.copilot'))).toBe(false);
+});
+
+test('highlighted code gets an answer, and a change with Keep and Undo', async ({ page }) => {
+	models('messages');
+	// The editor's own save comes this late: what is on disk sooner, the change put there.
+	const AUTOSAVE = 10_000;
+	writeFileSync(userData('User/settings.json'), JSON.stringify({ 'files.autoSave': 'afterDelay', 'files.autoSaveDelay': AUTOSAVE }));
+	const dir = repo();
+	const file = join(dir, 'README.md');
+	const onDisk = () => readFileSync(file, 'utf8');
+	const wb = await openWorkbench(page, dir);
+	const box = wb.locator('.editor-instance .zone-widget', { has: page.locator('.inline-chat') });
+	const lines = wb.locator('.editor-instance .view-lines:not(.line-delete)').first();
+	const old = wb.locator('.editor-instance .line-delete');
+	const change = async (request: string, ...said: typeof next) => {
+		next.push(...said);
+		await popup(wb).getByRole('button', { name: /Ask for Edits/ }).click();
+		await expect(box.getByRole('button', { name: 'Models, Fake' })).toBeVisible();
+		await page.keyboard.type(request);
+		await page.keyboard.press('Enter');
+	};
+	const edit = (oldString: string, newString: string) => ({ tool: 'replace_string_in_file', input: { filePath: file, oldString, newString } });
+
+	await highlight(page, wb);
+	asked.length = 0;
+	await change('What is this?', 'It is a heading.');
+	await expect(box).toContainText('It is a heading.', ANSWER);
+	expect(asked.some((a) => a.text.includes('What is this?') && a.text.includes('# Hello from the workbench'))).toBe(true);
+	expect(onDisk()).toBe('# Hello from the workbench\n');
+	await box.getByRole('button', { name: /^Close/ }).click();
+
+	const goodbye = async () => {
+		await highlight(page, wb);
+		await change('Say goodbye', edit('# Hello from the workbench', '# Goodbye'));
+		await expect(lines).toContainText('Goodbye', ANSWER);
+		await expect(old).toContainText('Hello');
+		await expect.poll(onDisk).toBe('# Goodbye\n');
+	};
+	const undone = async (timeout: number) => {
+		await expect(old).toHaveCount(0);
+		await expect(lines).toContainText('Hello');
+		await expect.poll(onDisk, { timeout }).toBe('# Hello from the workbench\n');
+	};
+	await goodbye();
+	// The diff's own Undo, on hover, leaves the save to the editor; the box's cross undoes and saves.
+	await lines.getByText('Goodbye').hover();
+	await wb.locator('.chat-diff-change-content-widget').getByRole('button', { name: /^Undo/ }).click();
+	await undone(AUTOSAVE * 2);
+	await goodbye();
+	await box.getByRole('button', { name: /^Close/ }).click();
+	await undone(AUTOSAVE / 2);
+
+	await goodbye();
+	await box.getByRole('button', { name: /^Keep/ }).click();
+	await expect(old).toHaveCount(0);
+	await expect(lines).toContainText('Goodbye');
+	// Kept for good: no later save brings the old code back.
+	await page.waitForTimeout(AUTOSAVE);
+	expect(onDisk()).toBe('# Goodbye\n');
+	rmSync(userData('User/settings.json'));
+});
+
+/** A question's own requests: they offer the model tools, the small ones beside it don't. */
+const offered = (request: { text: string }) => ((JSON.parse(request.text) as { tools?: { name: string }[] }).tools ?? []).map((t) => t.name);
+
+test('the chat answers with files and a selection, and Stop ends it', async ({ page }) => {
+	models('messages');
+	const dir = repo();
+	writeFileSync(join(dir, 'notes.md'), 'Words of the attached file\n');
+	const wb = await openWorkbench(page, dir);
+	const attached = chat(wb).locator('.interactive-input-part .chat-attached-context');
+	await highlight(page, wb);
+	await popup(wb).getByRole('button', { name: 'Add Selection to Chat' }).click();
+	await expect(attached).toContainText('README.md:1-2');
+	await chat(wb).getByRole('button', { name: /^Add Context/ }).click();
+	await wb.locator('.quick-input-widget input').fill('notes');
+	await wb.locator('.quick-input-list .monaco-list-row', { hasText: 'notes.md' }).click();
+	await expect(attached).toContainText('notes.md');
+
+	const sent = (question: string) => asked.find((a) => a.text.includes(question) && offered(a).length)?.text ?? '';
+	asked.length = 0;
+	next.push('The first answer');
+	await ask(page, wb, 'First question');
+	await expect(chat(wb)).toContainText('The first answer', ANSWER);
+	expect(sent('First question')).toContain('Words of the attached file');
+	expect(sent('First question')).toMatch(/Excerpt from README.md, lines 1 to 2:.{0,30}# Hello from the workbench/s);
+
+	hungUp = 0;
+	next.push({ open: 'Words without end' });
+	await ask(page, wb, 'Second question');
+	// The last word waits for what follows it.
+	await expect(chat(wb)).toContainText('Words without', ANSWER);
+	expect(sent('Second question')).toMatch(/First question.*The first answer.*Second question/s);
+	expect(hungUp).toBe(0);
+	await chat(wb).getByRole('button', { name: /^Cancel/ }).click();
+	await expect.poll(() => hungUp).toBe(1);
+	// The box takes the next question: the run is over in the chat too.
+	next.push('The third answer');
+	await ask(page, wb, 'Third question');
+	await expect(chat(wb)).toContainText('The third answer', ANSWER);
+});
+
+/** Until the agent has its terminal: VS Code registers it some seconds after it starts, and a question sent before then
+ * goes through its whole run without one (issue 69c01dc1). */
+async function agentReady(page: Page, wb: FrameLocator) {
+	let tries = 0;
+	await expect(async () => {
+		asked.length = 0;
+		// Another text each time: `ask` waits to see its question, and an earlier one would do.
+		await ask(page, wb, `Ready ${++tries}?`);
+		await expect.poll(() => asked.some((a) => offered(a).length)).toBe(true);
+		expect(asked.flatMap(offered)).toContain('run_in_terminal');
+	}).toPass({ timeout: 60_000 });
+}
+
+const running = (command: string) => execFileSync('ps', ['-eo', 'args'], { encoding: 'utf8' }).split('\n').includes(command);
+const terminal = (command: string): Call => ({ tool: 'run_in_terminal', input: { command, explanation: 'Runs it', goal: 'Test', mode: 'sync', isBackground: false } });
+
+test('the agent searches, edits and runs a command, and Stop ends it', async ({ page }) => {
+	models('messages');
+	const dir = repo();
+	const file = join(dir, 'README.md');
+	const onDisk = () => readFileSync(file, 'utf8');
+	const wb = await openWorkbench(page, dir);
+	const allow = chat(wb).getByRole('button', { name: /^Allow/ }).first();
+	const goodbye: Call = { tool: 'replace_string_in_file', input: { filePath: file, oldString: '# Hello from the workbench', newString: '# Goodbye' } };
+	await agentReady(page, wb);
+	next.push(
+		{ tool: 'grep_search', input: { query: 'Hello', isRegexp: false } },
+		{ tool: 'read_file', input: { filePath: file, startLine: 1, endLine: 2 } },
+		goodbye,
+		terminal('echo ran | tee ran.txt'),
+		'All of it is done'
+	);
+	await ask(page, wb, 'Do the task');
+	await expect(allow).toBeVisible(ANSWER);
+	await expect(chat(wb)).toContainText('echo ran | tee ran.txt');
+	expect(onDisk()).toBe('# Goodbye\n');
+	await allow.click();
+	await expect(chat(wb)).toContainText('All of it is done', ANSWER);
+	expect(readFileSync(join(dir, 'ran.txt'), 'utf8')).toBe('ran\n');
+	// What each tool gave reached the model.
+	const results = asked.findLast((a) => offered(a).length)?.text ?? '';
+	for (const part of ['Found 1 match in 1 file', '1:# Hello from the workbench', 'successfully edited', 'ran']) expect(results).toContain(part);
+	// The finished steps fold into one line, and open.
+	await chat(wb).getByText(/^Completed \d steps/).click();
+	await expect(chat(wb)).toContainText('Ran echo ran | tee ran.txt');
+	await chat(wb).getByText(/^Edited README.md, 2 other steps/).click();
+	for (const step of ['Searched for text Hello, 1 result', 'Read README.md', /Edited\s*README.md/]) await expect(chat(wb)).toContainText(step);
+
+	await chat(wb).getByRole('button', { name: /^Undo All/ }).click();
+	await wb.getByRole('dialog').getByRole('button', { name: /^(Yes|Undo)/ }).click();
+	await expect.poll(onDisk).toBe('# Hello from the workbench\n');
+	next.push(goodbye, 'Done again');
+	await ask(page, wb, 'Once more');
+	await expect(chat(wb)).toContainText('Done again', ANSWER);
+	await chat(wb).getByRole('button', { name: /^Keep All/ }).click();
+	await expect(chat(wb).getByRole('button', { name: /^Undo All/ })).toHaveCount(0);
+	expect(onDisk()).toBe('# Goodbye\n');
+
+	next.push(terminal('sleep 987'));
+	await ask(page, wb, 'Wait long');
+	await allow.click(ANSWER);
+	await expect.poll(() => running('sleep 987')).toBe(true);
+	asked.length = 0;
+	await chat(wb).getByRole('button', { name: /^Cancel/ }).click();
+	await expect.poll(() => running('sleep 987')).toBe(false);
+	// The run is over too: with its command ended, the agent would ask the model what is next within a second.
+	await page.waitForTimeout(3000);
+	expect(asked).toEqual([]);
+	await expect(chat(wb).getByRole('button', { name: /^Cancel/ })).toHaveCount(0);
+});
+
+test('a command and a file outside the folder ask first, until allowed', async ({ page }) => {
+	models('messages');
+	const dir = repo();
+	const outside = join(own, 'outside.txt');
+	const made = join(own, 'made.txt');
+	writeFileSync(outside, 'Words from outside\n');
+	const wb = await openWorkbench(page, dir);
+	const allow = chat(wb).getByRole('button', { name: /^Allow/ }).first();
+	const read: Call = { tool: 'read_file', input: { filePath: outside, startLine: 1, endLine: 1 } };
+	const write: Call = { tool: 'create_file', input: { filePath: made, content: 'made' } };
+	const ran = join(dir, 'ran.txt');
+	const command = terminal('echo ran > ran.txt');
+	const gave = () => asked.some((a) => a.text.includes('Words from outside'));
+	await agentReady(page, wb);
+
+	// Each waits for a yes, longer than it takes to be done once it has one; "Skip" leaves it undone.
+	for (const [n, call, title, done] of [
+		[1, command, 'Run bash command?', () => existsSync(ran)],
+		[2, read, 'outside.txt', gave],
+		[3, write, 'edit files outside of your workspace', () => existsSync(made)]
+	] as const) {
+		for (const yes of [false, true]) {
+			next.push(call, `Over ${n} ${yes}`);
+			await ask(page, wb, `Do ${n} ${yes}`);
+			await expect(allow).toBeVisible(ANSWER);
+			await expect(chat(wb)).toContainText(title);
+			await page.waitForTimeout(3000);
+			expect(done(), `${title} before an answer`).toBe(false);
+			await (yes ? allow : chat(wb).getByText('Skip', { exact: true }).filter({ visible: true }).first()).click();
+			await expect(chat(wb)).toContainText(`Over ${n} ${yes}`, ANSWER);
+			expect(done(), `${title} after ${yes ? 'yes' : 'no'}`).toBe(yes);
+		}
+	}
+
+	// A new chat, so that nothing said yes to above counts.
+	await run(page, wb, 'Chat: New Chat');
+	await chat(wb).getByRole('button', { name: /^Permission picker, Default/ }).click();
+	// The whole list: none of them lets a model approve ("Assisted permissions").
+	const rows = (await wb.locator('.action-widget .monaco-list-row').allInnerTexts()).map((row) => row.split('\n')[0]);
+	expect(rows).toEqual(['Default permissions', 'Allow all', 'Autopilot (Preview)', '', 'Learn more about permissions']);
+	await wb.getByText('Allow all', { exact: true }).click();
+	await wb.getByRole('dialog').getByRole('button', { name: 'Enable' }).click();
+	await expect(chat(wb).getByRole('button', { name: /^Permission picker, Allow all/ })).toBeVisible();
+	rmSync(ran);
+	rmSync(made);
+	asked.length = 0;
+	next.push(command, read, write, 'All without asking');
+	await ask(page, wb, 'Do them all');
+	await expect(chat(wb)).toContainText('All without asking', ANSWER);
+	expect([existsSync(ran), gave(), existsSync(made)]).toEqual([true, true, true]);
+});
+
+test("VS Code's models are copied, and each key is asked for once", async ({ page }) => {
+	models();
+	rmSync(userData('vscode-models-offered'), { force: true });
+	const theirs = join(home, '.config/Code/User/chatLanguageModels.json');
+	const model = { id: 'fake', name: 'Fake', url: at, toolCalling: true, vision: false, maxInputTokens: 100_000, maxOutputTokens: 4000 };
+	const list = `// Written by VS Code and by hand
+[
+	${JSON.stringify({ name: 'Work', vendor: 'customendpoint', apiKey: 'sk-in-vscode', apiType: 'messages', models: [{ ...model, requestHeaders: { 'x-key': 'sk-in-header' } }] })},
+	${JSON.stringify({ name: 'Home', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.abc}', apiType: 'messages', models: [{ ...model, id: 'other', name: 'Other' }] })},
+]
+`;
+	mkdirSync(join(theirs, '..'), { recursive: true });
+	writeFileSync(theirs, list);
+	const dir = repo();
+	const answers: string[] = [];
+	page.on('response', (r) => {
+		if (r.url().endsWith('/ListVsCodeModels')) void r.text().then((t) => answers.push(t));
+	});
+	let wb = await openWorkbench(page, dir);
+	const offer = wb.locator('.notification-toast', { hasText: 'VS Code has Custom Endpoint models (Work, Home)' });
+	await expect(offer).toBeVisible(ANSWER);
+	await offer.getByRole('button', { name: 'Copy' }).click();
+	const box = wb.locator('.quick-input-widget');
+	for (const [name, key] of [['Work', 'sk-work-again'], ['Home', 'sk-home-again']]) {
+		await expect(box).toContainText(`API key for "${name}"`);
+		await expect(box.locator('input[type=password]')).toBeVisible();
+		await box.locator('input').last().fill(key);
+		await page.keyboard.press('Enter');
+	}
+	await expect(wb.locator('.notification-toast', { hasText: 'Copied from VS Code: Work, Home.' })).toContainText('Without their request headers');
+
+	const copied = readFileSync(userData('User/chatLanguageModels.json'), 'utf8');
+	expect((JSON.parse(copied) as { name: string }[]).map((g) => g.name)).toEqual(['Work', 'Home']);
+	expect(copied).not.toContain('sk-');
+	expect(answers).not.toHaveLength(0);
+	expect(answers.join()).not.toMatch(/sk-in|chat.lm.secret/);
+	asked.length = 0;
+	await ask(page, wb, 'From VS Code?');
+	await expect(chat(wb)).toContainText(SAID.messages, ANSWER);
+	expect(asked[0].key).toContain('sk-work-again');
+
+	// Once: neither offered nor asked again, though VS Code has one more by now.
+	writeFileSync(theirs, list.replace('[', `[${JSON.stringify({ name: 'New', vendor: 'customendpoint', models: [model] })},`));
+	const now = readFileSync(theirs);
+	wb = await openWorkbench(page, dir);
+	await run(page, wb, 'Chat: Open Chat');
+	await page.waitForTimeout(5000);
+	await expect(wb.locator('.notification-toast')).toHaveCount(0);
+	// The command stays, for a list that grew.
+	await run(page, wb, 'Chat: Copy Models from VS Code');
+	await expect(wb.locator('.notification-toast')).toContainText('Copied from VS Code: New.');
+	expect(readFileSync(theirs).equals(now)).toBe(true);
+	expect(readdirSync(join(theirs, '..'))).toEqual(['chatLanguageModels.json']);
+	rmSync(theirs);
+});
+
+test('in WebKit: a chat answer, a change in the box and an agent run', async ({ baseURL }) => {
+	test.setTimeout(240_000);
+	models('messages');
+	const dir = repo();
+	const file = join(dir, 'README.md');
+	const edit = (oldString: string, newString: string): Call => ({ tool: 'replace_string_in_file', input: { filePath: file, oldString, newString } });
+	await inWebKit(baseURL ?? '', dir, async (page, wb) => {
+		page.setDefaultTimeout(15_000);
+		await expect(wb.getByRole('treeitem', { name: 'README.md' })).toBeVisible({ timeout: 120_000 });
+		await agentReady(page, wb);
+		next.push('An answer in WebKit');
+		await ask(page, wb, 'What is this?');
+		await expect(chat(wb)).toContainText('An answer in WebKit', ANSWER);
+
+		await highlight(page, wb);
+		await popup(wb).getByRole('button', { name: /Ask for Edits/ }).click();
+		const box = wb.locator('.editor-instance .zone-widget', { has: page.locator('.inline-chat') });
+		await expect(box.getByRole('button', { name: 'Models, Fake' })).toBeVisible();
+		next.push(edit('# Hello from the workbench', '# Goodbye'));
+		await page.keyboard.type('Say goodbye');
+		await page.keyboard.press('Enter');
+		await expect(wb.locator('.editor-instance .line-delete')).toContainText('Hello', ANSWER);
+		await box.getByRole('button', { name: /^Keep/ }).click();
+		await expect(wb.locator('.editor-instance .line-delete')).toHaveCount(0);
+		await expect.poll(() => readFileSync(file, 'utf8')).toBe('# Goodbye\n');
+
+		next.push(edit('# Goodbye', '# From the agent'), terminal('echo ran > ran.txt'), 'The agent is done');
+		await ask(page, wb, 'Do the task');
+		await chat(wb).getByRole('button', { name: /^Allow/ }).first().click(ANSWER);
+		await expect(chat(wb)).toContainText('The agent is done', ANSWER);
+		expect(readFileSync(join(dir, 'ran.txt'), 'utf8')).toBe('ran\n');
+		await chat(wb).getByRole('button', { name: /^Keep All/ }).click();
+		await expect.poll(() => readFileSync(file, 'utf8')).toBe('# From the agent\n');
+	});
 });

@@ -21,6 +21,11 @@ service WorkbenchService {
   rpc MakeUserDataFolder(MakeUserDataFolderRequest) returns (MakeUserDataFolderResponse);
   rpc DeleteUserData(DeleteUserDataRequest) returns (DeleteUserDataResponse);
   rpc RenameUserData(RenameUserDataRequest) returns (RenameUserDataResponse);
+
+  // The Custom Endpoint models in VS Code's own list on Anvil's machine (`chatLanguageModels.json` in its user folder),
+  // for the workbench to offer a copy. Reads that file only and never writes it; no key is in the answer. Empty when
+  // VS Code has no such file; INVALID_ARGUMENT when it can't be read as a list.
+  rpc ListVsCodeModels(ListVsCodeModelsRequest) returns (ListVsCodeModelsResponse);
 }
 
 message StartWorkbenchRequest {
@@ -98,3 +103,19 @@ message RenameUserDataRequest {
 }
 
 message RenameUserDataResponse {}
+
+message ListVsCodeModelsRequest {}
+
+message VsCodeModelGroup {
+  string name = 1;
+  // Its `apiType` and `models` as JSON, the form VS Code keeps them in.
+  string configuration_json = 2;
+  // Whether it has a key in VS Code, which the reader types again.
+  bool has_key = 3;
+  // Whether a model has request headers, left out because one can hold a key.
+  bool has_headers = 4;
+}
+
+message ListVsCodeModelsResponse {
+  repeated VsCodeModelGroup groups = 1;
+}

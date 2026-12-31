@@ -87,6 +87,10 @@
 					// Quiet mode shows no AI: a workbench without it, from its next load.
 					ai: kept?.mode !== Mode.QUIET,
 					userData: userData(UserDataError),
+					vsCodeModels: () =>
+						workbench.listVsCodeModels({}).then((r) =>
+							r.groups.map(({ name, configurationJson, hasKey, hasHeaders }) => ({ name, configuration: JSON.parse(configurationJson) as Record<string, unknown>, hasKey, hasHeaders }))
+						),
 					resources: `${location.origin}/workbench/resource`,
 					relay: { token }
 				});

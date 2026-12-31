@@ -8,6 +8,7 @@ import { hideUnsupportedCustomEditors } from '../platform/monaco/custom-editors.
 import { explainMissingDebugger } from '../platform/monaco/debug.ts';
 import { logMissingServices } from '../platform/monaco/missing-services.ts';
 import { popupWhileThereIsAModel } from '../platform/monaco/popup.ts';
+import { vsCodeModels, type VsCodeModelGroup } from '../platform/monaco/vscode-models.ts';
 import { secretStorage } from '../platform/secrets.ts';
 import { relaySocketFactory, type Relay } from '../platform/socket.ts';
 import { registerUserData, type UserData } from '../platform/user-data.ts';
@@ -34,10 +35,12 @@ export type WorkbenchOptions = {
 	webviewOrigin: string;
 	/** Whether VS Code's chat and the bundled Copilot are there: not in Quiet mode. */
 	ai: boolean;
+	/** The Custom Endpoint models of the VS Code on Anvil's machine, for the offer to copy them. */
+	vsCodeModels: () => Promise<VsCodeModelGroup[]>;
 };
 
 /** Starts VS Code's workbench in `container` on `folder`. Once per page: the services cannot start twice. */
-export async function startWorkbench(container: HTMLElement, { folder, trusted, relay, userData, resources, webviewOrigin, ai }: WorkbenchOptions): Promise<void> {
+export async function startWorkbench(container: HTMLElement, { folder, trusted, relay, userData, resources, webviewOrigin, ai, vsCodeModels: theirs }: WorkbenchOptions): Promise<void> {
 	setupWorkers();
 	logMissingServices();
 	explainMissingDebugger();
@@ -90,20 +93,56 @@ export async function startWorkbench(container: HTMLElement, { folder, trusted, 
 		},
 		{ userHome: Uri.file(folder) }
 	);
-	if (ai) await setUpChat();
+	if (ai) await setUpChat(userData, theirs);
 }
 
 /** What settings can't say: the popup follows the model list, and Copilot's status entry (GitHub's sign-in, plan and
  * quota) stays hidden. */
-async function setUpChat(): Promise<void> {
-	const [{ getService, IStatusbarService }, { ILanguageModelsService }, { Registry }, { Extensions }] = await Promise.all([
+async function setUpChat(data: UserData, list: WorkbenchOptions['vsCodeModels']): Promise<void> {
+	const [
+		{ getService, IExtensionService, INotificationService, IQuickInputService, IStatusbarService, Severity },
+		{ ILanguageModelsService },
+		{ ILanguageModelsConfigurationService },
+		{ Registry },
+		{ Extensions },
+		{ Action2, registerAction2 }
+	] = await Promise.all([
 		import('@codingame/monaco-vscode-api'),
 		import('@codingame/monaco-vscode-api/vscode/vs/workbench/contrib/chat/common/languageModels.service'),
+		import('@codingame/monaco-vscode-api/vscode/vs/workbench/contrib/chat/common/languageModelsConfiguration.service'),
 		import('@codingame/monaco-vscode-api/vscode/vs/platform/registry/common/platform'),
-		import('@codingame/monaco-vscode-api/vscode/vs/platform/configuration/common/configurationRegistry')
+		import('@codingame/monaco-vscode-api/vscode/vs/platform/configuration/common/configurationRegistry'),
+		import('@codingame/monaco-vscode-api/vscode/vs/platform/actions/common/actions')
 	]);
-	popupWhileThereIsAModel(await getService(ILanguageModelsService), Registry.as<IConfigurationRegistry>(Extensions.Configuration));
+	const models = await getService(ILanguageModelsService);
+	popupWhileThereIsAModel(models, Registry.as<IConfigurationRegistry>(Extensions.Configuration));
 	(await getService(IStatusbarService)).updateEntryVisibility('chat.statusBarEntry', false);
+
+	const mine = await getService(ILanguageModelsConfigurationService);
+	const { copy, offer } = vsCodeModels({
+		list,
+		mine: () => mine.getLanguageModelsProviderGroups(),
+		models,
+		data,
+		notifications: await getService(INotificationService),
+		input: await getService(IQuickInputService),
+		info: Severity.Info
+	});
+	registerAction2(
+		class extends Action2 {
+			constructor() {
+				super({ id: 'anvil.copyVsCodeModels', title: { value: 'Copy Models from VS Code', original: 'Copy Models from VS Code' }, category: { value: 'Chat', original: 'Chat' }, f1: true });
+			}
+			run(): void {
+				void copy();
+			}
+		}
+	);
+	// Behind the start, which waits for neither: Copilot's entry says which field is a key, and the list says what is here.
+	const extensions = await getService(IExtensionService);
+	void Promise.all([extensions.whenInstalledExtensionsRegistered(), mine.whenReady])
+		.then(offer)
+		.catch((e: unknown) => console.error('Anvil: VS Code’s models were not offered', e));
 }
 
 /** Saves the workbench's state (its open editors, layout) now: the page is about to go, and VS Code's own save on

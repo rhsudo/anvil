@@ -1,10 +1,10 @@
-import { access, cookieFrom, expect, test } from './anvil.ts';
-import { webkit, type Page } from '@playwright/test';
+import { access, expect, test } from './anvil.ts';
+import type { Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { command, installTheme, openWorkbench, repo, review, THEME, uninstallExtension, withCookie } from './workbench.ts';
+import { command, installTheme, inWebKit, openWorkbench, repo, review, THEME, uninstallExtension } from './workbench.ts';
 import { scratch } from './scratch.ts';
 
 // Goal port-chase, group 2: the Workbench sub-tab of a Local changes tab, VS Code's workbench on the tab's folder.
@@ -443,32 +443,10 @@ test('webviews: Markdown Preview renders the file, in the theme rather than on a
 	expect(await frame.evaluate((f) => getComputedStyle(f).colorScheme)).toBe('normal');
 });
 
-// The app's arrangement (docs/decisions.md, "Workbench on loopback HTTP"), in WebKit, the app's engine: its window on
-// another site (`tauri://localhost`; the dev server's address stands in, which may frame a debug build's), the
-// workbench framed from 127.0.0.1, its webviews on a second port. WebKit renders no webview whose host is another site than its page: #122's previews were blank.
+// WebKit renders no webview whose host is another site than its page: #122's previews were blank.
 test('webviews in the app: WebKit renders them under a window on another site, on their own origin', async ({ baseURL }) => {
 	test.setTimeout(180_000);
-	const dir = repo();
-	// The pane's cookie, from a real ticket: the frame has no sign-in.
-	const traded = cookieFrom(await fetch(`${baseURL}/workbench?ticket=${access('ticket')}`, { redirect: 'manual' }));
-	const cookie = `${traded.name}=${traded.value}`;
-	const started = await fetch(`${baseURL}/api/anvil.v1.WorkbenchService/StartWorkbench`, {
-		method: 'POST',
-		headers: { 'content-type': 'application/json', cookie },
-		body: JSON.stringify({ folder: dir })
-	});
-	const start = (await started.json()) as { webviewOrigin: string };
-	const [pane, views] = await Promise.all([withCookie(baseURL ?? '', cookie), withCookie(start.webviewOrigin, cookie)]);
-	const ours = new URL(pane.origin);
-	const browser = await webkit.launch();
-	try {
-		const page = await browser.newPage({ viewport: { width: 1400, height: 800 }, storageState: { cookies: [], origins: [] } });
-		await page.route('**/StartWorkbench', (route) => route.fulfill({ json: { ...start, webviewOrigin: views.origin } }));
-		const window = 'http://localhost:5173/';
-		await page.route(window, (route) => route.fulfill({ contentType: 'text/html', body: '' }));
-		await page.goto(window);
-		await page.setContent(`<iframe id="wb" src="${ours.origin}/workbench?path=${encodeURIComponent(dir)}" style="width:1380px;height:780px;border:0"></iframe>`);
-		const wb = page.frameLocator('#wb');
+	await inWebKit(baseURL ?? '', repo(), async (page, wb, origin) => {
 		await wb.getByRole('treeitem', { name: 'README.md' }).dblclick({ timeout: 120_000 });
 		await wb.locator('a.action-label[aria-label^="Open Preview to the Side"]').first().click({ timeout: 30_000 });
 		const preview = wb.frameLocator('iframe.webview').first().frameLocator('iframe#active-frame');
@@ -476,13 +454,9 @@ test('webviews in the app: WebKit renders them under a window on another site, o
 		// Another origin than Anvil's pages (an extension's content can't reach them), on the same host.
 		const host = page.frames().find((f) => f.url().includes('/_app/immutable/assets/index.'));
 		const webviews = new URL(host?.url() ?? 'about:blank');
-		expect(webviews.hostname).toBe(ours.hostname);
-		expect(webviews.origin).not.toBe(ours.origin);
-	} finally {
-		await browser.close();
-		pane.close();
-		views.close();
-	}
+		expect(webviews.hostname).toBe(new URL(origin).hostname);
+		expect(webviews.origin).not.toBe(origin);
+	});
 });
 
 // WebKit under the app's `tauri://` window breaks a frame's service worker (docs/decisions.md, "Workbench on loopback

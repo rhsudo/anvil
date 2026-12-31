@@ -103,6 +103,9 @@ Anvil is for one person, on that person's machine. It listens on this machine on
 - **Whoever signs in has a full terminal as you.** They can read, change and delete whatever you can.
 - **Another server under the same address name could receive a browser's sign-in.** Browsers send cookies by host name, whatever the port. Anything else served at this Mac's Tailscale name, or at `127.0.0.1`, gets the cookie when you open it in the same browser. Serve only what you trust there.
 - **A signed-in browser can read the workbench's model keys**, not only use them: the workbench runs in the page, so its secret store is read through the same calls as its settings. They are not encrypted on disk.
+- **A signed-in browser can read which models your VS Code has**: the names, addresses and settings of its Custom Endpoint
+  models, from that one file, never its keys or request headers. An address is given as it is, so a key written into one
+  would be too.
 - **One token serves every terminal** (ANVIL-58). A signed-in page can open any of them, not only the one it shows.
 
 ## Your checklist, once

@@ -1,6 +1,6 @@
 use super::*;
 use crate::access::{At, Previews};
-use crate::workbench::user_data;
+use crate::workbench::{user_data, vscode_models};
 
 pub struct WorkbenchSvc {
     pub workbench: crate::workbench::Workbench,
@@ -160,5 +160,30 @@ impl WorkbenchService for WorkbenchSvc {
             .await
             .map_err(fs_error)?;
         Response::ok(RenameUserDataResponse::default())
+    }
+
+    async fn list_vs_code_models(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, ListVsCodeModelsRequest>,
+    ) -> ServiceResult<ListVsCodeModelsResponse> {
+        let config = dirs::config_dir()
+            .ok_or_else(|| ConnectError::not_found("this machine has no configuration folder"))?;
+        let groups = vscode_models::read(&vscode_models::file(&config))
+            .await
+            .map_err(fs_error)?;
+        Response::ok(ListVsCodeModelsResponse {
+            groups: groups
+                .into_iter()
+                .map(|g| VsCodeModelGroup {
+                    name: g.name,
+                    configuration_json: g.configuration.to_string(),
+                    has_key: g.has_key,
+                    has_headers: g.has_headers,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        })
     }
 }

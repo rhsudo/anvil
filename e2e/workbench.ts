@@ -1,11 +1,12 @@
 // What the workbench specs share: a repository, the workbench opened on it, and extensions installed on its server.
-import { expect, type FrameLocator, type Page } from '@playwright/test';
+import { expect, webkit, type FrameLocator, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createServer, request, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { crc32, deflateSync } from 'node:zlib';
 import { join } from 'node:path';
+import { access, cookieFrom } from './anvil.ts';
 import { scratch } from './scratch.ts';
 
 export function repo(dir = scratch('workbench-')): string {
@@ -25,7 +26,7 @@ export function repo(dir = scratch('workbench-')): string {
 // The Workbench tab by default here: Changes is the page's own default (the first test).
 /** `target` at an address of its own, with `cookie` on every request: on Linux WebKit sends none from a frame on another
  * site, as the app's does. */
-export async function withCookie(target: string, cookie: string) {
+async function withCookie(target: string, cookie: string) {
 	const ask = (req: IncomingMessage) => request(target + req.url, { method: req.method, headers: { ...req.headers, cookie } });
 	const server = createServer((req, res) => {
 		const asked = ask(req).on('response', (r) => r.pipe(res.writeHead(r.statusCode ?? 502, r.headers)));
@@ -42,6 +43,36 @@ export async function withCookie(target: string, cookie: string) {
 	});
 	await new Promise<void>((listening) => server.listen(0, '127.0.0.1', listening));
 	return { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close: () => (server.closeAllConnections(), server.close()) };
+}
+
+/** The app's arrangement (docs/decisions.md, "Workbench on loopback HTTP"), in WebKit, the app's engine: its window on
+ * another site (`tauri://localhost`; the dev server's address stands in, which may frame a debug build's), the workbench
+ * on `dir` framed from 127.0.0.1 (`origin`), its webviews on a second port. */
+export async function inWebKit(baseURL: string, dir: string, use: (page: Page, wb: FrameLocator, origin: string) => Promise<void>) {
+	// The pane's cookie, from a real ticket: the frame has no sign-in.
+	const traded = cookieFrom(await fetch(`${baseURL}/workbench?ticket=${access('ticket')}`, { redirect: 'manual' }));
+	const cookie = `${traded.name}=${traded.value}`;
+	const started = await fetch(`${baseURL}/api/anvil.v1.WorkbenchService/StartWorkbench`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json', cookie },
+		body: JSON.stringify({ folder: dir })
+	});
+	const start = (await started.json()) as { webviewOrigin: string };
+	const [pane, views] = await Promise.all([withCookie(baseURL, cookie), withCookie(start.webviewOrigin, cookie)]);
+	const browser = await webkit.launch();
+	try {
+		const page = await browser.newPage({ viewport: { width: 1400, height: 800 }, storageState: { cookies: [], origins: [] } });
+		await page.route('**/StartWorkbench', (route) => route.fulfill({ json: { ...start, webviewOrigin: views.origin } }));
+		const window = 'http://localhost:5173/';
+		await page.route(window, (route) => route.fulfill({ contentType: 'text/html', body: '' }));
+		await page.goto(window);
+		await page.setContent(`<iframe id="wb" src="${pane.origin}/workbench?path=${encodeURIComponent(dir)}" style="width:1380px;height:780px;border:0"></iframe>`);
+		await use(page, page.frameLocator('#wb'), pane.origin);
+	} finally {
+		await browser.close();
+		pane.close();
+		views.close();
+	}
 }
 
 export const review = (dir: string, query = '&tab=workbench') => `/local/review?path=${encodeURIComponent(dir)}${query}`;

@@ -874,6 +874,10 @@ GitHub's or Microsoft's contacted. The assistant is Microsoft's Copilot Chat, wh
   through the user-data calls. `chatLanguageModels.json` holds only a reference. Agent sessions can't read the folder
   (`cli_dirs::private_paths`). Not the macOS keychain: the server also runs on Linux and in a browser tab.
   `docs/browser-access.md` says who can read them.
+- **VS Code's own models** are offered once, from `Code/User/chatLanguageModels.json` in the user's config folder; "Chat:
+  Copy Models from VS Code" stays. `ListVsCodeModels` takes no path and only reads. It gives known fields only, so a key
+  or a field VS Code adds later is left out; so are request headers, which can hold keys. The reader types each key once.
+  VS Code's default profile only, and no other vendor's models.
 - **To bump** (with VS Code's version, Workbench server):
   1. Set the new commit in `server.json` and run `scripts/build-copilot.sh`.
   2. It stops when `anvil.patch` no longer applies, a name in `manifest.json` is gone, or a bundled package has no permissive
