@@ -1253,7 +1253,9 @@ group's fact unseen. Code in `local/goals/gate.rs`; the rules for a fact's test 
   that fails at the head blocks. The command is the approved step verify that names the test, else the latest that
   names its module or file (`-- flags::`, `e2e/flags.spec.ts`): the session can't hand Anvil a command of its own. A
   module or file passes without the test too (skipped, renamed), so such a run counts only when its output shows the
-  test passing. Refusing these verifies in the plan was the alternative: it would turn away commands that do run the test.
+  test passing. So does a run of a browser test's file filtered by part of its name (`-g "part"`), read as plain text,
+  not as a regular expression. Refusing these verifies in the plan was the alternative: it would turn away commands
+  that do run the test.
   A Rust test a fact names in words (`a.rs › it adds`) is its function (`it_adds`); capitals and punctuation must match.
 - *Failing at the base is seen, not assumed:* the named test itself must be shown failing. A compile error, a timeout, a
   missing container or another part of a compound verify failing is a mark ("not proven at the base") the final review

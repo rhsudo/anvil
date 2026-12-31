@@ -193,7 +193,7 @@ fn holds(text: &str, name: &str) -> bool {
 }
 
 /// The command that runs `test`: the latest of the approved `verifies` (in plan order) that names it, else the latest
-/// that names its module or file.
+/// that names its module or file (another runner's may filter it by part of the test's name).
 pub fn command_for<'a>(test: Test, verifies: &'a [String]) -> Option<&'a str> {
     let (file, name) = test;
     let latest =
@@ -204,7 +204,7 @@ pub fn command_for<'a>(test: Test, verifies: &'a [String]) -> Option<&'a str> {
                 if is_rust(file) {
                     cargo_runs_file(p, file)
                 } else {
-                    runner_runs_file(p, file)
+                    runner_runs_file(p, test)
                 }
             })
         })
@@ -255,8 +255,10 @@ fn cargo_runs_file(part: &str, file: &str) -> bool {
             .any(|f| names(f) || f.strip_suffix("::tests").is_some_and(names))
 }
 
-/// Whether `part` is another runner's run of all of `file`: it names the file, with no line and no filter by title.
-fn runner_runs_file(part: &str, file: &str) -> bool {
+/// Whether `part` is another runner's run of `file` that takes in the test called `name`: it names the file, with no
+/// line, and at most one filter by title, whose text is part of that name.
+/// shortcut: a filter is read as plain text, not as a regular expression, until a verify needs one.
+fn runner_runs_file(part: &str, (file, name): Test) -> bool {
     let is_file = |w: &str| {
         let w = w.trim_start_matches("./");
         w.contains('.')
@@ -266,7 +268,7 @@ fn runner_runs_file(part: &str, file: &str) -> bool {
     };
     let filters = |w: &str| {
         let flag = w.split('=').next().unwrap_or(w);
-        matches!(flag, "-g" | "-t")
+        matches!(flag, "-g" | "-G" | "-t")
             || flag.starts_with("--grep")
             || matches!(flag, "--testNamePattern" | "--test-name-pattern")
     };
@@ -276,7 +278,35 @@ fn runner_runs_file(part: &str, file: &str) -> bool {
         .first()
         .is_some_and(|w| !matches!(*w, "test" | "grep" | "rg" | "!"))
         && words.iter().any(|w| !is_file(w) && w.contains("test"));
-    runner && words.iter().any(|w| is_file(w)) && !words.iter().any(|w| filters(w))
+    let mut titles = words.iter().filter(|w| filters(w));
+    let takes_in = match (titles.next(), titles.next()) {
+        (None, _) => true,
+        (Some(_), None) => title_filter(part).is_some_and(|t| name.contains(t)),
+        _ => false,
+    };
+    runner && words.iter().any(|w| is_file(w)) && takes_in
+}
+
+/// The text a runner's `part` filters titles by; None when its quote doesn't close, or the filter leaves tests out.
+fn title_filter(part: &str) -> Option<&str> {
+    let value = [
+        "-g",
+        "--grep",
+        "-t",
+        "--testNamePattern",
+        "--test-name-pattern",
+    ]
+    .iter()
+    .find_map(|flag| {
+        part.match_indices(flag).find_map(|(at, _)| {
+            let value = part[at + flag.len()..].strip_prefix([' ', '='])?;
+            part[..at].ends_with(' ').then_some(value.trim_start())
+        })
+    })?;
+    match value.chars().next()? {
+        quote @ ('"' | '\'') => value[1..].split_once(quote).map(|(text, _)| text),
+        _ => value.split_whitespace().next(),
+    }
 }
 
 fn unquoted(word: &str) -> &str {
@@ -534,6 +564,57 @@ mod tests {
             command_for(ADDS, &verifies[1..]),
             Some("cargo test --test a")
         );
+    }
+
+    #[test]
+    fn a_verify_that_filters_by_part_of_the_name_runs_the_test() {
+        let test = (
+            "e2e/held-up.spec.ts",
+            "a bug's page links what caused it, on a computer and a phone",
+        );
+        let verify = "npx playwright test e2e/held-up.spec.ts -g \"page links what caused it, on a computer and a phone\"";
+        assert_eq!(command_for(test, &[verify.to_owned()]), Some(verify));
+        // The filter may match other tests too, so only this one's own line counts.
+        let line = |mark, name| format!("  {mark}  1 e2e/held-up.spec.ts:2:1 › {name} (1.2s)");
+        let ok = line('✓', test.1);
+        assert_eq!(AtHead::of(verify, test, true, &ok), AtHead::Passed);
+        assert_eq!(AtBase::of(verify, test, true, &ok), AtBase::Passes);
+        let failed = line('✘', test.1);
+        assert_eq!(AtBase::of(verify, test, false, &failed), AtBase::Fails);
+        let other = line(
+            '✓',
+            "the page links what caused it, on a computer and a phone",
+        );
+        assert_eq!(AtHead::of(verify, test, true, &other), AtHead::NotRun);
+
+        let picks = |args: &str| {
+            let verify = format!("npx playwright test {args}");
+            command_for(test, std::slice::from_ref(&verify)).is_some()
+        };
+        for args in [
+            "e2e/held-up.spec.ts --grep 'page links'",
+            "e2e/held-up.spec.ts --grep=\"page links\"",
+            "-g caused e2e/held-up.spec.ts",
+            "e2e/held-up.spec.ts --grep=caused --workers=1",
+            "e2e/held-up.spec.ts -t \"bug's page\"",
+            "e2e/held-up.spec.ts --testNamePattern=caused",
+            "e2e/held-up.spec.ts --test-name-pattern 'a phone'",
+        ] {
+            assert!(picks(args), "{args}");
+        }
+        for args in [
+            "e2e/held-up.spec.ts -g \"page lists\"",
+            "e2e/held-up.spec.ts -g",
+            "e2e/held-up.spec.ts -g \"page links",
+            "e2e/other.spec.ts -g \"page links\"",
+            "-g \"page links\"",
+            "e2e/held-up.spec.ts --grep-invert \"page links\"",
+            "e2e/held-up.spec.ts -G \"page links\"",
+            "e2e/held-up.spec.ts -g \"page links\" -g other",
+            "e2e/held-up.spec.ts -g \"page links\" --grep-invert phone",
+        ] {
+            assert!(!picks(args), "{args}");
+        }
     }
 
     #[test]

@@ -409,9 +409,10 @@ flowchart TD
   - *correctness, checked by code:* every fact's named test exists and passes at the final head, so a later group
     can't break an earlier group's fact unseen; and it fails without the goal's change (Anvil runs the final test
     files against the goal's base code). A test that passes either way proves nothing and is a finding. The command is
-    the latest step verify that names the test, else the latest that names its module or file, which counts only when
-    its output shows the test passing. A verify that pipes `cargo test` through a filter is read by all cargo printed,
-    not by what the filter kept. "Checked by hand" facts are judged by the final review, when the PR has one;
+    the latest step verify that names the test, else the latest that names its module or file (a browser test's file
+    may be filtered by part of its name, `-g "part"`), which counts only when its output shows the test passing.
+    A verify that pipes `cargo test` through a filter is read by all cargo printed, not by what the filter kept.
+    "Checked by hand" facts are judged by the final review, when the PR has one;
   - *coherence:* the plan's decisions followed, every departure recorded.
 - **Final review:** only for a PR with several groups: the built-in AI review of its whole diff, in the AI review panel,
   with the goal plan, every deviation and the verify's results passed in (its checkout has no `.anvil-goals/`). A PR of
