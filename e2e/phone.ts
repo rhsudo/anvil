@@ -91,7 +91,7 @@ export async function fits(page: Page, screen: string) {
 			const broken: string[] = [];
 			const targets = shown.filter((e) => e.matches('a[href], button, input, select, textarea, summary, [role=button], [role=switch], [role=checkbox], [role=radio]') && !e.matches('[type=checkbox]:disabled'));
 			for (const e of targets) {
-				const text = e.matches('a') && e.closest('p, li, td');
+				const text = e.matches('a') && e.closest('p, li, td, pre');
 				if (text && getComputedStyle(e).display === 'inline' && text.textContent!.trim() !== e.textContent!.trim()) continue;
 				// A control in its label is tapped anywhere on it.
 				const { width, height } = (e.closest('label') ?? e).getBoundingClientRect();

@@ -42,6 +42,10 @@
 			onclick={() => view.wake()}>This session fits another screen. Click to fit it here.</button
 		>
 	{/if}
+	{#if view.pointed}
+		<!-- As a browser's: a link's label may say anything. -->
+		<p class="pointer-events-none absolute bottom-0 left-0 z-10 max-w-full border border-border bg-background px-2 py-1 text-[length:var(--type-caption)] text-foreground [overflow-wrap:anywhere]" data-testid="link-address">{view.pointed}</p>
+	{/if}
 	{#if view.closed}<p role="status" class="text-[length:var(--type-caption)] text-muted-foreground">{view.closed}</p>{/if}
 	{#if view.copyFailed}<p role="alert" class="text-[length:var(--type-caption)] text-[var(--ds-danger)]">Could not copy. Hold Option, drag over the text, then press ⌘C.</p>{/if}
 </div>

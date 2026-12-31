@@ -1054,3 +1054,115 @@ test("two windows on one session agree on its size: the one used last sets it", 
     await setCommands(page, "");
   }
 });
+
+test("a clicked link in the terminal opens", async ({ page }) => {
+  await page.context().route("https://other.test/**", (r) =>
+    r.fulfill({ contentType: "text/html", body: "another site" }),
+  );
+  const asked: string[] = [];
+  page.on("dialog", (d) => {
+    asked.push(d.message());
+    void d.dismiss();
+  });
+  await page.goto("/local");
+  const cwd = repo();
+  const started = await api(page, "TerminalService/StartTerminal", {
+    kind: "shell",
+    cwd,
+    prompt: "",
+    purpose: "",
+  });
+  const id = (await started.json()).session.id as string;
+  const its = `/local/terminal?id=${encodeURIComponent(id)}`;
+  const show = async () => {
+    await page.goto(its);
+    await expect(screen(page)).toHaveText(/\S/);
+  };
+  const print = async (text: string) => {
+    writeFileSync(join(cwd, "printed"), `${text}\n`);
+    await say(page, "clear; cat printed");
+    await expect(screen(page)).not.toContainText("cat printed");
+  };
+  /** The middle of `text`, the last time it shows. */
+  const place = async (text: string) => {
+    await expect(screen(page)).toContainText(text);
+    return screen(page).evaluate((rows, text) => {
+      const all = document.createTreeWalker(rows, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      while (all.nextNode()) {
+        const at = all.currentNode.textContent!.indexOf(text);
+        if (at < 0) continue;
+        range.setStart(all.currentNode, at);
+        range.setEnd(all.currentNode, at + text.length);
+      }
+      const { x, y, width, height } = range.getBoundingClientRect();
+      return { x: x + width / 2, y: y + height / 2 };
+    }, text);
+  };
+  const leadsTo = page.getByTestId("link-address");
+  const opens = async (text: string, url: string) => {
+    const { x, y } = await place(text);
+    await page.mouse.move(x, y);
+    await expect(leadsTo, "where it leads, before the click").toHaveText(url);
+    const [tab] = await Promise.all([
+      page.waitForEvent("popup"),
+      page.mouse.click(x, y),
+    ]);
+    await expect(tab).toHaveURL(url);
+    await tab.close();
+  };
+
+  await show();
+  const long = `https://other.test/${"way/".repeat(60)}end?with=1`;
+  // Wide letters: two columns each.
+  await print(`需求已确认请查看结果 ${long}.`);
+  // As printed, and once the screen is drawn again.
+  for (const again of [false, true]) {
+    if (again) await show();
+    await expect(screen(page)).toContainText("end?with=1");
+    await opens("other.test", long);
+    await opens("end?with=1", long);
+  }
+  await page.mouse.move(0, 0);
+  await expect(leadsTo).toHaveCount(0);
+
+  // A label says anything: its address shows, and no box asks.
+  await print("\x1b]8;;https://other.test/real\x07https://bank.test\x1b]8;;\x07 end");
+  await opens("bank", "https://other.test/real");
+  // Only a web address is a link: these show nothing under the mouse, and a click opens nothing.
+  for (const url of ["javascript:window.ran=1", "file:///etc/passwd", "ftp://other.test/x"]) {
+    await print(`\x1b]8;;${url}\x07label-${url.slice(0, 3)}\x1b]8;;\x07 end`);
+    const { x, y } = await place(`label-${url.slice(0, 3)}`);
+    await page.mouse.move(x, y);
+    await page.mouse.click(x, y);
+    await page.waitForTimeout(500);
+    await expect(leadsTo).toHaveCount(0);
+  }
+  expect(await page.evaluate(() => "ran" in window)).toBe(false);
+  expect(page.context().pages()).toHaveLength(1);
+  await expect(page).toHaveURL(its);
+  expect(asked).toEqual([]);
+
+  // Beside a link, on a right click and as a selection ends on it, nothing opens.
+  await print("go https://other.test/one now");
+  const link = await place("other.test");
+  const beside = await place("now");
+  await page.mouse.click(beside.x, beside.y);
+  await page.mouse.click(link.x, link.y, { button: "right" });
+  await page.mouse.move(link.x - 40, link.y);
+  await page.mouse.down();
+  await page.mouse.move(link.x, link.y, { steps: 5 });
+  await page.mouse.up();
+  await page.waitForTimeout(500);
+  expect(page.context().pages()).toHaveLength(1);
+
+  // This Anvil's own opens here.
+  await print(`${new URL(page.url()).origin}/issues`);
+  await expect(screen(page)).toContainText("/issues");
+  const own = await place("http");
+  await page.mouse.move(own.x, own.y);
+  await page.mouse.click(own.x, own.y);
+  await expect(page).toHaveURL(/\/issues$/);
+  expect(page.context().pages()).toHaveLength(1);
+  await api(page, "TerminalService/StopTerminal", { id });
+});

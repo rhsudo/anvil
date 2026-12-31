@@ -533,6 +533,174 @@ test('text is copied out of the terminal', async ({ page }) => {
 	await ok(page, 'TerminalService/StopTerminal', { id });
 });
 
+/** Where `text` shows in the terminal, the last time it does: its middle. */
+const place = async (page: Page, text: string) => {
+	await expect(screen(page)).toContainText(text);
+	return screen(page).evaluate((rows, text) => {
+		const all = document.createTreeWalker(rows, NodeFilter.SHOW_TEXT);
+		const range = document.createRange();
+		while (all.nextNode()) {
+			const at = all.currentNode.textContent!.indexOf(text);
+			if (at < 0) continue;
+			range.setStart(all.currentNode, at);
+			range.setEnd(all.currentNode, at + text.length);
+		}
+		const { x, y, width, height } = range.getBoundingClientRect();
+		return { x: x + width / 2, y: y + height / 2 };
+	}, text);
+};
+/** The terminal shows `text`, and not the command that printed it. */
+async function print(page: Page, dir: string, text: string) {
+	writeFileSync(join(dir, 'printed'), `${text}\n`);
+	await line(page, 'clear; cat printed');
+	await expect(screen(page)).not.toContainText('cat printed');
+}
+/** Another site: its page, without the network. */
+const elsewhere = (page: Page) => page.context().route('https://other.test/**', (r) => r.fulfill({ contentType: 'text/html', body: 'another site' }));
+const LONG = 'https://other.test/a/long/way/to/go/for-a-link?with=1234567890&and=abcdefghij&more=yes';
+
+test('a tapped link opens', async ({ page }) => {
+	await elsewhere(page);
+	const dir = repo();
+	const id = await shell(page, dir);
+	await open(page, id);
+	const tap = async (text: string) => {
+		const { x, y } = await place(page, text);
+		await page.touchscreen.tap(x, y);
+	};
+	const opens = async (text: string, url: string) => {
+		const [tab] = await Promise.all([page.waitForEvent('popup'), tap(text)]);
+		await expect(tab).toHaveURL(url);
+		await tab.close();
+	};
+	await print(page, dir, `see ${LONG}.`);
+	await expect(screen(page)).toContainText('more=yes');
+	// Its first row and its last, as printed and once the screen is drawn again.
+	for (const again of [false, true]) {
+		if (again) await open(page, id);
+		await expect(screen(page)).toContainText('more=yes');
+		await opens('other.test', LONG);
+		await opens('more=yes', LONG);
+	}
+	await expect(box(page), 'a link leaves the keyboard down').not.toBeFocused();
+
+	// Beside it, the keyboard.
+	await tap('see');
+	await expect(box(page)).toBeFocused();
+
+	// This Anvil's own opens here.
+	const { origin } = new URL(page.url());
+	await print(page, dir, `${origin}/sessions?a=1`);
+	await expect(screen(page)).toContainText('/sessions');
+	await page.evaluate(() => Object.assign(window, { same: true }));
+	await tap('http');
+	await expect(page).toHaveURL(`${origin}/sessions?a=1`);
+	expect(await page.evaluate(() => 'same' in window), 'without loading the page again').toBe(true);
+	expect(page.context().pages()).toHaveLength(1);
+	await ok(page, 'TerminalService/StopTerminal', { id });
+});
+
+/** A finger put down on `text` for `ms`, moved by `by` px first, and lifted, a `second` one put down before that. Whether a click came of it, as in a browser: not when the page refused it. */
+const press = async (page: Page, text: string, ms: number, by = 0, second = false) => {
+	const at = await place(page, text);
+	return button(page, 'Open the keyboard').evaluate(async (el, { x, y, ms, by, second }) => {
+		const touch = (type: string, dy = 0, fingers = 1) => {
+			const e = Object.assign(new Event(type, { bubbles: true, cancelable: true }), { touches: type === 'touchend' ? [] : Array(fingers).fill({ clientX: x, clientY: y + dy }) });
+			return el.dispatchEvent(e);
+		};
+		touch('touchstart');
+		if (by) touch('touchmove', by);
+		await new Promise((r) => setTimeout(r, ms));
+		if (second) touch('touchstart', 0, 2);
+		if (!touch('touchend')) return false;
+		// To what is there now, as a browser would.
+		(document.elementFromPoint(x, y) ?? el).dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: x, clientY: y }));
+		return true;
+	}, { ...at, ms, by, second });
+};
+
+test('holding on a word selects it', async ({ page }) => {
+	const dir = repo();
+	const id = await shell(page, dir);
+	await open(page, id);
+	await print(page, dir, Array.from({ length: 300 }, (_, i) => `row ${i} runs src/file-${i}.ts, then stops`).join('\n'));
+	await expect(screen(page)).toContainText('file-299.ts');
+	await swipe(page, 300, true);
+	await expect(button(page, 'Latest')).toBeVisible();
+	const word = /src\/file-\d+\.ts/.exec(await screen(page).locator('> div').nth(8).innerText())![0];
+	expect(word).not.toBe('src/file-299.ts');
+	const sheet = page.getByRole('dialog', { name: 'Text' });
+	const selected = () => page.evaluate(() => getSelection()!.toString());
+
+	// Not a drag, nor a finger that lifts at once.
+	await press(page, word, 700, 20);
+	await expect(sheet).toBeHidden();
+	await press(page, 'then', 100);
+	await expect(box(page), 'a tap').toBeFocused();
+	await expect(sheet).toBeHidden();
+	await expect(button(page, 'Latest'), 'a tap goes to the end').toHaveCount(0);
+
+	await swipe(page, 300, true);
+	await box(page).blur();
+	expect(await press(page, word, 700), 'its click would go to what opened under the finger').toBe(false);
+	await expect(sheet).toBeVisible();
+	await expect.poll(selected).toBe(word);
+	await expect(page.getByTestId('terminal-text').getByText(word, { exact: true })).toBeInViewport({ ratio: 1 });
+	await page.waitForTimeout(500);
+	await expect(sheet, 'lifting the finger leaves it open').toBeVisible();
+	await expect(box(page)).not.toBeFocused();
+	await fits(page, "the terminal's text at a word");
+	await sheet.getByRole('button', { name: 'Close' }).tap();
+	expect(await press(page, word, 700, 0, true), 'nor with a second finger').toBe(false);
+	await expect(sheet).toBeVisible();
+	await sheet.getByRole('button', { name: 'Close' }).tap();
+
+	// The menu's opens at the end, with nothing held.
+	await (await menu(page)).getByRole('button', { name: 'Select text' }).tap();
+	await expect(sheet).toBeVisible();
+	await expect(page.getByTestId('terminal-text')).toContainText('row 299 runs');
+	await expect.poll(() => page.getByTestId('terminal-text').evaluate((e) => Math.round(e.getBoundingClientRect().bottom) <= innerHeight)).toBe(true);
+	expect(await selected()).toBe('');
+	await ok(page, 'TerminalService/StopTerminal', { id });
+});
+
+test('a link in the selected text opens', async ({ page }) => {
+	await elsewhere(page);
+	const dir = repo();
+	const id = await shell(page, dir);
+	await open(page, id);
+	await print(page, dir, `see ${LONG}.`);
+	await expect(screen(page)).toContainText('more=yes');
+	// Drawn again, its rows are apart.
+	await open(page, id);
+	await expect(screen(page)).toContainText('more=yes');
+	await (await menu(page)).getByRole('button', { name: 'Select text' }).tap();
+	const text = page.getByTestId('terminal-text');
+	const link = text.getByRole('link');
+	await expect(link).toHaveCount(1);
+	const whole = (await text.textContent())!;
+	expect(whole.replaceAll('\n', '')).toContain(`see ${LONG}.`);
+	const [tab] = await Promise.all([page.waitForEvent('popup'), link.tap()]);
+	await expect(tab).toHaveURL(LONG);
+	await tab.close();
+	await fits(page, "the terminal's text with a link");
+	await page.getByRole('dialog', { name: 'Text' }).getByRole('button', { name: 'Close' }).tap();
+
+	// Held, it is selected whole.
+	await press(page, 'other.test', 700);
+	await expect.poll(() => page.evaluate(() => getSelection()!.toString().replaceAll('\n', ''))).toBe(LONG);
+	await page.getByRole('dialog', { name: 'Text' }).getByRole('button', { name: 'Close' }).tap();
+
+	// This Anvil's own opens here.
+	await print(page, dir, `${new URL(page.url()).origin}/sessions`);
+	await expect(screen(page)).toContainText('/sessions');
+	await (await menu(page)).getByRole('button', { name: 'Select text' }).tap();
+	await link.last().tap();
+	await expect(page).toHaveURL('/sessions');
+	expect(page.context().pages()).toHaveLength(1);
+	await ok(page, 'TerminalService/StopTerminal', { id });
+});
+
 test('a lost connection comes back to the same session', async ({ page, context }) => {
 	test.setTimeout(120_000);
 	const its = await link(page);

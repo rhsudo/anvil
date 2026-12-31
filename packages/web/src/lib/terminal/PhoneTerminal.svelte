@@ -1,5 +1,5 @@
 <!--
-	A session's live terminal on a phone. A layer over it takes the finger: a drag scrolls, a tap brings up the keyboard.
+	A session's live terminal on a phone. A layer over it takes the finger: a drag scrolls, a tap opens a link or brings up the keyboard, a hold selects.
 	What is typed goes into a hidden text box and from there to the program as it changes (typing.ts): the keyboard's own
 	edits, a dictated phrase said again among them, need a real text box to work on.
 -->
@@ -9,11 +9,12 @@
 	import { onMount, untrack } from 'svelte';
 	import { aboveKeyboard } from '#lib/phone.svelte.ts';
 	import { drag } from './drag.ts';
+	import type { Piece } from './links.ts';
 	import type { SessionPage } from './session.svelte.ts';
 	import { bytesOf, edit, KEYS, keyOf, paste, unsent, withCtrl } from './typing.ts';
-	import { TerminalView } from './view.svelte.ts';
+	import { openLink, TerminalView } from './view.svelte.ts';
 
-	let { session }: { session: SessionPage } = $props();
+	let { session, onhold }: { session: SessionPage; /** A finger rested on the text: the terminal's, around the word there. */ onhold: (text: Piece[]) => void } = $props();
 
 	// A view is its session's for good: the page keys it by the session.
 	const view = new TerminalView(untrack(() => session.id));
@@ -108,7 +109,10 @@
 	const finger = (el: HTMLElement) =>
 		drag(el, {
 			move: (up) => view.scroll(up),
-			tap: () => {
+			hold: (x, y) => onhold(view.text({ x, y })),
+			tap: (x, y) => {
+				const link = view.linkAt(x, y);
+				if (link) return openLink(link);
 				view.use();
 				view.toEnd();
 				box.focus({ preventScroll: true });
@@ -141,7 +145,7 @@
 			onkeydown={keydown}
 			onfocus={() => view.seen()}
 		></textarea>
-		<button type="button" class="absolute inset-0 touch-none [-webkit-tap-highlight-color:transparent]" aria-label="Open the keyboard" tabindex="-1" onmousedown={keep} {@attach finger}></button>
+		<button type="button" class="absolute inset-0 touch-none select-none [-webkit-tap-highlight-color:transparent] [-webkit-touch-callout:none]" aria-label="Open the keyboard" tabindex="-1" onmousedown={keep} {@attach finger}></button>
 		<!-- Over the terminal, not above it: taking its room would change the session's size, on every screen. -->
 		<div class="absolute inset-x-0 top-0">
 			{#if view.reconnecting}

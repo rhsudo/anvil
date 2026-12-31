@@ -1,13 +1,29 @@
-import { Terminal } from '@xterm/xterm';
+import { Terminal, type ILink } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { terminal } from '../api.ts';
 import { sessions, socketToken } from '../terminals.svelte.ts';
 import { inTauri, IpcSocket } from '../ipc.ts';
+import { browserAccess } from '../access.svelte.ts';
+import { anchor, linksIn, pieces, type Piece } from './links.ts';
 
 type Size = [cols: number, rows: number];
 
 /** What the reader does to a terminal; the bytes it sends don't tell, since it answers programs by itself. */
 const USES = ['pointerdown', 'keydown', 'paste'] as const;
+
+/** What the `<a>` of a link in a terminal's text has. */
+export const linkTo = (url: string) => anchor(url, location.origin, browserAccess.now?.address);
+
+/** Opens a link of a terminal's text as a click on its `<a>` does: the page's router and the app's window know what to do. */
+export function openLink(url: string) {
+	const a = Object.assign(document.createElement('a'), linkTo(url));
+	document.body.append(a);
+	a.click();
+	a.remove();
+}
+
+/** The rows above and below one that a link on it may be broken over. */
+const AROUND = 20;
 
 /**
  * One view of a session: xterm.js over the session's WebSocket (the app's IPC). A session has one size, that of the view
@@ -47,8 +63,12 @@ export class TerminalView {
 	setFontSize: (px: number) => void = () => {};
 	/** The program asked to be told what is a paste. */
 	bracketed: () => boolean = () => false;
-	/** All its text, earlier output first. */
-	text: () => string = () => '';
+	/** Where the link under the mouse leads: a program may give one any label. */
+	pointed = $state('');
+	/** All its text, earlier output first, cut at its links; at a place in the window, around the word there too. */
+	text: (at?: { x: number; y: number }) => Piece[] = () => [];
+	/** The link shown at a place in the window. */
+	linkAt: (x: number, y: number) => string | undefined = () => undefined;
 	readonly #id: string;
 
 	constructor(id: string) {
@@ -64,7 +84,17 @@ export class TerminalView {
 	 */
 	mount(box: HTMLElement, { fontSize = 13, phone = false } = {}): () => void {
 		const id = this.#id;
+		/** What a link does under the mouse: it says where it leads, and a click opens it, not the end of a selection. */
+		const mouse = {
+			activate: (e: MouseEvent, url: string) => {
+				if (e.button === 0 && !term.hasSelection()) openLink(url);
+			},
+			hover: (_: MouseEvent, url: string) => void (this.pointed = linkTo(url).href),
+			leave: () => void (this.pointed = '')
+		};
 		const term = new Terminal({
+			// A program's own links (OSC 8), web ones only.
+			linkHandler: mouse,
 			cursorBlink: true,
 			// The theme's code font (xterm draws on a canvas, so it takes the family, not the CSS variable).
 			fontFamily: getComputedStyle(box).getPropertyValue('--font-code').trim(),
@@ -282,14 +312,71 @@ export class TerminalView {
 				);
 			}, 3000);
 		};
-		this.text = () => {
+		/** The text of the rows from `from` up to `to`, where in it the cell at `row` and `col` is, and what is blank after a row. */
+		const read = (from: number, to: number, row = -1, col = 0) => {
 			const lines = term.buffer.active;
-			let all = '';
-			for (let i = 0; i < lines.length; i++) {
+			let [text, at] = ['', 0];
+			/** Where each row's line break is, none for a row that goes on. */
+			const ends: number[] = [];
+			for (let i = from; i < to; i++) {
 				const goesOn = !!lines.getLine(i + 1)?.isWrapped;
-				all += lines.getLine(i)!.translateToString(!goesOn) + (goesOn ? '' : '\n');
+				const line = lines.getLine(i)!.translateToString(!goesOn);
+				if (i === row) at = text.length + Math.min(line.length, lines.getLine(i)!.translateToString(false, 0, col).length);
+				text += line;
+				ends.push(goesOn ? -1 : text.length);
+				if (!goesOn) text += '\n';
 			}
-			return all.trimEnd();
+			const blank = (end: number) => {
+				const line = lines.getLine(from + ends.indexOf(end))!;
+				let col = term.cols;
+				// A wide letter's second column is empty too, and has no width.
+				for (; col > 0; col--) {
+					const cell = line.getCell(col - 1);
+					if (cell && (!cell.getWidth() || cell.getChars().trim())) break;
+				}
+				return term.cols - col;
+			};
+			return { text, at, blank };
+		};
+		/** The text around a row, for its links. */
+		const around = (row: number, col: number) => {
+			const { text, at, blank } = read(Math.max(0, row - AROUND), Math.min(term.buffer.active.length, row + AROUND), row, col);
+			return { at, links: linksIn(text, blank) };
+		};
+		// Each row's part of a link is a link of its own to xterm, which has no word for one that is indented.
+		const provider = term.registerLinkProvider({
+			provideLinks: (y, found) => {
+				const line = term.buffer.active.getLine(y - 1);
+				if (!line) return found(undefined);
+				const { at, links } = around(y - 1, 0);
+				/** The column where the row's text has its character `n`: a wide one takes two. */
+				const column = (n: number) => {
+					let col = 0;
+					while (col < term.cols && line.translateToString(false, 0, col + 1).length <= n) col++;
+					return col;
+				};
+				const end = at + line.translateToString(true).length;
+				found(
+					links
+						.filter((l) => l.start < end && l.end > at)
+						.map((l): ILink => ({ text: l.url, range: { start: { x: column(Math.max(0, l.start - at)) + 1, y }, end: { x: column(Math.min(end, l.end) - at), y } }, ...mouse }))
+				);
+			}
+		});
+		/** The cell shown at a place in the window. */
+		const cellAt = (x: number, y: number): [row: number, col: number] => {
+			const { left, top, width, height } = drawn().getBoundingClientRect();
+			const within = (n: number, count: number) => Math.max(0, Math.min(count - 1, Math.floor(n * count)));
+			return [term.buffer.active.viewportY + within((y - top) / height, term.rows), within((x - left) / width, term.cols)];
+		};
+		this.text = (place) => {
+			const { text, at, blank } = read(0, term.buffer.active.length, ...(place ? cellAt(place.x, place.y) : []));
+			const all = text.trimEnd();
+			return pieces(all, blank, place && Math.min(at, all.length));
+		};
+		this.linkAt = (x, y) => {
+			const { at, links } = around(...cellAt(x, y));
+			return links.find((l) => l.start <= at && at < l.end)?.url;
 		};
 		const look = () => (this.away = term.buffer.active.viewportY < term.buffer.active.baseY);
 		const parsed = term.onWriteParsed(look);
@@ -376,8 +463,10 @@ export class TerminalView {
 			this.wake = this.use = this.toEnd = () => {};
 			this.type = this.setFontSize = () => {};
 			this.scroll = () => false;
-			this.text = () => '';
+			this.text = () => [];
+			this.linkAt = () => undefined;
 			parsed.dispose();
+			provider.dispose();
 			stopped = true;
 			clearTimeout(resting);
 			clearTimeout(retry);

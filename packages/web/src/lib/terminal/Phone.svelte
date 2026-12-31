@@ -15,8 +15,10 @@
 	import { Mode } from '../../client/anvil/v1/settings_pb.ts';
 	import { cancelQuestion, crashText, restText } from './actions.ts';
 	import PhoneSteps from './PhoneSteps.svelte';
+	import type { Piece } from './links.ts';
 	import PhoneTerminal from './PhoneTerminal.svelte';
 	import { TEXT_SIZES, type SessionPage } from './session.svelte.ts';
+	import { linkTo } from './view.svelte.ts';
 
 	let { session }: { session: SessionPage } = $props();
 
@@ -26,9 +28,9 @@
 	/** What Cancel asked, kept while its sheet is open. */
 	let asked = $state<ReturnType<typeof cancelQuestion>>();
 	let asking = $state(false);
-	let live = $state<{ text: () => string }>();
+	let live = $state<{ text: () => Piece[] }>();
 	/** The terminal's text, while Select text shows it. */
-	let text = $state('');
+	let text = $state.raw<Piece[]>([]);
 	let selecting = $state(false);
 	let copied = $state('');
 	let stepping = $state(false);
@@ -54,15 +56,22 @@
 		await session.act(call);
 		menu = false;
 	}
-	function select() {
+	function select(its = live?.text() ?? []) {
 		menu = false;
 		copied = '';
-		text = live?.text() ?? '';
+		text = its;
 		selecting = true;
 	}
-	/** The sheet opens at the text's end, as the terminal does. */
+	/** The sheet opens at the text's end, as the terminal does, or at what was held, selected. */
 	const atEnd = (el: HTMLElement) => {
 		const frame = requestAnimationFrame(() => el.scrollIntoView({ block: 'end' }));
+		return () => cancelAnimationFrame(frame);
+	};
+	const atHeld = (el: HTMLElement) => {
+		const frame = requestAnimationFrame(() => {
+			el.scrollIntoView({ block: 'center' });
+			getSelection()?.selectAllChildren(el);
+		});
 		return () => cancelAnimationFrame(frame);
 	};
 	const note = 'flex-none border-b border-border px-4 py-2 font-sans text-[14px] leading-[1.4]';
@@ -96,7 +105,7 @@
 		{#if s?.folderGone}<p role="status" class={warning}>Its folder is gone.</p>{/if}
 		{#if s?.state === 'crashing'}<p role="alert" class={warning}>{crashText(s)}</p>{/if}
 		{#if !s || s.running}
-			{#key session.id}<PhoneTerminal bind:this={live} {session} />{/key}
+			{#key session.id}<PhoneTerminal bind:this={live} {session} onhold={select} />{/key}
 		{:else}
 			<p role="status" class="{note} text-muted-foreground">{s.state === 'waiting' ? `${stateLabel(s)}. ` : ''}{restText(s)}</p>
 			{#if s.state !== 'waiting'}<pre class="min-h-0 flex-1 overflow-auto bg-black p-2 pb-[max(env(safe-area-inset-bottom),8px)] font-code text-white" style:font-size="{session.textSize}px" data-testid="last-screen">{s.lastScreen}</pre>{/if}
@@ -110,7 +119,7 @@
 			<output class="w-7 text-center" aria-label="Text size">{session.textSize}</output>
 			<button type="button" class={phone.btn('default', true)} aria-label="Larger text" disabled={session.textSize >= TEXT_SIZES.most} onclick={() => session.resizeText(1)}>A+</button>
 		</div>
-		{#if !s || s.running}<PhoneRow one title="Select text" onclick={select} />{/if}
+		{#if !s || s.running}<PhoneRow one title="Select text" onclick={() => select()} />{/if}
 		{#each rows as r (r.title)}<PhoneRow one title={r.title} sub={r.sub} disabled={session.busy} onclick={press(() => run(r.call))} />{/each}
 		{#if does.updates}
 			<PhoneSwitch label="PR updates" help="Anvil types one line into the session when its group's CI, AI review or PR changes" checked={s?.notify} onchange={(on: boolean) => session.act(() => does.updates!(on))} />
@@ -137,9 +146,9 @@
 		{#if selecting}
 			<div class="sticky top-0 flex items-center gap-3 bg-popover pb-2">
 				<p class="min-w-0 flex-1 text-[14px] text-muted-foreground" role="status">{copied || 'Hold on a word to select.'}</p>
-				<button type="button" class={phone.btn('default', true)} onclick={() => navigator.clipboard.writeText(text).then(() => (copied = 'Copied.'), () => (copied = 'Could not copy. Select the text instead.'))}>Copy all</button>
+				<button type="button" class={phone.btn('default', true)} onclick={() => navigator.clipboard.writeText(text.map((p) => p.text).join('')).then(() => (copied = 'Copied.'), () => (copied = 'Could not copy. Select the text instead.'))}>Copy all</button>
 			</div>
-			<pre class="font-code text-[13px] leading-[1.45] whitespace-pre-wrap select-text [overflow-wrap:anywhere]" data-testid="terminal-text" {@attach atEnd}>{text}</pre>
+			<pre class="font-code text-[13px] leading-[1.45] whitespace-pre-wrap select-text [overflow-wrap:anywhere]" data-testid="terminal-text" {@attach text.some((p) => p.held) ? undefined : atEnd}>{#each text as p, i (i)}{#if p.url}<a class="underline underline-offset-2" {...linkTo(p.url)} {@attach p.held && atHeld}>{p.text}</a>{:else if p.held}<span {@attach atHeld}>{p.text}</span>{:else}{p.text}{/if}{/each}</pre>
 		{/if}
 	</PhoneSheet>
 	<PhoneSheet title="Steps" bind:open={stepping}>

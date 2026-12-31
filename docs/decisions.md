@@ -245,6 +245,22 @@ holds the line being typed, and each change becomes "delete back to where the tw
   worse. Both strips show what was typed, a password at a prompt that doesn't echo included.
 - **While it reconnects, letters wait in the box and Return and the keys do nothing**, so nothing is sent unseen.
 - **Short notices lie over the terminal**: one that took its room would change the session's size on every screen.
+- **Holding on the terminal opens Select text at that word**, selected: the terminal's own text can't be, under the
+  layer that takes the finger. A word ends where a double click's does in xterm; a link is held whole.
+
+**A link in a terminal opens with a tap or a click** (`packages/web/src/lib/terminal/links.ts`), and in Select text.
+One to this Anvil (the page's own address, or the one in Settings › Browser access) opens in the page, any other in a new
+tab, both as a click on an `<a>` does.
+
+- **Joined by the row's width, not by xterm's wrap mark**: the redraw ends every row with a line break, and an agent's
+  CLI breaks its lines itself. A link that reaches the last column goes on in the next row; one up to 4 columns short
+  of it does only when the next row starts with what a plain word doesn't have (a digit, `/`, `?`, `=`…). So a link that ends
+  exactly at the edge takes in the next row's first word: rarer than a long link, which would always break.
+- **Its address shows under the mouse**, since a program can give a link (OSC 8) any label. That replaces xterm's
+  question before each one. Such links work on a computer only, and until the screen is drawn again: the redraw leaves them out.
+- **Not a loopback address, from another device**: `http://127.0.0.1:7878/…` opens a tab there that can't load. The page
+  doesn't know Anvil's port on its machine, and a demo has one too.
+- **No `@xterm/addon-web-links`**: it knows only xterm's own wrapped rows, and the phone and Select text need the same links.
 
 ## New issue: `/mcp` and Anvil's CLI directories (goals/new-issue)
 
