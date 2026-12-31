@@ -127,3 +127,33 @@ async fn resolve_maps_a_worktree_an_issue_a_goal_and_owner_name_to_the_added_rep
     );
     assert_eq!(resolve(&base, json!({})).await, "");
 }
+
+#[tokio::test]
+async fn the_repositories_are_listed_after_writes_that_waited_for_the_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = anvil_server::open_db(&dir.path().join("a.db"))
+        .await
+        .unwrap();
+    let actors = anvil_server::start_actors(pool.clone(), Duration::from_secs(60))
+        .await
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = anvil_server::app(&actors);
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    // Another writer holds the lock past SQLite's 5 s wait: the first removal gives up, the second gets its turn.
+    let held = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    for _ in 0..2 {
+        let base = base.clone();
+        tokio::spawn(async move {
+            call(&base, "LocalService/RemoveRepo", json!({"path": "/gone"})).await
+        });
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let list = tokio::spawn(async move { call(&base, "LocalService/GetLocal", json!({})).await });
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    held.rollback().await.unwrap();
+    let (status, v) = list.await.unwrap();
+    assert_eq!(status, 200, "{v}");
+}

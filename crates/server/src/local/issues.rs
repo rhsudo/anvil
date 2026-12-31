@@ -464,6 +464,14 @@ impl Issues {
             .map_err(down)?
     }
 
+    /// The folder of issue `id`; none for an unknown one.
+    pub async fn cwd(&self, id: &str) -> Result<Option<String>, AppError> {
+        self.server
+            .send(issue::Cwd(id.to_owned()))
+            .await
+            .map_err(down)?
+    }
+
     /// `owner/name` of `cwd`'s origin on the configured Forgejo; empty when it isn't there.
     pub async fn repo(&self, cwd: &str) -> Result<String, AppError> {
         self.server
@@ -613,6 +621,7 @@ pub mod issue {
     }
     pub struct CheckLinks(pub String);
     pub struct LinkUrl(pub Actor, pub String, pub String);
+    pub struct Cwd(pub String);
     pub struct Repo(pub String);
     pub struct ListProjects;
     pub struct Resolve(pub String);
@@ -675,6 +684,7 @@ pub mod issue {
         BugOfPr => Result<Option<(String, String)>, AppError>, timeout = INFINITY;
         CheckLinks => Result<(), AppError>, timeout = INFINITY;
         LinkUrl => Result<(), AppError>, timeout = INFINITY;
+        Cwd => Result<Option<String>, AppError>, timeout = INFINITY;
         Repo => String, timeout = INFINITY;
         ListProjects => Result<Vec<Project>, AppError>, timeout = INFINITY;
         Resolve => Result<Resolved, AppError>, timeout = INFINITY;
@@ -1106,6 +1116,20 @@ impl HandleCall<issue::Resolve> for IssuesServer {
     ) -> Reply<Self, issue::Resolve> {
         let db = self.db.clone();
         Reply::off(async move { db.resolve(&named).await })
+    }
+}
+
+impl HandleCall<issue::Cwd> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::Cwd(id): issue::Cwd,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::Cwd> {
+        let cwd = sqlx::query_scalar("SELECT cwd FROM issues WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.db.pool)
+            .await;
+        Reply::now(cwd.map_err(AppError::from))
     }
 }
 

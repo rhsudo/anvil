@@ -8,13 +8,13 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 
 use sha2::{Digest, Sha256};
-use sqlx::SqlitePool;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use anvil_core::local::line_ends::{plain, restore};
 use anvil_core::markdown::{Links, render};
 
-use super::{GIT_TIMEOUT, git, git_command, git_failed, resolve_repo, worktree_entries};
+use super::repos::Repos;
+use super::{GIT_TIMEOUT, git, git_command, git_failed, worktree_entries};
 use crate::actors::AppError;
 use crate::otp::{CallError, ChildSpec, Ctx, GenServer, Handle, HandleCall, INFINITY, Reply};
 use crate::proto::anvil::v1 as pb;
@@ -208,14 +208,14 @@ fn found(line: &str) -> Option<(&str, u32, &str)> {
 /// The files of the added repositories. Reading asks the disk at once; saving goes through one server, a file at a time.
 #[derive(Clone)]
 pub struct Files {
-    pool: SqlitePool,
+    repos: Repos,
     server: Handle<FilesServer>,
 }
 
 impl Files {
-    pub fn new(pool: SqlitePool) -> Self {
+    pub fn new(repos: Repos) -> Self {
         Self {
-            pool,
+            repos,
             server: Handle::new(),
         }
     }
@@ -227,7 +227,7 @@ impl Files {
     /// `root` through its links: an added repository or one of its worktrees, and no other folder.
     async fn root(&self, root: &str) -> Result<PathBuf> {
         let unknown = || refused(format!("{root} is not a repository or worktree Anvil has."));
-        let main = resolve_repo(&self.pool, root, "", "", "").await?;
+        let main = self.repos.of_folder(root).await?;
         if main.is_empty() {
             return Err(unknown());
         }

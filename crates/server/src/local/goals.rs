@@ -645,6 +645,14 @@ impl Goals {
         self.server.send(goal::OfPr(urls)).await.map_err(down)?
     }
 
+    /// The folder of goal `id`; none for an unknown one.
+    pub async fn cwd(&self, id: &str) -> Result<Option<String>, AppError> {
+        self.server
+            .send(goal::Cwd(id.to_owned()))
+            .await
+            .map_err(down)?
+    }
+
     /// Every goal's name, and whether it is done.
     pub async fn names(&self) -> Result<Vec<Named>, AppError> {
         self.server.send(goal::Names).await.map_err(down)?
@@ -2066,6 +2074,20 @@ pub struct Named {
     pub done: bool,
 }
 
+impl HandleCall<goal::Cwd> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        goal::Cwd(id): goal::Cwd,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::Cwd> {
+        let cwd = sqlx::query_scalar("SELECT cwd FROM goals WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await;
+        Reply::now(cwd.map_err(AppError::from))
+    }
+}
+
 impl HandleCall<goal::Names> for GoalsServer {
     async fn handle_call(&mut self, _: goal::Names, _: &Ctx<Self>) -> Reply<Self, goal::Names> {
         let rows = sqlx::query_as(
@@ -2407,6 +2429,8 @@ pub mod goal {
     pub struct OfMerged(pub String);
     /// The goal that built one of the PRs at these urls.
     pub struct OfPr(pub Vec<String>);
+    /// The goal's folder.
+    pub struct Cwd(pub String);
     /// Every goal's name.
     pub struct Names;
     /// A commit made: what to answer, and its pull request's size when git could say.
@@ -2586,6 +2610,7 @@ pub mod goal {
         Looks => Result<bool, AppError>;
         Looked => Result<bool, AppError>;
         UnderWay => Result<bool, AppError>;
+        Cwd => Result<Option<String>, AppError>, timeout = INFINITY;
         SinceReport => Result<crate::proto::anvil::v1::GetSinceReportResponse, AppError>;
         Timings => Result<Vec<Value>, AppError>;
         Dashboard => Result<super::dashboard::Dashboard, AppError>, timeout = INFINITY;

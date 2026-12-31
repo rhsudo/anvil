@@ -20,6 +20,7 @@ use crate::forge::{Forge, Forges, forge_for};
 use crate::local::goals::Goals;
 use crate::local::inbox::{Inbox, Message, new_id};
 use crate::local::ledger::Actor;
+use crate::local::repos::Repos;
 use crate::local::terminals::{Driver, Purpose, SessionState, StartSession, Terminals};
 use crate::local::{self, prs};
 use crate::otp::{Ctx, Handle, HandleCall, Reply};
@@ -53,6 +54,7 @@ struct Branch {
 #[derive(Clone)]
 pub struct Fixer {
     pool: SqlitePool,
+    repos: Repos,
     forges: Handle<Forges>,
     goals: Goals,
     pub(super) terminals: Terminals,
@@ -65,6 +67,7 @@ pub struct Fixer {
 impl Fixer {
     pub fn new(
         pool: SqlitePool,
+        repos: Repos,
         forges: Handle<Forges>,
         goals: Goals,
         terminals: Terminals,
@@ -73,6 +76,7 @@ impl Fixer {
     ) -> Self {
         Self {
             pool,
+            repos,
             forges,
             goals,
             terminals,
@@ -300,11 +304,13 @@ impl Fixer {
                 "This pull request comes from a fork: no agent here can push to its branch.".into(),
             ));
         }
-        let (main, remote) = checkout_for(&self.pool, repo).await.ok_or_else(|| {
-            AppError::Precondition(format!(
-                "{repo} isn't on this machine: add its folder in Anvil, then ask again."
-            ))
-        })?;
+        let (main, remote) = checkout_for(&self.pool, &self.repos, repo)
+            .await
+            .ok_or_else(|| {
+                AppError::Precondition(format!(
+                    "{repo} isn't on this machine: add its folder in Anvil, then ask again."
+                ))
+            })?;
         Ok(Branch {
             main,
             remote: Some(remote),

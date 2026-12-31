@@ -22,6 +22,7 @@ pub mod proposals;
 pub mod prs;
 pub mod pty;
 pub mod relay;
+pub mod repos;
 pub mod session_log;
 pub mod session_tools;
 pub mod spans;
@@ -1079,79 +1080,6 @@ pub(crate) async fn main_checkout(path: &str) -> Result<String, AppError> {
     )
 }
 
-pub(crate) async fn add_repo(pool: &SqlitePool, path: &str) -> Result<String, AppError> {
-    let path = &expand_home(path, dirs::home_dir().as_deref());
-    if !Path::new(path).is_absolute() || !Path::new(path).is_dir() {
-        return Err(AppError::Invalid(format!("{path} is not a folder.")));
-    }
-    // A linked worktree adds its main checkout: the repository, with every worktree.
-    let main = main_checkout(path).await?;
-    sqlx::query("INSERT OR IGNORE INTO local_repos (path, added_ms) VALUES (?, ?)")
-        .bind(&main)
-        .bind(now_ms())
-        .execute(pool)
-        .await?;
-    Ok(main)
-}
-
-pub(crate) async fn remove_repo(pool: &SqlitePool, path: &str) -> Result<(), AppError> {
-    sqlx::query("DELETE FROM local_repos WHERE path = ?")
-        .bind(path)
-        .execute(pool)
-        .await?;
-    Ok(())
-}
-
-/// The added repository a folder, an issue, a goal or a Forgejo `owner/name` belongs to; empty when none is added.
-pub(crate) async fn resolve_repo(
-    pool: &SqlitePool,
-    path: &str,
-    issue: &str,
-    goal: &str,
-    repo: &str,
-) -> Result<String, AppError> {
-    let folder: Option<String> = if !path.is_empty() {
-        Some(path.to_owned())
-    } else if !issue.is_empty() {
-        sqlx::query_scalar("SELECT cwd FROM issues WHERE id = ?")
-            .bind(issue)
-            .fetch_optional(pool)
-            .await?
-    } else if !goal.is_empty() {
-        sqlx::query_scalar("SELECT cwd FROM goals WHERE id = ?")
-            .bind(goal)
-            .fetch_optional(pool)
-            .await?
-    } else if !repo.is_empty() {
-        return Ok(crate::ai::review::checkout_for(pool, repo)
-            .await
-            .map(|(path, _)| path)
-            .unwrap_or_default());
-    } else {
-        None
-    };
-    // A folder that is gone or not in Git belongs to no repository.
-    let main = match folder {
-        Some(f) if Path::new(&f).is_dir() => main_checkout(&f).await.ok(),
-        _ => None,
-    };
-    let Some(main) = main else {
-        return Ok(String::new());
-    };
-    Ok(match repo_paths(pool).await?.contains(&main) {
-        true => main,
-        false => String::new(),
-    })
-}
-
-pub(crate) async fn repo_paths(pool: &SqlitePool) -> Result<Vec<String>, AppError> {
-    Ok(
-        sqlx::query_scalar("SELECT path FROM local_repos ORDER BY path")
-            .fetch_all(pool)
-            .await?,
-    )
-}
-
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1317,18 +1245,18 @@ async fn read_repo(path: &str) -> pb::LocalRepo {
     repo
 }
 
-pub(crate) async fn get_local(pool: &SqlitePool) -> Result<Vec<pb::LocalRepo>, AppError> {
-    let mut repos = vec![];
-    for p in repo_paths(pool).await? {
-        repos.push(read_repo(&p).await);
+pub(crate) async fn get_local(repos: &repos::Repos) -> Result<Vec<pb::LocalRepo>, AppError> {
+    let mut read = vec![];
+    for p in repos.list().await? {
+        read.push(read_repo(&p).await);
     }
-    Ok(repos)
+    Ok(read)
 }
 
 /// Fetches each repository's remotes (no tags, no submodules, no gc), then reads them again.
-pub(crate) async fn refresh(pool: &SqlitePool) -> Result<Vec<pb::LocalRepo>, AppError> {
-    let mut repos = vec![];
-    for p in repo_paths(pool).await? {
+pub(crate) async fn refresh(repos: &repos::Repos) -> Result<Vec<pb::LocalRepo>, AppError> {
+    let mut read = vec![];
+    for p in repos.list().await? {
         let fetched = git(
             &p,
             &[
@@ -1348,9 +1276,9 @@ pub(crate) async fn refresh(pool: &SqlitePool) -> Result<Vec<pb::LocalRepo>, App
         if let Err(AppError::Precondition(m)) = fetched {
             repo.fetch_error = m;
         }
-        repos.push(repo);
+        read.push(repo);
     }
-    Ok(repos)
+    Ok(read)
 }
 
 // --- Workspace chats ------------------------------------------------------------------------------------------------

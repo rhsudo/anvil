@@ -1,10 +1,7 @@
 //! The Overview dashboard's numbers (`OverviewService.WatchStats`). `Stats` asks each owner for its rows by message
-//! (issues, goals, the review queue, Local PRs) and reads the inbox's, the board's and the terminals' published lists;
-//! it reads no other component's table. A pure [`build`] counts them for one repository (or all) with the injected
-//! clock, so tests are exact.
-//!
-//! Known gap: the added repositories (`local_repos`) have no owning actor yet; they are read through
-//! `local::repo_paths`, as `GetLocal` does (issue 61e6e531 records the missing owner).
+//! (the added repositories, issues, goals, the review queue, Local PRs) and reads the inbox's, the board's and the
+//! terminals' published lists; it reads no other component's table. A pure [`build`] counts them for one repository
+//! (or all) with the injected clock, so tests are exact.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -15,7 +12,6 @@ use anvil_core::local::pr::LocalPrState;
 use anvil_core::milestones::{self, Forecast};
 use anvil_core::workbench::iso_ms;
 use chrono::{Days, NaiveDate};
-use sqlx::SqlitePool;
 use tokio::sync::watch;
 
 use crate::actors::AppError;
@@ -26,6 +22,7 @@ use crate::local::inbox::Inbox;
 use crate::local::issues::Issues;
 use crate::local::issues::dashboard as issues_board;
 use crate::local::prs::{self, LocalPr, LocalPrs};
+use crate::local::repos::Repos;
 use crate::local::terminals::Terminals;
 use crate::otp::{CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, Reply};
 use crate::proto::anvil::v1 as pb;
@@ -94,7 +91,7 @@ fn down(e: CallError) -> AppError {
 /// The owners Stats asks, and the clock.
 #[derive(Clone)]
 pub struct Owners {
-    pub pool: SqlitePool,
+    pub repos: Repos,
     pub issues: Issues,
     pub goals: Goals,
     pub local_prs: Handle<LocalPrs>,
@@ -147,6 +144,8 @@ pub struct StatsServer {
 
 /// An owner's change signal, waited on by a monitored task and re-armed after each change.
 pub enum Signal {
+    /// A repository added or removed.
+    Repos(watch::Receiver<()>),
     /// The ledger's revision: every issue, goal, thread, CI and lane change.
     Ledger(watch::Receiver<u64>),
     Board(watch::Receiver<pb::WatchProposalsResponse>),
@@ -161,6 +160,7 @@ impl Signal {
     /// Itself again after its next change; none once its sender is gone.
     async fn next(mut self) -> Option<Self> {
         match &mut self {
+            Signal::Repos(rx) => rx.changed().await.ok()?,
             Signal::Ledger(rx) => rx.changed().await.ok()?,
             Signal::Board(rx) => rx.changed().await.ok()?,
             Signal::Work(rx) => rx.changed().await.ok()?,
@@ -198,6 +198,7 @@ impl GenServer for StatsServer {
             .await
             .map_err(|e| format!("subscribing to the bus: {e}"))?;
         for signal in [
+            Signal::Repos(owners.repos.changes()),
             Signal::Ledger(owners.issues.changes()),
             Signal::Board(owners.issues.watch()),
             Signal::Work(owners.goals.watch_work()),
@@ -254,7 +255,7 @@ impl StatsServer {
     async fn read(&mut self) -> Result<Arc<Data>, AppError> {
         let o = &self.owners;
         let since = (o.now)() - (PULSE_DAYS + 1) * DAY;
-        let repos = crate::local::repo_paths(&o.pool).await?;
+        let repos = o.repos.list().await?;
         if self.forge_of.0 != repos {
             let mut forge_of = HashMap::new();
             for path in &repos {

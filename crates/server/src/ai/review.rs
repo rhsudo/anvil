@@ -31,6 +31,7 @@ use anvil_core::local::work::remote_repo;
 use crate::actors::{self, AppError};
 use crate::ai::agent::{Agent, Place, Profile, QueueCall};
 use crate::ai::guide::{ask, message, nonce, now_ms};
+use crate::local::repos::Repos;
 use crate::local::{self, parse_key};
 use crate::proto::anvil::v1 as pb;
 use crate::review::comments::{LOCAL_ACCOUNT, diff_lines, drafts};
@@ -63,6 +64,7 @@ struct Summary {
 #[derive(Clone)]
 struct Work {
     pool: SqlitePool,
+    repos: Repos,
     agent: Agent,
     pr: Handle<PrActor>,
     queue: Handle<QueueActor>,
@@ -208,9 +210,13 @@ fn host_of(base: &str) -> Option<String> {
 }
 
 /// An added local repository with a remote pointing at `repo` on Forgejo, and that remote's name.
-pub(crate) async fn checkout_for(pool: &SqlitePool, repo: &str) -> Option<(String, String)> {
+pub(crate) async fn checkout_for(
+    pool: &SqlitePool,
+    repos: &Repos,
+    repo: &str,
+) -> Option<(String, String)> {
     let host = host_of(&actors::base(pool).await.ok()??)?;
-    for path in local::repo_paths(pool).await.ok()? {
+    for path in repos.list().await.ok()? {
         let Ok(out) = local::git(&path, &["config", "--get-regexp", r"^remote\..*\.url$"]).await
         else {
             continue;
@@ -399,12 +405,13 @@ impl Work {
             prompt: o.prompt,
             ..Default::default()
         };
-        let diff_only =
-            if parse_key(repo).is_none() && checkout_for(&self.pool, repo).await.is_none() {
-                DIFF_ONLY.to_string()
-            } else {
-                String::new()
-            };
+        let diff_only = if parse_key(repo).is_none()
+            && checkout_for(&self.pool, &self.repos, repo).await.is_none()
+        {
+            DIFF_ONLY.to_string()
+        } else {
+            String::new()
+        };
         Ok(match self.agent.models().await {
             Ok(models) => pb::GetAiReviewSetupResponse {
                 options: Some(options).into(),
@@ -469,7 +476,7 @@ impl Work {
                 let msg = local_message(res.mode, &res.base_label);
                 (None, PathBuf::from(res.top), msg)
             }
-            None => match checkout_for(&self.pool, repo).await {
+            None => match checkout_for(&self.pool, &self.repos, repo).await {
                 Some((path, remote)) => {
                     let (c, remote_base) = pr_checkout(
                         &path,
@@ -746,6 +753,7 @@ impl AiReviews {
     /// The handle; nothing runs until `child_spec` is started under `runs_sup`.
     pub fn new(
         pool: SqlitePool,
+        repos: Repos,
         agent: Agent,
         pr: Handle<PrActor>,
         queue: Handle<QueueActor>,
@@ -754,6 +762,7 @@ impl AiReviews {
         Self {
             work: Work {
                 pool,
+                repos,
                 agent,
                 pr,
                 queue,

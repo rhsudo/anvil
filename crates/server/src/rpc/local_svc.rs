@@ -3,6 +3,9 @@ use super::*;
 /// Local repositories (G14): added by folder, read from Git on request.
 pub struct LocalSvc {
     pub pool: sqlx::SqlitePool,
+    pub repos: local::repos::Repos,
+    pub issues: local::issues::Issues,
+    pub goals: local::goals::Goals,
     pub forges: Handle<crate::forge::Forges>,
     pub local_prs: Handle<crate::local::prs::LocalPrs>,
     pub local_checks: Handle<crate::local::checks::LocalChecks>,
@@ -263,7 +266,7 @@ impl LocalService for LocalSvc {
     ) -> ServiceResult<GetLocalResponse> {
         Response::ok(GetLocalResponse {
             repos: self
-                .marked(local::get_local(&self.pool).await.map_err(app_error)?)
+                .marked(local::get_local(&self.repos).await.map_err(app_error)?)
                 .await?,
             ..Default::default()
         })
@@ -274,7 +277,9 @@ impl LocalService for LocalSvc {
         _: RequestContext,
         request: ServiceRequest<'_, AddRepoRequest>,
     ) -> ServiceResult<AddRepoResponse> {
-        let path = local::add_repo(&self.pool, request.to_owned_message().path.trim())
+        let path = self
+            .repos
+            .add(request.to_owned_message().path.trim())
             .await
             .map_err(app_error)?;
         Response::ok(AddRepoResponse {
@@ -283,22 +288,36 @@ impl LocalService for LocalSvc {
         })
     }
 
+    /// The added repository a folder, an issue, a goal or a Forgejo `owner/name` belongs to; empty when none is added.
     async fn resolve_repository(
         &self,
         _: RequestContext,
         request: ServiceRequest<'_, ResolveRepositoryRequest>,
     ) -> ServiceResult<ResolveRepositoryResponse> {
         let r = request.to_owned_message();
+        let (path, repo) = (r.path.trim(), r.repo.trim());
+        let folder = if !path.is_empty() {
+            Some(path.to_owned())
+        } else if !r.issue_id.is_empty() {
+            self.issues.cwd(&r.issue_id).await.map_err(app_error)?
+        } else if !r.goal_id.is_empty() {
+            self.goals.cwd(&r.goal_id).await.map_err(app_error)?
+        } else {
+            None
+        };
+        let path = match folder {
+            Some(f) => self.repos.of_folder(&f).await.map_err(app_error)?,
+            // Only a request that names nothing else is asked by its `owner/name`.
+            None if r.issue_id.is_empty() && r.goal_id.is_empty() && !repo.is_empty() => {
+                crate::ai::review::checkout_for(&self.pool, &self.repos, repo)
+                    .await
+                    .map(|(path, _)| path)
+                    .unwrap_or_default()
+            }
+            None => String::new(),
+        };
         Response::ok(ResolveRepositoryResponse {
-            path: local::resolve_repo(
-                &self.pool,
-                r.path.trim(),
-                &r.issue_id,
-                &r.goal_id,
-                r.repo.trim(),
-            )
-            .await
-            .map_err(app_error)?,
+            path,
             ..Default::default()
         })
     }
@@ -308,7 +327,8 @@ impl LocalService for LocalSvc {
         _: RequestContext,
         request: ServiceRequest<'_, RemoveRepoRequest>,
     ) -> ServiceResult<RemoveRepoResponse> {
-        local::remove_repo(&self.pool, &request.to_owned_message().path)
+        self.repos
+            .remove(&request.to_owned_message().path)
             .await
             .map_err(app_error)?;
         Response::ok(RemoveRepoResponse::default())
@@ -332,7 +352,7 @@ impl LocalService for LocalSvc {
     ) -> ServiceResult<RefreshLocalResponse> {
         Response::ok(RefreshLocalResponse {
             repos: self
-                .marked(local::refresh(&self.pool).await.map_err(app_error)?)
+                .marked(local::refresh(&self.repos).await.map_err(app_error)?)
                 .await?,
             ..Default::default()
         })

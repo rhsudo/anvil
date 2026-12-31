@@ -132,6 +132,8 @@ pub struct Actors {
     pub push: push::Push,
     /// The Overview dashboard's numbers, asked of each owner.
     pub stats: local::stats::Stats,
+    /// The added repositories: the one owner of their table.
+    pub repos: local::repos::Repos,
     /// The repositories' code indexes, for the agents' code_search.
     pub code_index: local::code_index::CodeIndex,
     pub files: local::files::Files,
@@ -258,7 +260,8 @@ pub async fn start_actors_with_push(
         .with_local_prs(local_prs.clone());
     let inbox = local::inbox::Inbox::default().with_forges(forges.clone());
     let code_index = local::code_index::CodeIndex::default();
-    let files = local::files::Files::new(pool.clone());
+    let repos = local::repos::Repos::default();
+    let files = local::files::Files::new(repos.clone());
     let stats = local::stats::Stats::default();
     // Beside the database, as the workbench's data is.
     let data_dir = pool
@@ -282,6 +285,7 @@ pub async fn start_actors_with_push(
             });
     let ai_reviews = ai::review::AiReviews::new(
         pool.clone(),
+        repos.clone(),
         agent.clone(),
         pr.clone(),
         queue.clone(),
@@ -326,6 +330,8 @@ pub async fn start_actors_with_push(
             ChildSpec::worker("auth", &auth, settings.clone()),
             // Built-in web search: cache and engine health in one server; engine work runs off its loop.
             ChildSpec::worker("search", &search_actor, (engines, fetcher, now.clone())),
+            // Before the PR server and the AI runs, which ask it.
+            repos.child_spec(pool.clone()),
             // Before Local PRs, whose merge gate asks it. It posts to the inbox, which starts later, only off the loop.
             ChildSpec::worker(
                 "local_checks",
@@ -369,6 +375,7 @@ pub async fn start_actors_with_push(
                     // It calls the servers that start later only off the loop, for a reader's request.
                     review::fix_check::Fixer::new(
                         pool.clone(),
+                        repos.clone(),
                         forges.clone(),
                         goals.clone(),
                         terminals.clone(),
@@ -431,7 +438,7 @@ pub async fn start_actors_with_push(
             push.child_spec(),
             // Last: it asks the owners above.
             stats.child_spec(local::stats::Owners {
-                pool: pool.clone(),
+                repos: repos.clone(),
                 issues: issues.clone(),
                 goals: goals.clone(),
                 local_prs: local_prs.clone(),
@@ -481,6 +488,7 @@ pub async fn start_actors_with_push(
         agent,
         queue,
         bus,
+        repos,
         code_index,
         files,
         workbench: workbench::Workbench::new(&data_dir, workbench::default_server()),
@@ -547,6 +555,9 @@ fn api(actors: &Actors) -> connectrpc::Router {
     .register(connect);
     let connect = Arc::new(rpc::LocalSvc {
         pool: actors.pool.clone(),
+        repos: actors.repos.clone(),
+        issues: actors.issues.clone(),
+        goals: actors.goals.clone(),
         forges: actors.forges.clone(),
         local_prs: actors.local_prs.clone(),
         local_checks: actors.local_checks.clone(),

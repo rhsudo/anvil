@@ -1078,6 +1078,29 @@ async fn push_creating_an_issue_moves_open() {
 }
 
 #[tokio::test]
+async fn push_adding_or_removing_a_repository_moves_the_list() {
+    let (a, dir) = setup().await;
+    let (r, _) = two_repos(&a, dir.path()).await;
+    let mut rx = watch(&a, "").await;
+    let count = |v: &Value| v["repositories"].as_array().map_or(0, Vec::len);
+    until(&mut rx, |v| count(v) == 2).await;
+    // The Goals server's 2 s tick sends the work list again, which has the numbers read too. That tick can bring one of
+    // these changes in time, never each of them: the next one starts just after it.
+    for (method, want) in [
+        ("LocalService/RemoveRepo", 1),
+        ("LocalService/AddRepo", 2),
+        ("LocalService/RemoveRepo", 1),
+        ("LocalService/AddRepo", 2),
+    ] {
+        a.call(method, json!({ "path": r })).await;
+        let seen = until(&mut rx, |v| count(v) == want);
+        tokio::time::timeout(std::time::Duration::from_millis(1500), seen)
+            .await
+            .unwrap_or_else(|_| panic!("{method} sent no update of its own"));
+    }
+}
+
+#[tokio::test]
 async fn push_merging_a_local_pr_moves_the_merged_count() {
     let dir = tempfile::tempdir().unwrap();
     // Local PRs record their merge on the system clock.
