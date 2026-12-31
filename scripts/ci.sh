@@ -57,6 +57,9 @@ bash scripts/build-copilot.test.sh
 # The container wrapper refuses files swapped for links, on stand-ins for Docker and act.
 ANVIL_IN_CONTAINER=1 ANVIL_SKIPPED="${ANVIL_SKIPPED:-/dev/null}" sh scripts/in-container.test.sh
 
+# anvil-server compiles twice, as a library and with its unit tests, at over 7 GB each: together they ran the runner out
+# of memory (rustc killed by SIGKILL, ANVIL-515). The library, and the integration tests that link it, go first.
+cargo test -p anvil-core -p anvil-server --test server --no-run
 cargo test -p anvil-core -p anvil-server
 
 (cd packages/web && npm run check && npm run lint && npm run test && npm run build)
