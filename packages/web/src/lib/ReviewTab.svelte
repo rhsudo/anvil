@@ -6,7 +6,7 @@
 	import ChatView from '#lib/ChatView.svelte';
 	import AdapterHint from '#lib/AdapterHint.svelte';
 	import { lines, placed, PROMPTS, split, type AiReview } from '#lib/ai-review/state.svelte.ts';
-	import { isLocal } from '#lib/comments.svelte.ts';
+	import { comments, isLocal } from '#lib/comments.svelte.ts';
 	import { btn, fieldLabel, press, SelectField } from '@anvil/design-system';
 	import type { ReviewDraft } from '../client/anvil/v1/pr_pb.ts';
 
@@ -148,7 +148,7 @@
 				</div>
 				{#if unplaced.length}
 					<p class={caption}>
-						“Not on the diff”: whole-file and general findings, and lines outside the diff. {isLocal() ? 'Copy as Markdown includes them.' : 'A Forgejo review adds them to its text.'}
+						“Not on the diff”: whole-file and general findings, and lines outside the diff. {isLocal() ? 'Copy as Markdown includes them.' : `${comments.ref?.local ? 'Your' : 'A Forgejo'} review adds them to its text.`}
 					</p>
 				{/if}
 				<ul class="flex flex-col gap-2">

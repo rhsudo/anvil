@@ -49,13 +49,14 @@
 	milestone={actions?.milestone?.title}
 	editing={people.picking}
 	editBlocked={actions?.editBlocked}
+	unsupported={actions?.unsupported}
 	onEdit={people.pick}
 	onAction={(a: InspectorAction) => does.act(a.id)}
 	confirming={does.closing}
 >
 	{#snippet confirm()}
 		<div class="flex flex-col gap-2">
-			<TextArea label="Closing comment" rows={2} placeholder="Why close it? (optional)" bind:value={does.comment} />
+			{#if does.takesComment}<TextArea label="Closing comment" rows={2} placeholder="Why close it? (optional)" bind:value={does.comment} />{/if}
 			<div class="flex gap-2">
 				<button type="button" class={btn('primary')} disabled={!!busy} onclick={press(does.close)}>Close PR</button>
 				<Button variant="ghost" onclick={() => (does.closing = false)}>Cancel</Button>

@@ -397,3 +397,51 @@ fn merge_anyway_passes_only_what_the_checks_hold() {
     };
     assert!(blocked(&draft, Kind::MergeAnyway).is_some());
 }
+
+/// Every action in every state a Local PR can have.
+#[test]
+fn a_local_pr_is_never_refused_in_forgejos_name() {
+    let yes_no = [false, true];
+    for lifecycle in [Lifecycle::Open, Lifecycle::Closed, Lifecycle::Merged] {
+        for draft in yes_no {
+            for mergeable in [None, Some(false), Some(true)] {
+                for head_branch_exists in [None, Some(false), Some(true)] {
+                    for (checks_pending, is_author) in
+                        yes_no.into_iter().flat_map(|c| yes_no.map(|a| (c, a)))
+                    {
+                        for held in [None, Some("Not merged: a gate holds it.".to_string())] {
+                            for skips in [None, Some("Only the checks hold it.".to_string())] {
+                                let s = ActionState {
+                                    local: true,
+                                    lifecycle,
+                                    draft,
+                                    mergeable,
+                                    head_branch_exists,
+                                    checks_pending,
+                                    is_author,
+                                    held: held.clone(),
+                                    skips,
+                                    ..open()
+                                };
+                                for kind in KINDS {
+                                    let why = blocked(&s, kind).unwrap_or_default();
+                                    assert!(!why.contains("Forgejo"), "{kind:?} {s:?}: {why}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let gone = ActionState {
+        local: true,
+        lifecycle: Lifecycle::Closed,
+        head_branch_exists: Some(false),
+        ..open()
+    };
+    assert_eq!(
+        blocked(&gone, Kind::Reopen).as_deref(),
+        Some("Its branch is deleted. Restore the branch in Git first.")
+    );
+}

@@ -10,6 +10,7 @@ pub mod types;
 use std::collections::HashMap;
 use std::future::Future;
 
+use anvil_core::pr::actions::Unsupported;
 use anvil_core::pr::base_ci::{BaseCi, Merge};
 use anvil_core::pr::review_threads::ReviewComment;
 use anvil_core::pr::review_write::ReviewPlan;
@@ -94,6 +95,9 @@ pub trait Forge {
         number: u64,
         write: PrWrite,
     ) -> impl Future<Output = Result<(), ForgeError>> + Send;
+
+    /// What the forge can't do on a PR: not offered, and refused in words.
+    fn unsupported(&self) -> &'static [Unsupported];
 
     // Code.
     fn pull_diff(

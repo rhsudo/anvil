@@ -26,6 +26,9 @@
 		{ id: 'labels', label: 'Labels', none: 'None' },
 		{ id: 'milestone', label: 'Milestone', none: 'None' }
 	];
+	/** A field the PR's forge doesn't have is left out; reviewers stay, with their verdicts, and can't be changed. */
+	const lacks = (field: InspectorField) => !!actions?.unsupported.includes(field);
+	const shown = $derived(FIELDS.filter((f) => f.id === 'reviewers' || !lacks(f.id)));
 	const values: Record<InspectorField, string> = $derived({
 		reviewers: people.reviewers.map((r) => `${r.login} (${r.verdict.replace('-', ' ')})`).join(', '),
 		assignees: actions?.assignees.join(', ') ?? '',
@@ -182,11 +185,12 @@
 			<!-- A change refused after its sheet was closed. -->
 			{#if people.error && !picked}<p role="alert" class="{alert} px-4 pb-2">{people.error}</p>{/if}
 			<div class={phone.fields}>
-				{#each FIELDS as f (f.id)}
-					{@const why = actions.editBlocked[f.id]}
+				{#each shown as f (f.id)}
+					{@const why = lacks(f.id) ? '' : actions.editBlocked[f.id]}
+					{@const fixed = !!why || lacks(f.id)}
 					<div data-testid={f.id}>
-						<PhoneRow title={f.label} sub={[values[f.id] || f.none, why].filter(Boolean).join(' · ')} onclick={why ? undefined : () => change(f.id)}>
-							{#snippet right()}{#if !why}<Icon name="chevron-right" size={18} class="mt-1 text-muted-foreground" />{/if}{/snippet}
+						<PhoneRow title={f.label} sub={[values[f.id] || f.none, why].filter(Boolean).join(' · ')} onclick={fixed ? undefined : () => change(f.id)}>
+							{#snippet right()}{#if !fixed}<Icon name="chevron-right" size={18} class="mt-1 text-muted-foreground" />{/if}{/snippet}
 						</PhoneRow>
 					</div>
 				{/each}

@@ -7,8 +7,8 @@ use serde_json::Value;
 
 use anvil_core::host_actors::same_login;
 use anvil_core::pr::actions::{
-    ActionState, KINDS, Kind, Lifecycle, auto_merge_scheduled, blocked, label_edit, methods,
-    people_blocked, reviewer_edit, reviewer_verdicts, wip_title,
+    ActionState, Field, KINDS, Kind, Lifecycle, Unsupported, auto_merge_scheduled, blocked,
+    label_edit, methods, people_blocked, reviewer_edit, reviewer_verdicts, wip_title,
 };
 use anvil_core::pr::merge_readiness::merge_readiness;
 use anvil_core::queue::signals::{ChecksState, QueueSignals, SignalReview};
@@ -46,6 +46,17 @@ struct Now {
     verdicts: Vec<(String, &'static str)>,
     /// Commits on the base the head lacks; `None` when Forgejo could not compare them.
     behind: Option<u32>,
+    unsupported: &'static [Unsupported],
+}
+
+impl Now {
+    /// Refuses what the forge can't do, before anything is written.
+    fn takes(&self, what: Unsupported) -> Result<(), AppError> {
+        match self.unsupported.contains(&what) {
+            true => Err(AppError::Precondition(what.refusal().into())),
+            false => Ok(()),
+        }
+    }
 }
 
 /// A write whose effect a fresh read shows, so a write that errored can still be seen to have happened.
@@ -120,6 +131,7 @@ async fn read(
     let verdicts = reviewer_verdicts(&sources.reviews, &member.requested_reviewers);
     let r = &sources.repo;
     let mut state = ActionState {
+        local: member.is_local(),
         lifecycle,
         draft: member.is_draft,
         archived: r["archived"] == true,
@@ -165,11 +177,16 @@ async fn read(
         state.skips = Some(format!("Required checks haven’t passed on {sha}."));
     }
     let now = crate::ai::guide::now_ms();
+    let mut reported = f.readiness(&member, &opinions, checks.state, rules, behind);
+    if member.is_local() {
+        // The reason Merge's button gives, so the page and the merge can't disagree.
+        reported = reported.gated(state.held.clone(), state.skips.is_some());
+    }
     let signals = QueueSignals {
         url: member.url.clone(),
         head_sha: member.head_sha.clone(),
         checked_at: now,
-        readiness: Some(f.readiness(&member, &opinions, checks.state, rules, behind)),
+        readiness: Some(reported),
         checks,
         ..Default::default()
     };
@@ -181,6 +198,7 @@ async fn read(
         readiness,
         verdicts,
         behind,
+        unsupported: f.unsupported(),
     })
 }
 
@@ -279,9 +297,14 @@ fn answer(now: &Now, repo: &str) -> pb::PrActions {
                 ..Default::default()
             })
             .into(),
-        edit_blocked: ["reviewers", "assignees", "labels", "milestone"]
+        edit_blocked: Field::ALL
             .iter()
-            .filter_map(|f| Some((f.to_string(), people_blocked(s, f, repo)?)))
+            .filter_map(|f| Some((f.name().to_string(), people_blocked(s, f.name(), repo)?)))
+            .collect(),
+        unsupported: now
+            .unsupported
+            .iter()
+            .map(|u| u.name().to_string())
             .collect(),
         ..Default::default()
     }
@@ -303,6 +326,10 @@ pub fn label(l: &Value) -> pb::PrLabel {
 /// The writes one action needs, after its rule allows it.
 fn plan_action(now: &Now, r: pb::RunPrActionRequest) -> Result<Vec<PrWrite>, AppError> {
     let kind = Kind::parse(&r.kind).ok_or_else(|| AppError::Invalid("Unknown action.".into()))?;
+    now.takes(Unsupported::Action(kind))?;
+    if kind == Kind::Close && !r.comment.trim().is_empty() {
+        now.takes(Unsupported::ClosingComment)?;
+    }
     if let Some(why) = blocked(&now.state, kind) {
         return Err(AppError::Precondition(why));
     }
@@ -375,12 +402,14 @@ async fn plan_edit(
     repo: &str,
     r: pb::EditPrPeopleRequest,
 ) -> Result<Vec<PrWrite>, AppError> {
-    if let Some(why) = people_blocked(&now.state, &r.field, repo) {
+    let field = Field::parse(&r.field).ok_or_else(|| AppError::Invalid("Unknown field.".into()))?;
+    now.takes(Unsupported::Field(field))?;
+    if let Some(why) = people_blocked(&now.state, field.name(), repo) {
         return Err(AppError::Precondition(why));
     }
     let m = &now.member;
-    Ok(match r.field.as_str() {
-        "reviewers" => {
+    Ok(match field {
+        Field::Reviewers => {
             let (add, remove) = reviewer_edit(&m.requested_reviewers, &m.author, &r.add, &r.remove)
                 .map_err(AppError::Precondition)?;
             let mut w = vec![];
@@ -392,7 +421,7 @@ async fn plan_edit(
             }
             w
         }
-        "assignees" => {
+        Field::Assignees => {
             let current = m.assignees.clone().unwrap_or_default();
             let mut next: Vec<String> = current
                 .iter()
@@ -413,7 +442,7 @@ async fn plan_edit(
                 })]
             }
         }
-        "labels" => {
+        Field::Labels => {
             let ids = |v: &[String]| -> Result<Vec<i64>, AppError> {
                 v.iter()
                     .map(|s| {
@@ -450,7 +479,7 @@ async fn plan_edit(
             w.extend(remove.into_iter().map(PrWrite::RemoveLabel));
             w
         }
-        "milestone" => {
+        Field::Milestone => {
             let current = now.sources.pull["milestone"]["id"].as_i64().unwrap_or(0);
             if current == r.milestone_id {
                 vec![]
@@ -461,7 +490,6 @@ async fn plan_edit(
                 })]
             }
         }
-        _ => return Err(AppError::Invalid("Unknown field.".into())),
     })
 }
 
@@ -529,7 +557,12 @@ impl HandleCall<PrActions> for PrActor {
             }
             let after = after.map_err(|e| {
                 AppError::Precondition(format!(
-                    "Done on Forgejo, but Anvil could not read the PR again: {} Reload to see it.",
+                    "Done{}, but Anvil could not read the PR again: {} Reload to see it.",
+                    if now.member.is_local() {
+                        ""
+                    } else {
+                        " on Forgejo"
+                    },
                     crate::ai::guide::message(e)
                 ))
             })?;

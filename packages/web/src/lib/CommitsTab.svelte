@@ -124,9 +124,12 @@
 					<p class="mt-2 leading-relaxed [overflow-wrap:anywhere]">
 						Commit <code>{c.sha}</code><br />
 						Authored by {c.author}, {new Date(c.authoredAt).toLocaleString()}<br />
-						Committed by {c.committer}, {new Date(c.committedAt).toLocaleString()}<br />
-						<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the commit on Forgejo, not an app route -->
-						<a href={c.url} target="_blank" rel="noreferrer" class="hover:text-foreground hover:underline">Open in Forgejo ↗</a>
+						Committed by {c.committer}, {new Date(c.committedAt).toLocaleString()}
+						{#if c.url}
+							<br />
+							<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the commit on Forgejo, not an app route -->
+							<a href={c.url} target="_blank" rel="noreferrer" class="hover:text-foreground hover:underline">Open in Forgejo ↗</a>
+						{/if}
 					</p>
 					<p class="mt-2">Viewed progress is for this commit and does not affect the full pull request.</p>
 				</details>

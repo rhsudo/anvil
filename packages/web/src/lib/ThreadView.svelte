@@ -62,7 +62,7 @@
 				type="button"
 				class="{btn('ghost')} ml-auto"
 				disabled={comments.busy}
-				title="Only you see this: Forgejo's API cannot resolve conversations."
+				title={comments.ref?.local ? 'Your own mark, kept in Anvil.' : "Only you see this: Forgejo's API cannot resolve conversations."}
 				onclick={press(() => setResolved(thread.id, !thread.localResolved))}>{thread.localResolved ? 'Unresolve (local)' : 'Resolve (local)'}</button
 			>
 			{#if resolved}<button type="button" class={btn('ghost')} onclick={() => (expanded = false)}>Fold</button>{/if}

@@ -31,7 +31,8 @@ export class Finish {
 	readonly verdicts = $derived.by(() =>
 		VERDICTS.map((v) => {
 			const blocked = !!comments.data?.isAuthor && v.id !== 'comment';
-			return { ...v, blocked, hint: blocked ? 'Not on your own PR' : v.hint, title: blocked ? 'Forgejo takes only comments on your own PR.' : v.hint };
+			const own = comments.ref?.local ? 'You can only comment on your own PR.' : 'Forgejo takes only comments on your own PR.';
+			return { ...v, blocked, hint: blocked ? 'Not on your own PR' : v.hint, title: blocked ? own : v.hint };
 		})
 	);
 	readonly ready = $derived.by(() => !comments.busy && (this.event === 'approve' || !!this.body.trim() || this.drafts > 0));

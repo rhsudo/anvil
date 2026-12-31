@@ -126,6 +126,26 @@ pub struct Readiness {
     pub behind_by: Option<u32>,
     pub merge_queue: bool,
     pub queue_state: Option<String>,
+    /// Why a Local PR's gates hold its merge, in their words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held: Option<String>,
+}
+
+impl Readiness {
+    /// A Local PR's readiness as its gates decide it: `held` is why they hold the merge, `by_checks` when the checks
+    /// alone do.
+    pub fn gated(mut self, held: Option<String>, by_checks: bool) -> Self {
+        if self.mergeable == "MERGEABLE" {
+            self.merge_state = match (&held, by_checks) {
+                (None, _) => "CLEAN",
+                (Some(_), true) => "UNSTABLE",
+                (Some(_), false) => "BLOCKED",
+            }
+            .into();
+        }
+        self.held = held;
+        self
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

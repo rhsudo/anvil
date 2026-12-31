@@ -21,8 +21,8 @@ interface Merged {
 	headSha: string;
 }
 
-/** The merge confirmation: style, commit title and message, and whether the branch goes after. Forgejo writes its own
- * title and message when they are left empty. */
+/** The merge confirmation: style, commit title and message, and whether the branch goes after. Left empty, the title and
+ * message are Forgejo's own, or a Local PR's title and description. */
 export class MergeForm {
 	readonly #at: () => Merged;
 	readonly #done: (a: PrActions) => void;
@@ -44,6 +44,13 @@ export class MergeForm {
 
 	readonly number = $derived.by(() => this.#at().prRef.index);
 	readonly actions = $derived.by(() => this.#at().actions);
+	/** What an empty title and message become. */
+	readonly defaults = $derived.by(() =>
+		this.#at().prRef.local
+			? { title: "The pull request's title", message: "The pull request's description" }
+			: { title: "Forgejo's default", message: "Forgejo's default" }
+	);
+	readonly deletesBranch = $derived.by(() => !this.actions?.unsupported.includes('delete-branch'));
 	readonly methods = $derived.by(() => (this.actions?.methods ?? []).map((m) => ({ value: m.id, label: m.label })));
 	/** The style writes a commit, so it takes a title and a message. */
 	readonly titled = $derived.by(() => this.method !== 'rebase' && this.method !== 'fast-forward-only');
@@ -118,13 +125,15 @@ const WORDS: Record<string, string> = {
 export class Actions {
 	readonly #view: PrView;
 	readonly merge: MergeForm;
-	/** Close asks first, and takes a comment. */
+	/** Close asks first, and takes a comment where the forge keeps one. */
 	closing = $state(false);
 	comment = $state('');
 	/** Why the last action was refused. */
 	error = $state('');
 
-	/** The actions that fit the PR's state, with the server's reason when one cannot run now; the rest are not shown at all. */
+	readonly takesComment = $derived.by(() => !this.#view.people.actions?.unsupported.includes('closing-comment'));
+	/** The actions that fit the PR's state and its forge, with the server's reason when one cannot run now; the rest are not
+	 * shown at all. */
 	readonly listed = $derived.by(() => {
 		const a = this.#view.people.actions;
 		if (!a) return [];
@@ -140,8 +149,10 @@ export class Actions {
 						a.draft ? 'mark-ready' : 'convert-draft',
 						'close'
 					];
-		return kinds.map((id) => ({ id, label: WORDS[id], why: a.blocked[id] }));
+		return kinds.filter((id) => !a.unsupported.includes(id)).map((id) => ({ id, label: WORDS[id], why: a.blocked[id] }));
 	});
+	/** Nothing can be done to this PR any more: a merged Local one. */
+	readonly none = $derived.by(() => !!this.#view.people.actions && !this.listed.length);
 	readonly viewed = $derived.by(() => this.#view.files.filter((f) => fileViewed(f.path, f.viewed)).length);
 	/** The reader's comments not sent yet; undefined until they are read. */
 	readonly unsent = $derived.by(() => comments.data?.drafts.length);

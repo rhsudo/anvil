@@ -18,16 +18,16 @@
 		{#if form.asksWhy}<TextField label="Why merge without them" bind:value={form.why} placeholder="Kept on the pull request" />{/if}
 		<SelectField label="Merge style" bind:value={form.method} options={form.methods} />
 		{#if form.titled}
-			<!-- Optional, as on Forgejo's page: left closed and empty, Forgejo writes its own title and message. -->
+			<!-- Optional, as on Forgejo's page: left closed and empty, the commit gets the defaults. -->
 			<details class="font-sans text-[12px]" bind:open={form.editing}>
 				<summary class="cursor-pointer text-muted-foreground hover:text-foreground">Edit commit message</summary>
 				<div class="mt-2 flex flex-col gap-2">
-					<TextField label="Commit title" bind:value={form.title} placeholder="Forgejo's default" />
-					<TextArea label="Commit message" rows={3} bind:value={form.message} placeholder="Forgejo's default" />
+					<TextField label="Commit title" bind:value={form.title} placeholder={form.defaults.title} />
+					<TextArea label="Commit message" rows={3} bind:value={form.message} placeholder={form.defaults.message} />
 				</div>
 			</details>
 		{/if}
-		<CheckboxField label="Delete {form.actions?.headBranch} after merging" bind:checked={form.deleteBranch} />
+		{#if form.deletesBranch}<CheckboxField label="Delete {form.actions?.headBranch} after merging" bind:checked={form.deleteBranch} />{/if}
 		{#if form.error}<p role="alert" class="m-0 font-sans text-[12px] text-[var(--ds-danger)]">{form.error}</p>{/if}
 	</form>
 	{#snippet footer()}

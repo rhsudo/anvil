@@ -805,6 +805,9 @@ message PrActions {
   // Field (reviewers | assignees | labels | milestone) to why it cannot be edited; absent when it can.
   map<string, string> edit_blocked = 18;
   MergeAnyway merge_anyway = 19; // set only when the reader may merge past the checks that alone hold the merge
+  // What this PR's forge can't do, so the page doesn't offer it: action kinds, fields (as in edit_blocked), and
+  // closing-comment. Empty on Forgejo.
+  repeated string unsupported = 20;
 }
 
 message MergeAnyway {

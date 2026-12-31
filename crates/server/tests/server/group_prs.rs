@@ -1242,6 +1242,12 @@ async fn local_ones_merge_oldest_first() {
         let why = blocked(&a, page(n)).await;
         let want = format!("stacked on {first}: {first} merges first");
         assert!(why.contains(&want), "{why}");
+        // The page's readiness gives the button's reason.
+        let got = a
+            .ok("PrService/GetPrActions", json!({ "pr": page(n) }))
+            .await;
+        let got = &got["actions"];
+        assert!(got["readinessDetails"].to_string().contains(&want), "{got}");
     }
     assert!(!blocked(&a, page(1)).await.contains("stacked"));
     let merge = json!({ "pr": page(2), "kind": "merge", "method": "squash" });

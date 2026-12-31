@@ -480,11 +480,8 @@ async fn gate_a_head_that_moved_since_it_was_loaded_is_refused() {
     assert!(format!("{e:?}").contains("the head moved"), "{e:?}");
 }
 
-#[tokio::test]
-async fn gate_an_unanswered_finding_of_a_goal_on_the_head_is_refused_until_answered() {
-    let s = setup().await;
-    s.create("feature", "main").await.unwrap();
-    s.approve(1).await;
+/// A goal whose group worked on `feature`, with an important review finding and no verdict.
+async fn finding(s: &Setup) {
     let pool = &s.actors.pool;
     for q in [
         "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms) \
@@ -497,14 +494,27 @@ async fn gate_an_unanswered_finding_of_a_goal_on_the_head_is_refused_until_answe
     ] {
         sqlx::query(q).bind(s.path()).execute(pool).await.unwrap();
     }
-    refused(&s, 1, "an important review finding has no verdict yet").await;
+}
+
+/// The finding's verdict.
+async fn answered(s: &Setup) {
     sqlx::query(
         "INSERT INTO goal_stages (goal_id, stage, n, markdown, json, created_ms) \
          VALUES ('g', 'review', 2, '', '{\"group\":1,\"findings\":\"1. [important] x\",\"report\":\"Confirmed, fixed\"}', 0)",
     )
-    .execute(pool)
+    .execute(&s.actors.pool)
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn gate_an_unanswered_finding_of_a_goal_on_the_head_is_refused_until_answered() {
+    let s = setup().await;
+    s.create("feature", "main").await.unwrap();
+    s.approve(1).await;
+    finding(&s).await;
+    refused(&s, 1, "an important review finding has no verdict yet").await;
+    answered(&s).await;
     s.merge(1).await.unwrap();
 }
 
@@ -626,6 +636,245 @@ async fn api_actions_offer_squash_only_and_hold_the_merge_until_approved() {
     assert_eq!(
         git(&s.repo, &["log", "-1", "--format=%B", "main"]),
         "Feature\n\nWhy it changes."
+    );
+}
+
+impl Setup {
+    /// What the page shows of PR 1's actions.
+    async fn actions(&self) -> serde_json::Value {
+        let v = self
+            .ok("PrService/GetPrActions", json!({"pr": self.pr_ref(1)}))
+            .await;
+        v["actions"].clone()
+    }
+    /// The reader approves PR 1 at its head, through the page.
+    async fn api_approve(&self) {
+        self.ok(
+            "PrService/SubmitReview",
+            json!({"pr": self.pr_ref(1), "event": "approve", "body": "Good.",
+                   "headSha": self.rev("feature")}),
+        )
+        .await;
+    }
+    /// Commits `file` on `feature`.
+    fn commit(&self, file: &str, text: &str) {
+        git(&self.repo, &["checkout", "-q", "feature"]);
+        let at = self.repo.join(file);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+        git(&self.repo, &["add", "."]);
+        git(&self.repo, &["commit", "-qm", file]);
+        git(&self.repo, &["checkout", "-q", "main"]);
+    }
+    /// Waits, after a sync asked for now, for PR 1's row in the queue to show the review state `label`.
+    async fn queue_says(&self, label: &str) {
+        let subscribe = anvil_server::actors::Subscribe;
+        let mut events = self.actors.bus.send(subscribe).await.unwrap();
+        self.ok("QueueService/Refresh", json!({})).await;
+        let url = format!("local:{}#1", self.path());
+        let seen = async {
+            while let Some(e) = events.recv().await {
+                let anvil_server::actors::Event::Queue(s) = e else {
+                    continue;
+                };
+                let v = serde_json::to_value(&*s).unwrap();
+                let mut rows = v["rows"].as_array().into_iter().flatten();
+                if rows.any(|r| {
+                    r["member"]["url"] == url.as_str() && r["reviewStatus"]["label"] == label
+                }) {
+                    return;
+                }
+            }
+            panic!("the bus closed");
+        };
+        tokio::time::timeout(Duration::from_secs(10), seen)
+            .await
+            .unwrap_or_else(|_| panic!("the row never said {label}"));
+    }
+}
+
+#[tokio::test]
+async fn readiness_says_what_holds_the_merge() {
+    let s = setup().await;
+    s.commit(
+        ".github/workflows/ci.yml",
+        "on: pull_request\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n",
+    );
+    api_pr(&s).await;
+    // The page and Merge's button say the same.
+    let held = async |label: &str, why: &str| {
+        let a = s.actions().await;
+        assert_eq!(a["readinessLabel"], label, "{a}");
+        let merge = a["blocked"]["merge"].as_str().unwrap_or_default();
+        assert!(merge.contains(why), "{a}");
+        let details = a["readinessDetails"].as_array().unwrap();
+        assert!(details.iter().any(|d| d == merge), "{a}");
+    };
+    held("Approval required", "it needs your approval").await;
+    s.api_approve().await;
+    finding(&s).await;
+    held("Merge held", "finding has no verdict").await;
+    answered(&s).await;
+    held("Checks need attention", "checks have not run").await;
+
+    let pool = &s.actors.pool;
+    let run: i64 = sqlx::query_scalar(
+        "INSERT INTO local_check_runs (repo_path, sha, number, head, base, state) \
+         VALUES (?, ?, 1, 'feature', 'main', 'running') RETURNING id",
+    )
+    .bind(s.get(1).await.repo)
+    .bind(s.rev("feature"))
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let set = async |run_state: &str, job: &str| {
+        for (q, state) in [
+            (
+                "UPDATE local_check_runs SET state = ? WHERE id = ?",
+                run_state,
+            ),
+            (
+                "UPDATE local_check_jobs SET state = ? WHERE run_id = ?",
+                job,
+            ),
+        ] {
+            let q = sqlx::query(q).bind(state).bind(run);
+            q.execute(pool).await.unwrap();
+        }
+    };
+    sqlx::query("INSERT INTO local_check_jobs (run_id, name, state) VALUES (?, 'ci/t', 'running')")
+        .bind(run)
+        .execute(pool)
+        .await
+        .unwrap();
+    held("Checks running", "checks are still running").await;
+    set("finished", "failure").await;
+    held("Checks need attention", "checks failed").await;
+    set("stopped", "cancelled").await;
+    held("Checks need attention", "checks were stopped").await;
+
+    set("finished", "success").await;
+    let a = s.actions().await;
+    assert_eq!(a["readinessLabel"], "Ready to merge", "{a}");
+    assert!(a["blocked"].get("merge").is_none(), "{a}");
+    let v = s
+        .ok(
+            "PrService/RunPrAction",
+            json!({"pr": s.pr_ref(1), "kind": "merge", "headSha": s.rev("feature"), "method": "squash"}),
+        )
+        .await;
+    assert_eq!(v["actions"]["state"], "merged", "{v}");
+}
+
+#[tokio::test]
+async fn a_new_commit_after_an_approval_waits_for_approval_again() {
+    let s = setup().await;
+    api_pr(&s).await;
+    s.api_approve().await;
+    assert_eq!(s.actions().await["readinessLabel"], "Ready to merge");
+    s.queue_says("Approved").await;
+
+    s.commit("c.txt", "c\n");
+    let a = s.actions().await;
+    assert_eq!(a["readinessLabel"], "Approval required", "{a}");
+    assert_eq!(a["reviewers"][0]["verdict"], "dismissed", "{a}");
+    s.queue_says("Awaiting review").await;
+    // The conversation keeps the approval as it was given.
+    let v = s
+        .ok("PrService/GetSummary", json!({"pr": s.pr_ref(1)}))
+        .await;
+    assert!(v.to_string().contains("\"APPROVED\""), "{v}");
+
+    s.api_approve().await;
+    assert_eq!(s.actions().await["readinessLabel"], "Ready to merge");
+    s.queue_says("Approved").await;
+}
+
+#[tokio::test]
+async fn api_actions_name_what_a_local_pr_cannot_do() {
+    let s = setup().await;
+    api_pr(&s).await;
+    let a = s.actions().await;
+    let mut names: Vec<&str> = a["unsupported"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n.as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "assignees",
+            "auto-merge",
+            "cancel-auto-merge",
+            "closing-comment",
+            "delete-branch",
+            "labels",
+            "milestone",
+            "reviewers",
+            "update-merge",
+            "update-rebase"
+        ]
+    );
+    let refused = async |method: &str, mut body: serde_json::Value, says: &str| {
+        body["pr"] = s.pr_ref(1);
+        let (status, v) = crate::support::call(&s.base, method, body.clone()).await;
+        let message = v["message"].as_str().unwrap_or_default();
+        assert_ne!(status, 200, "{body}");
+        assert!(message.contains(says), "{body} → {v}");
+        assert!(!message.contains("Forgejo"), "{v}");
+    };
+    for (kind, says) in [
+        ("update-merge", "in Git"),
+        ("update-rebase", "in Git"),
+        ("delete-branch", "in Git"),
+        ("auto-merge", "checks succeed"),
+        ("cancel-auto-merge", "no auto-merge"),
+    ] {
+        refused(
+            "PrService/RunPrAction",
+            json!({"kind": kind, "method": "squash"}),
+            says,
+        )
+        .await;
+    }
+    for field in ["reviewers", "assignees", "labels", "milestone"] {
+        refused(
+            "PrService/EditPrPeople",
+            json!({"field": field}),
+            "Local PRs have no",
+        )
+        .await;
+    }
+    // A close whose comment can't be kept doesn't close.
+    refused(
+        "PrService/RunPrAction",
+        json!({"kind": "close", "comment": "Not now."}),
+        "no conversation comments",
+    )
+    .await;
+    assert_eq!(s.actions().await["state"], "open");
+    let close = json!({"pr": s.pr_ref(1), "kind": "close"});
+    let v = s.ok("PrService/RunPrAction", close).await;
+    assert_eq!(v["actions"]["state"], "closed", "{v}");
+}
+
+#[tokio::test]
+async fn api_a_finished_pr_opens_with_its_branch_deleted() {
+    let s = setup().await;
+    api_pr(&s).await;
+    let close = json!({"pr": s.pr_ref(1), "kind": "close"});
+    s.ok("PrService/RunPrAction", close).await;
+    git(&s.repo, &["branch", "-qD", "feature"]);
+    for read in ["GetPr", "GetSummary", "GetCommits", "GetThreads"] {
+        s.ok(&format!("PrService/{read}"), json!({"pr": s.pr_ref(1)}))
+            .await;
+    }
+    let a = s.actions().await;
+    assert_eq!(
+        a["blocked"]["reopen"], "Its branch is deleted. Restore the branch in Git first.",
+        "{a}"
     );
 }
 

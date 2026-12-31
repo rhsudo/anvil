@@ -22,10 +22,10 @@
 		{#if form.asksWhy}<PhoneTextField label="Why merge without them" bind:value={form.why} placeholder="Kept on the pull request" />{/if}
 		<PhoneSelect label="Merge style" bind:value={form.method} options={form.methods} />
 		{#if form.titled}
-			<PhoneTextField label="Commit title" bind:value={form.title} placeholder="Forgejo's default" />
-			<PhoneTextField label="Commit message" multiline bind:value={form.message} placeholder="Forgejo's default" />
+			<PhoneTextField label="Commit title" bind:value={form.title} placeholder={form.defaults.title} />
+			<PhoneTextField label="Commit message" multiline bind:value={form.message} placeholder={form.defaults.message} />
 		{/if}
-		<PhoneSwitch label="Delete the branch after" help={form.actions?.headBranch} bind:checked={form.deleteBranch} />
+		{#if form.deletesBranch}<PhoneSwitch label="Delete the branch after" help={form.actions?.headBranch} bind:checked={form.deleteBranch} />{/if}
 	</div>
 	<div class="px-4 pt-3">
 		{#if form.error}<p role="alert" class="pb-2 text-[14px] text-[var(--ds-danger)] [overflow-wrap:anywhere]">{form.error}</p>{/if}

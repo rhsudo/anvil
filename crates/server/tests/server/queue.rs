@@ -474,6 +474,116 @@ async fn a_local_pr_is_listed_with_no_sign_in_and_leaves_once_merged() {
         .await;
 }
 
+/// A Local PR's row, once it satisfies `ok` after a sync asked for now.
+async fn local_row(a: &Anvil, url: &str, ok: impl Fn(&Value) -> bool) -> Value {
+    a.call("QueueService/Refresh", json!({})).await;
+    let row = |s: &Value| {
+        let rows = s["rows"].as_array()?;
+        rows.iter().find(|r| r["member"]["url"] == url).cloned()
+    };
+    let s = a.snapshot(|s| row(s).is_some_and(|r| ok(&r))).await;
+    row(&s).unwrap()
+}
+
+#[tokio::test]
+async fn a_local_pr_row_shows_its_review_state_checks_and_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    let (now, _) = clock(NOW);
+    let a = anvil(&dir.path().join("a.db"), now).await;
+    let (repo, url) = local_pr(&a, dir.path()).await;
+    let git = |args: &[&str]| crate::local_prs::git(&repo, args);
+    let path = repo.display().to_string();
+    let review = async |event: &str| {
+        a.call(
+            "PrService/SubmitReview",
+            json!({"pr": {"local": {"path": path}, "index": 1}, "event": event, "body": "Said.",
+                   "headSha": git(&["rev-parse", "feature"])}),
+        )
+        .await;
+    };
+    let says = |label: &'static str| move |r: &Value| r["reviewStatus"]["label"] == label;
+
+    let row = local_row(&a, &url, says("Awaiting review")).await;
+    assert_eq!(row["conflict"], "clear", "{row}");
+    assert_eq!(row["checks"]["state"], "neutral", "{row}");
+    review("approve").await;
+    local_row(&a, &url, says("Approved")).await;
+    // A comment leaves the decision as it is.
+    review("comment").await;
+    local_row(&a, &url, says("Approved")).await;
+    review("request-changes").await;
+    let row = local_row(&a, &url, says("Changes requested")).await;
+    assert!(!row.to_string().contains("Forgejo"), "{row}");
+
+    // Its checks: a workflow at the head, and a finished run of it.
+    git(&["checkout", "-q", "feature"]);
+    std::fs::create_dir_all(repo.join(".github/workflows")).unwrap();
+    std::fs::write(
+        repo.join(".github/workflows/ci.yml"),
+        "on: pull_request\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n",
+    )
+    .unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "CI"]);
+    git(&["checkout", "-q", "main"]);
+    let pool = &a.actors.pool;
+    let run: i64 = sqlx::query_scalar(
+        "INSERT INTO local_check_runs (repo_path, sha, number, head, base, state) \
+         VALUES (?, ?, 1, 'feature', 'main', 'finished') RETURNING id",
+    )
+    .bind(&path)
+    .bind(git(&["rev-parse", "feature"]))
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO local_check_jobs (run_id, name, state) \
+         VALUES (?1, 'ci/t', 'success'), (?1, 'ci/u', 'failure')",
+    )
+    .bind(run)
+    .execute(pool)
+    .await
+    .unwrap();
+    let row = local_row(&a, &url, |r| r["checks"]["state"] == "failure").await;
+    let checks = &row["checks"];
+    assert_eq!(
+        (&checks["passed"], &checks["total"]),
+        (&json!(1), &json!(2))
+    );
+
+    // The base changes the same line.
+    std::fs::write(repo.join("a.txt"), "a3\n").unwrap();
+    git(&["commit", "-qam", "main moves"]);
+    local_row(&a, &url, |r| r["conflict"] == "conflicts").await;
+}
+
+#[tokio::test]
+async fn a_local_pr_row_knows_the_readers_review_whatever_their_forgejo_login() {
+    let (forge_url, _forge) = start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (now, _) = clock(NOW);
+    let a = anvil(&dir.path().join("a.db"), now).await;
+    a.sign_in(&forge_url).await;
+    let (repo, url) = local_pr(&a, dir.path()).await;
+    let git = |args: &[&str]| crate::local_prs::git(&repo, args);
+    a.call(
+        "PrService/SubmitReview",
+        json!({"pr": {"local": {"path": repo.display().to_string()}, "index": 1}, "event": "approve",
+               "body": "", "headSha": git(&["rev-parse", "feature"])}),
+    )
+    .await;
+    let row = local_row(&a, &url, |r| r["reviewStatus"]["label"] == "Approved").await;
+    assert_eq!(row["attention"], "other", "{row}");
+
+    git(&["checkout", "-q", "feature"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "More"]);
+    let row = local_row(&a, &url, |r| {
+        r["reviewStatus"]["label"] == "Awaiting review"
+    })
+    .await;
+    assert_eq!(row["attention"], "updated", "{row}");
+}
+
 #[tokio::test]
 async fn a_failing_forgejo_leaves_local_prs_listed_with_its_failure_as_a_warning() {
     let dir = tempfile::tempdir().unwrap();

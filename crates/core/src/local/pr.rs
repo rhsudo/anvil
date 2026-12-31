@@ -94,13 +94,20 @@ pub struct GateInput<'a> {
     pub contact_merges: bool,
 }
 
-/// The last approving or change-requesting review approves, and was written on `head`.
-pub fn approved_at(reviews: &[(ReviewEvent, String)], head: &str) -> bool {
+/// The reader's standing decision at `head`: their last review that isn't a comment. An approval of another head is no
+/// decision; a request for changes stands until the next one.
+pub fn decision_at(reviews: &[(ReviewEvent, String)], head: &str) -> Option<ReviewEvent> {
     reviews
         .iter()
         .rev()
         .find(|(e, _)| *e != ReviewEvent::Comment)
-        .is_some_and(|(e, at)| *e == ReviewEvent::Approve && at == head)
+        .filter(|(e, at)| *e != ReviewEvent::Approve || at == head)
+        .map(|(e, _)| *e)
+}
+
+/// The reader's standing decision approves `head`.
+pub fn approved_at(reviews: &[(ReviewEvent, String)], head: &str) -> bool {
+    decision_at(reviews, head) == Some(ReviewEvent::Approve)
 }
 
 /// Every gate, in order: open, not WIP, approved at the head, no unanswered finding, checks. "No checks ran" does not
@@ -265,6 +272,32 @@ mod tests {
             (ReviewEvent::Comment, "h2".into()),
         ];
         assert!(held(&input(&comment_after)).is_empty());
+    }
+
+    /// The decision at `h2` after `review`, and after a comment on top of it.
+    fn decided(review: (ReviewEvent, &str)) -> [Option<ReviewEvent>; 2] {
+        let mut reviews = vec![(review.0, review.1.to_owned())];
+        let alone = decision_at(&reviews, "h2");
+        reviews.push((ReviewEvent::Comment, "h2".into()));
+        [alone, decision_at(&reviews, "h2")]
+    }
+
+    #[test]
+    fn decision_at_the_approved_head_approves() {
+        let approve = Some(ReviewEvent::Approve);
+        assert_eq!(decided((ReviewEvent::Approve, "h2")), [approve; 2]);
+    }
+
+    #[test]
+    fn decision_at_a_head_after_the_approved_one_is_none() {
+        assert_eq!(decided((ReviewEvent::Approve, "h1")), [None; 2]);
+        assert_eq!(decision_at(&[], "h2"), None);
+    }
+
+    #[test]
+    fn decision_at_a_later_head_keeps_the_changes_requested() {
+        let changes = Some(ReviewEvent::RequestChanges);
+        assert_eq!(decided((ReviewEvent::RequestChanges, "h1")), [changes; 2]);
     }
 
     #[test]

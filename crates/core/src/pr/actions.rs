@@ -60,6 +60,77 @@ impl Kind {
     }
 }
 
+/// What `people_blocked` rules on: the PR's fields its people edit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Reviewers,
+    Assignees,
+    Labels,
+    Milestone,
+}
+
+impl Field {
+    pub const ALL: [Self; 4] = [
+        Self::Reviewers,
+        Self::Assignees,
+        Self::Labels,
+        Self::Milestone,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Reviewers => "reviewers",
+            Self::Assignees => "assignees",
+            Self::Labels => "labels",
+            Self::Milestone => "milestone",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.name() == s)
+    }
+}
+
+/// Something a forge can't do on a PR (`Forge::unsupported`): the pages leave it out, and a request for it is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unsupported {
+    Action(Kind),
+    Field(Field),
+    ClosingComment,
+}
+
+impl Unsupported {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Action(k) => k.name(),
+            Self::Field(f) => f.name(),
+            Self::ClosingComment => "closing-comment",
+        }
+    }
+
+    /// Why a Local PR, the only kind that lacks anything, refuses it.
+    pub fn refusal(self) -> &'static str {
+        match self {
+            Self::Action(Kind::UpdateMerge | Kind::UpdateRebase) => {
+                "Update the head branch in Git: merge or rebase its base into it."
+            }
+            Self::Action(Kind::DeleteBranch) => "Delete a Local PR's head branch in Git.",
+            Self::Action(Kind::AutoMerge) => {
+                "Local PRs can't merge when checks succeed yet: merge it once they pass."
+            }
+            Self::Action(Kind::CancelAutoMerge) => "Local PRs have no auto-merge.",
+            Self::Action(_) => "Local PRs can't do this.",
+            Self::Field(Field::Reviewers) => "Local PRs have no reviewers but you.",
+            Self::Field(Field::Labels) => "Local PRs have no labels.",
+            Self::Field(Field::Assignees | Field::Milestone) => {
+                "Local PRs have no assignees or milestones."
+            }
+            Self::ClosingComment => {
+                "Local PRs keep no conversation comments yet: post a review instead."
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Lifecycle {
     #[default]
@@ -71,6 +142,8 @@ pub enum Lifecycle {
 /// The PR as Forgejo reported it just now, with the reader's rights.
 #[derive(Clone, Debug, Default)]
 pub struct ActionState {
+    /// A Local PR: its reasons never name Forgejo.
+    pub local: bool,
     pub lifecycle: Lifecycle,
     pub draft: bool,
     pub archived: bool,
@@ -138,7 +211,11 @@ pub fn blocked(s: &ActionState, kind: Kind) -> Option<String> {
             }
             if kind != Kind::AutoMerge {
                 if s.mergeable.is_none() {
-                    return no("Forgejo has not confirmed this PR can merge. Refresh its status.");
+                    return no(if s.local {
+                        "Anvil has not confirmed this PR can merge. Refresh its status."
+                    } else {
+                        "Forgejo has not confirmed this PR can merge. Refresh its status."
+                    });
                 }
                 return None;
             }
@@ -161,9 +238,11 @@ pub fn blocked(s: &ActionState, kind: Kind) -> Option<String> {
                 return no("Only open PRs can update their branch.");
             }
             if s.mergeable == Some(false) {
-                return no(
-                    "Resolve merge conflicts locally or on Forgejo before updating this branch.",
-                );
+                return no(if s.local {
+                    "Resolve merge conflicts in Git before updating this branch."
+                } else {
+                    "Resolve merge conflicts locally or on Forgejo before updating this branch."
+                });
             }
             (!own).then(|| {
                 "Only the PR author or someone with write permission can update its branch.".into()
@@ -198,9 +277,11 @@ pub fn blocked(s: &ActionState, kind: Kind) -> Option<String> {
         Kind::Reopen => match s.lifecycle {
             Lifecycle::Merged => no("A merged PR cannot be reopened."),
             Lifecycle::Open => no("This PR is already open."),
-            Lifecycle::Closed if s.head_branch_exists == Some(false) => {
-                no("Its branch is deleted. Restore the branch on Forgejo first.")
-            }
+            Lifecycle::Closed if s.head_branch_exists == Some(false) => no(if s.local {
+                "Its branch is deleted. Restore the branch in Git first."
+            } else {
+                "Its branch is deleted. Restore the branch on Forgejo first."
+            }),
             Lifecycle::Closed => (!own).then(|| {
                 "Only the PR author or someone with write permission can reopen this PR.".into()
             }),

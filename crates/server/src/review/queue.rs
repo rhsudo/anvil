@@ -279,7 +279,12 @@ impl QueueActor {
     fn item(&self, member: &ReviewMember, starred: &HashSet<String>) -> QueueItem {
         let subject = ReviewSubject::single(member.clone());
         let signals = self.signals(&member.url);
-        let mine = viewer_review(signals, &self.login).map(|r| OwnReview {
+        // A Local PR's reviews are the reader's, whatever account they signed in to Forgejo with.
+        let reader = match member.is_local() {
+            true => LOCAL_LOGIN,
+            false => &self.login,
+        };
+        let mine = viewer_review(signals, reader).map(|r| OwnReview {
             submitted_at: r.submitted_at,
             head_sha: r.head_sha,
             head_committed_at: signals.and_then(|s| s.head_committed_at.clone()),

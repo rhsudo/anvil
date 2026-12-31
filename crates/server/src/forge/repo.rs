@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use anvil_core::pr::actions::Unsupported;
 use anvil_core::pr::base_ci::{BaseCi, Merge};
 use anvil_core::pr::review_threads::ReviewComment;
 use anvil_core::pr::review_write::ReviewPlan;
@@ -160,6 +161,13 @@ impl Forge for RepoForge {
         match self {
             Self::Forgejo(c) => host::write_pull(c.api(), repo, number, write).await,
             Self::Local(l) => l.write(repo, number, write).await,
+        }
+    }
+
+    fn unsupported(&self) -> &'static [Unsupported] {
+        match self {
+            Self::Forgejo(_) => &[],
+            Self::Local(l) => l.unsupported(),
         }
     }
 

@@ -7,6 +7,7 @@ import { basename, join } from 'node:path';
 import { expect, test } from './anvil.ts';
 import { back, fits, ok, title } from './phone.ts';
 import { scratch } from './scratch.ts';
+import { forgejoWords } from './words.ts';
 
 test.use({ ...devices['iPhone 15'], serverEnv: { PATH: `${join(import.meta.dirname, '../tests/fake-act')}:${process.env.PATH}` } });
 test.setTimeout(120_000);
@@ -60,7 +61,9 @@ test('a Local PR is read, commented on, checked and merged with no forge', async
 	const pr = (name: string) => tab(page, 'Pull request', name);
 
 	await page.goto('/queue');
-	await page.getByTestId('queue-row').getByRole('link', { name: /Ship the feature/ }).tap();
+	const row = page.getByTestId('queue-row').filter({ hasText: 'Ship the feature' });
+	await expect(row).toContainText('Awaiting review');
+	await row.getByRole('link', { name: /Ship the feature/ }).tap();
 	await expect(title(page)).toHaveText('Ship the feature · #1');
 	await expect(page.getByTestId('description')).toContainText('Why it ships.');
 	// Not approved yet: nothing merges.
@@ -93,11 +96,109 @@ test('a Local PR is read, commented on, checked and merged with no forge', async
 	// The comment is in the conversation, and the merge is allowed.
 	await pr('Summary').tap();
 	await expect(page.getByRole('list', { name: 'Timeline' })).toContainText('Two is right.');
+	await page.goto('/queue');
+	await expect(row).toContainText('Approved');
+	await row.getByRole('link', { name: /Ship the feature/ }).tap();
 	await merge.tap();
 	await expect(sheet(page)).toContainText('You’ve viewed every file.');
 	await sheet(page).getByRole('button', { name: 'Confirm merge' }).tap();
 	await expect(page.locator('header')).toContainText('merged');
 	expect(git('show', 'main:a.txt')).toBe('a2\n');
+});
+
+test('a Local PR offers only what it can do', async ({ page }) => {
+	const { dir, git } = repo();
+	git('checkout', '-q', 'main');
+	await ok(page, 'LocalService/AddRepo', { path: dir });
+	await ok(page, 'LocalService/CreateLocalPr', { path: dir, head: 'feature', base: 'main', title: 'Only what works', body: 'Why it ships.' });
+	const pr = (name: string) => tab(page, 'Pull request', name);
+	const more = button(page, 'More actions');
+	const silent = async (where: string) => expect(await forgejoWords(page.locator('body')), where).toEqual([]);
+	/** The menu's actions, opened and closed again. */
+	const offers = async (names: string[]) => {
+		await more.tap();
+		for (const name of names) await expect(button(page, name)).toBeVisible();
+		await expect(sheet(page).getByText(/Update branch|Delete branch|when checks succeed/)).toHaveCount(0);
+		await silent(`the menu: ${names}`);
+		await sheet(page).getByRole('button', { name: 'Close', exact: true }).tap();
+		await expect(sheet(page)).toHaveCount(0);
+	};
+	const choose = async (name: string) => {
+		await more.tap();
+		await sheet(page).getByRole('button', { name }).tap();
+	};
+
+	await page.goto('/queue');
+	const row = page.getByTestId('queue-row').filter({ hasText: 'Only what works' });
+	await expect(row).toContainText('Awaiting review');
+	expect(await forgejoWords(row)).toEqual([]);
+	await row.getByRole('link', { name: /Only what works/ }).tap();
+
+	// Open: the reader is its only reviewer, and nothing it can't do is there.
+	await expect(page.getByTestId('readiness')).toHaveText('Approval required');
+	await expect(page.getByTestId('reviewers')).toContainText('None yet');
+	await expect(page.getByTestId('reviewers').getByRole('button')).toHaveCount(0);
+	for (const field of ['assignees', 'labels', 'milestone']) await expect(page.getByTestId(field)).toHaveCount(0);
+	await offers(['Convert to draft', 'Close without merging…']);
+	await choose('Convert to draft');
+	await expect(page.getByTestId('readiness')).toHaveText('Draft PR');
+	await choose('Mark ready for review');
+	await expect(page.getByTestId('readiness')).toHaveText('Approval required');
+
+	// Every tab, a commit's details, a comment's thread and the finish-review form.
+	for (const name of ['Checks', 'Guide', 'Review', 'Commits']) {
+		await pr(name).tap();
+		await silent(name);
+	}
+	await page.getByTestId('commits').getByRole('link').first().tap();
+	await expect(page.locator('header')).toContainText('Commit 1 of 1');
+	await silent('a commit');
+	await back(page).tap();
+	await pr('Changes').tap();
+	await button(page, 'Start reading').tap();
+	await comment(page, /a2/, 'Is a2 right?');
+	await button(page, 'Viewed, finish review…').tap();
+	await sheet(page).getByRole('radio', { name: /^Approve/ }).tap();
+	await silent('the review form');
+	await sheet(page).getByRole('button', { name: 'Submit review' }).tap();
+	await expect(page.getByText('Review posted.')).toBeVisible();
+
+	// The merge's form keeps the branch.
+	await pr('Summary').tap();
+	await expect(page.getByRole('list', { name: 'Timeline' })).toContainText('Is a2 right?');
+	await expect(page.getByTestId('reviewers')).toContainText('approved');
+	await button(page, 'Merge…').tap({ timeout: 30_000 });
+	await expect(sheet(page).getByLabel('Commit title')).toHaveAttribute('placeholder', "The pull request's title");
+	await expect(sheet(page).getByText('Delete the branch after')).toHaveCount(0);
+	await silent('the merge form');
+	await fits(page, "a Local PR's merge form");
+	await sheet(page).getByRole('button', { name: 'Close', exact: true }).tap();
+
+	// Closed without a comment, with its branch then deleted in Git.
+	await choose('Close without merging…');
+	await expect(sheet(page).getByLabel('Closing comment')).toHaveCount(0);
+	await sheet(page).getByRole('button', { name: 'Close pull request' }).tap();
+	await expect(page.getByTestId('readiness')).toHaveText('Closed');
+	const head = git('rev-parse', 'feature').trim();
+	git('branch', '-qD', 'feature');
+	await page.reload();
+	await expect(page.getByTestId('readiness')).toHaveText('Closed');
+	await more.tap();
+	await expect(sheet(page)).toContainText('Its branch is deleted. Restore the branch in Git first.');
+	await silent('closed with its branch gone');
+	git('branch', 'feature', head);
+	await page.reload();
+	await expect(page.getByTestId('readiness')).toHaveText('Closed');
+	await choose('Reopen');
+	await expect(page.getByTestId('readiness')).toHaveText('Ready to merge', { timeout: 30_000 });
+
+	// Merged: nothing left to do, so no menu.
+	await button(page, 'Merge…').tap();
+	await sheet(page).getByRole('button', { name: 'Confirm merge' }).tap();
+	await expect(page.locator('header')).toContainText('merged');
+	await expect(more).toHaveCount(0);
+	await silent('merged');
+	expect(git('log', '-1', '--format=%s', 'main').trim()).toBe('Only what works');
 });
 
 test('a local review is read on the phone, without its VS Code tab', async ({ page }) => {

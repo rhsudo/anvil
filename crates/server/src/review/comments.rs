@@ -357,6 +357,7 @@ impl HandleCall<Comments> for PrActor {
             let m = &loaded.member;
             let pr = PrNow {
                 open: m.state == PrState::Open && !m.merged,
+                local: m.is_local(),
                 is_author: same_login(Some(&m.author), Some(&account)),
                 head_sha: &m.head_sha,
             };

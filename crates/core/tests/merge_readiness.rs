@@ -11,7 +11,7 @@
 //!   the donor host's token scopes (`read:org`, `workflow`). Forgejo tokens have no such scopes and Forgejo reports no BLOCKED.
 
 use anvil_core::pr::merge_readiness::*;
-use anvil_core::pr::review_status::Tone;
+use anvil_core::pr::review_status::{Tone, pr_review_status};
 use anvil_core::queue::signals::{Checks, ChecksState, QUEUE_SIGNALS_TTL, QueueSignals, Readiness};
 use anvil_core::workbench::{PrState, ReviewMember};
 
@@ -39,6 +39,7 @@ fn readiness() -> Readiness {
         behind_by: Some(0),
         merge_queue: false,
         queue_state: None,
+        held: None,
     }
 }
 
@@ -316,4 +317,119 @@ fn behind_the_base_is_optional_when_forgejo_allows_the_merge() {
                 .to_string()
         )
     );
+}
+
+/// Every state a Local PR's row or page can be read in, through both functions: Anvil's words only, the gate's sentence
+/// always shown, and "Ready to merge" only with nothing holding it.
+#[test]
+fn a_local_pr_never_names_forgejo() {
+    let open = ReviewMember {
+        url: "local:/code/app#1".into(),
+        ..member()
+    };
+    let members = [
+        open.clone(),
+        ReviewMember {
+            state: PrState::Closed,
+            ..open.clone()
+        },
+        ReviewMember {
+            merged: true,
+            state: PrState::Closed,
+            ..open.clone()
+        },
+    ];
+    let held = "Not merged: a gate holds it.";
+    let clean = |m: &ReviewMember, s: Option<&QueueSignals>, now: i64| {
+        let r = merge_readiness(m, s, now);
+        for checking in [false, true] {
+            let v = pr_review_status(m, s, checking, now);
+            assert!(!format!("{r:?} {v:?}").contains("Forgejo"), "{r:?} {v:?}");
+        }
+        r
+    };
+    for m in &members {
+        clean(m, None, NOW);
+        for merge_state in [
+            "CLEAN",
+            "DIRTY",
+            "BEHIND",
+            "BLOCKED",
+            "UNSTABLE",
+            "HAS_HOOKS",
+            "UNKNOWN",
+        ] {
+            for mergeable in ["MERGEABLE", "CONFLICTING", "UNKNOWN"] {
+                for decision in [
+                    None,
+                    Some("APPROVED"),
+                    Some("CHANGES_REQUESTED"),
+                    Some("REVIEW_REQUIRED"),
+                    Some("NEW"),
+                ] {
+                    for checks in [
+                        ChecksState::Success,
+                        ChecksState::Failure,
+                        ChecksState::Pending,
+                        ChecksState::Neutral,
+                    ] {
+                        for (is_draft, why) in [
+                            (false, None),
+                            (false, Some(held)),
+                            (true, None),
+                            (true, Some(held)),
+                        ] {
+                            let mut s = with(|r| {
+                                r.merge_state = merge_state.into();
+                                r.mergeable = mergeable.into();
+                                r.review_decision = decision.map(Into::into);
+                                r.is_draft = is_draft;
+                                r.behind_by = Some(2);
+                                r.held = why.map(Into::into);
+                            });
+                            s.url = m.url.clone();
+                            s.checks.state = checks;
+                            let r = clean(m, Some(&s), NOW);
+                            clean(m, Some(&s), NOW + QUEUE_SIGNALS_TTL);
+                            assert!(!r.ready || why.is_none(), "{r:?}");
+                            if m.state == PrState::Open && why.is_some() {
+                                assert!(r.details.iter().any(|d| d == held), "{r:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_local_pr_is_labelled_by_what_its_gates_say() {
+    let m = ReviewMember {
+        url: "local:/code/app#1".into(),
+        ..member()
+    };
+    let label = |held: Option<&str>, by_checks: bool, checks: ChecksState| {
+        let mut s = signals(readiness().gated(held.map(Into::into), by_checks));
+        s.url = m.url.clone();
+        s.checks.state = checks;
+        merge_readiness(&m, Some(&s), NOW).label
+    };
+    let held = Some("Not merged: a gate holds it.");
+    for (got, want) in [
+        (label(None, false, ChecksState::Neutral), "Ready to merge"),
+        (label(held, true, ChecksState::Pending), "Checks running"),
+        (
+            label(held, true, ChecksState::Failure),
+            "Checks need attention",
+        ),
+        (
+            label(held, true, ChecksState::Neutral),
+            "Checks need attention",
+        ),
+        // A finding holds it: running checks aren't the reason.
+        (label(held, false, ChecksState::Pending), "Merge held"),
+    ] {
+        assert_eq!(got, want);
+    }
 }

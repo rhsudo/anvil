@@ -1098,6 +1098,7 @@ pub fn readiness(
         behind_by,
         merge_queue: false,
         queue_state: None,
+        held: None,
     }
 }
 

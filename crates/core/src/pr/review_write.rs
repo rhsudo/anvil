@@ -45,6 +45,8 @@ pub struct DraftComment {
 /// The PR as Forgejo has it now.
 pub struct PrNow<'a> {
     pub open: bool,
+    /// A Local PR: what it refuses never names Forgejo.
+    pub local: bool,
     /// The reader wrote it: Forgejo takes only comments from them.
     pub is_author: bool,
     pub head_sha: &'a str,
@@ -125,10 +127,12 @@ pub fn plan_comment(
     check_body(body)?;
     check_pr(pr, seen_head)?;
     if !reply && !on_diff(lines, path, side, line) {
-        return Err(
+        return Err(if pr.local {
+            "This line is outside the current diff. Comment on a line in a changed section."
+        } else {
             "This line is outside Forgejo's current diff. Comment on a line in a changed section."
-                .into(),
-        );
+        }
+        .into());
     }
     Ok(planned(path, side, line, body))
 }
@@ -148,7 +152,12 @@ pub fn plan_review(
     }
     check_pr(pr, seen_head)?;
     if pr.is_author && event != ReviewEvent::Comment {
-        return Err("Forgejo takes only comments on your own PR.".into());
+        return Err(if pr.local {
+            "You can only comment on your own PR."
+        } else {
+            "Forgejo takes only comments on your own PR."
+        }
+        .into());
     }
     if body.trim().is_empty() && drafts.is_empty() && event != ReviewEvent::Approve {
         return Err("Write what the review says, or add comments to it.".into());

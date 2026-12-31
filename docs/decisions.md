@@ -1299,6 +1299,13 @@ database only (Invariant 10). Nothing is written to the repository but the merge
   checks not blocking. A refusal names the first that fails ("Not merged: …"); the sidebar shows it as Merge's reason.
   The checks gate is "Local checks" (below); a head with no workflow files passes saying "No checks ran". The reader
   can pass that gate, and no other, with "Merge anyway" (above).
+- *Readiness comes from the gates* (`Readiness::gated`): the queue's row and the PR page show the refusal Merge would
+  give (`held`, and on the page a lower pull request of its goal), so "Ready to merge" and Merge can't disagree. An
+  approval of an older head doesn't stand (`decision_at`, which the gate, the row and the page all read): the page shows
+  it as dismissed, the conversation as it was given. A Local PR's words never name Forgejo.
+- *What Local can't do is not offered:* `Forge::unsupported` lists it (update and delete the branch, merge when checks
+  succeed, a closing comment, reviewers, assignees, labels, milestone), `PrActions.unsupported` carries it to both
+  layouts, which leave it out, and the server refuses it in words before it writes anything.
 - *No call cycle:* Merge replies off the actor's loop (`Reply::off`), asks Goals, then sends the squash back to the
   actor, which re-checks the state and head before moving the base.
 - *Always sync:* a per-repository switch. After a merge it pushes the base and every open PR's head to each remote,

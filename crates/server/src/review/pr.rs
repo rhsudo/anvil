@@ -427,16 +427,20 @@ fn diff_warning(l: &Loaded) -> String {
         (a + f.additions as u64, d + f.deletions as u64)
     });
     let files = l.files.len() as u64;
+    let who = match l.member.is_local() {
+        true => "Git",
+        false => "Forgejo",
+    };
     if let Some(n) = l.member.changed_file_count
         && n != files
     {
         return format!(
-            "Forgejo reports {n} changed files for this PR, but its diff shows {files}. Some changes may be missing."
+            "{who} reports {n} changed files for this PR, but its diff shows {files}. Some changes may be missing."
         );
     }
     match (l.member.additions, l.member.deletions) {
         (Some(a), Some(d)) if a as i64 - d as i64 != adds as i64 - dels as i64 => format!(
-            "Forgejo reports +{a} −{d} for this PR, but its diff shows +{adds} −{dels}. Some changes may be missing."
+            "{who} reports +{a} −{d} for this PR, but its diff shows +{adds} −{dels}. Some changes may be missing."
         ),
         _ => String::new(),
     }

@@ -8,17 +8,19 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 
 use anvil_core::local::checks::HeadChecks;
-use anvil_core::local::pr::{Gate, GateKind, LocalPrState, MergedBy, refusal};
-use anvil_core::pr::actions::wip_title;
+use anvil_core::local::pr::{Gate, GateKind, LocalPrState, MergedBy, decision_at, refusal};
+use anvil_core::pr::actions::{Field, Kind, Unsupported, wip_title};
 use anvil_core::pr::base_ci::{BaseCi, Merge};
 use anvil_core::pr::review_threads::ReviewComment;
 use anvil_core::pr::review_write::{ReviewEvent, ReviewPlan};
-use anvil_core::queue::signals::{Checks, ChecksState, HeadActors, Readiness, SignalReview};
+use anvil_core::queue::signals::{
+    Checks, ChecksState, HeadActors, QueueSignals, Readiness, SignalReview,
+};
 use anvil_core::workbench::{PrState, ReviewMember, Role, ms_iso};
 
 use super::{
-    ActionSources, BaseRules, Cached, Candidates, Discovered, ForgeError, Found, MergeMethod,
-    PrWrite, Prefs, SummarySources,
+    ActionSources, BaseRules, Cached, Candidates, Discovered, Forge, ForgeError, Found,
+    MergeMethod, PrWrite, Prefs, SummarySources,
 };
 use crate::actors::AppError;
 use crate::local::checks::{self, LocalChecks};
@@ -77,6 +79,10 @@ fn no(what: &str) -> ForgeError {
     ForgeError::Refused(what.to_owned())
 }
 
+fn cannot(what: Unsupported) -> ForgeError {
+    no(what.refusal())
+}
+
 /// The folder a repository key names.
 fn path_of(repo: &str) -> Result<String, ForgeError> {
     parse_key(repo)
@@ -88,8 +94,16 @@ async fn git(path: &str, args: &[&str]) -> Result<String, ForgeError> {
     git_text(path, args).await.map_err(refused)
 }
 
-/// Where the PR's head left its base: what its diff and commits start from.
+/// A finished PR whose head branch was deleted in Git: its page still opens, with no code to show.
+async fn head_gone(pr: &LocalPr) -> bool {
+    pr.state != LocalPrState::Open && prs::branch_sha(&pr.repo, &pr.head).await.is_err()
+}
+
+/// Where the PR's head left its base: what its diff and commits start from. The base itself once the head is gone.
 async fn merge_base(pr: &LocalPr) -> Result<String, ForgeError> {
+    if head_gone(pr).await {
+        return prs::branch_sha(&pr.repo, &pr.base).await.map_err(refused);
+    }
     git(&pr.repo, &["merge-base", &pr.base, &pr.head]).await
 }
 
@@ -138,6 +152,44 @@ fn review_json(r: &StoredReview) -> Value {
         "html_url": "",
     })
 }
+
+/// A review as the queue's signals hold one.
+fn signal_review(pr: &str, r: &StoredReview) -> SignalReview {
+    SignalReview {
+        url: pr.to_owned(),
+        author: LOCAL_ACCOUNT.into(),
+        state: match r.event {
+            ReviewEvent::Approve => "APPROVED",
+            ReviewEvent::RequestChanges => "CHANGES_REQUESTED",
+            ReviewEvent::Comment => "COMMENTED",
+        }
+        .into(),
+        submitted_at: ms_iso(r.at_ms),
+        head_sha: Some(r.head_sha.clone()),
+    }
+}
+
+/// The checks gate alone holds the merge: it is the last, so the first that fails.
+fn checks_hold(gates: &[Gate]) -> Option<&Gate> {
+    gates
+        .iter()
+        .find(|g| !g.passed)
+        .filter(|g| g.kind == GateKind::Checks)
+}
+
+/// What a Local PR can't do.
+const UNSUPPORTED: [Unsupported; 10] = [
+    Unsupported::Action(Kind::UpdateMerge),
+    Unsupported::Action(Kind::UpdateRebase),
+    Unsupported::Action(Kind::DeleteBranch),
+    Unsupported::Action(Kind::AutoMerge),
+    Unsupported::Action(Kind::CancelAutoMerge),
+    Unsupported::Field(Field::Reviewers),
+    Unsupported::Field(Field::Assignees),
+    Unsupported::Field(Field::Labels),
+    Unsupported::Field(Field::Milestone),
+    Unsupported::ClosingComment,
+];
 
 /// A commit as Forgejo lists it, from `git log`'s fields.
 fn commit_json(f: &[&str]) -> Value {
@@ -311,6 +363,49 @@ impl LocalForge {
             .map_err(refused)
     }
 
+    /// What the queue shows of an open PR: its reviews, checks, and what its gates say of the merge.
+    async fn signals(&self, member: &ReviewMember, now: i64) -> Result<QueueSignals, ForgeError> {
+        let (path, number) =
+            parse_pr_url(&member.url).ok_or_else(|| no("This is not a Local PR."))?;
+        let repo = repo_key(&path);
+        let pr = self.get(&repo, number).await?;
+        let (reviews, checks, gates, rules, behind_by) = futures::try_join!(
+            self.reviews(&pr),
+            self.combined_status(&repo, &member.head_sha),
+            self.gates(&pr),
+            self.base_rules(&repo, &pr.base),
+            async { Ok(self.behind_by(member).await) },
+        )?;
+        let given: Vec<_> = reviews
+            .iter()
+            .map(|r| (r.event, r.head_sha.clone()))
+            .collect();
+        // The standing decision is the last review of its kind.
+        let opinions: Vec<SignalReview> = decision_at(&given, &member.head_sha)
+            .and_then(|d| reviews.iter().rev().find(|r| r.event == d))
+            .map(|r| signal_review(&member.url, r))
+            .into_iter()
+            .collect();
+        let latest = reviews.last().map(|r| signal_review(&member.url, r));
+        Ok(QueueSignals {
+            url: member.url.clone(),
+            head_sha: member.head_sha.clone(),
+            checked_at: now,
+            comments: (member.comment_count.unwrap_or(0) + member.review_comment_count.unwrap_or(0))
+                as u32,
+            readiness: Some(
+                self.readiness(member, &opinions, checks.state, rules, behind_by)
+                    .gated(refusal(&gates), checks_hold(&gates).is_some()),
+            ),
+            // Every review is the reader's.
+            mine: Some(latest.clone()),
+            latest_review: Some(latest),
+            opinions: Some(opinions),
+            checks,
+            ..Default::default()
+        })
+    }
+
     fn pull_json(member: &ReviewMember) -> Value {
         json!({
             "number": member.number,
@@ -332,7 +427,7 @@ impl LocalForge {
     }
 }
 
-impl super::Forge for LocalForge {
+impl Forge for LocalForge {
     async fn account(&self) -> Result<String, ForgeError> {
         Ok(LOCAL_ACCOUNT.into())
     }
@@ -367,13 +462,24 @@ impl super::Forge for LocalForge {
         watched: Vec<ReviewMember>,
         _: &HashMap<String, Cached>,
         _: &Prefs,
-        _: i64,
+        now: i64,
     ) -> Result<(Vec<Cached>, Vec<String>), ForgeError> {
-        let prs = watched.into_iter().map(|member| Cached {
-            member,
-            signals: None,
-        });
-        Ok((prs.collect(), vec![]))
+        let (mut prs, mut warnings) = (vec![], vec![]);
+        for member in watched {
+            // A PR whose signals can't be read still lists, without them.
+            let signals = match self.signals(&member, now).await {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    warnings.push(format!(
+                        "Local PR #{} in {}: its status could not be read: {e}",
+                        member.number, member.repo
+                    ));
+                    None
+                }
+            };
+            prs.push(Cached { member, signals });
+        }
+        Ok((prs, warnings))
     }
 
     async fn base_ci(&self, _: &str, _: &[String], _: &[BaseCi], _: i64) -> Vec<BaseCi> {
@@ -434,7 +540,7 @@ impl super::Forge for LocalForge {
             // The local checks learn the new title from the edit, and run.
             PrWrite::Edit(e) | PrWrite::Ready(e) => {
                 if e.assignees.is_some() || e.milestone.is_some() {
-                    return Err(no("Local PRs have no assignees or milestones."));
+                    return Err(cannot(Unsupported::Field(Field::Assignees)));
                 }
                 if e.title.is_some() || e.body.is_some() || e.base.is_some() {
                     self.prs
@@ -481,9 +587,7 @@ impl super::Forge for LocalForge {
                 }
                 if when_checks_succeed {
                     // shortcut: no auto-merge on Local yet; edb96a4d merges a Local PR when its checks pass.
-                    return Err(no(
-                        "Local PRs can't merge when checks succeed yet: merge it once they pass.",
-                    ));
+                    return Err(cannot(Unsupported::Action(Kind::AutoMerge)));
                 }
                 if delete_branch {
                     return Err(no(
@@ -508,33 +612,36 @@ impl super::Forge for LocalForge {
                     .map(drop)
             }
             PrWrite::CancelAutoMerge => {
-                return Err(no("Local PRs have no auto-merge."));
+                return Err(cannot(Unsupported::Action(Kind::CancelAutoMerge)));
             }
             PrWrite::Update(_) => {
-                return Err(no(
-                    "Update the head branch in Git: merge or rebase its base into it.",
-                ));
+                return Err(cannot(Unsupported::Action(Kind::UpdateMerge)));
             }
             PrWrite::Comment(_) => {
-                return Err(no(
-                    "Local PRs keep no conversation comments yet: post a review instead.",
-                ));
+                return Err(cannot(Unsupported::ClosingComment));
             }
             PrWrite::RequestReviewers(_) | PrWrite::RemoveReviewers(_) => {
-                return Err(no("Local PRs have no reviewers but you."));
+                return Err(cannot(Unsupported::Field(Field::Reviewers)));
             }
             PrWrite::AddLabels(_) | PrWrite::RemoveLabel(_) => {
-                return Err(no("Local PRs have no labels."));
+                return Err(cannot(Unsupported::Field(Field::Labels)));
             }
             PrWrite::DeleteBranch { .. } => {
-                return Err(no("Delete a Local PR's head branch in Git."));
+                return Err(cannot(Unsupported::Action(Kind::DeleteBranch)));
             }
         };
         sent.map_err(refused)
     }
 
+    fn unsupported(&self) -> &'static [Unsupported] {
+        &UNSUPPORTED
+    }
+
     async fn pull_diff(&self, repo: &str, number: u64) -> Result<String, ForgeError> {
         let pr = self.get(repo, number).await?;
+        if head_gone(&pr).await {
+            return Ok(String::new());
+        }
         let from = merge_base(&pr).await?;
         let head = prs::branch_sha(&pr.repo, &pr.head).await.map_err(refused)?;
         crate::local::diff(&pr.repo, &[from, head])
@@ -544,6 +651,9 @@ impl super::Forge for LocalForge {
 
     async fn pull_commits(&self, repo: &str, number: u64) -> Result<Vec<Value>, ForgeError> {
         let pr = self.get(repo, number).await?;
+        if head_gone(&pr).await {
+            return Ok(vec![]);
+        }
         let from = merge_base(&pr).await?;
         commits(&pr.repo, &format!("{from}..refs/heads/{}", pr.head)).await
     }
@@ -757,14 +867,22 @@ impl super::Forge for LocalForge {
                 "archived": false,
                 "default_branch": default,
             }),
-            reviews: reviews.iter().map(review_json).collect(),
+            reviews: reviews
+                .iter()
+                .map(|r| {
+                    let mut v = review_json(r);
+                    // An approval of an older head no longer stands, as the gate reads it.
+                    v["dismissed"] = json!(
+                        pr.state == LocalPrState::Open
+                            && r.event == ReviewEvent::Approve
+                            && r.head_sha != member.head_sha
+                    );
+                    v
+                })
+                .collect(),
             timeline: vec![],
             held: refusal(&gates),
-            skips: gates
-                .iter()
-                .find(|g| !g.passed)
-                .filter(|g| g.kind == GateKind::Checks)
-                .map(|g| format!("Only the checks hold it: {}.", g.says)),
+            skips: checks_hold(&gates).map(|g| format!("Only the checks hold it: {}.", g.says)),
         })
     }
 
@@ -801,13 +919,12 @@ impl super::Forge for LocalForge {
         Ok(git(&path_of(repo)?, &["merge-base", &base, sha]).await.ok())
     }
 
-    /// What the queue and the PR page show of the gates they can see: approval and WIP. The actor's gates decide the
-    /// merge.
+    /// The PR as Git and the reviews have it. The gates decide its merge state: `Readiness::gated`.
     fn readiness(
         &self,
         member: &ReviewMember,
         opinions: &[SignalReview],
-        checks: ChecksState,
+        _: ChecksState,
         _: BaseRules,
         behind_by: Option<u32>,
     ) -> Readiness {
@@ -820,11 +937,7 @@ impl super::Forge for LocalForge {
             "REVIEW_REQUIRED"
         };
         let (mergeable, merge_state) = match member.mergeable {
-            Some(true) if member.is_draft || review_decision != "APPROVED" => {
-                ("MERGEABLE", "BLOCKED")
-            }
-            Some(true) if checks == ChecksState::Failure => ("MERGEABLE", "UNSTABLE"),
-            Some(true) => ("MERGEABLE", "CLEAN"),
+            Some(true) => ("MERGEABLE", "BLOCKED"),
             Some(false) => ("CONFLICTING", "DIRTY"),
             None => ("UNKNOWN", "UNKNOWN"),
         };
@@ -844,6 +957,7 @@ impl super::Forge for LocalForge {
             behind_by,
             merge_queue: false,
             queue_state: None,
+            held: None,
         }
     }
 
@@ -961,7 +1075,7 @@ mod tests {
     use anvil_core::pr::commits::commits_from_forgejo;
 
     use super::*;
-    use crate::forge::{Forge, RepoForge, forge_for};
+    use crate::forge::{RepoForge, forge_for};
 
     fn git(dir: &Path, args: &[&str]) -> String {
         let out = Command::new("git")

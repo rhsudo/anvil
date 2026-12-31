@@ -3,6 +3,7 @@
 import { ConnectError } from '@connectrpc/connect';
 import { pr } from '#lib/api.ts';
 import { prParams } from '#lib/links.ts';
+import { localPr } from '#lib/prLinks.ts';
 import type { PrActions } from '../../client/anvil/v1/pr_pb.ts';
 import type { PullRequest } from '../../client/anvil/v1/queue_pb.ts';
 import { MergeForm } from './actions.svelte.ts';
@@ -12,10 +13,12 @@ export class QuickMerge {
 	#actions = $state<PrActions>();
 	readonly #ref = $derived.by(() => {
 		const m = this.#member();
+		const local = localPr(m.url);
+		if (local) return { owner: '', repo: '', index: m.number, local: { path: local.path, mode: '', base: '' } };
 		const p = prParams(m.repo, m.number);
 		return { owner: p.owner, repo: p.repo, index: m.number };
 	});
-	/** Why it cannot merge now: Forgejo's reason, or the read that failed. */
+	/** Why it cannot merge now: the forge's reason, or the read that failed. */
 	note = $state('');
 	noting = $state(false);
 	/** What the PR allows is being read. */

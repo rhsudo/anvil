@@ -38,7 +38,7 @@
 {:else}
 	<Title page="{p.title} · #{p.number}" />
 	{#if !reading}<TopBar sub="{view.state} · {p.repo} · +{p.additions} −{p.deletions} · {files.length} {files.length === 1 ? 'file' : 'files'}">
-		<button type="button" class={phone.iconBtn} aria-label="More actions" aria-haspopup="dialog" onclick={() => (menu = true)}><Icon name="more" size={22} /></button>
+		{#if !view.actions.none}<button type="button" class={phone.iconBtn} aria-label="More actions" aria-haspopup="dialog" onclick={() => (menu = true)}><Icon name="more" size={22} /></button>{/if}
 	</TopBar>{/if}
 	<div class="flex h-full min-h-0 flex-col">
 		{#if !reading}

@@ -105,11 +105,19 @@ pub fn merge_readiness(
             false,
         );
     }
+    let local = member.is_local();
     let (Some(status), Some(snapshot)) = (status, snapshot) else {
         return result(
             "Readiness unknown",
             Tone::Muted,
-            vec!["Forgejo merge requirements have not been checked for this revision.".into()],
+            vec![
+                if local {
+                    "What the merge needs has not been checked for this revision."
+                } else {
+                    "Forgejo merge requirements have not been checked for this revision."
+                }
+                .into(),
+            ],
             false,
             false,
         );
@@ -122,7 +130,8 @@ pub fn merge_readiness(
     };
     let mut details: Vec<String> = vec![];
     let conflicts = has_merge_conflicts(status);
-    let update_required = status.merge_state == "BEHIND";
+    // A Local PR never has to be up to date: it is squashed onto its base as it is.
+    let update_required = status.merge_state == "BEHIND" && !local;
     let decision = status.review_decision.as_deref();
     let checks = snapshot.checks.state;
     if conflicts {
@@ -147,13 +156,16 @@ pub fn merge_readiness(
             "Required approvals are missing or no longer apply to the current changes.".into(),
         );
     }
-    if checks == ChecksState::Failure {
+    if let Some(held) = &status.held {
+        details.push(held.clone());
+    }
+    if checks == ChecksState::Failure && !local {
         details.push(
             "Some checks are failing. Open Forgejo to see which checks are required for merging."
                 .into(),
         );
     }
-    if checks == ChecksState::Pending {
+    if checks == ChecksState::Pending && !local {
         details.push("Some checks are still running or waiting to start.".into());
     }
     if let Some(behind) = status
@@ -164,11 +176,13 @@ pub fn merge_readiness(
             "Behind {base} by {behind} commit{}",
             if behind == 1 { "" } else { "s" }
         );
-        details.push(if MERGE_ALLOWED.contains(&status.merge_state.as_str()) {
-            format!("{text}; updating is optional for merging.")
-        } else {
-            format!("{text}. Forgejo hasn’t said whether it must be updated.")
-        });
+        details.push(
+            if local || MERGE_ALLOWED.contains(&status.merge_state.as_str()) {
+                format!("{text}; updating is optional for merging.")
+            } else {
+                format!("{text}. Forgejo hasn’t said whether it must be updated.")
+            },
+        );
     }
     let with = |extra: &str| [details.clone(), vec![extra.to_string()]].concat();
     if conflicts {
@@ -191,6 +205,24 @@ pub fn merge_readiness(
     }
     if decision == Some("REVIEW_REQUIRED") {
         return result("Approval required", Tone::Warning, details, false, false);
+    }
+    if local {
+        return if status.held.is_some() {
+            let label = match (status.merge_state.as_str(), checks) {
+                ("UNSTABLE", ChecksState::Pending) => "Checks running",
+                ("UNSTABLE", _) => "Checks need attention",
+                _ => "Merge held",
+            };
+            result(label, Tone::Warning, details, false, false)
+        } else if status.merge_state == "CLEAN" && status.mergeable == "MERGEABLE" {
+            let ready = with("Nothing holds the merge of this revision.");
+            result("Ready to merge", Tone::Success, ready, true, false)
+        } else {
+            let unknown = with(
+                "Anvil has not finished checking what the merge needs. Refresh status shortly.",
+            );
+            result("Readiness unknown", Tone::Muted, unknown, false, false)
+        };
     }
     if let Some(queue) = &status.queue_state {
         let text = format!(

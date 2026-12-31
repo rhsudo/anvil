@@ -20,6 +20,7 @@
 		milestone = '',
 		editing = '',
 		editBlocked = {},
+		unsupported = [],
 		head = '',
 		base = '',
 		updated = '',
@@ -48,6 +49,8 @@
 		editing?: InspectorField | '';
 		/** Why a field cannot be edited now; its Edit is disabled with that reason. */
 		editBlocked?: Partial<Record<InspectorField, string>>;
+		/** What this PR's forge doesn't have, by name: such a field is left out, but reviewers stay, without Edit. */
+		unsupported?: string[];
 		head?: string;
 		base?: string;
 		updated?: string;
@@ -82,14 +85,14 @@
 	{@const why = editBlocked[field]}
 	<div class="mb-2 flex items-center">
 		<h3 class="{inspLabel} m-0">{title}</h3>
-		<button
+		{#if !unsupported.includes(field)}<button
 			type="button"
 			class="ml-auto {small} text-muted-foreground hover:text-foreground disabled:text-[var(--ds-meta)]"
 			disabled={!!why}
 			title={why}
 			aria-expanded={editing === field}
 			onclick={() => onEdit?.(field)}>Edit</button
-		>
+		>{/if}
 	</div>
 {/snippet}
 
@@ -118,7 +121,7 @@
 			{#if notice}<div class="mt-2 flex flex-col gap-1 {small}">{@render notice()}</div>{/if}
 		</div>
 
-		<div class={inspSection}>
+		{#if actions.length || confirming}<div class={inspSection}>
 			<h3 class={inspHeading}>Actions</h3>
 			{#if confirming && confirm}
 				{@render confirm()}
@@ -137,7 +140,7 @@
 					{/each}
 				</div>
 			{/if}
-		</div>
+		</div>{/if}
 
 		<div class={inspSection} data-testid="reviewers">
 			{@render heading('reviewers', 'Reviewers')}
@@ -155,15 +158,15 @@
 			{@render pick('reviewers')}
 		</div>
 
-		<div class={inspSection} data-testid="assignees">
+		{#if !unsupported.includes('assignees')}<div class={inspSection} data-testid="assignees">
 			{@render heading('assignees', 'Assignees')}
 			<div class={stackList}>
 				{#each assignees as login (login)}<div class="{stackRow} font-mono">{login}</div>{:else}<div class="{small} text-muted-foreground">No one</div>{/each}
 			</div>
 			{@render pick('assignees')}
-		</div>
+		</div>{/if}
 
-		<div class={inspSection} data-testid="labels">
+		{#if !unsupported.includes('labels')}<div class={inspSection} data-testid="labels">
 			{@render heading('labels', 'Labels')}
 			<div class="flex flex-wrap gap-1">
 				{#each labels as label (label.name)}<Tag dot={label.color ? `#${label.color}` : 'var(--color-info)'}>{label.name}</Tag>{:else}<span
@@ -171,13 +174,13 @@
 					>{/each}
 			</div>
 			{@render pick('labels')}
-		</div>
+		</div>{/if}
 
-		<div class={inspSection} data-testid="milestone">
+		{#if !unsupported.includes('milestone')}<div class={inspSection} data-testid="milestone">
 			{@render heading('milestone', 'Milestone')}
 			<div class="{small} {milestone ? 'text-foreground/85' : 'text-muted-foreground'}">{milestone || 'None'}</div>
 			{@render pick('milestone')}
-		</div>
+		</div>{/if}
 
 		{#if head || base || updated || unread || meta}
 			<div class={inspSection}>

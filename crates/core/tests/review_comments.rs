@@ -45,6 +45,7 @@ fn only_lines_of_the_patch_take_a_comment_on_their_side() {
 fn pr(head: &str) -> PrNow<'_> {
     PrNow {
         open: true,
+        local: false,
         is_author: false,
         head_sha: head,
     }
@@ -218,6 +219,13 @@ fn a_review_needs_words_unless_it_approves_and_the_author_only_comments() {
     assert!(plan_review(ReviewEvent::Approve, "", &[], "head", &mine, &l).is_err());
     assert!(plan_review(ReviewEvent::RequestChanges, "No", &[], "head", &mine, &l).is_err());
     assert!(plan_review(ReviewEvent::Comment, "Note", &[], "head", &mine, &l).is_ok());
+    // A Local PR is refused in Anvil's name.
+    let local = PrNow {
+        local: true,
+        ..mine
+    };
+    let why = plan_review(ReviewEvent::Approve, "", &[], "head", &local, &l).unwrap_err();
+    assert_eq!(why, "You can only comment on your own PR.");
     // An empty draft stops the review.
     assert!(
         plan_review(

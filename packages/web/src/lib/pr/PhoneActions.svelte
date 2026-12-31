@@ -79,7 +79,7 @@
 </PhoneMergeSheet>
 
 <PhoneSheet title="Close #{form.number} without merging?" flush bind:open={does.closing}>
-	<PhoneTextField label="Closing comment" multiline placeholder="Why close it? (optional)" bind:value={does.comment} />
+	{#if does.takesComment}<PhoneTextField label="Closing comment" multiline placeholder="Why close it? (optional)" bind:value={does.comment} />{/if}
 	<div class="px-4 pt-3">
 		{#if does.error}<p role="alert" class="{alert} pb-2">{does.error}</p>{/if}
 		<button type="button" class="{phone.btn('danger')} w-full" disabled={!!people.busy} onclick={press(does.close)}>Close pull request</button>

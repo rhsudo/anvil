@@ -110,6 +110,7 @@ pub fn pr_review_status(
         .unwrap_or_default();
     let state = status.map(|s| s.state.as_str());
     use ReviewStatusKind as K;
+    let local = member.is_local();
     if member.merged || state == Some("MERGED") {
         return result(
             K::Merged,
@@ -140,7 +141,12 @@ pub fn pr_review_status(
                 K::Checking,
                 "Checking review status".into(),
                 Tone::Muted,
-                "Waiting for Forgejo’s review decision for the current revision.".into(),
+                if local {
+                    "Reading your review of the current revision."
+                } else {
+                    "Waiting for Forgejo’s review decision for the current revision."
+                }
+                .into(),
             )
         } else {
             result(
@@ -153,6 +159,11 @@ pub fn pr_review_status(
     };
     if let Some((kind, label, tone)) = decided {
         let details = match kind {
+            K::Approved if local => {
+                "You approved this revision. What else holds the merge is on its page."
+            }
+            K::ChangesRequested if local => "You requested changes on this PR.",
+            _ if local => "This revision needs your approval.",
             K::Approved => {
                 "Forgejo reports this PR approved. Checks and merge requirements are evaluated separately."
             }
@@ -166,9 +177,22 @@ pub fn pr_review_status(
             K::Unknown,
             "Review status unknown".into(),
             Tone::Muted,
-            format!(
-                "Forgejo reported a review decision Anvil does not recognize ({other}). Check the PR on Forgejo."
-            ),
+            if local {
+                format!("Anvil does not recognize this review decision ({other}).")
+            } else {
+                format!(
+                    "Forgejo reported a review decision Anvil does not recognize ({other}). Check the PR on Forgejo."
+                )
+            },
+        );
+    }
+    // A Local PR's readiness always has a decision; without one, nothing is known of its reviews.
+    if local {
+        return result(
+            K::Unknown,
+            "Not reviewed".into(),
+            Tone::Muted,
+            "No review decision on the current revision.".into(),
         );
     }
     // No review decision: say who approved the current commit, else what the rules ask for when Forgejo allows the merge.

@@ -154,6 +154,7 @@ pub fn signals(pr: &ReviewMember, o: Opts) -> QueueSignals {
             behind_by: Some(0),
             merge_queue: false,
             queue_state: None,
+            held: None,
         }),
         ..Default::default()
     }

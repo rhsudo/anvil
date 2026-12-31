@@ -90,6 +90,13 @@ pub struct ReviewMember {
     pub deletions: Option<u64>,
 }
 
+impl ReviewMember {
+    /// Whether the PR is a Local one: its url is `local:<main checkout>#<number>`.
+    pub fn is_local(&self) -> bool {
+        self.url.starts_with("local:")
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SubjectKind {
