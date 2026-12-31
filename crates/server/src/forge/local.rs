@@ -607,8 +607,6 @@ impl Forge for LocalForge {
                     .await
                     .map_err(prs::down)
                     .and_then(|r| r)
-                    // shortcut: an "always sync" push that failed is not shown; the merge stands, and the reader
-                    // pushes. Show it once the PR page has a place for it.
                     .map(drop)
             }
             PrWrite::CancelAutoMerge => {
@@ -857,6 +855,15 @@ impl Forge for LocalForge {
             LocalPrState::Open => self.gates(&pr).await?,
             _ => vec![],
         };
+        let failed_pushes = match pr.state {
+            LocalPrState::Merged => {
+                let repo = pr.repo.clone();
+                let failed = self.prs.send(prs::FailedPushes { repo }).await;
+                let failed = failed.map_err(prs::down).and_then(|r| r).map_err(refused)?;
+                failed.into_iter().filter(|f| f.base == pr.base).collect()
+            }
+            _ => vec![],
+        };
         Ok(ActionSources {
             pull,
             repo: json!({
@@ -883,6 +890,7 @@ impl Forge for LocalForge {
             timeline: vec![],
             held: refusal(&gates),
             skips: checks_hold(&gates).map(|g| format!("Only the checks hold it: {}.", g.says)),
+            failed_pushes,
         })
     }
 

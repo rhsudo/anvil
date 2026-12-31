@@ -1309,7 +1309,12 @@ database only (Invariant 10). Nothing is written to the repository but the merge
 - *No call cycle:* Merge replies off the actor's loop (`Reply::off`), asks Goals, then sends the squash back to the
   actor, which re-checks the state and head before moving the base.
 - *Always sync:* a per-repository switch. After a merge it pushes the base and every open PR's head to each remote,
-  never forced; each remote's result is returned with the merge, not logged.
+  never forced; each remote's result is returned with the merge, not logged. A failed push never fails the merge: the
+  `LocalPrs` actor keeps it in `local_pr_failed_pushes` (migration 0106), a row per repository, remote and base branch
+  that didn't get there, with Git's reason. The merged PR's page shows it with "Push again", the Local page beside its
+  remote. The row goes once a push gets that base to that remote: every sync and every push on request also sends the
+  bases that failed, so one that isn't the default branch gets there too. A base Git took while it refused an open PR's
+  head isn't a failed push.
 - *The queue:* syncs every configured forge, Local first. Local PRs list with no sign-in; a Forgejo failure (or no
   sign-in) leaves them listed with the failure as a warning ("Forgejo: …"). With no Local PR, the queue pauses as before.
 - *Limits:* `push_branch`, rerunning one job, merging when checks succeed, labels and assignees are Forgejo-only, and

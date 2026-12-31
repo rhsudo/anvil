@@ -213,6 +213,8 @@ pub struct ActionSources {
     pub held: Option<String>,
     /// Its checks, in words, when they alone hold the merge and the reader may merge past them (Local's).
     pub skips: Option<String>,
+    /// The remotes a merged PR's base didn't reach (Local's).
+    pub failed_pushes: Vec<crate::local::prs::FailedPush>,
 }
 
 /// What the pickers offer: people who can review, people who can be assigned, labels and open milestones.

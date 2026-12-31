@@ -1269,6 +1269,7 @@ pub async fn action_sources(
         timeline: json_list(timeline),
         held: None,
         skips: None,
+        failed_pushes: vec![],
     })
 }
 

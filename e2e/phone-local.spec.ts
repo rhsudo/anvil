@@ -323,9 +323,11 @@ test('a repository is pushed and set to always sync', async ({ page }) => {
 	await expect(sync).toBeEnabled();
 	await page.reload();
 	await expect(sync).toBeChecked();
+	// So is the push that failed.
+	await expect(page.getByRole('alert')).toContainText("main didn't reach two");
 	await page.route('**/anvil.v1.LocalService/SetAlwaysSync', (r) => r.fulfill({ status: 500, json: { code: 'internal', message: 'The disk is full.' } }));
 	await sync.tap();
-	await expect(page.getByRole('alert')).toContainText('The disk is full.');
+	await expect(page.getByRole('alert').filter({ hasText: 'The disk is full.' })).toBeVisible();
 	await expect(sync).toBeChecked();
 	// The star is this page's too.
 	await star(page, basename(path)).tap();

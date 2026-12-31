@@ -6,6 +6,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { expect, test } from './anvil.ts';
 import { back, fits, ok, title } from './phone.ts';
+import { origin } from './remote.ts';
 import { scratch } from './scratch.ts';
 import { forgejoWords } from './words.ts';
 
@@ -323,4 +324,50 @@ test('merge anyway: a Local PR whose job has no image here merges with the reaso
 	const timeline = page.getByRole('list', { name: 'Timeline' });
 	await expect(timeline).toContainText('a job needs runs-on macos-14');
 	await expect(timeline).toContainText('It passed on my Mac.');
+});
+
+test('a failed sync shows on the merged PR and Push again clears it', async ({ page }) => {
+	const { dir, git } = repo();
+	git('checkout', '-q', 'main');
+	const remote = origin(dir);
+	remote.refuse('closed for today');
+	await ok(page, 'LocalService/AddRepo', { path: dir });
+	const { path, number } = await ok(page, 'LocalService/CreateLocalPr', { path: dir, head: 'feature', base: 'main', title: 'Ship it to origin', body: '' });
+	const href = `/local/pr?${new URLSearchParams({ path, n: String(number) })}`;
+	await ok(page, 'LocalService/SetAlwaysSync', { path, always: true });
+	await ok(page, 'PrService/SubmitReview', { pr: { local: { path }, index: number }, event: 'approve', body: '', headSha: git('rev-parse', 'feature').trim() });
+
+	// The merge stands, and the page says what didn't arrive, after a reload too.
+	await page.goto(href);
+	const merge = button(page, 'Merge…');
+	await expect(merge).toBeEnabled({ timeout: 30_000 });
+	await merge.tap();
+	await sheet(page).getByRole('button', { name: 'Confirm merge' }).tap();
+	await expect(page.locator('header')).toContainText('merged');
+	const failed = page.getByTestId('failed-push');
+	await expect(failed).toContainText("main didn't reach origin");
+	await expect(failed).toContainText('closed for today');
+	await fits(page, 'a failed push');
+	await page.reload();
+	await expect(failed).toContainText('closed for today');
+
+	// The Local page says it beside the remote.
+	const local = `/local?${new URLSearchParams({ repo: path })}`;
+	await page.goto(local);
+	const goes = page.getByTestId('remotes');
+	await expect(goes.getByText(/main didn't reach origin: .*closed for today/)).toBeVisible();
+
+	// Refused again, the new reason shows; taken, it goes.
+	await page.goto(href);
+	remote.refuse('still closed');
+	await failed.getByRole('button', { name: 'Push again to origin' }).tap();
+	await expect(failed).toContainText('still closed');
+	expect(remote.head('main')).toBe('');
+	remote.refuse('');
+	await failed.getByRole('button', { name: 'Push again to origin' }).tap();
+	await expect(failed).toHaveCount(0);
+	expect(remote.head('main')).toBe(git('rev-parse', 'main').trim());
+	await page.goto(local);
+	await expect(goes).toBeVisible();
+	await expect(goes.getByText(/didn't reach/)).toHaveCount(0);
 });

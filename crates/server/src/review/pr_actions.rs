@@ -306,6 +306,13 @@ fn answer(now: &Now, repo: &str) -> pb::PrActions {
             .iter()
             .map(|u| u.name().to_string())
             .collect(),
+        failed_pushes: now
+            .sources
+            .failed_pushes
+            .iter()
+            .cloned()
+            .map(failed_push)
+            .collect(),
         ..Default::default()
     }
 }
@@ -319,6 +326,15 @@ pub fn label(l: &Value) -> pb::PrLabel {
             .unwrap_or_default()
             .trim_start_matches('#')
             .into(),
+        ..Default::default()
+    }
+}
+
+pub fn failed_push(f: crate::local::prs::FailedPush) -> pb::FailedPush {
+    pb::FailedPush {
+        remote: f.remote,
+        base: f.base,
+        error: f.why,
         ..Default::default()
     }
 }

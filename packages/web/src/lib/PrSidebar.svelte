@@ -65,6 +65,12 @@
 	{/snippet}
 	{#snippet notice()}
 		{#if actions?.autoMergeScheduled}<p class="m-0 text-[var(--color-info)]">Merges when its checks succeed.</p>{/if}
+		{#each actions?.failedPushes ?? [] as f (f.remote)}
+			<div class="flex flex-col items-start gap-1" data-testid="failed-push">
+				<p role="alert" class="m-0 text-[var(--ds-danger)] [overflow-wrap:anywhere]">{f.base} didn't reach {f.remote}: {f.error}</p>
+				<button type="button" class={btn()} disabled={!!busy} aria-label="Push again to {f.remote}" onclick={press(() => does.pushAgain(f.remote))}>Push again</button>
+			</div>
+		{/each}
 		{#if error}<p role="alert" class="m-0 text-[var(--ds-danger)]">{error}</p>{/if}
 	{/snippet}
 	{#snippet picker(field: InspectorField)}

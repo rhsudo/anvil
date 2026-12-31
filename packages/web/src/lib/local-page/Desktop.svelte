@@ -141,6 +141,9 @@
 						{#each page.pushed[r.path] ?? [] as p (p.remote)}
 							{#if p.error}<Banner tone="danger" icon="alert">{p.remote}: {p.error}</Banner>{:else}<Banner tone="info" icon="check">Pushed to {p.remote}</Banner>{/if}
 						{/each}
+						{#each page.failedPushes(r) as f (`${f.remote} ${f.base}`)}
+							<Banner tone="danger" icon="alert">{f.base} didn't reach {f.remote}: {f.error}</Banner>
+						{/each}
 						{@render newSession(`repo:${r.path}`, r.path)}
 						{#if starting === `pr:${r.path}`}
 							<form class="flex flex-col gap-1.5 border-b border-[var(--ds-line)] bg-card p-3" aria-label="Open a Local PR in {r.name}" onsubmit={press(() => createPr(r))}>

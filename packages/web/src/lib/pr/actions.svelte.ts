@@ -2,7 +2,7 @@
 // cannot run now, and the merge's form (the Overview's quick Merge has one of its own). Every action waits for the
 // forge, then shows the PR as it is after.
 import { ConnectError } from '@connectrpc/connect';
-import { pr } from '#lib/api.ts';
+import { local, pr } from '#lib/api.ts';
 import { comments } from '#lib/comments.svelte.ts';
 import { fileViewed, type PrRef } from '#lib/review.svelte.ts';
 import type { PrActions } from '../../client/anvil/v1/pr_pb.ts';
@@ -189,6 +189,23 @@ export class Actions {
 		else await this.#run(kind);
 	};
 	readonly close = () => this.#run('close', this.comment);
+
+	/** Pushes a merged Local PR's repository to `remote` again, then reads the PR: a push that fails again says why there. */
+	readonly pushAgain = async (remote: string) => {
+		const { prRef, people } = this.#view;
+		if (people.busy || !prRef.local) return;
+		people.busy = 'push';
+		people.error = this.error = '';
+		try {
+			await local.pushRepo({ path: prRef.local.path, remotes: [remote] });
+			const { actions } = await pr.getPrActions({ pr: prRef });
+			if (prRef === this.#view.prRef) people.actions = actions;
+		} catch (e) {
+			if (prRef === this.#view.prRef) this.error = ConnectError.from(e).rawMessage;
+		} finally {
+			if (prRef === this.#view.prRef) people.busy = '';
+		}
+	};
 
 	async #run(kind: string, comment = '') {
 		const { prRef, people, p } = this.#view;

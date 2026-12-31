@@ -22,6 +22,16 @@ impl LocalSvc {
             .map_err(app_error)?;
         for r in &mut repos {
             r.always_sync = synced.contains(&r.path);
+            let repo = r.path.clone();
+            r.failed_pushes = self
+                .local_prs
+                .send(crate::local::prs::FailedPushes { repo })
+                .await
+                .map_err(unavailable)?
+                .map_err(app_error)?
+                .into_iter()
+                .map(crate::review::pr_actions::failed_push)
+                .collect();
             // A repository Git can't read has no home to name.
             if let Ok(crate::local::issues::PrHome::Forgejo(repo)) =
                 crate::local::issues::pr_home(&self.forges, &r.path).await

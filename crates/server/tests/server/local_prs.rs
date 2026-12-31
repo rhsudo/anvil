@@ -1273,3 +1273,151 @@ async fn lost_merge_of_pr_12_is_not_pr_1s() {
         assert_eq!(s.get(1).await.state, LocalPrState::Open, "{says}");
     }
 }
+
+/// Makes a bare remote refuse every push, saying `why`; nothing said, it takes them again.
+fn refuse(bare: &Path, why: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let hook = bare.join("hooks/pre-receive");
+    if why.is_empty() {
+        return std::fs::remove_file(hook).unwrap();
+    }
+    std::fs::create_dir_all(bare.join("hooks")).unwrap();
+    std::fs::write(&hook, format!("#!/bin/sh\necho '{why}' >&2\nexit 1\n")).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// What the actor keeps: each remote and the base that didn't reach it.
+async fn failed(s: &Setup) -> Vec<(String, String)> {
+    let kept = s
+        .prs()
+        .send(anvil_server::local::prs::FailedPushes { repo: s.path() })
+        .await
+        .unwrap()
+        .unwrap();
+    for f in &kept {
+        assert!(f.why.contains("closed for today"), "{f:?}");
+    }
+    kept.into_iter().map(|f| (f.remote, f.base)).collect()
+}
+
+#[tokio::test]
+async fn a_failed_sync_is_kept_until_a_push_to_that_remote_works() {
+    let mut s = setup().await;
+    let one = bare(&s, "one");
+    let two = bare(&s, "two");
+    let row = |remote: &str, base: &str| (remote.to_string(), base.to_string());
+    refuse(&two, "closed for today");
+    // `release` isn't the default branch: only a merge into it, or a kept failure, sends it.
+    git(&s.repo, &["branch", "release"]);
+    s.create("feature", "release").await.unwrap();
+    always(&s, true).await;
+    s.approve(1).await;
+    let m = s.merged(1).await.unwrap();
+    assert_eq!(s.get(1).await.state, LocalPrState::Merged);
+    assert_eq!(git(&one, &["rev-parse", "release"]), m.sha);
+    assert_eq!(failed(&s).await, [row("two", "release")]);
+    s.restart().await;
+    assert_eq!(failed(&s).await, [row("two", "release")]);
+
+    // The point of contact's merge, into another base.
+    other_pr(&s).await;
+    s.prs()
+        .send(anvil_server::local::prs::Merge {
+            contact_merges: true,
+            skip_checks: None,
+            repo: s.path(),
+            number: 2,
+            head_sha: String::new(),
+            title: String::new(),
+            message: String::new(),
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        failed(&s).await,
+        [row("two", "main"), row("two", "release")]
+    );
+
+    // A push that works to the other remote clears nothing, nor does one refused again.
+    assert!(push(&s, &["one"]).await[0].1.is_ok());
+    assert!(push(&s, &["two"]).await[0].1.is_err());
+    assert_eq!(failed(&s).await.len(), 2);
+
+    // A remote that is gone isn't listed.
+    git(&s.repo, &["remote", "rename", "two", "away"]);
+    assert!(failed(&s).await.is_empty());
+    git(&s.repo, &["remote", "rename", "away", "two"]);
+
+    refuse(&two, "");
+    assert_eq!(push(&s, &["two"]).await, [("two".to_string(), Ok(()))]);
+    assert_eq!(git(&two, &["rev-parse", "release"]), m.sha);
+    assert_eq!(git(&two, &["rev-parse", "main"]), s.rev("main"));
+    assert!(failed(&s).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_base_that_arrived_is_not_kept_when_only_a_head_was_refused() {
+    let s = setup().await;
+    let o = origin(&s);
+    s.create("feature", "main").await.unwrap();
+    other_pr(&s).await;
+    // The remote's `other` holds a commit this repository's doesn't: that branch alone is refused.
+    let theirs = git(&s.repo, &["commit-tree", "-m", "theirs", "main^{tree}"]);
+    git(
+        &s.repo,
+        &[
+            "push",
+            "-q",
+            "origin",
+            &format!("{theirs}:refs/heads/other"),
+        ],
+    );
+    always(&s, true).await;
+    s.approve(1).await;
+    let m = s.merged(1).await.unwrap();
+    assert!(m.synced.unwrap()[0].1.is_err());
+    assert_eq!(git(&o, &["rev-parse", "main"]), m.sha);
+    assert!(failed(&s).await.is_empty());
+}
+
+#[tokio::test]
+async fn api_a_merged_pr_and_its_repository_name_the_failed_push() {
+    let s = setup().await;
+    let o = bare(&s, "origin");
+    refuse(&o, "closed for today");
+    api_pr(&s).await;
+    s.ok("LocalService/AddRepo", json!({"path": s.path()}))
+        .await;
+    always(&s, true).await;
+    s.api_approve().await;
+    assert!(s.actions().await["failedPushes"].is_null());
+    let merge = json!({"pr": s.pr_ref(1), "kind": "merge", "headSha": s.rev("feature"), "method": "squash"});
+    let v = s.ok("PrService/RunPrAction", merge).await;
+    // The merge's own answer has it, and so does a later read.
+    for a in [v["actions"].clone(), s.actions().await] {
+        assert_eq!(a["state"], "merged", "{a}");
+        let f = &a["failedPushes"];
+        assert_eq!(f.as_array().unwrap().len(), 1, "{a}");
+        assert_eq!(
+            (&f[0]["remote"], &f[0]["base"]),
+            (&json!("origin"), &json!("main"))
+        );
+        assert!(
+            f[0]["error"].as_str().unwrap().contains("closed for today"),
+            "{f}"
+        );
+    }
+    let repos = s.ok("LocalService/GetLocal", json!({})).await;
+    assert_eq!(
+        repos["repos"][0]["failedPushes"][0]["base"], "main",
+        "{repos}"
+    );
+
+    refuse(&o, "");
+    let push = json!({"path": s.path(), "remotes": ["origin"]});
+    s.ok("LocalService/PushRepo", push).await;
+    assert!(s.actions().await["failedPushes"].is_null());
+    let repos = s.ok("LocalService/GetLocal", json!({})).await;
+    assert!(repos["repos"][0]["failedPushes"].is_null(), "{repos}");
+}

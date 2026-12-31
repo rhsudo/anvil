@@ -149,6 +149,7 @@ message LocalRepo {
   repeated Remote remotes = 9;
   // "owner/name" when new PRs open on the signed-in Forgejo; empty when they open on Local.
   string forgejo_repo = 10;
+  repeated FailedPush failed_pushes = 11;
 }
 
 message Remote {

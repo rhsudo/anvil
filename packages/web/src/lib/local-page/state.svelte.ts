@@ -85,6 +85,8 @@ export class LocalPage {
 		await this.#run(() => local.setAlwaysSync({ path: r.path, always }).then(() => {}));
 		this.#syncing = undefined;
 	};
+	/** The branches that didn't reach a remote, until this page has that remote's answer to a newer push. */
+	failedPushes = (r: LocalRepo) => r.failedPushes.filter((f) => !this.pushed[r.path]?.some((p) => p.remote === f.remote));
 	/** Push on request: what Always sync would send, to one remote or, with none named, to all. */
 	push = (r: LocalRepo, remotes: string[]) =>
 		this.#run(async () => {

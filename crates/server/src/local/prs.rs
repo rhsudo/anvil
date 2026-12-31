@@ -130,11 +130,33 @@ pub struct SetAlwaysSync {
 /// The repositories marked "always sync".
 pub struct AlwaysSynced;
 
-/// Pushes what Always sync would (the default branch, every open PR's base and head) to `remotes` (empty: every
-/// remote), on request: each remote's result, `Err` with Git's words.
+/// Pushes what Always sync would (the default branch, every open PR's base and head, the bases that failed before) to
+/// `remotes` (empty: every remote), on request: each remote's result, `Err` with Git's words.
 pub struct Push {
     pub repo: String,
     pub remotes: Vec<String>,
+}
+
+/// A base branch the last push didn't get to a remote, and Git's words for why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailedPush {
+    pub remote: String,
+    pub base: String,
+    pub why: String,
+}
+
+/// The repository's failed pushes, to the remotes it still has.
+pub struct FailedPushes {
+    pub repo: String,
+}
+
+/// A push to one remote is over: the bases that are there now, and those that aren't. Sent by `push_all` only.
+pub struct Pushed {
+    repo: String,
+    remote: String,
+    arrived: Vec<String>,
+    missed: Vec<String>,
+    why: String,
 }
 
 /// The gates a merge would meet now, in order; the point of contact's merge with `contact_merges`.
@@ -173,6 +195,8 @@ pub mod msg {
         SetAlwaysSync => Result<(), AppError>;
         AlwaysSynced => Result<Vec<String>, AppError>;
         Push => Result<Vec<(String, Result<(), String>)>, AppError>, timeout = INFINITY;
+        FailedPushes => Result<Vec<FailedPush>, AppError>;
+        Pushed => Result<(), AppError>;
         Gates => Result<Vec<Gate>, AppError>, timeout = INFINITY;
         GatesAt => Result<Vec<Gate>, AppError>, timeout = INFINITY;
     });
@@ -844,10 +868,8 @@ impl HandleCall<Merge> for LocalPrs {
                         })
                         .await
                         .map_err(down)??;
-                    let heads = open.into_iter().map(|p| p.head);
-                    let branches: Vec<String> =
-                        std::iter::once(pr.base.clone()).chain(heads).collect();
-                    Some(push_all(&pr.repo, &[], &branches).await?)
+                    let heads = open.into_iter().map(|p| p.head).collect();
+                    Some(push_all(&me, &pr.repo, &[], vec![pr.base.clone()], heads).await?)
                 }
             };
             Ok(Merged { sha, synced })
@@ -867,22 +889,25 @@ impl HandleCall<Push> for LocalPrs {
                 })
                 .await
                 .map_err(down)??;
-            let mut branches = vec![crate::local::local_default_branch(&p.repo).await?];
+            let mut bases = vec![crate::local::local_default_branch(&p.repo).await?];
+            let mut heads = vec![];
             for pr in open {
-                branches.extend([pr.base, pr.head]);
+                bases.push(pr.base);
+                heads.push(pr.head);
             }
-            let mut seen = std::collections::HashSet::new();
-            branches.retain(|b| seen.insert(b.clone()));
-            push_all(&p.repo, &p.remotes, &branches).await
+            push_all(&me, &p.repo, &p.remotes, bases, heads).await
         })
     }
 }
 
-/// Pushes `branches` to each of `only` (empty: every remote of the repository), never forced: each remote's result.
+/// Pushes `bases`, the bases that failed before and `heads` to each of `only` (empty: every remote of the repository),
+/// never forced: each remote's result. The actor keeps which bases didn't arrive.
 async fn push_all(
+    me: &Handle<LocalPrs>,
     repo: &str,
     only: &[String],
-    branches: &[String],
+    mut bases: Vec<String>,
+    heads: Vec<String>,
 ) -> Result<Vec<(String, Result<(), String>)>, AppError> {
     let all = crate::local::git_text(repo, &["remote"])
         .await
@@ -897,11 +922,22 @@ async fn push_all(
         true => all,
         false => only.iter().map(String::as_str).collect(),
     };
+    let failed = me
+        .send(FailedPushes { repo: repo.into() })
+        .await
+        .map_err(down)??;
+    bases.extend(failed.into_iter().map(|f| f.base));
+    let mut seen = std::collections::HashSet::new();
+    bases.retain(|b| seen.insert(b.clone()));
     // A branch deleted meanwhile would fail the whole push: only the ones still there go.
-    let mut refspecs = vec![];
-    for b in branches {
-        if branch_sha(repo, b).await.is_ok() {
+    let (mut refspecs, mut sent) = (vec![], vec![]);
+    for b in bases
+        .iter()
+        .chain(heads.iter().filter(|h| !seen.contains(*h)))
+    {
+        if let Ok(sha) = branch_sha(repo, b).await {
             refspecs.push(format!("refs/heads/{b}:refs/heads/{b}"));
+            sent.push((b, sha));
         }
     }
     let mut out = vec![];
@@ -915,9 +951,91 @@ async fn push_all(
                 AppError::Precondition(s) | AppError::Invalid(s) => s,
                 e => format!("{e:?}"),
             });
+        // Git can refuse one branch and take the others: a base is missing only when the remote doesn't have it.
+        let mut missed = vec![];
+        if pushed.is_err() {
+            for (b, sha) in sent.iter().filter(|(b, _)| bases.contains(b)) {
+                let there = format!("refs/remotes/{remote}/{b}");
+                if crate::local::commit_of(repo, &there).await.as_ref() != Some(sha) {
+                    missed.push(b.to_string());
+                }
+            }
+        }
+        let report = Pushed {
+            repo: repo.into(),
+            remote: remote.into(),
+            arrived: bases
+                .iter()
+                .filter(|b| !missed.contains(b))
+                .cloned()
+                .collect(),
+            missed,
+            why: pushed.as_ref().err().cloned().unwrap_or_default(),
+        };
+        // Never fails what was pushed, nor the merge before it.
+        if let Err(e) = me.send(report).await.map_err(down).and_then(|r| r) {
+            eprintln!("anvil: keeping how the push to {remote} went: {e:?}");
+        }
         out.push((remote.to_owned(), pushed));
     }
     Ok(out)
+}
+
+impl HandleCall<FailedPushes> for LocalPrs {
+    async fn handle_call(&mut self, f: FailedPushes, _: &Ctx<Self>) -> Reply<Self, FailedPushes> {
+        let read = async {
+            let rows: Vec<(String, String, String)> = sqlx::query_as(
+                "SELECT remote, base, why FROM local_pr_failed_pushes WHERE repo_path = ? ORDER BY remote, base",
+            )
+            .bind(&f.repo)
+            .fetch_all(&self.pool)
+            .await?;
+            if rows.is_empty() {
+                return Ok(vec![]);
+            }
+            let remotes = crate::local::git_text(&f.repo, &["remote"])
+                .await
+                .unwrap_or_default();
+            Ok(rows
+                .into_iter()
+                .filter(|(remote, ..)| remotes.lines().any(|r| r == remote))
+                .map(|(remote, base, why)| FailedPush { remote, base, why })
+                .collect())
+        };
+        Reply::now(read.await)
+    }
+}
+
+impl HandleCall<Pushed> for LocalPrs {
+    async fn handle_call(&mut self, p: Pushed, _: &Ctx<Self>) -> Reply<Self, Pushed> {
+        let keep = async {
+            for base in &p.arrived {
+                sqlx::query(
+                    "DELETE FROM local_pr_failed_pushes WHERE repo_path = ? AND remote = ? AND base = ?",
+                )
+                .bind(&p.repo)
+                .bind(&p.remote)
+                .bind(base)
+                .execute(&self.pool)
+                .await?;
+            }
+            for base in &p.missed {
+                sqlx::query(
+                    "INSERT OR REPLACE INTO local_pr_failed_pushes (repo_path, remote, base, why, at_ms) \
+                     VALUES (?, ?, ?, ?, ?)",
+                )
+                .bind(&p.repo)
+                .bind(&p.remote)
+                .bind(base)
+                .bind(&p.why)
+                .bind(now_ms())
+                .execute(&self.pool)
+                .await?;
+            }
+            Ok(())
+        };
+        Reply::now(keep.await)
+    }
 }
 
 impl HandleCall<Gates> for LocalPrs {

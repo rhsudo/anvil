@@ -4,10 +4,11 @@ import type { Page } from '@playwright/test';
 import { expect, test } from './anvil.ts';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { typeIn } from './editor.ts';
 import { settingsSaved } from './goal.ts';
 import { ok } from './phone.ts';
+import { origin } from './remote.ts';
 import { scratch } from './scratch.ts';
 import { forgejoWords } from './words.ts';
 
@@ -219,4 +220,45 @@ test('a Local PR offers only what it can do', async ({ page }) => {
 		forgejo.closeAllConnections();
 		forgejo.close();
 	}
+});
+
+test('a failed sync shows on the merged PR and Push again clears it', async ({ page }) => {
+	const { dir, git } = repo();
+	git('checkout', '-q', 'main');
+	const remote = origin(dir);
+	remote.refuse('closed for today');
+	const { path, number, href } = await opened(page, dir, 'Ship it to origin');
+	await ok(page, 'LocalService/SetAlwaysSync', { path, always: true });
+	await ok(page, 'PrService/SubmitReview', { pr: { local: { path }, index: number }, event: 'approve', body: '', headSha: git('rev-parse', 'feature').trim() });
+
+	// The merge stands, and the page says what didn't arrive, after a reload too.
+	await page.goto(href);
+	const side = page.getByTestId('pr-sidebar');
+	await side.getByRole('button', { name: 'Merge', exact: true }).click();
+	await page.getByRole('dialog').getByRole('button', { name: 'Confirm merge' }).click();
+	await expect(page.getByTestId('pr-state')).toHaveText('merged');
+	const failed = side.getByTestId('failed-push');
+	await expect(failed).toContainText("main didn't reach origin");
+	await expect(failed).toContainText('closed for today');
+	await page.reload();
+	await expect(failed).toContainText('closed for today');
+
+	// The Local page says it beside the remote.
+	await page.goto('/local');
+	const region = page.getByRole('region', { name: basename(dir) });
+	await expect(region.getByText(/main didn't reach origin: .*closed for today/)).toBeVisible();
+
+	// Refused again, the new reason shows; taken, it goes.
+	await page.goto(href);
+	remote.refuse('still closed');
+	await failed.getByRole('button', { name: 'Push again to origin' }).click();
+	await expect(failed).toContainText('still closed');
+	expect(remote.head('main')).toBe('');
+	remote.refuse('');
+	await failed.getByRole('button', { name: 'Push again to origin' }).click();
+	await expect(failed).toHaveCount(0);
+	expect(remote.head('main')).toBe(git('rev-parse', 'main').trim());
+	await page.goto('/local');
+	await expect(region).toBeVisible();
+	await expect(region.getByText(/didn't reach/)).toHaveCount(0);
 });

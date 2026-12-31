@@ -154,6 +154,13 @@
 					<ul class="mt-1 list-disc pl-4 text-[14px] text-muted-foreground">{#each readiness.details as detail (detail)}<li>{detail}</li>{/each}</ul>
 				{/if}
 				{#if actions?.autoMergeScheduled}<p class="mt-1 text-[14px] text-[var(--color-info)]">Merges when its checks succeed.</p>{/if}
+				{#each actions?.failedPushes ?? [] as f (f.remote)}
+					<div class="mt-2 flex flex-col gap-2" data-testid="failed-push">
+						<p role="alert" class={alert}>{f.base} didn't reach {f.remote}: {f.error}</p>
+						<button type="button" class={phone.btn()} disabled={!!people.busy} aria-label="Push again to {f.remote}" onclick={press(() => view.actions.pushAgain(f.remote))}>Push again</button>
+					</div>
+				{/each}
+				{#if view.actions.error && actions?.failedPushes.length}<p role="alert" class="mt-1 {alert}">{view.actions.error}</p>{/if}
 			{:else if people.error}
 				<p role="alert" class={alert}>{people.error}</p>
 				<button type="button" class="{phone.btn()} mt-2 w-full" onclick={view.retry}>Retry</button>

@@ -96,6 +96,7 @@
 								<span class={phone.rowTitle}>{m.name}</span>
 								<span class="{phone.rowSub} [overflow-wrap:anywhere]">{m.url}</span>
 								{#if answer?.error}<p role="alert" class="mt-1 text-[14px] text-[var(--ds-danger)] [overflow-wrap:anywhere]">{m.name}: {answer.error}</p>{:else if answer}<p role="status" class="mt-1 text-[14px] text-[var(--ds-success)]">Pushed to {m.name}</p>{/if}
+								{#each page.failedPushes(r).filter((f) => f.remote === m.name) as f (f.base)}<p role="alert" class="mt-1 text-[14px] text-[var(--ds-danger)] [overflow-wrap:anywhere]">{f.base} didn't reach {m.name}: {f.error}</p>{/each}
 							</div>
 							<button type="button" class={phone.btn('default', true)} aria-label="Push to {m.name}" disabled={page.busy} onclick={press(() => page.push(r, [m.name]))}>Push</button>
 						</div>

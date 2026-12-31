@@ -808,6 +808,14 @@ message PrActions {
   // What this PR's forge can't do, so the page doesn't offer it: action kinds, fields (as in edit_blocked), and
   // closing-comment. Empty on Forgejo.
   repeated string unsupported = 20;
+  repeated FailedPush failed_pushes = 21; // a merged Local PR: the remotes its base didn't reach
+}
+
+// A base branch that didn't reach a remote of its repository; kept until a push gets it there (LocalService.PushRepo).
+message FailedPush {
+  string remote = 1;
+  string base = 2;
+  string error = 3; // git's reason, without a login
 }
 
 message MergeAnyway {
