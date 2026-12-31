@@ -1290,7 +1290,8 @@ database only (Invariant 10). Nothing is written to the repository but the merge
 - *Squash by plumbing:* `git merge-tree --write-tree base head` (a conflict refuses: "does not merge cleanly"), then
   `commit-tree -p base` with the PR's title (and message). A base not checked out moves with
   `update-ref <new> <old>` (refused if it moved meanwhile); a checked-out base needs a clean tree and moves with
-  `merge --ff-only`, so the worktree follows. The head must still be the sha the reader merged at.
+  `merge --ff-only`, so the worktree follows. The head must still be the sha the reader merged at. Either way the base's
+  reflog says `anvil: squash local PR #<n>`, never the commit. A squash that would add nothing is refused.
 - *Gates, in order* (`anvil_core::local::pr::gates`): open; not WIP; approved at head (the reader's last non-comment
   review is Approve, on the current head); no unanswered finding (`Goals::unanswered`: the goal group on this branch);
   checks not blocking. A refusal names the first that fails ("Not merged: …"); the sidebar shows it as Merge's reason.
@@ -1626,8 +1627,12 @@ default, FULL.
     only pruned from git and recorded (`remove_worktree_files`).
   - **says so when a session's folder is gone:** its CLI isn't started there, and a session that was running is shown as
     crashing.
-  - **doesn't notice a Local PR's merge:** the PR stays open, though its squash is on the base; merging it again adds an
-    empty commit (ANVIL-398).
+  - **notices a Local PR's merge** (ANVIL-398): Local PRs look at start, and before a merge, for the PR's squash in its
+    base's reflog. It counts while it is on the base, isn't older than the PR (a lost PR's number is given again) and
+    has all of the head's work; a head that is gone counts as merged. Found at start, who merged it isn't known (shown
+    as the local account), nor why it skipped its checks, and Always sync waits for the next merge. With no such line
+    (the reflog is off or expired, or a checked-out base merged before this), the PR stays open, and merging it again is
+    refused: the reader closes it.
   - **doesn't notice a worktree path left on a group already done,** nor a merged PR of a group whose Close was lost:
     that group stays running until `group_adopt` (ANVIL-399).
 

@@ -219,7 +219,15 @@ impl GenServer for LocalPrs {
         };
         // Started before this actor: it runs again what a restart interrupted.
         for pr in me.list(None, true).await.map_err(|e| format!("{e:?}"))? {
-            me.watch(&pr);
+            // Its record can be lost after Git moved the base (a power cut). The queue's first sync reads it, and the
+            // PR watcher's first look closes its group and issues.
+            match lost_squash(&pr).await {
+                Some((sha, at)) => me
+                    .record_merge(&pr, (&sha, at), "", "")
+                    .await
+                    .map_err(|e| format!("{e:?}"))?,
+                None => me.watch(&pr),
+            }
         }
         Ok(me)
     }
@@ -617,28 +625,44 @@ impl LocalPrs {
             "" => pr.body.trim().to_owned(),
             t => t.to_owned(),
         };
-        let sha = squash(&pr, &head, &title, &message).await?;
+        let (sha, at) = match lost_squash(&pr).await {
+            Some(lost) => lost,
+            None => (squash(&pr, &head, &title, &message).await?, now_ms()),
+        };
         let by = match m.contact_merges {
             true => MergedBy::Contact,
             false => MergedBy::Reader,
         };
+        self.record_merge(&pr, (&sha, at), by.as_str(), &skipped)
+            .await?;
+        self.changed();
+        self.unwatch(&pr.repo, pr.number);
+        Ok(sha)
+    }
+
+    /// Records the squash `sha`, made at `at`, by a `MergedBy`'s name (empty: not known).
+    async fn record_merge(
+        &self,
+        pr: &LocalPr,
+        (sha, at): (&str, i64),
+        by: &str,
+        skipped: &str,
+    ) -> Result<(), AppError> {
         sqlx::query(
             "UPDATE local_prs SET state = ?, merged_sha = ?, merged_by = ?, skipped_checks = ?, merged_ms = ?, \
              updated_ms = MAX(updated_ms + 1, ?) WHERE repo_path = ? AND number = ?",
         )
         .bind(LocalPrState::Merged.as_str())
-        .bind(&sha)
-        .bind(by.as_str())
+        .bind(sha)
+        .bind(by)
         .bind(skipped)
-        .bind(now_ms())
+        .bind(at)
         .bind(now_ms())
         .bind(&pr.repo)
         .bind(pr.number as i64)
         .execute(&self.pool)
         .await?;
-        self.changed();
-        self.unwatch(&pr.repo, pr.number);
-        Ok(sha)
+        Ok(())
     }
 }
 
@@ -667,8 +691,9 @@ pub(crate) async fn checked_out(repo: &str, branch: &str) -> Result<Option<Strin
     Ok(None)
 }
 
-/// Moves `branch` from `from` to `to`, a commit on top of it. Checked out, it is fast-forwarded in its worktree, which
-/// must be clean; otherwise the ref moves only if it still is at `from` (compare-and-swap).
+/// Moves `branch` from `from` to `to`, a commit on top of it, with `reason` in its reflog. Checked out, it is
+/// fast-forwarded in its worktree, which must be clean; otherwise the ref moves only if it still is at `from`
+/// (compare-and-swap).
 pub(crate) async fn advance(
     repo: &str,
     branch: &str,
@@ -687,12 +712,54 @@ pub(crate) async fn advance(
             "{branch} is checked out in {wt} with uncommitted changes. Commit or stash them first."
         )));
     }
-    git(&wt, &["merge", "--ff-only", "--quiet", to]).await?;
+    let args = ["merge", "--ff-only", "--quiet", to];
+    let out = crate::local::git_output_env(&wt, &args, &[("GIT_REFLOG_ACTION", reason)]).await?;
+    if !out.status.success() {
+        return Err(crate::local::git_failed(&args, &out.stderr));
+    }
     Ok(())
 }
 
+/// What the base's reflog says of PR `number`'s squash: `lost_squash` finds it by this.
+fn squash_reason(number: u64) -> String {
+    format!("anvil: squash local PR #{number}")
+}
+
+/// The squash of an open PR whose merge record was lost, and its commit time (ms), from the base's reflog. None unless
+/// it is still on the base, isn't older than the PR (a lost PR's number is given again) and has all of the head's work.
+/// A head that is gone was deleted after its merge.
+async fn lost_squash(pr: &LocalPr) -> Option<(String, i64)> {
+    let base = format!("refs/heads/{}", pr.base);
+    let log = ["log", "-g", "--format=%H %T %ct %gs", &base, "--"];
+    let log = crate::local::git_text(&pr.repo, &log).await.ok()?;
+    let reason = squash_reason(pr.number);
+    // A fast-forward adds ": Fast-forward" to it.
+    let (sha, tree, at) = log.lines().find_map(|l| {
+        let mut parts = l.splitn(4, ' ');
+        let (sha, tree, at, says) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+        let after = says.strip_prefix(&reason)?;
+        (after.is_empty() || after.starts_with(':')).then_some((sha, tree, at))
+    })?;
+    let at = at.parse::<i64>().ok()? * 1000;
+    // Git's times are whole seconds.
+    if at + 999 < pr.created_ms {
+        return None;
+    }
+    let on_base = ["merge-base", "--is-ancestor", sha, &base];
+    crate::local::git(&pr.repo, &on_base).await.ok()?;
+    let head = format!("refs/heads/{}", pr.head);
+    if let Some(head) = crate::local::commit_of(&pr.repo, &head).await {
+        let merged = crate::local::merge_tree(&pr.repo, &format!("{sha}^"), &head).await;
+        if merged.ok()?? != tree {
+            return None;
+        }
+    }
+    Some((sha.to_owned(), at))
+}
+
 /// Squashes `head` (at `head_sha`) onto the PR's base with Git's plumbing, then moves the base: one commit whose
-/// parent is the base and whose tree is the merge's. Nothing is touched when the two conflict.
+/// parent is the base and whose tree is the merge's. Nothing is touched when the two conflict, or when the base already
+/// has it all.
 async fn squash(
     pr: &LocalPr,
     head_sha: &str,
@@ -709,6 +776,16 @@ async fn squash(
             pr.head, pr.base, pr.base
         )));
     };
+    if crate::local::git_text(&pr.repo, &["rev-parse", &format!("{base}^{{tree}}")])
+        .await
+        .map_err(not_merged)?
+        == tree
+    {
+        return Err(AppError::Precondition(format!(
+            "Not merged: {} already has everything in {}. Close the PR instead.",
+            pr.base, pr.head
+        )));
+    }
     let mut args = vec!["commit-tree", &tree, "-p", &base, "-m", title];
     if !message.is_empty() {
         args.extend(["-m", message]);
@@ -716,7 +793,7 @@ async fn squash(
     let commit = crate::local::git_text(&pr.repo, &args)
         .await
         .map_err(not_merged)?;
-    let reason = format!("anvil: squash local PR #{}", pr.number);
+    let reason = squash_reason(pr.number);
     advance(&pr.repo, &pr.base, (&base, &commit), &reason)
         .await
         .map_err(not_merged)?;

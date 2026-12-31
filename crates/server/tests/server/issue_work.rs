@@ -346,6 +346,28 @@ async fn done_on_merge_of_a_local_pr() {
 }
 
 #[tokio::test]
+async fn lost_merge_at_start_closes_its_linked_issue() {
+    let mut s = setup().await;
+    let id = issue(&s, "Closes after the restart").await;
+    s.lose_merge().await;
+    let url = format!("local:{}#1", main_checkout(&s));
+    let link = json!({ "id": id, "url": url });
+    let (status, r) = call(&s.base, "IssueService/LinkIssuePr", link).await;
+    assert_eq!(status, 200, "{r}");
+    assert_eq!(state_of(&s, &id).await, "open");
+    s.restart().await;
+    // The PR watcher's first look closes it.
+    let closed = async {
+        while state_of(&s, &id).await != "closed" {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), closed)
+        .await
+        .expect("the issue closes");
+}
+
+#[tokio::test]
 async fn done_on_merge_of_a_forge_pr() {
     let s = setup().await;
     let (forge, shared) = crate::support::start().await;

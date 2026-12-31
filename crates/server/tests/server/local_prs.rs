@@ -93,9 +93,18 @@ impl Setup {
 pub async fn setup() -> Setup {
     let dir = tempfile::tempdir().unwrap();
     let repo = repo(dir.path());
-    let pool = anvil_server::open_db(&dir.path().join("a.db"))
-        .await
-        .unwrap();
+    let (actors, base) = start(dir.path()).await;
+    Setup {
+        dir,
+        repo,
+        actors,
+        base,
+    }
+}
+
+/// Anvil's actors on the database in `dir`, and their API's address.
+async fn start(dir: &Path) -> (anvil_server::Actors, String) {
+    let pool = anvil_server::open_db(&dir.join("a.db")).await.unwrap();
     let actors = anvil_server::start_actors(pool, Duration::from_secs(60))
         .await
         .unwrap();
@@ -103,12 +112,7 @@ pub async fn setup() -> Setup {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let app = anvil_server::app(&actors);
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    Setup {
-        dir,
-        repo,
-        actors,
-        base,
-    }
+    (actors, base)
 }
 
 #[tokio::test]
@@ -870,4 +874,153 @@ async fn a_rejected_push_says_why() {
     let pushed = push(&s, &["origin"]).await;
     let err = pushed[0].1.clone().unwrap_err();
     assert!(err.contains("rejected"), "{err}");
+}
+
+/// Nothing to bring: no empty commit, and the refusal says what to do.
+#[tokio::test]
+async fn empty_squash_is_refused() {
+    let s = setup().await;
+    git(&s.repo, &["merge", "-q", "--squash", "feature"]);
+    git(&s.repo, &["commit", "-qm", "By hand"]);
+    s.create("feature", "main").await.unwrap();
+    s.approve(1).await;
+    let old = s.rev("main");
+    let e = s.merge(1).await.unwrap_err();
+    assert!(
+        e.contains("Not merged: main already has everything in feature. Close the PR instead."),
+        "{e}"
+    );
+    assert_eq!(s.rev("main"), old);
+    assert_eq!(s.get(1).await.state, LocalPrState::Open);
+}
+
+impl Setup {
+    /// PR 1 from `feature`, squashed into main, its record lost as a power cut loses it: the squash.
+    pub async fn lose_merge(&self) -> String {
+        self.create("feature", "main").await.unwrap();
+        self.approve(1).await;
+        let sha = self.merge(1).await.unwrap();
+        sqlx::query(
+            "UPDATE local_prs SET state = 'open', merged_sha = '', merged_by = '', merged_ms = 0",
+        )
+        .execute(&self.actors.pool)
+        .await
+        .unwrap();
+        assert_eq!(self.get(1).await.state, LocalPrState::Open);
+        sha
+    }
+    /// Stops Anvil and starts it again on the same database.
+    pub async fn restart(&mut self) {
+        std::sync::Arc::get_mut(&mut self.actors.root)
+            .unwrap()
+            .shutdown()
+            .await;
+        (self.actors, self.base) = start(self.dir.path()).await;
+    }
+    async fn assert_merged_once(&self, sha: &str) {
+        let pr = self.get(1).await;
+        assert_eq!(
+            (pr.state, pr.merged_sha.as_str()),
+            (LocalPrState::Merged, sha)
+        );
+        assert_eq!(self.rev("main"), sha, "no commit added");
+    }
+}
+
+#[tokio::test]
+async fn lost_merge_again_with_the_base_checked_out_adds_no_commit() {
+    let s = setup().await;
+    let sha = s.lose_merge().await;
+    assert_eq!(s.merge(1).await.unwrap(), sha);
+    s.assert_merged_once(&sha).await;
+}
+
+#[tokio::test]
+async fn lost_merge_again_with_the_base_not_checked_out_adds_no_commit() {
+    let s = setup().await;
+    git(&s.repo, &["checkout", "-q", "--detach"]);
+    let sha = s.lose_merge().await;
+    assert_eq!(s.merge(1).await.unwrap(), sha);
+    s.assert_merged_once(&sha).await;
+}
+
+#[tokio::test]
+async fn lost_merge_at_start_is_recorded() {
+    let mut s = setup().await;
+    let sha = s.lose_merge().await;
+    s.restart().await;
+    s.assert_merged_once(&sha).await;
+    let at = git(&s.repo, &["log", "-1", "--format=%ct", "main"]);
+    assert_eq!(s.get(1).await.merged_ms, at.parse::<i64>().unwrap() * 1000);
+}
+
+/// A merged group's branch is deleted: the merge is still found.
+#[tokio::test]
+async fn lost_merge_at_start_is_recorded_with_its_head_gone() {
+    let mut s = setup().await;
+    let sha = s.lose_merge().await;
+    git(&s.repo, &["branch", "-qD", "feature"]);
+    s.restart().await;
+    s.assert_merged_once(&sha).await;
+}
+
+/// The squash doesn't have the head's new commit: the PR stays open, and merging it brings the rest.
+#[tokio::test]
+async fn lost_merge_at_start_leaves_a_head_with_new_work_open() {
+    let mut s = setup().await;
+    let sha = s.lose_merge().await;
+    git(&s.repo, &["checkout", "-q", "feature"]);
+    std::fs::write(s.repo.join("c.txt"), "c\n").unwrap();
+    git(&s.repo, &["add", "."]);
+    git(&s.repo, &["commit", "-qm", "More"]);
+    git(&s.repo, &["checkout", "-q", "main"]);
+    s.restart().await;
+    assert_eq!(s.get(1).await.state, LocalPrState::Open);
+    s.approve(1).await;
+    let rest = s.merge(1).await.unwrap();
+    assert_eq!(s.rev(&format!("{rest}^")), sha);
+    assert_eq!(git(&s.repo, &["diff", "--name-only", &sha, &rest]), "c.txt");
+}
+
+/// A power cut can lose the PR itself, and its number goes to a later one: the old squash isn't that one's.
+#[tokio::test]
+async fn lost_merge_at_start_is_not_a_later_prs_with_its_number() {
+    let mut s = setup().await;
+    s.lose_merge().await;
+    git(&s.repo, &["branch", "-qD", "feature"]);
+    sqlx::query("UPDATE local_prs SET created_ms = created_ms + 3600000")
+        .execute(&s.actors.pool)
+        .await
+        .unwrap();
+    s.restart().await;
+    assert_eq!(s.get(1).await.state, LocalPrState::Open);
+}
+
+/// The number matches whole, with and without what a fast-forward adds: #12's squash is never #1's.
+#[tokio::test]
+async fn lost_merge_of_pr_12_is_not_pr_1s() {
+    for says in [
+        "anvil: squash local PR #12",
+        "anvil: squash local PR #12: Fast-forward",
+    ] {
+        let mut s = setup().await;
+        git(&s.repo, &["checkout", "-q", "--detach"]);
+        s.create("feature", "main").await.unwrap();
+        // All of #1's work, so only the number tells them apart.
+        let args = [
+            "commit-tree",
+            "feature^{tree}",
+            "-p",
+            "main",
+            "-m",
+            "Twelve",
+        ];
+        let twelve = git(&s.repo, &args);
+        git(
+            &s.repo,
+            &["update-ref", "-m", says, "refs/heads/main", &twelve],
+        );
+        s.restart().await;
+        assert_eq!(s.get(1).await.state, LocalPrState::Open, "{says}");
+    }
 }
