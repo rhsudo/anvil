@@ -5,6 +5,7 @@
 <script lang="ts">
 	import { PhoneRow, PhoneSheet, PhoneTextField, phone, press } from '@anvil/design-system';
 	import PhoneMergeSheet from './PhoneMergeSheet.svelte';
+	import { isMerge } from './actions.svelte.ts';
 	import type { PrView } from './state.svelte.ts';
 
 	let {
@@ -28,10 +29,10 @@
 	const rest = $derived(does.listed.filter((a) => !foot || a.id !== main?.id));
 
 	/** Those that open a sheet say so with "…". */
-	const words = (a: { id: string; label: string }) => (a.id === 'close' ? 'Close without merging…' : a.id === 'merge' || a.id === 'auto-merge' ? `${a.label}…` : a.label);
+	const words = (a: { id: string; label: string }) => (a.id === 'close' ? 'Close without merging…' : isMerge(a.id) ? `${a.label}…` : a.label);
 	async function choose(id: string) {
 		if (people.busy) return;
-		if (id === 'close' || id === 'merge' || id === 'auto-merge') menu = false;
+		if (id === 'close' || isMerge(id)) menu = false;
 		await does.act(id);
 		// Refused: the menu stays, and says why.
 		if (!does.error) menu = false;

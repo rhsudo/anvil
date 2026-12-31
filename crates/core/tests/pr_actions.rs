@@ -370,3 +370,30 @@ fn labels_are_added_together_removed_one_by_one_and_never_created() {
         "nothing to do"
     );
 }
+
+#[test]
+fn merge_anyway_passes_only_what_the_checks_hold() {
+    let held = |held: Option<&str>, skips: Option<&str>| ActionState {
+        held: held.map(Into::into),
+        skips: skips.map(Into::into),
+        ..open()
+    };
+    let checks = held(Some("Not merged: checks failed."), Some("checks failed"));
+    assert_eq!(blocked(&checks, Kind::MergeAnyway), None);
+    assert!(blocked(&checks, Kind::Merge).is_some());
+    let other = held(Some("Not merged: the PR is WIP."), None);
+    assert!(
+        blocked(&other, Kind::MergeAnyway)
+            .unwrap()
+            .contains("is WIP")
+    );
+    assert!(
+        blocked(&open(), Kind::MergeAnyway).is_some(),
+        "nothing to skip"
+    );
+    let draft = ActionState {
+        draft: true,
+        ..checks
+    };
+    assert!(blocked(&draft, Kind::MergeAnyway).is_some());
+}

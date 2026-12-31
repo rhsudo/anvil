@@ -795,7 +795,7 @@ message PrActions {
   repeated MergeMethod methods = 10; // the repository's default first
   bool delete_branch_default = 11;
   bool auto_merge_scheduled = 12;
-  // Action kind (merge | auto-merge | cancel-auto-merge | update-merge | update-rebase | mark-ready | convert-draft |
+  // Action kind (merge | merge-anyway | auto-merge | cancel-auto-merge | update-merge | update-rebase | mark-ready | convert-draft |
   // close | reopen | delete-branch) to why it cannot be done now; absent when it can.
   map<string, string> blocked = 13;
   repeated ReviewerVerdict reviewers = 14;
@@ -804,6 +804,12 @@ message PrActions {
   PrMilestone milestone = 17;
   // Field (reviewers | assignees | labels | milestone) to why it cannot be edited; absent when it can.
   map<string, string> edit_blocked = 18;
+  MergeAnyway merge_anyway = 19; // set only when the reader may merge past the checks that alone hold the merge
+}
+
+message MergeAnyway {
+  string skips = 1; // what is skipped, in words
+  bool asks_why = 2; // a Local PR: the reason is asked for and kept on the PR
 }
 
 message GetPrActionsRequest {
@@ -818,11 +824,11 @@ message RunPrActionRequest {
   PrRef pr = 1;
   string kind = 2;
   string head_sha = 3; // the head the page shows; the action is refused when the PR moved
-  string method = 4; // merge and auto-merge
+  string method = 4; // merge, merge-anyway and auto-merge
   string title = 5; // merge commit title; empty for Forgejo's
   string message = 6; // merge commit message
   bool delete_branch = 7; // after merging
-  string comment = 8; // close: posted first
+  string comment = 8; // close: posted first; merge-anyway on a Local PR: why, kept on it
 }
 
 message RunPrActionResponse {

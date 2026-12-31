@@ -3,9 +3,9 @@
 //! Not ported: `subjectReadiness` (stacks), and the token-scope explanations of a BLOCKED answer (`read:org`,
 //! `workflow`, fine-grained tokens): the donor host's token scopes have no Forgejo counterpart. The server derives the
 //! merge state from `mergeable`, the checks, the base branch's protection and a compare with the base
-//! (docs/decisions.md): CLEAN, DIRTY, BEHIND (the protection blocks outdated branches), BLOCKED (checks running,
-//! approvals missing, or no merge rights) and UNSTABLE (checks failing) occur; HAS_HOOKS and merge queues never do,
-//! and their branches are kept so the wording stays one port.
+//! (docs/decisions.md): CLEAN, DIRTY, BEHIND (the protection blocks outdated branches), BLOCKED (required checks
+//! running, approvals missing, or no merge rights) and UNSTABLE (checks failing, or running with no rule asking for
+//! them) occur; HAS_HOOKS and merge queues never do, and their branches are kept so the wording stays one port.
 
 use serde::{Deserialize, Serialize};
 
@@ -230,6 +230,18 @@ pub fn merge_readiness(
             with(
                 "Forgejo reports unmet merge requirements. Open Forgejo for the complete list, including branch protection rules.",
             ),
+            false,
+            false,
+        );
+    }
+    if status.merge_state == "UNSTABLE" && checks == ChecksState::Pending {
+        let sha: String = member.head_sha.chars().take(7).collect();
+        return result(
+            "Checks still running",
+            Tone::Warning,
+            with(&format!(
+                "The branch rule doesn’t require the checks on {sha}, so it can be merged before they finish."
+            )),
             false,
             false,
         );

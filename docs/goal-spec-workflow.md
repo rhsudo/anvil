@@ -449,8 +449,10 @@ flowchart TD
   waits for the reader, except when the contact merges the item: then it only reports, and asks the reader nothing.
 - **The merge** is the reader's, or the contact's through `merge_pr` when Orchestrate is on in the repository and its
   work queue is started, "merges PRs" is on, the reader didn't mark the queued item "I merge this one", and every gate
-  passes. Stopping the queue, at once or after the current goal, keeps Orchestrate on for the next Start; until then the
-  contact is woken neither to merge nor to fill the queue. Only "Stop orchestrating" turns it off.
+  passes. Only the reader merges past checks that haven't passed ("Merge anyway" on the PR page, `docs/decisions.md`);
+  the goal then ends as after any merge. Stopping the queue, at once or after the current goal, keeps Orchestrate on for
+  the next Start; until then the contact is woken neither to merge nor to fill the queue. Only "Stop orchestrating"
+  turns it off.
 
 ### One PR per group: merged oldest first
 

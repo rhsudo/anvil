@@ -6,7 +6,7 @@ use serde_json::Value;
 use sqlx::SqlitePool;
 
 use anvil_core::local::changes::valid_ref_name;
-use anvil_core::local::pr::{Gate, GateInput, LocalPrState, MergedBy, gates, refusal};
+use anvil_core::local::pr::{Gate, GateInput, GateKind, LocalPrState, MergedBy, gates, refusal};
 use anvil_core::pr::review_write::ReviewEvent;
 
 use crate::actors::AppError;
@@ -33,6 +33,8 @@ pub struct LocalPr {
     pub merged_ms: i64,
     /// Who merged it, once merged.
     pub merged_by: Option<MergedBy>,
+    /// The checks the reader merged it past and why, as markdown; empty when they had passed.
+    pub skipped_checks: String,
     pub created_ms: i64,
     pub updated_ms: i64,
 }
@@ -115,6 +117,8 @@ pub struct Merge {
     pub message: String,
     /// The point of contact merges, with "merges PRs" on: it stands in for the reader's approval, and is recorded.
     pub contact_merges: bool,
+    /// The reader merges past the checks gate, and only that one: why, kept on the PR. Never the point of contact's.
+    pub skip_checks: Option<String>,
 }
 
 /// Marks a repository (its main checkout) "always sync", or not.
@@ -261,8 +265,9 @@ type Row = (
     i64,
     i64,
     String,
+    String,
 );
-const COLUMNS: &str = "repo_path, number, head, base, title, body, state, merged_sha, merged_ms, created_ms, updated_ms, merged_by";
+const COLUMNS: &str = "repo_path, number, head, base, title, body, state, merged_sha, merged_ms, created_ms, updated_ms, merged_by, skipped_checks";
 
 fn pr_of(r: Row) -> LocalPr {
     LocalPr {
@@ -279,6 +284,7 @@ fn pr_of(r: Row) -> LocalPr {
         created_ms: r.9,
         updated_ms: r.10,
         merged_by: MergedBy::parse(&r.11),
+        skipped_checks: r.12,
     }
 }
 
@@ -566,6 +572,12 @@ impl LocalPrs {
     }
 
     async fn merge(&self, m: Merge, unanswered: bool) -> Result<String, AppError> {
+        let reason = m.skip_checks.as_deref().map(str::trim);
+        if reason == Some("") {
+            return Err(AppError::Invalid(
+                "Not merged: say why it can merge without its checks.".into(),
+            ));
+        }
         let pr = self.get(&m.repo, m.number).await?;
         if pr.state != LocalPrState::Open {
             return Err(AppError::Precondition(format!(
@@ -582,9 +594,16 @@ impl LocalPrs {
         let gates = self
             .gates_now(&pr, &head, unanswered, m.contact_merges)
             .await?;
-        if let Some(why) = refusal(&gates) {
-            return Err(AppError::Precondition(why));
-        }
+        // The checks gate is the last: held first, it is the only one that holds.
+        let skipped = match (gates.iter().find(|g| !g.passed), reason) {
+            (Some(g), Some(why)) if g.kind == GateKind::Checks && !m.contact_merges => {
+                format!("Merged without passing checks: {}.\n\n{why}", g.says)
+            }
+            _ => match refusal(&gates) {
+                Some(why) => return Err(AppError::Precondition(why)),
+                None => String::new(),
+            },
+        };
         let title = match m.title.trim() {
             "" => pr.title.clone(),
             t => t.to_owned(),
@@ -599,12 +618,13 @@ impl LocalPrs {
             false => MergedBy::Reader,
         };
         sqlx::query(
-            "UPDATE local_prs SET state = ?, merged_sha = ?, merged_by = ?, merged_ms = ?, \
+            "UPDATE local_prs SET state = ?, merged_sha = ?, merged_by = ?, skipped_checks = ?, merged_ms = ?, \
              updated_ms = MAX(updated_ms + 1, ?) WHERE repo_path = ? AND number = ?",
         )
         .bind(LocalPrState::Merged.as_str())
         .bind(&sha)
         .bind(by.as_str())
+        .bind(skipped)
         .bind(now_ms())
         .bind(now_ms())
         .bind(&pr.repo)

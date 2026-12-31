@@ -426,3 +426,41 @@ async fn no_checks_are_neutral_and_skipped_ones_are_not_passed() {
         "Skipped checks are counted apart from the passed one"
     );
 }
+
+/// Pending checks hold a merge only when the base branch's rule asks for them, as on Forgejo. With the rule, a head with
+/// no checks yet (one just updated from its base) waits for them too.
+#[tokio::test]
+async fn pending_checks_block_only_when_the_rule_requires_them() {
+    let (base, forge) = start().await;
+    {
+        let mut f = forge.lock().unwrap();
+        f.prs = vec![pr(&base, "o/r", 1, "ana", "2026-11-16T10:00:00Z", "h1")];
+        f.search.insert("review_requested", vec![key("o/r", 1)]);
+        f.statuses
+            .insert("h1".into(), vec![status("h1", "ci", "pending")]);
+    }
+    let read = async || {
+        let c = pass(&base, &prefs(&[]), &HashMap::new()).await;
+        let s = c[0].signals.clone().unwrap();
+        (s.readiness.unwrap().merge_state, s.checks.state)
+    };
+    assert_eq!(
+        read().await,
+        ("UNSTABLE".to_owned(), ChecksState::Pending),
+        "no rule"
+    );
+    let rule = |on: bool| {
+        forge.lock().unwrap().branches.insert(
+            "o/r:main".into(),
+            json!({"name": "main", "protected": true, "enable_status_check": on}),
+        );
+    };
+    rule(false);
+    assert_eq!(read().await.0, "UNSTABLE", "a rule that asks for none");
+    rule(true);
+    assert_eq!(read().await.0, "BLOCKED");
+    forge.lock().unwrap().statuses.clear();
+    assert_eq!(read().await, ("BLOCKED".to_owned(), ChecksState::Pending));
+    rule(false);
+    assert_eq!(read().await, ("CLEAN".to_owned(), ChecksState::Neutral));
+}

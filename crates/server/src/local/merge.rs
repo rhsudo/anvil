@@ -223,6 +223,7 @@ pub async fn merge(
                 title: String::new(),
                 message: String::new(),
                 contact_merges: true,
+                skip_checks: None,
             })
             .await
             .map_err(prs::down)??;

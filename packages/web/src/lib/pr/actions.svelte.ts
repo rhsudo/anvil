@@ -8,6 +8,10 @@ import { fileViewed, type PrRef } from '#lib/review.svelte.ts';
 import type { PrActions } from '../../client/anvil/v1/pr_pb.ts';
 import type { PrView } from './state.svelte.ts';
 
+type MergeKind = 'merge' | 'merge-anyway' | 'auto-merge';
+/** The actions that open the merge's form. */
+export const isMerge = (kind: string): kind is MergeKind => kind === 'merge' || kind === 'merge-anyway' || kind === 'auto-merge';
+
 /** What a merge acts on. */
 interface Merged {
 	prRef: PrRef;
@@ -25,8 +29,10 @@ export class MergeForm {
 	/** Another PR's merge, still on its way, answers nothing here. */
 	#turn = 0;
 	open = $state(false);
-	/** Merge when checks succeed instead of now. */
-	auto = $state(false);
+	/** Merge now, when checks succeed, or past them. */
+	kind = $state<MergeKind>('merge');
+	/** Merge anyway: why, on a Local PR. */
+	why = $state('');
 	method = $state('merge');
 	title = $state('');
 	message = $state('');
@@ -42,19 +48,29 @@ export class MergeForm {
 	/** The style writes a commit, so it takes a title and a message. */
 	readonly titled = $derived.by(() => this.method !== 'rebase' && this.method !== 'fast-forward-only');
 
+	readonly heading = $derived.by(() => WORDS[this.kind]);
+	readonly confirm = $derived.by(() => (this.kind === 'merge' ? 'Confirm merge' : this.heading));
+	readonly asksWhy = $derived.by(() => this.kind === 'merge-anyway' && !!this.actions?.mergeAnyway?.asksWhy);
+	/** What Merge anyway skips; a Local merge starts no CI of the base branch's. */
+	readonly skips = $derived.by(() => {
+		const past = this.kind === 'merge-anyway' && this.actions?.mergeAnyway;
+		if (!past) return '';
+		return past.asksWhy ? past.skips : `${past.skips} If ${this.actions?.baseBranch} has CI of its own, it runs after the merge.`;
+	});
+
 	constructor(at: () => Merged, done: (a: PrActions) => void) {
 		this.#at = at;
 		this.#done = done;
 	}
 
 	/** Opens afresh: the repository's default style and branch choice, no message, no error. */
-	start(auto = false) {
+	start(kind: MergeKind = 'merge') {
 		this.open = true;
 		if (this.busy) return;
-		this.auto = auto;
+		this.kind = kind;
 		this.method = this.actions?.methods[0]?.id ?? 'merge';
 		this.deleteBranch = !!this.actions?.deleteBranchDefault;
-		this.title = this.message = this.error = '';
+		this.title = this.message = this.why = this.error = '';
 		this.editing = false;
 	}
 
@@ -66,14 +82,14 @@ export class MergeForm {
 	}
 
 	readonly submit = async () => {
-		if (this.busy) return;
+		if (this.busy || (this.asksWhy && !this.why.trim())) return;
 		const turn = this.#turn;
 		const { prRef, headSha } = this.#at();
 		const { method, title, message, deleteBranch } = this;
 		this.busy = true;
 		this.error = '';
 		try {
-			const r = await pr.runPrAction({ pr: prRef, kind: this.auto ? 'auto-merge' : 'merge', headSha, method, title, message, deleteBranch });
+			const r = await pr.runPrAction({ pr: prRef, kind: this.kind, headSha, method, title, message, deleteBranch, comment: this.why });
 			if (turn !== this.#turn || !r.actions) return;
 			this.open = false;
 			this.#done(r.actions);
@@ -87,6 +103,7 @@ export class MergeForm {
 
 const WORDS: Record<string, string> = {
 	merge: 'Merge',
+	'merge-anyway': 'Merge anyway',
 	'auto-merge': 'Merge when checks succeed',
 	'cancel-auto-merge': 'Cancel auto-merge',
 	'update-merge': 'Update branch by merge',
@@ -116,6 +133,7 @@ export class Actions {
 				? [...(a.state === 'closed' ? ['reopen'] : []), 'delete-branch']
 				: [
 						a.autoMergeScheduled ? 'cancel-auto-merge' : 'merge',
+						...(a.mergeAnyway ? ['merge-anyway'] : []),
 						...(a.blocked['auto-merge'] ? [] : ['auto-merge']),
 						'update-merge',
 						'update-rebase',
@@ -155,7 +173,7 @@ export class Actions {
 	/** Runs an action, or opens what it asks first: a merge's form, or Close's comment. */
 	readonly act = async (kind: string) => {
 		this.error = '';
-		if (kind === 'merge' || kind === 'auto-merge') this.merge.start(kind === 'auto-merge');
+		if (isMerge(kind)) this.merge.start(kind);
 		else if (kind === 'close') this.closing = true;
 		else await this.#run(kind);
 	};

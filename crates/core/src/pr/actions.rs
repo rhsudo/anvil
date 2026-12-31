@@ -12,6 +12,8 @@ use crate::host_actors::{is_automation, same_login};
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
     Merge,
+    /// Merges past the checks that hold it, when they alone do: the reader's only.
+    MergeAnyway,
     AutoMerge,
     CancelAutoMerge,
     UpdateMerge,
@@ -23,8 +25,9 @@ pub enum Kind {
     DeleteBranch,
 }
 
-pub const KINDS: [Kind; 10] = [
+pub const KINDS: [Kind; 11] = [
     Kind::Merge,
+    Kind::MergeAnyway,
     Kind::AutoMerge,
     Kind::CancelAutoMerge,
     Kind::UpdateMerge,
@@ -40,6 +43,7 @@ impl Kind {
     pub fn name(self) -> &'static str {
         match self {
             Kind::Merge => "merge",
+            Kind::MergeAnyway => "merge-anyway",
             Kind::AutoMerge => "auto-merge",
             Kind::CancelAutoMerge => "cancel-auto-merge",
             Kind::UpdateMerge => "update-merge",
@@ -88,6 +92,8 @@ pub struct ActionState {
     pub methods: Vec<Method>,
     /// Why the forge's own gates hold a merge now (a Local PR's), in its words; `None` when they don't.
     pub held: Option<String>,
+    /// The checks that hold the merge, in words, when they alone do and this account may merge past them.
+    pub skips: Option<String>,
 }
 
 /// Why `kind` cannot be done now; `None` when it can. Forgejo still has the last word on a write it refuses (branch
@@ -105,7 +111,7 @@ pub fn blocked(s: &ActionState, kind: Kind) -> Option<String> {
     };
     let own = s.can_write || s.is_author;
     match kind {
-        Kind::Merge | Kind::AutoMerge => {
+        Kind::Merge | Kind::MergeAnyway | Kind::AutoMerge => {
             if !open {
                 return gone("");
             }
@@ -121,10 +127,16 @@ pub fn blocked(s: &ActionState, kind: Kind) -> Option<String> {
             if s.methods.is_empty() {
                 return no("This repository allows no merge style.");
             }
-            if let Some(why) = &s.held {
+            let past_checks = kind == Kind::MergeAnyway && s.skips.is_some();
+            if let Some(why) = s.held.as_ref().filter(|_| !past_checks) {
                 return Some(why.clone());
             }
-            if kind == Kind::Merge {
+            if kind == Kind::MergeAnyway && !past_checks {
+                return no(
+                    "Merge anyway is only for checks that alone hold the merge, on a repository you administer.",
+                );
+            }
+            if kind != Kind::AutoMerge {
                 if s.mergeable.is_none() {
                     return no("Forgejo has not confirmed this PR can merge. Refresh its status.");
                 }

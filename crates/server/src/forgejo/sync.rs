@@ -215,6 +215,7 @@ async fn read_signals(
             host::base_rules(forgejo, &member.repo, &member.base_branch),
             async { Ok(host::behind_by(forgejo, member).await) },
         )?;
+        let checks = rules.required(checks);
         // The merge state follows the checks and the branch rules, so it is re-derived with them.
         let opinions = old.opinions.as_deref().unwrap_or_default();
         return Ok(QueueSignals {
@@ -265,6 +266,7 @@ async fn read_signals(
         threads,
         async { Ok(host::behind_by(forgejo, member).await) },
     )?;
+    let checks = rules.required(checks);
     let readiness = host::readiness(member, &reviews.opinions, checks.state, rules, behind);
     let mut activity = reviews.activity;
     activity.head = Some(head);

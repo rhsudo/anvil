@@ -17,6 +17,8 @@ let writes: { call: string; body: Record<string, any> }[] = [];
 let ci = 'success';
 let scheduled = false;
 let branch = true;
+/** main asks for passing checks, and lets an administrator (the reader) past. */
+let rule = false;
 /** The forge refuses the next writes with this. */
 let refuse = '';
 
@@ -26,6 +28,7 @@ function reset() {
 	ci = 'success';
 	scheduled = false;
 	branch = true;
+	rule = false;
 	refuse = '';
 }
 const calls = () => writes.map((w) => w.call);
@@ -105,8 +108,10 @@ test.beforeAll(async () => {
 			return json({ message: 'not found' }, 404);
 		}
 		if (path === one) return json(pr());
+		if (rule && path === `${repo}/branches/main`) return json({ name: 'main', protected: true, enable_status_check: true, effective_branch_protection_name: 'main' });
+		if (rule && path === `${repo}/branch_protections/main`) return json({ rule_name: 'main', enable_status_check: true, apply_to_admins: false });
 		if (path === `${one}.diff`) return res.end(diff);
-		if (path === repo) return json({ full_name: 'team/ship', default_branch: 'main', permissions: { push: true }, allow_merge_commits: true, allow_squash_merge: true, default_merge_style: 'squash' });
+		if (path === repo) return json({ full_name: 'team/ship', default_branch: 'main', permissions: { push: true, admin: rule }, allow_merge_commits: true, allow_squash_merge: true, default_merge_style: 'squash' });
 		if (path === `${repo}/branches/button`) return branch ? json({ name: 'button', commit: { id: HEAD } }) : json({ message: 'not found' }, 404);
 		const statuses = [{ id: 1, context: 'ci/test', status: ci, created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-01T10:00:00Z' }];
 		if (path === `${repo}/commits/${HEAD}/status`) return json({ sha: HEAD, state: ci, statuses });
@@ -259,4 +264,26 @@ test('the menu has every other action and says why one cannot run', async ({ pag
 	await expect(sheet(page)).toContainText('Its branch is deleted. Restore the branch on Forgejo first.');
 	await expect(sheet(page)).toContainText('The branch is already deleted.');
 	await expect(sheet(page).getByRole('button', { name: /Reopen|Delete branch/ })).toHaveCount(0);
+});
+
+test('merge anyway is in the menu, says what it skips, and a refusal merges nothing', async ({ page }) => {
+	reset();
+	rule = true;
+	ci = 'pending';
+	await open(page);
+	await expect(foot(page).getByRole('button', { name: 'Merge when checks succeed…' })).toBeVisible();
+	await page.getByRole('button', { name: 'More actions' }).tap();
+	await sheet(page).getByRole('button', { name: 'Merge anyway…' }).tap();
+	await expect(sheet(page)).toHaveAccessibleName('Merge #1 anyway?');
+	await expect(sheet(page)).toContainText(`Required checks haven’t passed on ${HEAD}. If main has CI of its own, it runs after the merge.`);
+	await fits(page, 'the merge anyway sheet');
+	refuse = 'not allowed';
+	const confirm = sheet(page).getByRole('button', { name: 'Merge anyway' });
+	await confirm.tap();
+	await expect(sheet(page).getByRole('alert')).toContainText('nothing was merged');
+	await expect(bar(page)).toContainText('open');
+	refuse = '';
+	await confirm.tap();
+	await expect(bar(page)).toContainText('merged');
+	expect(writes.at(-1)!.body).toMatchObject({ Do: 'squash', force_merge: true, head_commit_id: HEAD });
 });

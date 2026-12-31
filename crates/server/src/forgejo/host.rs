@@ -918,19 +918,31 @@ pub async fn base_rules(
     };
     // The protection rule itself; Forgejo shows it to repository admins only, so to others it asks nothing more.
     let rule = b.effective_branch_protection_name.filter(|n| !n.is_empty());
-    let must_be_current = match rule {
+    let protection = match rule {
         Some(rule) if b.protected == Some(true) => forgejo
             .repo_get_branch_protection(owner, name, &rule)
             .await
-            .ok()
+            .ok(),
+        _ => None,
+    };
+    let required_approvals = b.required_approvals.unwrap_or(0).max(0) as u32;
+    Ok(BaseRules {
+        required_approvals,
+        can_merge: b.user_can_merge.unwrap_or(true),
+        must_be_current: protection
+            .as_ref()
             .and_then(|p| p.block_on_outdated_branch)
             .unwrap_or(false),
-        _ => false,
-    };
-    Ok(BaseRules {
-        required_approvals: b.required_approvals.unwrap_or(0).max(0) as u32,
-        can_merge: b.user_can_merge.unwrap_or(true),
-        must_be_current,
+        requires_checks: b.protected == Some(true) && b.enable_status_check == Some(true),
+        // What Anvil doesn't read of a PR (its protected files, its official requests, stale approvals) it can't say
+        // is met.
+        admin_may_skip: protection.is_some_and(|p| {
+            p.apply_to_admins == Some(false)
+                && p.block_on_official_review_requests != Some(true)
+                && p.protected_file_patterns
+                    .is_none_or(|f| f.trim().is_empty())
+                && (required_approvals == 0 || p.ignore_stale_approvals != Some(true))
+        }),
     })
 }
 
@@ -1022,8 +1034,8 @@ pub async fn fork_point(
 /// The donor's readiness fields from what Forgejo reports: `mergeable`, the combined status, the official approvals
 /// the base branch's rules and how far behind it the PR is. No merge queue (docs/decisions.md). A mergeable PR is BEHIND
 /// when the rules require an up-to-date branch and it is not, CLEAN once its checks pass and the branch rules are met,
-/// BLOCKED while checks run, approvals are missing or the user may not merge, and UNSTABLE when checks fail, as the
-/// donor's host reports them.
+/// BLOCKED while checks the rules ask for run, approvals are missing or the user may not merge, and UNSTABLE when checks
+/// fail, or run with no rule asking for them.
 pub fn readiness(
     member: &ReviewMember,
     opinions: &[SignalReview],
@@ -1054,9 +1066,11 @@ pub fn readiness(
                 _ if rules.must_be_current && behind_by.is_some_and(|b| b > 0) => "BEHIND",
                 // The base must be current, but the compare failed: not known to be mergeable.
                 _ if rules.must_be_current && behind_by.is_none() => "UNKNOWN",
-                ChecksState::Pending => "BLOCKED",
+                ChecksState::Pending if rules.requires_checks => "BLOCKED",
                 ChecksState::Failure => "UNSTABLE",
                 _ if review_blocks || !rules.can_merge => "BLOCKED",
+                // Forgejo merges past checks no rule asks for.
+                ChecksState::Pending => "UNSTABLE",
                 _ => "CLEAN",
             },
         ),
@@ -1253,6 +1267,7 @@ pub async fn action_sources(
         reviews: json_list(reviews),
         timeline: json_list(timeline),
         held: None,
+        skips: None,
     })
 }
 
@@ -1327,6 +1342,7 @@ pub async fn write_pull(
             head_sha,
             delete_branch,
             when_checks_succeed,
+            skip_checks,
         } => {
             let body = MergePullRequestOption {
                 r#do: merge_do(method),
@@ -1334,7 +1350,7 @@ pub async fn write_pull(
                 merge_message_field: some(message),
                 merge_title_field: some(title),
                 delete_branch_after_merge: Some(delete_branch),
-                force_merge: None,
+                force_merge: skip_checks.is_some().then_some(true),
                 head_commit_id: Some(head_sha),
                 merge_when_checks_succeed: Some(when_checks_succeed),
             };
@@ -1347,6 +1363,15 @@ pub async fn write_pull(
                     if when_checks_succeed && s.as_u16() == 201 =>
                 {
                     Ok(())
+                }
+                Err(ForgejoError::ApiError(api))
+                    if skip_checks.is_some()
+                        && matches!(api.error_kind(), ApiErrorKind::Other(s) if s.as_u16() == 405) =>
+                {
+                    return Err(ForgeError::Refused(
+                        "Forgejo refused to merge past the checks, and nothing was merged: you aren't an administrator of this repository, its branch rule applies to administrators too, or something else holds the merge. Its PR page says which."
+                            .into(),
+                    ));
                 }
                 other => other,
             }

@@ -22,6 +22,8 @@ let scheduled = false;
 let refuseMerge: { status: number; message: string } | undefined;
 /** The head branch is still on Forgejo (Reopen needs it). */
 let branch = true;
+/** main asks for passing checks, and lets an administrator (the reader) past. */
+let rule = false;
 /** Forgejo answers the reviewer and assignee lists this many ms late. */
 let candidatesLate = 0;
 const MILESTONES = [{ id: 3, title: 'v1.0' }];
@@ -35,6 +37,7 @@ function reset() {
 	ci = 'success';
 	refuseMerge = undefined;
 	branch = true;
+	rule = false;
 	candidatesLate = 0;
 	state = { title: 'Ship the button', draft: false, state: 'open', merged: false, labels: [], requested_reviewers: [] };
 }
@@ -121,9 +124,11 @@ test.beforeAll(async () => {
 		}
 		if (path === pulls) return json(pr());
 		if (path === '/api/v1/repos/team/act/branches/act') return branch ? json({ name: 'act', commit: { id: HEAD } }) : json({ message: 'not found' }, 404);
+		if (rule && path === '/api/v1/repos/team/act/branches/main') return json({ name: 'main', protected: true, enable_status_check: true, effective_branch_protection_name: 'main' });
+		if (rule && path === '/api/v1/repos/team/act/branch_protections/main') return json({ rule_name: 'main', enable_status_check: true, apply_to_admins: false });
 		if (path === `${pulls}.diff`) return res.end(diff);
 		if (path === '/api/v1/repos/team/act')
-			return json({ full_name: 'team/act', default_branch: 'main', permissions: { push: true }, allow_merge_commits: true, allow_squash_merge: true, default_merge_style: 'squash' });
+			return json({ full_name: 'team/act', default_branch: 'main', permissions: { push: true, admin: rule }, allow_merge_commits: true, allow_squash_merge: true, default_merge_style: 'squash' });
 		if (path === '/api/v1/repos/team/act/labels') return json(LABELS);
 		if (path === '/api/v1/repos/team/act/milestones') return json(MILESTONES);
 		// Not paged: Forgejo sends no X-Total-Count here.
@@ -317,4 +322,35 @@ test('an assignee and a milestone from the pickers apply and show', async ({ pag
 	expect(writes).toHaveLength(2);
 	expect(writes[0].body).toMatchObject({ assignees: ['ben'] });
 	expect(writes[1].body).toMatchObject({ milestone: 3 });
+});
+
+test('merge anyway: an admin confirms what is skipped, and a refusal merges nothing', async ({ page }) => {
+	reset();
+	scheduled = false;
+	ci = 'pending';
+	await signIn(page);
+	// Checks no rule asks for hold nothing: they only warn.
+	await page.goto('/pr/team/act/1');
+	const side = page.getByTestId('pr-sidebar');
+	await expect(side.getByTestId('readiness')).toHaveText('Checks still running');
+	await expect(side.getByRole('button', { name: 'Merge', exact: true })).toBeEnabled();
+	await expect(side.getByRole('button', { name: 'Merge anyway' })).toHaveCount(0);
+
+	rule = true;
+	refuseMerge = { status: 405, message: 'not allowed' };
+	await page.reload();
+	await expect(side.getByTestId('readiness')).toHaveText('Checks running');
+	await side.getByRole('button', { name: 'Merge anyway' }).click();
+	const sheet = page.getByRole('dialog', { name: 'Merge #1' });
+	await expect(sheet).toContainText(`Required checks haven’t passed on ${HEAD}. If main has CI of its own, it runs after the merge.`);
+	await expect(sheet.getByLabel('Why merge without them')).toHaveCount(0);
+	expect(writes).toEqual([]);
+	await sheet.getByRole('button', { name: 'Merge anyway' }).click();
+	await expect(sheet.getByRole('alert')).toContainText('nothing was merged');
+	await expect(page.getByTestId('pr-state')).toHaveText('open');
+
+	refuseMerge = undefined;
+	await sheet.getByRole('button', { name: 'Merge anyway' }).click();
+	await expect(page.getByTestId('pr-state')).toHaveText('merged');
+	expect(writes.at(-1)?.body).toMatchObject({ Do: 'squash', force_merge: true, head_commit_id: HEAD });
 });

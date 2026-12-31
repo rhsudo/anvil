@@ -92,6 +92,7 @@ async fn merging_sends_the_style_title_and_head_then_answers_merged() {
     assert_eq!(w[0].1["Do"], "merge");
     assert_eq!(w[0].1["MergeTitleField"], "Change 1 (#1)");
     assert_eq!(w[0].1["head_commit_id"], "h1");
+    assert_ne!(w[0].1["force_merge"], true, "a plain merge forces nothing");
     assert_eq!(w[0].1["delete_branch_after_merge"], true);
     settle(&a).await;
 }
@@ -663,4 +664,135 @@ async fn the_verifiers_approved_head_becomes_the_last_groups_finished_head() {
             ("plain".to_owned(), 1, "p1".to_owned()),
         ]
     );
+}
+
+/// A repository `LOGIN` administers, whose main asks for passing checks and lets administrators past, and PR 1 with
+/// its checks running.
+fn required_checks(forge: &Shared) {
+    let mut f = forge.lock().unwrap();
+    f.repos.insert(
+        "o/r".into(),
+        json!({"full_name": "o/r", "default_branch": "main", "allow_merge_commits": true,
+               "permissions": {"admin": true, "push": true, "pull": true}}),
+    );
+    f.branches.insert(
+        "o/r:main".into(),
+        json!({"name": "main", "protected": true, "enable_status_check": true,
+               "effective_branch_protection_name": "main"}),
+    );
+    f.protections.insert(
+        "o/r:main".into(),
+        json!({"rule_name": "main", "enable_status_check": true, "apply_to_admins": false}),
+    );
+    f.statuses
+        .insert("h1".into(), vec![status("h1", "ci", "pending")]);
+}
+
+/// Forgejo's override skips the whole branch rule, so Merge anyway is offered, and taken, only when the checks are the
+/// one thing in the way.
+#[tokio::test]
+async fn merge_anyway_is_offered_only_to_an_admin_held_by_checks_alone() {
+    let (a, forge, _d) = setup("ana").await;
+    let offered = async || {
+        let got = a.call("PrService/GetPrActions", pr_ref()).await["actions"].clone();
+        let blocked = got["blocked"]["merge-anyway"].is_string();
+        assert_eq!(got["mergeAnyway"].is_object(), !blocked, "{got}");
+        got["mergeAnyway"]["skips"].as_str().map(str::to_owned)
+    };
+    assert_eq!(offered().await, None, "no rule: Merge does it");
+    required_checks(&forge);
+    let says = Some("Required checks haven’t passed on h1.".to_owned());
+    assert_eq!(offered().await, says, "running");
+    let ci = |statuses: Vec<Value>| {
+        forge.lock().unwrap().statuses.insert("h1".into(), statuses);
+    };
+    ci(vec![status("h1", "ci", "failure")]);
+    assert_eq!(offered().await, says, "failed");
+    ci(vec![]);
+    assert_eq!(offered().await, says, "none yet, as after an update");
+    ci(vec![status("h1", "ci", "success")]);
+    assert_eq!(offered().await, None, "passed");
+    ci(vec![status("h1", "ci", "pending")]);
+
+    // Each of these holds the merge too, or can't be judged: neither offered nor, asked for all the same, sent.
+    let nothing = async |why: &str| {
+        assert_eq!(offered().await, None, "{why}");
+        a.refused(
+            "PrService/RunPrAction",
+            with(json!({"kind": "merge-anyway", "headSha": "h1", "method": "merge"})),
+        )
+        .await;
+        assert!(writes(&forge).is_empty(), "{why}");
+        required_checks(&forge);
+        assert!(offered().await.is_some(), "after {why}");
+    };
+    let set = |f: fn(&mut Forge)| f(&mut forge.lock().unwrap());
+    set(|f| f.repos.get_mut("o/r").unwrap()["permissions"]["admin"] = json!(false));
+    nothing("not an administrator").await;
+    for (field, value) in [
+        ("apply_to_admins", json!(true)),
+        ("protected_file_patterns", json!("*.lock")),
+        ("block_on_official_review_requests", json!(true)),
+        ("block_on_outdated_branch", json!(true)),
+    ] {
+        forge
+            .lock()
+            .unwrap()
+            .protections
+            .get_mut("o/r:main")
+            .unwrap()[field] = value;
+        nothing(field).await;
+    }
+    set(|f| f.branches.get_mut("o/r:main").unwrap()["user_can_merge"] = json!(false));
+    nothing("not on the merge allowlist").await;
+    set(|f| f.prs[0]["draft"] = json!(true));
+    assert_eq!(offered().await, None, "a draft");
+    set(|f| f.prs[0]["draft"] = json!(false));
+
+    let reviewed = |state: &str, official: bool| {
+        forge.lock().unwrap().reviews.insert(
+            key("o/r", 1),
+            vec![
+                json!({"id": 5, "user": {"login": "bo"}, "state": state, "official": official,
+                        "submitted_at": "2026-11-14T10:00:00Z", "dismissed": false}),
+            ],
+        );
+    };
+    set(|f| f.branches.get_mut("o/r:main").unwrap()["required_approvals"] = json!(1));
+    assert_eq!(offered().await, None, "not approved");
+    reviewed("APPROVED", false);
+    assert_eq!(offered().await, None, "approved, not officially");
+    reviewed("APPROVED", true);
+    assert_eq!(offered().await, says, "approved");
+    reviewed("REQUEST_CHANGES", true);
+    assert_eq!(offered().await, None, "changes requested");
+    settle(&a).await;
+}
+
+#[tokio::test]
+async fn merge_anyway_sends_force_merge_and_says_why_forgejo_refused() {
+    let (a, forge, _d) = setup("ana").await;
+    required_checks(&forge);
+    let merge = "POST /api/v1/repos/o/r/pulls/1/merge";
+    let refusal = (405, "not allowed".into());
+    forge.lock().unwrap().refuse.insert(merge.into(), refusal);
+    let ask =
+        |head: &str| with(json!({"kind": "merge-anyway", "headSha": head, "method": "merge"}));
+    let moved = a.refused("PrService/RunPrAction", ask("old")).await;
+    assert!(moved.contains("new commits"), "{moved}");
+    assert!(writes(&forge).is_empty());
+    let r = a.refused("PrService/RunPrAction", ask("h1")).await;
+    assert!(r.contains("nothing was merged"), "{r}");
+    assert!(r.contains("applies to administrators too"), "{r}");
+    let got = a.call("PrService/GetPrActions", pr_ref()).await["actions"].clone();
+    assert_eq!(got["state"], "open");
+
+    forge.lock().unwrap().refuse.clear();
+    let done = a.call("PrService/RunPrAction", ask("h1")).await;
+    assert_eq!(done["actions"]["state"], "merged", "{done}");
+    let w = writes(&forge);
+    assert_eq!(w.len(), 2, "each sent once");
+    assert_eq!(w[1].1["force_merge"], true);
+    assert_eq!(w[1].1["head_commit_id"], "h1");
+    settle(&a).await;
 }

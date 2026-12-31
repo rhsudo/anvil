@@ -12,8 +12,10 @@
 	const id = `merge-${uid}`;
 </script>
 
-<Sheet bind:open={form.open} title={form.auto ? 'Merge when checks succeed' : 'Merge'} label="Merge #{form.number}">
+<Sheet bind:open={form.open} title={form.heading} label="Merge #{form.number}">
 	<form {id} class="flex flex-col gap-3" onsubmit={press(form.submit)} data-testid="merge-panel">
+		{#if form.skips}<p class="m-0 font-sans text-[12px] text-[var(--ds-warning)]">{form.skips}</p>{/if}
+		{#if form.asksWhy}<TextField label="Why merge without them" bind:value={form.why} placeholder="Kept on the pull request" />{/if}
 		<SelectField label="Merge style" bind:value={form.method} options={form.methods} />
 		{#if form.titled}
 			<!-- Optional, as on Forgejo's page: left closed and empty, Forgejo writes its own title and message. -->
@@ -30,6 +32,6 @@
 	</form>
 	{#snippet footer()}
 		<Button onclick={() => (form.open = false)}>Cancel</Button>
-		<button type="submit" form={id} class={btn('primary')} disabled={form.busy}>{form.auto ? 'Merge when checks succeed' : 'Confirm merge'}</button>
+		<button type="submit" form={id} class={btn('primary')} disabled={form.busy || (form.asksWhy && !form.why.trim())}>{form.confirm}</button>
 	{/snippet}
 </Sheet>

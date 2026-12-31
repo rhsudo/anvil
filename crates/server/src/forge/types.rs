@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use anvil_core::host_access::{HostFailure, access_message};
-use anvil_core::queue::signals::QueueSignals;
+use anvil_core::queue::signals::{Checks, ChecksState, QueueSignals};
 use anvil_core::workbench::{PrState, ReviewMember, Role};
 use url::Url;
 
@@ -118,6 +118,8 @@ pub enum PrWrite {
         head_sha: String,
         delete_branch: bool,
         when_checks_succeed: bool,
+        /// Merge past checks that haven't passed: the reader's reason, empty on a forge that keeps none.
+        skip_checks: Option<String>,
     },
     CancelAutoMerge,
     Update(UpdateStyle),
@@ -157,6 +159,13 @@ pub struct BaseRules {
     pub can_merge: bool,
     /// Whether a PR must be up to date with the branch to merge (`block_on_outdated_branch`).
     pub must_be_current: bool,
+    /// Whether the rule asks for passing checks to merge (`enable_status_check`).
+    // shortcut: any check counts as required; match `status_check_contexts` by name if a rule that names a few reads
+    // as stricter than the forge is.
+    pub requires_checks: bool,
+    /// Whether a repository administrator may merge past the rule, and Anvil can judge everything else it asks: the
+    /// forge's override skips the whole rule, not only its checks.
+    pub admin_may_skip: bool,
 }
 
 impl Default for BaseRules {
@@ -165,6 +174,22 @@ impl Default for BaseRules {
             required_approvals: 0,
             can_merge: true,
             must_be_current: false,
+            requires_checks: false,
+            admin_may_skip: false,
+        }
+    }
+}
+
+impl BaseRules {
+    /// The head's checks as the rule counts them: one that asks for checks waits for them, so a head with none yet is
+    /// pending, as Forgejo has it.
+    pub fn required(&self, checks: Checks) -> Checks {
+        match checks.state {
+            ChecksState::Neutral if self.requires_checks => Checks {
+                state: ChecksState::Pending,
+                ..checks
+            },
+            _ => checks,
         }
     }
 }
@@ -186,6 +211,8 @@ pub struct ActionSources {
     /// Why the forge's own gates hold a merge now, in its words (Local's); `None` for a forge that judges a merge
     /// only when it is sent.
     pub held: Option<String>,
+    /// Its checks, in words, when they alone hold the merge and the reader may merge past them (Local's).
+    pub skips: Option<String>,
 }
 
 /// What the pickers offer: people who can review, people who can be assigned, labels and open milestones.

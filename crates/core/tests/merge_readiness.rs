@@ -86,6 +86,24 @@ fn clean_conflict_free_policy_state_is_required_for_readiness() {
 }
 
 #[test]
+fn checks_the_rule_does_not_require_only_warn() {
+    let mut running = with(|r| r.merge_state = "UNSTABLE".into());
+    running.checks.state = ChecksState::Pending;
+    let r = at(&running);
+    assert_eq!(r.label, "Checks still running");
+    assert_eq!(r.tone, Tone::Warning);
+    assert!(!r.ready, "not announced as ready while they run");
+    assert!(
+        r.details.iter().any(|d| d.contains("the checks on head,")),
+        "{:?}",
+        r.details
+    );
+    assert!(!r.details.iter().any(|d| d.contains("blocks")));
+    running.checks.state = ChecksState::Failure;
+    assert_eq!(at(&running).label, "Checks need attention");
+}
+
+#[test]
 fn blocked_while_required_checks_run_says_checks_are_running() {
     let mut running = with(|r| {
         r.merge_state = "BLOCKED".into();

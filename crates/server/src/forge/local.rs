@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 
 use anvil_core::local::checks::HeadChecks;
-use anvil_core::local::pr::{LocalPrState, MergedBy, refusal};
+use anvil_core::local::pr::{Gate, GateKind, LocalPrState, MergedBy, refusal};
 use anvil_core::pr::actions::wip_title;
 use anvil_core::pr::base_ci::{BaseCi, Merge};
 use anvil_core::pr::review_threads::ReviewComment;
@@ -297,10 +297,9 @@ impl LocalForge {
         Ok(out)
     }
 
-    /// Why the gates hold a merge now, if they do.
-    async fn held(&self, pr: &LocalPr) -> Result<Option<String>, ForgeError> {
-        let gates = self
-            .prs
+    /// The gates a merge would meet now.
+    async fn gates(&self, pr: &LocalPr) -> Result<Vec<Gate>, ForgeError> {
+        self.prs
             .send(prs::Gates {
                 contact_merges: false,
                 repo: pr.repo.clone(),
@@ -309,8 +308,7 @@ impl LocalForge {
             .await
             .map_err(prs::down)
             .and_then(|r| r)
-            .map_err(refused)?;
-        Ok(refusal(&gates))
+            .map_err(refused)
     }
 
     fn pull_json(member: &ReviewMember) -> Value {
@@ -476,6 +474,7 @@ impl super::Forge for LocalForge {
                 head_sha,
                 delete_branch,
                 when_checks_succeed,
+                skip_checks,
             } => {
                 if method != MergeMethod::Squash {
                     return Err(no("Local PRs merge by squash only."));
@@ -494,6 +493,7 @@ impl super::Forge for LocalForge {
                 self.prs
                     .send(prs::Merge {
                         contact_merges: false,
+                        skip_checks,
                         repo: pr.repo,
                         number,
                         head_sha,
@@ -714,13 +714,19 @@ impl super::Forge for LocalForge {
     async fn summary_sources(&self, repo: &str, number: u64) -> Result<SummarySources, ForgeError> {
         let pr = self.get(repo, number).await?;
         let reviews = self.reviews(&pr).await?;
-        let timeline = reviews
+        let mut timeline: Vec<Value> = reviews
             .iter()
             .map(|r| {
                 json!({"id": r.id, "type": "review", "review_id": r.id, "created_at": ms_iso(r.at_ms),
                        "user": {"login": LOCAL_ACCOUNT}, "html_url": ""})
             })
             .collect();
+        if !pr.skipped_checks.is_empty() {
+            timeline.push(
+                json!({"id": 0, "type": "comment", "created_at": ms_iso(pr.merged_ms),
+                                 "user": {"login": LOCAL_ACCOUNT}, "body": pr.skipped_checks}),
+            );
+        }
         Ok(SummarySources {
             timeline,
             reviews: reviews.iter().map(review_json).collect(),
@@ -737,6 +743,10 @@ impl super::Forge for LocalForge {
         if pr.state == LocalPrState::Merged {
             pull["merged_by"] = json!({ "login": merger(&pr) });
         }
+        let gates = match pr.state {
+            LocalPrState::Open => self.gates(&pr).await?,
+            _ => vec![],
+        };
         Ok(ActionSources {
             pull,
             repo: json!({
@@ -749,10 +759,12 @@ impl super::Forge for LocalForge {
             }),
             reviews: reviews.iter().map(review_json).collect(),
             timeline: vec![],
-            held: match pr.state {
-                LocalPrState::Open => self.held(&pr).await?,
-                _ => None,
-            },
+            held: refusal(&gates),
+            skips: gates
+                .iter()
+                .find(|g| !g.passed)
+                .filter(|g| g.kind == GateKind::Checks)
+                .map(|g| format!("Only the checks hold it: {}.", g.says)),
         })
     }
 
@@ -761,6 +773,8 @@ impl super::Forge for LocalForge {
             required_approvals: 1,
             can_merge: true,
             must_be_current: false,
+            requires_checks: false,
+            admin_may_skip: false,
         })
     }
 
@@ -1049,6 +1063,7 @@ mod tests {
             head_sha: member.head_sha.clone(),
             delete_branch: false,
             when_checks_succeed: false,
+            skip_checks: None,
         };
         assert!(f.write(&key, 1, merge()).await.is_err());
 

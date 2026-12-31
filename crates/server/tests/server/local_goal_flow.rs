@@ -1932,3 +1932,127 @@ async fn the_final_gate_proves_the_facts_a_group_plan_changed() {
     assert_eq!(facts[0]["test"], "tests/new.rs › new (case)", "{facts}");
     assert_eq!(facts.as_array().unwrap().len(), 1, "{facts}");
 }
+
+/// A GROUPS goal built, gated and described on Local, its PR approved at a head whose checks ended with `jobs`
+/// (`(run_id, name, state, unsupported)` rows, `?1` the run): the goal, its PR's url and that head.
+async fn built_with_checks(a: &Anvil, jobs: &str) -> (String, String, String) {
+    use crate::goals::{approve_planned, pass_gate, write_description};
+    bare_repository(a);
+    let (goal, _, url) = local_group_one(a).await;
+    let session = approve_planned(a, &goal, 2).await;
+    let wt = worktree(a, &goal, 1);
+    std::fs::create_dir_all(wt.join(".forgejo/workflows")).unwrap();
+    let ci = (".forgejo/workflows/ci.yml", "on: pull_request\n");
+    commit_files(&wt, &[("b.txt", "b\n"), ci], "Add b and CI");
+    steps_and_finish(a, &session, &["2.1"]).await;
+    pass_gate(a, &session).await;
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    let (repo, _) = url
+        .strip_prefix("local:")
+        .and_then(|u| u.rsplit_once('#'))
+        .unwrap();
+    let pool = a.pool().await;
+    let run: i64 = sqlx::query_scalar(
+        "INSERT INTO local_check_runs (repo_path, sha, number, head, base, state) \
+         VALUES (?, ?, 1, 'h', 'main', 'finished') RETURNING id",
+    )
+    .bind(repo)
+    .bind(&head)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(&format!(
+        "INSERT INTO local_check_jobs (run_id, name, state, unsupported) VALUES {jobs}"
+    ))
+    .bind(run)
+    .execute(&pool)
+    .await
+    .unwrap();
+    write_description(a, &session).await;
+    (goal, url, head)
+}
+
+fn wire(url: &str) -> Value {
+    let (path, n) = url
+        .strip_prefix("local:")
+        .and_then(|u| u.rsplit_once('#'))
+        .unwrap();
+    json!({"local": {"path": path}, "index": n.parse::<u32>().unwrap()})
+}
+
+async fn approve(a: &Anvil, pr: &Value, head: &str) {
+    a.ok(
+        "PrService/SubmitReview",
+        json!({"pr": pr, "event": "approve", "body": "", "headSha": head}),
+    )
+    .await;
+}
+
+/// ANVIL-287: checks that can't pass here (a job with no image, a run where no job passed) no longer strand a goal. The
+/// reader merges past them, the reason is on the PR, and the goal ends as after any merge.
+#[tokio::test]
+async fn merge_anyway_passes_checks_that_cannot_run_here_and_finishes_the_goal() {
+    for (jobs, says) in [
+        (
+            "(?1, 'ci/test', 'success', NULL), (?1, 'ci/mac', 'skipped', 'macos-14')",
+            "a job needs runs-on macos-14, which has no image here",
+        ),
+        (
+            "(?1, 'ci/test', 'skipped', NULL)",
+            "the checks at the head ran no job",
+        ),
+    ] {
+        let a = setup().await;
+        let (goal, url, head) = built_with_checks(&a, jobs).await;
+        let pr = wire(&url);
+        approve(&a, &pr, &head).await;
+        let got = a.ok("PrService/GetPrActions", json!({ "pr": pr })).await["actions"].take();
+        assert!(got["blocked"]["merge"].is_string(), "{got}");
+        let offer = &got["mergeAnyway"];
+        assert_eq!(offer["asksWhy"], true, "{got}");
+        assert!(offer["skips"].as_str().unwrap().contains(says), "{got}");
+
+        let run = json!({"pr": pr, "kind": "merge-anyway", "headSha": head, "method": "squash",
+                         "comment": "Tried on my own Mac."});
+        let v = a.ok("PrService/RunPrAction", run).await;
+        assert_eq!(v["actions"]["state"], "merged", "{v}");
+        assert_eq!(git(a.work.path(), &["show", "main:b.txt"]), "b");
+        let summary = a.ok("PrService/GetSummary", json!({ "pr": pr })).await;
+        let kept = summary["entries"].to_string();
+        assert!(
+            kept.contains(says) && kept.contains("Tried on my own Mac."),
+            "{kept}"
+        );
+        a.notify.check().await.unwrap();
+        let got = get_goal(&a, &goal).await;
+        assert_eq!(got["goal"]["progress"], "done", "{got}");
+    }
+}
+
+/// Merge anyway is the reader's, and skips the checks gate alone: the point of contact is still held by it, and the
+/// reader by every other gate, by an empty reason and by a head that moved.
+#[tokio::test]
+async fn merge_anyway_is_never_merge_prs() {
+    let a = setup().await;
+    let jobs = "(?1, 'ci/mac', 'skipped', 'macos-14')";
+    let (goal, url, head) = built_with_checks(&a, jobs).await;
+    let pr = wire(&url);
+    queued_at(&a, &goal, 1).await;
+    let session = contact(&a, true).await;
+    let r = merge_pr(&a, &session, &issue_of(&a, &goal).await).await;
+    assert!(r.contains("a job needs runs-on macos-14"), "{r}");
+
+    let refused = async |head: &str, why: &str, says: &str| {
+        let ask = json!({"pr": pr, "kind": "merge-anyway", "headSha": head, "method": "squash", "comment": why});
+        let v = a.refused("PrService/RunPrAction", ask).await;
+        assert!(v.contains(says), "{says:?} in {v}");
+        assert_eq!(local_prs(&a).await[0].2, "open");
+    };
+    refused(&head, "Fine.", "needs your approval").await;
+    approve(&a, &pr, &head).await;
+    refused(&head, "  ", "say why").await;
+    refused("0000000", "Fine.", "new commits").await;
+    let title = json!({"pr": pr, "kind": "convert-draft", "headSha": head});
+    a.ok("PrService/RunPrAction", title).await;
+    refused(&head, "Fine.", "ready for review").await;
+}

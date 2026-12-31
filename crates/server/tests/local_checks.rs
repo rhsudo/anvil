@@ -609,6 +609,7 @@ impl S {
             .local_prs
             .send(Merge {
                 contact_merges: false,
+                skip_checks: None,
                 repo: self.repo(),
                 number,
                 head_sha: String::new(),

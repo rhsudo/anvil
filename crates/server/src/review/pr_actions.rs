@@ -16,7 +16,8 @@ use anvil_core::workbench::{PrState, ReviewMember, Role};
 
 use crate::actors::AppError;
 use crate::forge::{
-    ActionSources, Forge, MergeMethod, PrEdit, PrWrite, RepoForge, UpdateStyle, forge_for,
+    ActionSources, BaseRules, Forge, MergeMethod, PrEdit, PrWrite, RepoForge, UpdateStyle,
+    forge_for,
 };
 use crate::local::goals::Goals;
 use crate::otp::{Ctx, Handle, HandleCall, Reply};
@@ -93,6 +94,7 @@ async fn read(
         async { Ok(f.behind_by(&member).await) },
     )
     .map_err(&err)?;
+    let checks = rules.required(checks);
     let lifecycle = match (member.merged, member.state) {
         (true, _) => Lifecycle::Merged,
         (false, PrState::Closed) => Lifecycle::Closed,
@@ -117,7 +119,7 @@ async fn read(
     };
     let verdicts = reviewer_verdicts(&sources.reviews, &member.requested_reviewers);
     let r = &sources.repo;
-    let state = ActionState {
+    let mut state = ActionState {
         lifecycle,
         draft: member.is_draft,
         archived: r["archived"] == true,
@@ -132,6 +134,7 @@ async fn read(
         cross_repository,
         head_is_default: !cross_repository && r["default_branch"] == member.head_branch.as_str(),
         methods: methods(r),
+        skips: sources.skips.clone().filter(|_| stacked.is_none()),
         held: stacked.or_else(|| sources.held.clone()),
     };
     // Readiness from what was just read: opinions are each reviewer's standing decision.
@@ -151,6 +154,16 @@ async fn read(
             })
         })
         .collect();
+    if rules.requires_checks
+        && rules.admin_may_skip
+        && checks.state != ChecksState::Success
+        && r["permissions"]["admin"] == true
+        && state.held.is_none()
+        && only_checks_hold(f, &member, &sources, &opinions, rules, behind)
+    {
+        let sha: String = member.head_sha.chars().take(7).collect();
+        state.skips = Some(format!("Required checks haven’t passed on {sha}."));
+    }
     let now = crate::ai::guide::now_ms();
     let signals = QueueSignals {
         url: member.url.clone(),
@@ -169,6 +182,33 @@ async fn read(
         verdicts,
         behind,
     })
+}
+
+/// Whether the PR would merge if its checks had passed. The forge's override skips every rule, so approvals count here as
+/// the forge counts them: the official ones only.
+fn only_checks_hold(
+    f: &RepoForge,
+    member: &ReviewMember,
+    sources: &ActionSources,
+    opinions: &[SignalReview],
+    rules: BaseRules,
+    behind: Option<u32>,
+) -> bool {
+    let official = |login: &str| {
+        sources.reviews.iter().any(|r| {
+            r["user"]["login"] == login
+                && r["state"] == "APPROVED"
+                && r["official"] == true
+                && r["dismissed"] != true
+        })
+    };
+    let counted: Vec<SignalReview> = opinions
+        .iter()
+        .filter(|o| o.state != "APPROVED" || official(&o.author))
+        .cloned()
+        .collect();
+    let passed = f.readiness(member, &counted, ChecksState::Success, rules, behind);
+    passed.merge_state == "CLEAN" && passed.review_decision.as_deref() != Some("CHANGES_REQUESTED")
 }
 
 fn answer(now: &Now, repo: &str) -> pb::PrActions {
@@ -208,6 +248,14 @@ fn answer(now: &Now, repo: &str) -> pb::PrActions {
             .iter()
             .filter_map(|k| Some((k.name().to_string(), blocked(s, *k)?)))
             .collect(),
+        merge_anyway: blocked(s, Kind::MergeAnyway)
+            .is_none()
+            .then(|| pb::MergeAnyway {
+                skips: s.skips.clone().unwrap_or_default(),
+                asks_why: crate::local::parse_key(repo).is_some(),
+                ..Default::default()
+            })
+            .into(),
         reviewers: now
             .verdicts
             .iter()
@@ -266,7 +314,7 @@ fn plan_action(now: &Now, r: pb::RunPrActionRequest) -> Result<Vec<PrWrite>, App
         ));
     }
     Ok(match kind {
-        Kind::Merge | Kind::AutoMerge => {
+        Kind::Merge | Kind::MergeAnyway | Kind::AutoMerge => {
             if !now.state.methods.iter().any(|x| x.id == r.method) {
                 return Err(AppError::Precondition(
                     "This repository does not allow that merge style.".into(),
@@ -281,6 +329,7 @@ fn plan_action(now: &Now, r: pb::RunPrActionRequest) -> Result<Vec<PrWrite>, App
                 head_sha: m.head_sha.clone(),
                 delete_branch: r.delete_branch,
                 when_checks_succeed: kind == Kind::AutoMerge,
+                skip_checks: (kind == Kind::MergeAnyway).then_some(r.comment),
             }]
         }
         Kind::CancelAutoMerge => vec![PrWrite::CancelAutoMerge],

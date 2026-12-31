@@ -17,8 +17,8 @@ const PASSES = [
 	'{"job":"CI/build  ","msg":"🏁  Job succeeded","jobResult":"success"}'
 ].join('\n');
 
-/** A repository on its branch `feature`, one commit ahead of main, with a workflow that passes. */
-function repo() {
+/** A repository on its branch `feature`, one commit ahead of main, with a workflow whose run says `checks`. */
+function repo(checks = PASSES) {
 	const dir = scratch('phone-local-');
 	const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
 	const put = (path: string, text: string) => writeFileSync(join(dir, path), text);
@@ -29,7 +29,7 @@ function repo() {
 	mkdirSync(join(dir, 'src'));
 	mkdirSync(join(dir, '.github/workflows'), { recursive: true });
 	put('.github/workflows/ci.yml', 'on: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: make\n');
-	put('.fake-act', PASSES);
+	put('.fake-act', checks);
 	git('add', '.');
 	git('commit', '-qm', 'base');
 	git('checkout', '-qb', 'feature');
@@ -195,4 +195,31 @@ test('a local review is read on the phone, without its VS Code tab', async ({ pa
 	await page.goto('/local/review');
 	await expect(page.getByRole('alert')).toBeVisible();
 	await fits(page, 'a review without a folder');
+});
+
+test('merge anyway: a Local PR whose job has no image here merges with the reason kept', async ({ page }) => {
+	const { dir, git } = repo('{"job":"CI/mac","level":"info","msg":"🚧  Skipping unsupported platform -- Try running with `-P macos-14=...`"}');
+	git('checkout', '-q', 'main');
+	await ok(page, 'LocalService/AddRepo', { path: dir });
+	const { number } = await ok(page, 'LocalService/CreateLocalPr', { path: dir, head: 'feature', base: 'main', title: 'Ship the feature', body: '' });
+	const headSha = git('rev-parse', 'feature').trim();
+	await ok(page, 'PrService/SubmitReview', { pr: { local: { path: dir }, index: number }, event: 'approve', body: '', headSha });
+
+	await page.goto('/queue');
+	await page.getByTestId('queue-row').getByRole('link', { name: /Ship the feature/ }).tap();
+	await expect(page.getByTestId('merge-foot')).toContainText('a job needs runs-on macos-14', { timeout: 30_000 });
+	await expect(button(page, 'Merge…')).toBeDisabled();
+	await button(page, 'More actions').tap();
+	await sheet(page).getByRole('button', { name: 'Merge anyway…' }).tap();
+	await expect(sheet(page)).toContainText('Only the checks hold it: a job needs runs-on macos-14, which has no image here.');
+	await fits(page, 'the merge anyway sheet');
+	const confirm = sheet(page).getByRole('button', { name: 'Merge anyway' });
+	await expect(confirm).toBeDisabled();
+	await sheet(page).getByLabel('Why merge without them').fill('It passed on my Mac.');
+	await confirm.tap();
+	await expect(page.locator('header')).toContainText('merged');
+	expect(git('show', 'main:a.txt')).toBe('a2\n');
+	const timeline = page.getByRole('list', { name: 'Timeline' });
+	await expect(timeline).toContainText('a job needs runs-on macos-14');
+	await expect(timeline).toContainText('It passed on my Mac.');
 });
