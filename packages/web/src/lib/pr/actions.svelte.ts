@@ -25,7 +25,7 @@ interface Merged {
  * message are Forgejo's own, or a Local PR's title and description. */
 export class MergeForm {
 	readonly #at: () => Merged;
-	readonly #done: (a: PrActions) => void;
+	readonly #done: (a: PrActions, ref: PrRef) => void;
 	/** Another PR's merge, still on its way, answers nothing here. */
 	#turn = 0;
 	open = $state(false);
@@ -65,7 +65,7 @@ export class MergeForm {
 		return past.asksWhy ? past.skips : `${past.skips} If ${this.actions?.baseBranch} has CI of its own, it runs after the merge.`;
 	});
 
-	constructor(at: () => Merged, done: (a: PrActions) => void) {
+	constructor(at: () => Merged, done: (a: PrActions, ref: PrRef) => void) {
 		this.#at = at;
 		this.#done = done;
 	}
@@ -99,7 +99,7 @@ export class MergeForm {
 			const r = await pr.runPrAction({ pr: prRef, kind: this.kind, headSha, method, title, message, deleteBranch, comment: this.why });
 			if (turn !== this.#turn || !r.actions) return;
 			this.open = false;
-			this.#done(r.actions);
+			this.#done(r.actions, prRef);
 		} catch (err) {
 			if (turn === this.#turn) this.error = ConnectError.from(err).rawMessage;
 		} finally {
@@ -161,7 +161,7 @@ export class Actions {
 		this.#view = view;
 		this.merge = new MergeForm(
 			() => ({ prRef: view.prRef, actions: view.people.actions, headSha: view.p?.headSha ?? '' }),
-			(a) => this.#done(a)
+			(a, ref) => this.#done(a, ref)
 		);
 	}
 
@@ -172,9 +172,9 @@ export class Actions {
 		this.comment = this.error = '';
 	}
 
-	#done(a: PrActions | undefined) {
+	#done(a: PrActions | undefined, ref: PrRef) {
 		const people = this.#view.people;
-		if (a) people.actions = a;
+		if (a) people.show(a, people.ask(ref));
 		this.closing = false;
 		this.comment = this.error = '';
 		people.error = '';
@@ -198,8 +198,9 @@ export class Actions {
 		people.error = this.error = '';
 		try {
 			await local.pushRepo({ path: prRef.local.path, remotes: [remote] });
+			const asked = people.ask(prRef);
 			const { actions } = await pr.getPrActions({ pr: prRef });
-			if (prRef === this.#view.prRef) people.actions = actions;
+			people.show(actions, asked);
 		} catch (e) {
 			if (prRef === this.#view.prRef) this.error = ConnectError.from(e).rawMessage;
 		} finally {
@@ -214,7 +215,7 @@ export class Actions {
 		people.error = this.error = '';
 		try {
 			const r = await pr.runPrAction({ pr: prRef, kind, headSha: p?.headSha, comment });
-			if (prRef === this.#view.prRef) this.#done(r.actions);
+			if (prRef === this.#view.prRef) this.#done(r.actions, prRef);
 		} catch (e) {
 			if (prRef === this.#view.prRef) this.error = ConnectError.from(e).rawMessage;
 		} finally {

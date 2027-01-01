@@ -123,6 +123,9 @@ test.beforeAll(async () => {
 			return json({ message: 'not found' }, 404);
 		}
 		if (path === pulls) return json(pr());
+		// Another PR, closed.
+		if (path === '/api/v1/repos/team/act/pulls/2') return json({ ...pr(), number: 2, title: 'Another change', draft: false, state: 'closed' });
+		if (path === '/api/v1/repos/team/act/pulls/2.diff') return res.end(diff);
 		if (path === '/api/v1/repos/team/act/branches/act') return branch ? json({ name: 'act', commit: { id: HEAD } }) : json({ message: 'not found' }, 404);
 		if (rule && path === '/api/v1/repos/team/act/branches/main') return json({ name: 'main', protected: true, enable_status_check: true, effective_branch_protection_name: 'main' });
 		if (rule && path === '/api/v1/repos/team/act/branch_protections/main') return json({ rule_name: 'main', enable_status_check: true, apply_to_admins: false });
@@ -254,6 +257,70 @@ test('a scheduled merge shows as merged when Forgejo runs it, without a reload',
 	await expect(side.getByTestId('readiness')).toHaveText('Ready to merge', { timeout: 10_000 });
 	state = { ...state, merged: true, state: 'closed' };
 	await expect(page.getByTestId('pr-state')).toHaveText('merged', { timeout: 20_000 });
+});
+
+test("a merged PR offers no Merge when its actions' read from before the merge answers after it", async ({ page }) => {
+	reset();
+	scheduled = false;
+	ci = 'pending';
+	await signIn(page);
+	await page.goto('/pr/team/act/1');
+	const merge = page.getByTestId('pr-sidebar').getByRole('button', { name: 'Merge', exact: true });
+	await merge.click();
+
+	// The checks pass, so the side column reads the actions again: that answer, from before the merge, is held. So is every
+	// later one: it would put the merged state back, and hide what the late answer did.
+	const late: (() => Promise<void>)[] = [];
+	await page.route('**/anvil.v1.PrService/GetPrActions', async (route) => {
+		const response = await route.fetch();
+		late.push(() => route.fulfill({ response }));
+	});
+	ci = 'success';
+	await expect.poll(() => late.length, { timeout: 10_000 }).toBeGreaterThan(0);
+	const before = late.splice(0);
+	await page.getByRole('dialog', { name: 'Merge #1' }).getByRole('button', { name: 'Confirm merge' }).click();
+	await expect(page.getByTestId('pr-state')).toHaveText('merged');
+	await expect(merge).toHaveCount(0);
+	const answered = page.waitForResponse(/PrService\/GetPrActions$/);
+	for (const answer of before) await answer();
+	await answered;
+	// As long as the page would take to show it.
+	await page.waitForTimeout(500);
+	await expect(merge).toHaveCount(0);
+	await page.unrouteAll({ behavior: 'ignoreErrors' });
+});
+
+test("an action's late answer changes nothing on the pull request opened meanwhile", async ({ page }) => {
+	reset();
+	scheduled = false;
+	await signIn(page);
+	await page.goto('/pr/team/act/1');
+	const side = page.getByTestId('pr-sidebar');
+	let answer: (() => Promise<void>) | undefined;
+	await page.route('**/anvil.v1.PrService/RunPrAction', async (route) => {
+		const response = await route.fetch();
+		answer = () => route.fulfill({ response });
+	});
+	await side.getByRole('button', { name: 'Convert to draft' }).click();
+	await expect.poll(() => !!answer).toBe(true);
+
+	// A link inside the app: the page stays, and shows the other PR.
+	await page.evaluate(() => {
+		const a = Object.assign(document.createElement('a'), { href: '/pr/team/act/2' });
+		document.body.append(a);
+		a.click();
+	});
+	await expect(page.getByRole('heading', { level: 1 })).toHaveText('Another change');
+	await expect(side.getByRole('button', { name: 'Reopen' })).toBeVisible();
+	// Later reads stay unanswered: they would put this PR's state back, and hide what the late answer did.
+	await page.route('**/anvil.v1.PrService/GetPrActions', () => {});
+	const answered = page.waitForResponse(/PrService\/RunPrAction$/);
+	await answer?.();
+	await answered;
+	// As long as the page would take to show it.
+	await page.waitForTimeout(500);
+	await expect(side.getByRole('button', { name: 'Reopen' })).toBeVisible();
+	await expect(side.getByRole('button', { name: 'Mark ready for review' })).toHaveCount(0);
 });
 
 // merge-readiness (donor browser check): a merge Forgejo refuses shows its message, and nothing merges.

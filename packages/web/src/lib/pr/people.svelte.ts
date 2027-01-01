@@ -23,6 +23,9 @@ export interface Choice {
 export class People {
 	readonly #view: PrView;
 	actions = $state<PrActions>();
+	/** The actions' answers, counted: a read as it is sent, a change's own as it arrives; and the newest one shown. */
+	#asked = 0;
+	#shown = 0;
 	error = $state('');
 	/** What is being changed: a field, or an action. */
 	busy = $state('');
@@ -61,8 +64,9 @@ export class People {
 			void view.updatedAt;
 			if (!view.loaded) return;
 			let current = true;
+			const asked = this.ask(ref);
 			pr.getPrActions({ pr: ref })
-				.then((r) => current && (this.actions = r.actions))
+				.then((r) => current && this.show(r.actions, asked))
 				.catch((e) => current && (this.error = ConnectError.from(e).rawMessage));
 			return () => (current = false);
 		});
@@ -76,14 +80,29 @@ export class People {
 		this.error = this.busy = this.candidatesError = this.filter = '';
 	}
 
+	/** An answer's PR and its turn, for `show`: taken as a read is sent, or as a change's own answer arrives, which is newer
+	 * than any read sent before it. */
+	ask(ref: PrRef) {
+		return { ref, turn: ++this.#asked };
+	}
+
+	/** Shows the actions, unless they are another PR's, or were read before the ones shown (a merge's, say): those would put
+	 * the old state back. */
+	show(a: PrActions | undefined, { ref, turn }: { ref: PrRef; turn: number }) {
+		if (ref !== this.#view.prRef || turn < this.#shown) return false;
+		this.#shown = turn;
+		this.actions = a;
+		return true;
+	}
+
 	/** Re-reads the actions; a state Forgejo changed on its own (an auto-merge ran) reloads the page too. */
 	async #refresh(ref: PrRef) {
+		const asked = this.ask(ref);
 		try {
 			const a = (await pr.getPrActions({ pr: ref })).actions;
-			if (!a || ref !== this.#view.prRef) return;
+			if (!a) return;
 			const moved = a.state !== this.actions?.state || a.headSha !== this.actions?.headSha;
-			this.actions = a;
-			if (moved) this.#view.reload();
+			if (this.show(a, asked) && moved) this.#view.reload();
 		} catch {
 			// The next change tries again; the last answer stays.
 		}
@@ -139,7 +158,7 @@ export class People {
 		try {
 			const r = await pr.editPrPeople({ pr: ref, field, add, remove, milestoneId });
 			if (ref !== this.#view.prRef) return;
-			if (r.actions) this.actions = r.actions;
+			if (r.actions) this.show(r.actions, this.ask(ref));
 			this.#view.reload();
 		} catch (e) {
 			if (ref === this.#view.prRef) this.error = ConnectError.from(e).rawMessage;
