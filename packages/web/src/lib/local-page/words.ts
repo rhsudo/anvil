@@ -27,3 +27,7 @@ export function uncommitted(r: LocalRepo) {
 	const said = files ? `${files} uncommitted in ${dirty.length === 1 ? dirty[0].branch || dirty[0].label : `${dirty.length} branches`}` : unread ? '' : 'Nothing uncommitted';
 	return [said, unread && `${unread} couldn't be read`].filter(Boolean).join(' · ');
 }
+
+/** What "Keep pull requests in Anvil" does, under its switch. */
+export const keepHelp = (r: LocalRepo) =>
+	`On: new pull requests stay in Anvil, and ${r.defaultBranch.replace(/^[^/]+\//, '') || 'main'} reaches Forgejo only when you press Push or have Always sync on.`;

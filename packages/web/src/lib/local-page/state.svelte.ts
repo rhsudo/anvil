@@ -85,6 +85,16 @@ export class LocalPage {
 		await this.#run(() => local.setAlwaysSync({ path: r.path, always }).then(() => {}));
 		this.#syncing = undefined;
 	};
+	/** Keep pull requests in Anvil, as Always sync above. */
+	#keeping = $state<{ path: string; keep: boolean }>();
+	keepPrs = (r: LocalRepo) => (this.#keeping?.path === r.path ? this.#keeping.keep : r.keepPrs);
+	setKeepPrs = async (r: LocalRepo, keep: boolean) => {
+		this.#keeping = { path: r.path, keep };
+		await this.#run(() => local.setKeepPrs({ path: r.path, keep }).then(() => {}));
+		this.#keeping = undefined;
+	};
+	/** Where a new pull request of `r` opens. */
+	pullsGo = (r: LocalRepo) => (r.forgejoRepo && !this.keepPrs(r) ? `Forgejo · ${r.forgejoRepo}` : 'Local');
 	/** The branches that didn't reach a remote, until this page has that remote's answer to a newer push. */
 	failedPushes = (r: LocalRepo) => r.failedPushes.filter((f) => !this.pushed[r.path]?.some((p) => p.remote === f.remote));
 	/** Push on request: what Always sync would send, to one remote or, with none named, to all. */

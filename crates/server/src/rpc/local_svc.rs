@@ -12,7 +12,7 @@ pub struct LocalSvc {
 }
 
 impl LocalSvc {
-    /// The repositories with their "always sync" marks.
+    /// The repositories with their switches.
     async fn marked(&self, mut repos: Vec<LocalRepo>) -> Result<Vec<LocalRepo>, ConnectError> {
         let synced = self
             .local_prs
@@ -20,7 +20,9 @@ impl LocalSvc {
             .await
             .map_err(unavailable)?
             .map_err(app_error)?;
+        let kept = self.repos.keeping_prs().await.map_err(app_error)?;
         for r in &mut repos {
+            r.keep_prs = kept.contains(&r.path);
             r.always_sync = synced.contains(&r.path);
             let repo = r.path.clone();
             r.failed_pushes = self
@@ -33,9 +35,7 @@ impl LocalSvc {
                 .map(crate::review::pr_actions::failed_push)
                 .collect();
             // A repository Git can't read has no home to name.
-            if let Ok(crate::local::issues::PrHome::Forgejo(repo)) =
-                crate::local::issues::pr_home(&self.forges, &r.path).await
-            {
+            if let Ok(Some(repo)) = crate::local::issues::origin_repo(&self.forges, &r.path).await {
                 r.forgejo_repo = repo;
             }
         }
@@ -173,6 +173,19 @@ impl LocalService for LocalSvc {
             .map_err(unavailable)?
             .map_err(app_error)?;
         Response::ok(SetAlwaysSyncResponse::default())
+    }
+
+    async fn set_keep_prs(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SetKeepPrsRequest>,
+    ) -> ServiceResult<SetKeepPrsResponse> {
+        let r = request.to_owned_message();
+        self.repos
+            .set_keep_prs(r.path.trim(), r.keep)
+            .await
+            .map_err(app_error)?;
+        Response::ok(SetKeepPrsResponse::default())
     }
 
     async fn push_repo(

@@ -1467,15 +1467,29 @@ can have saved commands.
 
 A goal runs from setup to merged with no remote and no sign-in (Invariant 10): its PR is a Local PR, its CI the Local
 checks, its merge a local squash.
-- *A new PR's home* (`local::issues::pr_home`) is decided when the goal's PR opens, at its plan's approval: Forgejo when origin is on the
-  signed-in Forgejo, else Local. Nothing stores it: a sign-in change between a goal's start and that approval can
-  open its PR on the other forge from the base the worktree started on (rare; the PR shows every commit it carries).
+- *A new PR's home* (`local::issues::pr_home`) is decided when the goal's PR opens, at its plan's approval: Local when the
+  repository keeps its pull requests in Anvil, else Forgejo when origin is on the signed-in Forgejo, else Local. Nothing
+  stores it: a change of the switch or the sign-in between a goal's start and that approval can open its PR on the
+  other forge from the base the worktree started on (rare; the PR shows every commit it carries).
+- *"Keep pull requests in Anvil"* (decided 2027-01-01) is that switch, per added repository, on the Local page where
+  origin is on the signed-in Forgejo; off by default. The `Repos` actor owns it (`local_repos.keep_prs`, migration
+  0108) and calls no other actor, so any code may ask; removing the repository from Anvil forgets it. It decides only
+  where a goal's first PR opens. Which Forgejo repository origin is (`origin_repo`: links, commits, a bug's cause, old
+  PRs) never depends on it.
+- *A goal finishes where it started* (`goals::group::next_home`): its next PR opens where its newest stored one is, and
+  `pr_home` is asked only when it has none. The base branch, a group's start and Close ask that one function, so neither
+  the switch nor a sign-in between two groups cuts a branch from one place and opens its PR in the other. The session
+  tools (`ci_status`, `job_log`, `review_status`, `review_findings`, `wait_for` and the looks that end a wait) read where
+  the goal's PR is too; a session of no goal follows the switch.
+- *A Local goal writes nothing to Forgejo:* no push, and no delete or rewind of a branch there that has the same name. A
+  one-shot's failed start deletes origin's branch only when that start pushed it. So a branch that Push or Always sync
+  sent there stays when its group is cancelled.
 - *An existing PR's home is its stored url* (`stored_pr`): `local:` is Local whatever the sign-in; a Forgejo page url
   is Forgejo while signed in (a base and a token) and `StoredPr::SignedOut` otherwise. Its host isn't matched against
   the base, since Forgejo writes page urls from its own ROOT_URL. Every reader of a goal's PR (`publish`,
   `check_merged` per row, `close_pr`, `adopt_group`, `write_pr_description`, the watcher's `look` and its CI cards,
   `pr_comment`, `merge_pr`) takes it from there; a sign-in never turns a Local PR into a Forgejo one. The origin
-  branch deletes and rewinds still read origin.
+  branch deletes and rewinds read origin for a forge's goal.
 - *Signed out:* the background readers (`check_merged`, `look`, the cards) skip a Forgejo PR quietly; what the reader
   or a session asked for (`publish`, `close_pr`, `write_pr_description`, `pr_comment`, `merge_pr`) refuses, saying to
   sign in to Forgejo.
@@ -1490,7 +1504,6 @@ checks, its merge a local squash.
   records who merged; the PR page names the point of contact, and the ledger's `contact_merge` says
   `"approval": "merges PRs"`.
 - *Nothing is pushed* after a Local merge unless the repository is "always sync"; `merge_pr` reports each remote's push.
-- *Limit:* a repository with a Forgejo origin can't yet be set to Local while signed in (an issue of its own).
 
 ## Lanes are Anvil's own (decided 2026-12-17; goal "Lanes and priorities are Anvil's own")
 

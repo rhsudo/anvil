@@ -2,7 +2,7 @@
 	Local repositories (G14, the donor's LocalWorkNav): Git checkouts on this machine, each with its worktrees, newest
 	activity first, the rest folded under "N more". A worktree opens as a local review. Needs no Forgejo sign-in. A
 	repository's issues and goals live on the Goals board; its row links there with its open count. "Open PR" opens a
-	Local PR between two of its branches, kept in Anvil only; "Always sync" pushes its base and open PR branches to its
+	Local PR between two of its branches, kept in Anvil only; "Keep pull requests in Anvil" has new goals open theirs there too; "Always sync" pushes its base and open PR branches to its
 	remotes after each merge. The behaviour is state.svelte.ts's.
 -->
 <script lang="ts">
@@ -14,7 +14,7 @@
 	import { sessions, showInDock } from '#lib/terminals.svelte.ts';
 	import type { LocalRepo, Worktree } from '../../client/anvil/v1/local_pb.ts';
 	import type { LocalPage } from './state.svelte.ts';
-	import { about, branches, review } from './words.ts';
+	import { about, branches, keepHelp, review } from './words.ts';
 
 	let { page }: { page: LocalPage } = $props();
 
@@ -98,7 +98,7 @@
 					<p class="m-0 px-3 py-3 font-sans text-[12px] text-muted-foreground">No repositories yet. Add a checkout's folder to review its branches and uncommitted work without Forgejo.</p>
 				{/if}
 
-				{#each page.repos as r (r.path)}
+				{#each page.repos as r, i (r.path)}
 					<section aria-label={r.name}>
 						<header class="flex h-11 items-center gap-2.5 border-b border-border bg-[var(--ds-panel)] px-3">
 							<button
@@ -121,10 +121,19 @@
 						</header>
 						<div class="flex min-h-10 items-center gap-3 border-b border-[var(--ds-line)] px-3 font-sans text-[12px] text-muted-foreground" data-testid="remotes">
 							{#each r.remotes as m (m.name)}<span class="text-foreground" title={m.url}>{m.name}</span>{:else}<span>No remote · Local only</span>{/each}
-							<span>PRs: {r.forgejoRepo ? `Forgejo · ${r.forgejoRepo}` : 'Local'}</span>
-							{#if r.remotes.length}
+							<span>PRs: {page.pullsGo(r)}</span>
+							{#if r.forgejoRepo}
 								<Checkbox
 									class="ml-auto gap-1.5 text-[12px]"
+									aria-describedby="keep-{i}"
+									checked={page.keepPrs(r)}
+									disabled={page.busy}
+									onchange={(keep: boolean) => page.setKeepPrs(r, keep)}>Keep pull requests in Anvil</Checkbox
+								>
+							{/if}
+							{#if r.remotes.length}
+								<Checkbox
+									class="{r.forgejoRepo ? '' : 'ml-auto'} gap-1.5 text-[12px]"
 									title="On: Anvil pushes the base and open PR branches as they change. Off: push when you ask."
 									checked={page.alwaysSync(r)}
 									disabled={page.busy}
@@ -138,6 +147,7 @@
 								<Menu bind:open={() => pushing === r.path, (o) => (pushing = o ? r.path : '')} anchor={pushAnchors[r.path]} align="end" items={pushItems(r)} />
 							{/if}
 						</div>
+						{#if r.forgejoRepo}<p id="keep-{i}" class="m-0 border-b border-[var(--ds-line)] px-3 py-1.5 font-sans text-[12px] text-muted-foreground">{keepHelp(r)}</p>{/if}
 						{#each page.pushed[r.path] ?? [] as p (p.remote)}
 							{#if p.error}<Banner tone="danger" icon="alert">{p.remote}: {p.error}</Banner>{:else}<Banner tone="info" icon="check">Pushed to {p.remote}</Banner>{/if}
 						{/each}

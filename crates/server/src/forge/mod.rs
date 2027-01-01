@@ -19,6 +19,7 @@ use anvil_core::workbench::{ReviewMember, Role};
 
 pub use actor::{
     Attempt, Configured, ForRepo, Forges, NoReruns, RerunRefused, forge_for, forgejo_signed_in,
+    keeps_prs,
 };
 pub use repo::RepoForge;
 pub(crate) use repo::push_lease;

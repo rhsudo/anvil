@@ -129,14 +129,14 @@ async fn local_pr(pool: &sqlx::SqlitePool, repo: &str, n: i64, sha: &str) -> Str
 }
 
 /// A repository whose `origin` is `o/r` on the mock Forgejo Anvil is signed in to, with nothing fetched from it.
-struct Repo {
-    a: support::Anvil,
-    base: String,
+pub(crate) struct Repo {
+    pub(crate) a: support::Anvil,
+    pub(crate) base: String,
     dir: tempfile::TempDir,
 }
 
 impl Repo {
-    async fn new() -> Repo {
+    pub(crate) async fn new() -> Repo {
         let dir = tempfile::tempdir().unwrap();
         let (base, _forge) = support::start().await;
         let (now, _) = support::clock(1_795_000_000_000);
@@ -155,7 +155,7 @@ impl Repo {
         self.dir.path().join("repo")
     }
 
-    fn cwd(&self) -> String {
+    pub(crate) fn cwd(&self) -> String {
         let p = std::fs::canonicalize(self.path()).unwrap();
         p.to_str().unwrap().to_owned()
     }
@@ -165,7 +165,7 @@ impl Repo {
     }
 
     /// Commits `files` as they are now: the commit.
-    fn commit(&self, message: &str, files: &[(&str, &str)]) -> String {
+    pub(crate) fn commit(&self, message: &str, files: &[(&str, &str)]) -> String {
         for (path, text) in files {
             let path = self.path().join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -180,7 +180,7 @@ impl Repo {
         local_pr(&self.a.actors.pool, &self.cwd(), n, sha).await
     }
 
-    fn causes(&self) -> Causes {
+    pub(crate) fn causes(&self) -> Causes {
         Causes::new(
             self.a.actors.forges.clone(),
             self.a.actors.local_prs.clone(),
@@ -314,7 +314,7 @@ fn on_main(a: &Anvil, message: &str, file: &str, text: &str) -> String {
 }
 
 /// What bug `id`'s cause is, by kind and text, as its history last says.
-async fn cause_of(a: &Anvil, id: &str) -> (String, String) {
+pub(crate) async fn cause_of(a: &Anvil, id: &str) -> (String, String) {
     let got = a.ok("IssueService/GetIssue", json!({ "id": id })).await;
     let last = got["events"]
         .as_array()
@@ -329,7 +329,7 @@ async fn cause_of(a: &Anvil, id: &str) -> (String, String) {
 }
 
 /// Pull request `n` on the mock Forgejo's `rh/anvil`, merged into `into` or still open: its url.
-fn forge_pr(shared: &support::Shared, n: u64, into: Option<&str>) -> String {
+pub(crate) fn forge_pr(shared: &support::Shared, n: u64, into: Option<&str>) -> String {
     let mut pr = support::pr(
         "http://forge.test",
         "rh/anvil",

@@ -20,8 +20,8 @@ pub(crate) use group::add_worktree;
 pub use group::finish::{Fixing, finish_group};
 pub use group::sync::{Landed, Stop, sync};
 pub use group::trusted;
+pub(crate) use wait::ref_head;
 pub use wait::{Wait, Waiting};
-pub(crate) use wait::{ref_head, repo_key};
 pub(crate) use work::{OPEN_PR_LIMIT, orchestrating, pool_pick, ready_agent};
 
 use std::collections::{HashMap, HashSet};
@@ -2276,6 +2276,8 @@ pub mod goal {
     /// The next step of this session's group waits on nothing any more.
     pub struct DropWait(pub String);
     pub struct Waits;
+    /// The url of the newest pull request of the session's goal.
+    pub struct SessionPr(pub String);
     /// A look found this wait over.
     pub struct WaitOver {
         pub waiting: super::Waiting,
@@ -2571,6 +2573,7 @@ pub mod goal {
         Wait => Result<String, AppError>, timeout = INFINITY;
         DropWait => Result<(), AppError>, timeout = INFINITY;
         Waits => Result<Vec<super::Waiting>, AppError>, timeout = INFINITY;
+        SessionPr => Result<Option<String>, AppError>, timeout = INFINITY;
         WaitOver => Result<(), AppError>, timeout = INFINITY;
         AddSteps => Result<Vec<String>, AppError>, timeout = INFINITY;
         FinishBegin => Result<super::group::finish::Job, AppError>, timeout = INFINITY;
@@ -3968,7 +3971,9 @@ impl GoalsServer {
         self.terminals.command(parsed).await?;
         let got = self.startable(issue_id).await?;
         let issue = got.issue.as_option().cloned().unwrap_or_default();
-        if open_pr
+        // Kept in Anvil, it needs no Forgejo.
+        let open_there = open_pr && !crate::forge::keeps_prs(&self.forges, &issue.cwd).await?;
+        if open_there
             && crate::local::issues::repo_of(self.pool(), &issue.cwd)
                 .await
                 .is_empty()
@@ -3978,7 +3983,7 @@ impl GoalsServer {
             ));
         }
         // The PR opens after the push: refuse a missing sign-in now, before a goal, a session or a branch exists.
-        if open_pr {
+        if open_there {
             let repo = crate::local::issues::repo_of(self.pool(), &issue.cwd).await;
             forge_for(&self.forges, &repo).await?;
         }

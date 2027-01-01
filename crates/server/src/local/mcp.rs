@@ -2856,7 +2856,7 @@ impl Mcp {
             }
             "pr_comments" => {
                 let (shown, repo, number) = if pr_arg(args)?.is_some() {
-                    let (repo, n, _) = self.ci_head(&cwd, args).await?;
+                    let (repo, n, _) = self.ci_head(session, &cwd, args).await?;
                     (format!("#{n}"), repo, n)
                 } else {
                     let (_, url, repo, n) = self.goal_pr(session).await?;
@@ -2970,7 +2970,7 @@ impl Mcp {
                 Ok(work_queue(&self.goals.watch_work().borrow(), &keys))
             }
             "review_status" | "review_findings" => {
-                let (repo, number) = self.review_ref(&cwd, args).await?;
+                let (repo, number) = self.review_ref(session, &cwd, args).await?;
                 let (_, rx) = self.ai.watch(&repo, number).await?;
                 let state = rx.borrow().clone();
                 let status = review_status(&state);
@@ -2981,7 +2981,7 @@ impl Mcp {
                 Ok(format!("{status}\n{md}"))
             }
             "ci_status" => {
-                let (repo, number, sha) = self.ci_head(&cwd, args).await?;
+                let (repo, number, sha) = self.ci_head(session, &cwd, args).await?;
                 let wait = args["wait"].as_bool().unwrap_or(false);
                 let msg = GetChecks { repo, number, sha };
                 let (got, gave_up) = crate::review::pr::wait_checks(&self.pr, msg, wait).await?;
@@ -3002,7 +3002,7 @@ impl Mcp {
                 Ok(out)
             }
             _ => {
-                let (repo, number, sha) = self.ci_head(&cwd, args).await?;
+                let (repo, number, sha) = self.ci_head(session, &cwd, args).await?;
                 let job_id = args["job"].as_i64().unwrap_or_default();
                 let attempt = args["attempt"].as_u64().unwrap_or(0) as u32;
                 let step = args["step"].as_u64();
@@ -3079,10 +3079,19 @@ impl Mcp {
         self.goals.wait_for(from, session, &cwd, wait).await
     }
 
-    /// The review the review tools read: `pr` in the folder's Forgejo repository, or the local review of the folder, or
+    /// The repository the CI and review tools read: where the session's goal's pull request is, else where a new one
+    /// would open.
+    async fn repo_of(&self, session: &str, cwd: &str) -> Result<String, AppError> {
+        self.goals
+            .repo_of_session(&self.forges, &self.issues, session, cwd)
+            .await
+    }
+
+    /// The review the review tools read: `pr` in that repository (`repo_of`), or the local review of the folder, or
     /// of the worktree of its repository `path` names.
     async fn review_ref(
         &self,
+        session: &str,
         cwd: &str,
         args: &serde_json::Value,
     ) -> Result<(String, u64), AppError> {
@@ -3093,14 +3102,7 @@ impl Mcp {
                     "Name pr or path, not both: path reads a worktree's local review.".into(),
                 ));
             }
-            let repo = self.issues.repo(cwd).await?;
-            if repo.is_empty() {
-                return Err(AppError::Precondition(
-                    "This folder's origin is not on the configured Forgejo: name no pr to read its local review."
-                        .into(),
-                ));
-            }
-            return Ok((repo, n));
+            return Ok((self.repo_of(session, cwd).await?, n));
         }
         let folder = if path.is_null() {
             cwd.to_owned()
@@ -3115,14 +3117,15 @@ impl Mcp {
         Ok((crate::local::local_ref(&r)?.key(), 0))
     }
 
-    /// The repository, and the PR or commit the CI tools read: `pr`, or the branch head of the session's folder. A
-    /// folder whose origin is not on Forgejo reads Anvil's local checks: its Local PRs, and its own branches.
+    /// The repository, and the PR or commit the CI tools read: `pr`, or the branch head of the session's folder. On
+    /// Local (`repo_of`) they are Anvil's local checks: its Local PRs, and its own branches.
     async fn ci_head(
         &self,
+        session: &str,
         cwd: &str,
         args: &serde_json::Value,
     ) -> Result<(String, u64, String), AppError> {
-        let repo = crate::local::goals::repo_key(&self.issues, cwd).await?;
+        let repo = self.repo_of(session, cwd).await?;
         if let Some(n) = pr_arg(args)? {
             return Ok((repo, n, String::new()));
         }

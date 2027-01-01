@@ -4,8 +4,9 @@
 
 use anvil_core::workbench::{PrState, Role};
 
-use super::group::group_change;
+use super::group::{group_change, newest_pr};
 use super::*;
+use crate::local::issues::StoredPr;
 use crate::proto::anvil::v1::{GetChecksResponse, LocalRunState};
 use crate::review::pr::{GetChecks, PrActor, run_live};
 
@@ -29,6 +30,8 @@ pub struct Waiting {
     pub session: String,
     /// The goal's repository.
     pub cwd: String,
+    /// The goal's newest pull request: what it waits on is read where that is.
+    pub pr_url: Option<String>,
     pub wait: Wait,
 }
 
@@ -201,11 +204,26 @@ impl Wait {
     }
 }
 
-/// The key of the repository at `cwd`: its Forgejo one, or Local's when its origin is not on the configured Forgejo.
-pub(crate) async fn repo_key(issues: &Issues, cwd: &str) -> Result<String, AppError> {
-    let repo = issues.repo(cwd).await?;
-    if !repo.is_empty() {
-        return Ok(repo);
+/// The repository a session's tools read, by its key: where `pr_url`, its goal's pull request, is. With none, Local's
+/// when the repository at `cwd` keeps its pull requests in Anvil or its origin is not on the configured Forgejo, else
+/// its Forgejo one.
+async fn repo_key(
+    forges: &Handle<Forges>,
+    issues: &Issues,
+    pr_url: Option<&str>,
+    cwd: &str,
+) -> Result<String, AppError> {
+    if let Some(url) = pr_url {
+        return match crate::local::issues::stored_pr(forges, url).await? {
+            StoredPr::Found(home, _) => Ok(home.key()),
+            StoredPr::SignedOut => Err(crate::local::issues::sign_in_for(url)),
+        };
+    }
+    if !crate::forge::keeps_prs(forges, cwd).await? {
+        let repo = issues.repo(cwd).await?;
+        if !repo.is_empty() {
+            return Ok(repo);
+        }
     }
     let main = crate::local::prs::main_checkout(cwd).await?;
     Ok(crate::forge::local::repo_key(&main))
@@ -228,6 +246,19 @@ pub(crate) async fn ref_head(
 }
 
 impl Goals {
+    /// The repository `session`'s tools read (`repo_key`), from its folder `cwd`.
+    pub(crate) async fn repo_of_session(
+        &self,
+        forges: &Handle<Forges>,
+        issues: &Issues,
+        session: &str,
+        cwd: &str,
+    ) -> Result<String, AppError> {
+        let msg = goal::SessionPr(session.to_owned());
+        let url = self.server.send(msg).await.map_err(down)??;
+        repo_key(forges, issues, url.as_deref(), cwd).await
+    }
+
     /// `wait_for`: has the next step of `session`'s group wait on `wait`, unless that is over already. `cwd`: the session's
     /// folder.
     pub async fn wait_for(
@@ -243,14 +274,14 @@ impl Goals {
                     .into(),
             ));
         }
-        let repo = repo_key(issues, cwd).await?;
+        let repo = self.repo_of_session(forges, issues, session, cwd).await?;
         let seen = wait.look(forges, pr, &repo).await?;
         match &seen.ci {
             Some((_, Ci::Gone)) => {
                 return Err(AppError::Invalid(format!("No branch {} here.", wait.at)));
             }
             // Local checks run for a pull request's branch only: none will come.
-            Some((_, Ci::Unseen)) if issues.repo(cwd).await?.is_empty() => {
+            Some((_, Ci::Unseen)) if crate::local::parse_key(&repo).is_some() => {
                 return Err(AppError::Invalid(format!(
                     "No checks run at {} here: local checks run for a Local PR's branch. Wait for the pull request alone.",
                     wait.at
@@ -291,7 +322,7 @@ impl Goals {
     ) -> Result<(), AppError> {
         for w in self.waits().await? {
             let over = async {
-                let repo = repo_key(issues, &w.cwd).await?;
+                let repo = repo_key(forges, issues, w.pr_url.as_deref(), &w.cwd).await?;
                 let seen = w.wait.look(forges, pr, &repo).await?;
                 let Some(end) = w.wait.end(&seen) else {
                     return Ok(());
@@ -328,6 +359,7 @@ type WaitRow = (
     String,
     String,
     String,
+    Option<String>,
     Option<i64>,
     String,
     String,
@@ -362,7 +394,9 @@ impl GoalsServer {
 
     async fn waits(&self) -> Result<Vec<Waiting>, AppError> {
         let rows: Vec<WaitRow> = sqlx::query_as(
-            "SELECT s.goal_id, s.group_n, s.id, gg.session_id, g.cwd, s.waits_pr, s.waits_ref, s.waits_red \
+            "SELECT s.goal_id, s.group_n, s.id, gg.session_id, g.cwd, \
+             (SELECT p.pr_url FROM goal_groups p WHERE p.goal_id = s.goal_id AND p.pr_url != '' ORDER BY p.n DESC LIMIT 1), \
+             s.waits_pr, s.waits_ref, s.waits_red \
              FROM goal_steps s JOIN goal_groups gg ON gg.goal_id = s.goal_id AND gg.n = s.group_n \
              JOIN goals g ON g.id = s.goal_id \
              WHERE (s.waits_pr IS NOT NULL OR s.waits_ref != '') AND s.done_ms IS NULL AND s.replaced_ms IS NULL \
@@ -372,13 +406,14 @@ impl GoalsServer {
         .await?;
         Ok(rows
             .into_iter()
-            .filter_map(|(goal, n, step, session, cwd, pr, at, red)| {
+            .filter_map(|(goal, n, step, session, cwd, pr_url, pr, at, red)| {
                 Some(Waiting {
                     goal,
                     n,
                     step,
                     session,
                     cwd,
+                    pr_url,
                     wait: Wait::from_row(pr, at, red)?,
                 })
             })
@@ -461,6 +496,22 @@ impl HandleCall<goal::DropWait> for GoalsServer {
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::DropWait> {
         Reply::now(self.drop_wait(&session).await)
+    }
+}
+
+impl HandleCall<goal::SessionPr> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        goal::SessionPr(session): goal::SessionPr,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::SessionPr> {
+        let read = async {
+            Ok(match self.goal_of_session(&session).await? {
+                Some((goal, ..)) => newest_pr(self.pool(), &goal).await?,
+                None => None,
+            })
+        };
+        Reply::now(read.await)
     }
 }
 

@@ -13,7 +13,7 @@ use anvil_core::local::pr::LocalPrState;
 use crate::actors::AppError;
 use crate::forge::types::ForgeError;
 use crate::forge::{Forge, Forges, forge_for, forgejo_signed_in, local::pr_url};
-use crate::local::issues::{PrHome, StoredPr, pr_home, sign_in_for, stored_pr};
+use crate::local::issues::{PrHome, StoredPr, origin_repo, sign_in_for, stored_pr};
 use crate::local::prs::{self, LocalPr, LocalPrs, main_checkout};
 use crate::local::{commit_of, default_branch, git, git_text};
 use crate::otp::Handle;
@@ -127,7 +127,7 @@ impl Causes {
 
     /// `cwd`'s repository's page on the signed-in Forgejo (`<base>/<repo>`), if it is there.
     async fn forge_page(&self, cwd: &str) -> Result<Option<String>, AppError> {
-        let PrHome::Forgejo(repo) = pr_home(&self.forges, cwd).await? else {
+        let Some(repo) = origin_repo(&self.forges, cwd).await? else {
             return Ok(None);
         };
         let base = forgejo_signed_in(&self.forges).await?;
@@ -334,9 +334,9 @@ impl Causes {
         if let Ok(n) = named.trim_start_matches('#').parse::<u64>() {
             let local = self.local_prs(cwd).await?;
             let local = local.iter().find(|p| p.number == n);
-            let forge = match pr_home(&self.forges, cwd).await? {
-                PrHome::Forgejo(repo) => self.forge_pr(cwd, &repo, n).await?,
-                PrHome::Local(_) => None,
+            let forge = match origin_repo(&self.forges, cwd).await? {
+                Some(repo) => self.forge_pr(cwd, &repo, n).await?,
+                None => None,
             };
             return match (local, forge) {
                 (Some(l), Some(f)) => Err(AppError::Invalid(format!(
@@ -363,7 +363,7 @@ impl Causes {
                 local_merged(cwd, pr.ok_or_else(elsewhere)?).await
             }
             StoredPr::Found(PrHome::Forgejo(repo), n) => {
-                if pr_home(&self.forges, cwd).await? != PrHome::Forgejo(repo.clone()) {
+                if origin_repo(&self.forges, cwd).await?.as_ref() != Some(&repo) {
                     return Err(elsewhere());
                 }
                 let found = self.forge_pr(cwd, &repo, n).await?;

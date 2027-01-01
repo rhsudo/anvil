@@ -157,3 +157,74 @@ async fn the_repositories_are_listed_after_writes_that_waited_for_the_database()
     let (status, v) = list.await.unwrap();
     assert_eq!(status, 200, "{v}");
 }
+
+/// Anvil on `db`, without its clean-up: dropping the actors stops it.
+async fn anvil_on(db: &Path) -> (String, anvil_server::Actors) {
+    let pool = anvil_server::open_db(db).await.unwrap();
+    let actors = anvil_server::start_actors(pool, Duration::from_secs(60))
+        .await
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = anvil_server::app(&actors);
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (base, actors)
+}
+
+/// The repositories that keep their pull requests in Anvil, as the Local page reads them.
+async fn kept(base: &str) -> Vec<String> {
+    let (status, v) = call(base, "LocalService/GetLocal", json!({})).await;
+    assert_eq!(status, 200, "{v}");
+    v["repos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["keepPrs"] == true)
+        .map(|r| r["path"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn keeping_prs_in_anvil_is_stored_per_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("a.db");
+    let (base, actors) = anvil_on(&db).await;
+    let repo = |name: &str| {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        git(&path, &["init", "-q"]);
+        path.canonicalize().unwrap().display().to_string()
+    };
+    let (one, two, other) = (repo("one"), repo("two"), repo("other"));
+    for path in [&one, &two] {
+        let (status, _) = call(&base, "LocalService/AddRepo", json!({ "path": path })).await;
+        assert_eq!(status, 200);
+    }
+    assert_eq!(kept(&base).await, Vec::<String>::new(), "off by default");
+
+    let mut changes = actors.repos.changes();
+    let set = |path: &str, keep: bool| {
+        let (base, body) = (base.clone(), json!({ "path": path, "keep": keep }));
+        async move { call(&base, "LocalService/SetKeepPrs", body).await }
+    };
+    assert_eq!(set(&one, true).await.0, 200);
+    assert!(changes.has_changed().unwrap(), "the watchers are told");
+    changes.mark_unchanged();
+    assert_eq!(kept(&base).await, [one.as_str()]);
+
+    // One that isn't added is refused in words, and nobody is told.
+    let (status, v) = set(&other, true).await;
+    assert_ne!(status, 200);
+    let why = v["message"].as_str().unwrap_or_default();
+    assert!(why.contains("is not one of Anvil's repositories"), "{v}");
+    assert!(!changes.has_changed().unwrap());
+
+    // It stays over a restart, and can be turned off.
+    drop(actors);
+    let (base, _actors) = anvil_on(&db).await;
+    assert_eq!(kept(&base).await, [one.as_str()]);
+    let off = json!({ "path": one, "keep": false });
+    let (status, _) = call(&base, "LocalService/SetKeepPrs", off).await;
+    assert_eq!(status, 200);
+    assert_eq!(kept(&base).await, Vec::<String>::new());
+}

@@ -5,6 +5,8 @@
 use crate::local::spans;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::*;
@@ -462,7 +464,8 @@ pub(super) enum Starting {
         cwd: String,
         worktree: PathBuf,
         branch: String,
-        pushed: bool,
+        /// The start pushed the branch to origin.
+        pushed: Arc<AtomicBool>,
     },
 }
 
@@ -508,29 +511,59 @@ struct Shared {
     pr: Option<(i64, String)>,
 }
 
-/// Whether the goal's PRs are Local: its stored PR's home, else where a new one would open.
+/// The url of the goal's newest stored PR.
+pub(super) async fn newest_pr(
+    pool: &SqlitePool,
+    goal: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT pr_url FROM goal_groups WHERE goal_id = ? AND pr_url != '' ORDER BY n DESC LIMIT 1",
+    )
+    .bind(goal)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Where the goal's next PR opens: with its newest stored one, so a goal finishes where it started, else `pr_home`.
+/// None when that one is on a Forgejo Anvil is signed out of.
+async fn next_home(
+    pool: &SqlitePool,
+    forges: &Handle<Forges>,
+    goal: &str,
+    cwd: &str,
+) -> Result<Option<PrHome>, AppError> {
+    Ok(match newest_pr(pool, goal).await? {
+        Some(url) => match crate::local::issues::stored_pr(forges, &url).await? {
+            StoredPr::Found(home, _) => Some(home),
+            StoredPr::SignedOut => None,
+        },
+        None => Some(crate::local::issues::pr_home(forges, cwd).await?),
+    })
+}
+
+/// `next_home` for a PR about to open there.
+async fn home_to_open(
+    pool: &SqlitePool,
+    forges: &Handle<Forges>,
+    goal: &str,
+    cwd: &str,
+) -> Result<PrHome, AppError> {
+    next_home(pool, forges, goal, cwd).await?.ok_or_else(|| {
+        AppError::Precondition(
+            "The goal's pull requests are on Forgejo: sign in to Forgejo (Settings) to open its next one.".into(),
+        )
+    })
+}
+
+/// Whether the goal's next PR is Local (`next_home`).
 async fn on_local(
     pool: &SqlitePool,
     forges: &Handle<Forges>,
     goal: &str,
     cwd: &str,
 ) -> Result<bool, AppError> {
-    let url: Option<String> = sqlx::query_scalar(
-        "SELECT pr_url FROM goal_groups WHERE goal_id = ? AND pr_url != '' ORDER BY n DESC LIMIT 1",
-    )
-    .bind(goal)
-    .fetch_optional(pool)
-    .await?;
-    Ok(match url {
-        Some(url) => matches!(
-            crate::local::issues::stored_pr(forges, &url).await?,
-            StoredPr::Found(PrHome::Local(_), _)
-        ),
-        None => matches!(
-            crate::local::issues::pr_home(forges, cwd).await?,
-            PrHome::Local(_)
-        ),
-    })
+    let home = next_home(pool, forges, goal, cwd).await?;
+    Ok(matches!(home, Some(PrHome::Local(_))))
 }
 
 /// The branch the goal's groups start from and its PR goes into: on Local the local default branch (a Local merge
@@ -789,7 +822,10 @@ pub(super) async fn withdraw_pr(
     let branch = git_text(&worktree.to_string_lossy(), &["branch", "--show-current"])
         .await
         .unwrap_or_default();
-    if let Err(e) = delete_on_origin(&pool, &cwd, &branch).await {
+    // A Local PR's branch was never pushed for it: one of that name on origin is someone else's.
+    if crate::forge::local::parse_pr_url(&url).is_none()
+        && let Err(e) = delete_on_origin(&pool, &cwd, &branch).await
+    {
         eprintln!("anvil: {e}");
     }
 }
@@ -1052,7 +1088,7 @@ impl StartJob {
                 .is_empty()
         {
             crate::local::git(worktree, &["reset", "--quiet", "--hard", &main]).await?;
-            rewind_remote(pool, &self.forges, &self.cwd, branch, &main).await?;
+            rewind_remote(pool, &self.forges, (&self.goal, &self.cwd), branch, &main).await?;
         }
         git_text(worktree, &["rev-parse", "HEAD"]).await
     }
@@ -3017,8 +3053,8 @@ async fn read_one(forges: &Handle<Forges>, url: &str) -> (Actor, PrRead) {
 }
 
 /// The group's commits on the goal's PR: its text written (the PR opened when the goal has none, into the default
-/// branch for a group on the goal's branch), then, on Forgejo, its branch pushed. A new PR's home is Forgejo when
-/// origin is on the signed-in Forgejo, else Local (nothing pushed); an existing PR's is its stored url's. Nothing
+/// branch for a group on the goal's branch), then, on Forgejo, its branch pushed. A new PR's home is
+/// the goal's (`next_home`; Local: nothing pushed); an existing PR's is its stored url's. Nothing
 /// when there is nothing to publish.
 async fn publish(
     r: &Running,
@@ -3047,7 +3083,7 @@ async fn publish(
             }
             StoredPr::SignedOut => return Err(crate::local::issues::sign_in_for(url)),
         },
-        None if ahead => Some(crate::local::issues::pr_home(forges, &r.cwd).await?),
+        None if ahead => Some(home_to_open(pool, forges, &r.goal, &r.cwd).await?),
         None => None,
     };
     let pushed = ahead && matches!(home, Some(PrHome::Forgejo(_)));
@@ -3191,7 +3227,7 @@ async fn rewind_origin(
     pool: &SqlitePool,
     forges: &Handle<Forges>,
 ) -> Result<(), AppError> {
-    rewind_remote(pool, forges, &r.cwd, &r.branch, &r.base).await
+    rewind_remote(pool, forges, (&r.goal, &r.cwd), &r.branch, &r.base).await
 }
 
 /// Origin's `branch` goes back to `to` when it holds commits `to` doesn't: a force-push with a lease on what origin
@@ -3199,10 +3235,15 @@ async fn rewind_origin(
 async fn rewind_remote(
     pool: &SqlitePool,
     forges: &Handle<Forges>,
-    cwd: &str,
+    (goal, cwd): (&str, &str),
     branch: &str,
     to: &str,
 ) -> Result<(), AppError> {
+    let repo = crate::local::issues::repo_of(pool, cwd).await;
+    // A Local goal never writes to its repository on Forgejo.
+    if !repo.is_empty() && on_local(pool, forges, goal, cwd).await? {
+        return Ok(());
+    }
     if branch.is_empty()
         || !git_text(cwd, &["remote"])
             .await?
@@ -3227,7 +3268,6 @@ async fn rewind_remote(
         return Ok(());
     }
     // Through the repository's forge when it has one; a plain git `origin` with none still rewinds (no forge needed).
-    let repo = crate::local::issues::repo_of(pool, cwd).await;
     match forge_for(forges, &repo).await {
         Ok(forge) if !repo.is_empty() => forge
             .push_branch(cwd, branch, to, theirs)
@@ -3384,8 +3424,14 @@ async fn cancel(
     .await?;
     // A Close that failed after its push left the branch on origin (and maybe a PR): a restart starts from the base
     // again, so the old branch would refuse its push.
-    if !shared && let Err(e) = delete_on_origin(&pool, &r.cwd, &r.branch).await {
-        problems.push(e);
+    if !shared {
+        // A Local goal pushed none: one of that name there is someone else's.
+        let gone = match on_local(&pool, &forges, &r.goal, &r.cwd).await {
+            Ok(true) => Ok(()),
+            Ok(false) => delete_on_origin(&pool, &r.cwd, &r.branch).await,
+            Err(e) => Err(format!("reading where its PR opens failed: {e:?}")),
+        };
+        problems.extend(gone.err());
     }
     let opened: Option<(i64, String)> = sqlx::query_as(
         "SELECT pr_number, pr_url FROM goal_groups WHERE goal_id = ? AND n = ? AND pr_number IS NOT NULL",
@@ -3688,6 +3734,7 @@ impl HandleCall<goal::StartGroup> for GoalsServer {
         // Marked busy in the loop, so a second Start (or a Close) is refused while the worktree is made.
         self.busy.insert(m.goal_id.clone());
         let goal = m.goal_id;
+        let started_goal = goal.clone();
         let (pool, terminals, forges) = (
             self.pool.clone(),
             self.terminals.clone(),
@@ -3697,7 +3744,8 @@ impl HandleCall<goal::StartGroup> for GoalsServer {
             let mut started = job.run(pool.clone(), terminals).await?;
             if let Some((cwd, pr)) = missing {
                 let (wt, base, branch) = (&started.worktree, &started.base, &started.branch);
-                match open_pr_at_start(&forges, &cwd, wt, base, branch, &pr).await {
+                let at = (&pool, &forges, started_goal.as_str(), cwd.as_str());
+                match open_pr_at_start(at, wt, base, branch, &pr, &AtomicBool::new(false)).await {
                     Ok(opened) => started.opened = Some(opened),
                     Err(e) => {
                         eprintln!(
@@ -3794,7 +3842,8 @@ async fn open_goal_pr(
     let worktree = worktree.to_string_lossy();
     let branch = git_text(&worktree, &["branch", "--show-current"]).await?;
     let base = start_branch(&pool, &forges, &goal, &cwd).await?.name;
-    open_pr_at_start(&forges, &cwd, &worktree, &base, &branch, &pr).await
+    let at = (&pool, &forges, goal.as_str(), cwd.as_str());
+    open_pr_at_start(at, &worktree, &base, &branch, &pr, &AtomicBool::new(false)).await
 }
 
 /// Opens `head`'s PR into `base`, or takes the one open already: Anvil stopped, or the forge's answer never came, after
@@ -3824,18 +3873,18 @@ async fn open_pull(
         .ok_or(refused)
 }
 
-/// A new branch's PR, on the repository's own home. On Forgejo the branch gets an empty start commit as the reader when
+/// A new branch's PR, at the goal's home (`next_home`). On Forgejo the branch gets an empty start commit as the reader when
 /// it has none (Forgejo opens no PR without one) and is pushed; a Local PR needs neither. Its repository, number and
-/// url, for the loop to record.
+/// url, for the loop to record. `pushed` is set once the branch is on origin.
 async fn open_pr_at_start(
-    forges: &Handle<Forges>,
-    cwd: &str,
+    (pool, forges, goal, cwd): (&SqlitePool, &Handle<Forges>, &str, &str),
     worktree: &str,
     base: &str,
     branch: &str,
     pr: &Pr,
+    pushed: &AtomicBool,
 ) -> Result<(String, i64, String), AppError> {
-    let home = crate::local::issues::pr_home(forges, cwd).await?;
+    let home = home_to_open(pool, forges, goal, cwd).await?;
     if matches!(home, PrHome::Forgejo(_)) {
         if git_text(worktree, &["rev-list", &format!("{base}..HEAD")])
             .await?
@@ -3849,6 +3898,7 @@ async fn open_pr_at_start(
             .await?;
         }
         crate::local::git(worktree, &["push", "--quiet", "-u", "origin", branch]).await?;
+        pushed.store(true, Ordering::Relaxed);
     }
     let repo = home.key();
     let forge = forge_for(forges, &repo).await?;
@@ -3980,6 +4030,10 @@ impl HandleCall<goal::OneShot> for GoalsServer {
         let (undo_cwd, undo_worktree, undo_branch) =
             (cwd.clone(), worktree.clone(), branch.clone());
         let pr_cwd = cwd.clone();
+        let pr_goal = id.clone();
+        // Set when the start pushes its branch: only then does undoing it delete one on origin.
+        let pushed = Arc::new(AtomicBool::new(false));
+        let pushes = pushed.clone();
         let task = tokio::spawn(async move {
             let run = async {
                 let mut started = job.run(pool.clone(), terminals.clone()).await?;
@@ -3994,7 +4048,8 @@ impl HandleCall<goal::OneShot> for GoalsServer {
                         title: format!("WIP: {title}"),
                         body: described,
                     };
-                    match open_pr_at_start(&forges, &pr_cwd, worktree, base, branch, &text).await {
+                    let at = (&pool, &forges, pr_goal.as_str(), pr_cwd.as_str());
+                    match open_pr_at_start(at, worktree, base, branch, &text, &pushes).await {
                         Ok(opened) => started.opened = Some(opened),
                         Err(e) => {
                             if let Err(u) = terminals.end(&started.session, "cancelled").await {
@@ -4009,7 +4064,8 @@ impl HandleCall<goal::OneShot> for GoalsServer {
             .await;
             // A worktree made before the failure (the session refused, say) would refuse the retry's branch.
             if run.is_err() && undo_worktree.is_dir() {
-                undo_start(&undo_cwd, &undo_worktree, &undo_branch, open_pr).await;
+                let pushed = pushes.load(Ordering::Relaxed);
+                undo_start(&undo_cwd, &undo_worktree, &undo_branch, pushed).await;
             }
             run
         });
@@ -4027,7 +4083,7 @@ impl HandleCall<goal::OneShot> for GoalsServer {
                     cwd,
                     worktree,
                     branch,
-                    pushed: open_pr,
+                    pushed,
                 },
             );
         })
@@ -4098,6 +4154,7 @@ impl GoalsServer {
                 if let Err(e) = &recorded {
                     if undo {
                         tokio::spawn(async move {
+                            let pushed = pushed.load(Ordering::Relaxed);
                             undo_start(&cwd, &worktree, &branch, pushed).await;
                         });
                     }

@@ -1674,18 +1674,28 @@ pub fn sign_in_for(url: &str) -> AppError {
     ))
 }
 
-/// Where a goal's new PR opens: Forgejo when `cwd`'s origin is on the signed-in Forgejo, else Local. Only for a PR
-/// still to open: an existing PR's home is its stored url's (`stored_pr`).
-pub async fn pr_home(forges: &Handle<Forges>, cwd: &str) -> Result<PrHome, AppError> {
+/// The repository on the signed-in Forgejo that `cwd`'s origin is, whatever "Keep pull requests in Anvil" says: for
+/// links, commits and pull requests already there.
+pub async fn origin_repo(forges: &Handle<Forges>, cwd: &str) -> Result<Option<String>, AppError> {
     let has_origin = crate::local::git_text(cwd, &["remote"])
         .await?
         .lines()
         .any(|r| r == "origin");
     if has_origin && let Some(base) = crate::forge::forgejo_signed_in(forges).await? {
         let origin = crate::local::git_text(cwd, &["config", "--get", "remote.origin.url"]).await?;
-        if let Some(repo) = forgejo_repo(&origin, &base) {
-            return Ok(PrHome::Forgejo(repo));
-        }
+        return Ok(forgejo_repo(&origin, &base));
+    }
+    Ok(None)
+}
+
+/// Where a goal's new PR opens: Local when the repository keeps its pull requests in Anvil, else Forgejo when `cwd`'s
+/// origin is on the signed-in Forgejo, else Local. Only for a PR still to open: an existing PR's home is its stored
+/// url's (`stored_pr`), and a goal that has one opens its next there (`goals::group::next_home`).
+pub async fn pr_home(forges: &Handle<Forges>, cwd: &str) -> Result<PrHome, AppError> {
+    if !crate::forge::keeps_prs(forges, cwd).await?
+        && let Some(repo) = origin_repo(forges, cwd).await?
+    {
+        return Ok(PrHome::Forgejo(repo));
     }
     Ok(PrHome::Local(crate::local::prs::main_checkout(cwd).await?))
 }

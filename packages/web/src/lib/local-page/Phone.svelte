@@ -12,7 +12,7 @@
 	import Title from '#lib/Title.svelte';
 	import type { LocalRepo, Worktree } from '../../client/anvil/v1/local_pb.ts';
 	import type { LocalPage } from './state.svelte.ts';
-	import { about, branches, counted, review, trees, uncommitted } from './words.ts';
+	import { about, branches, counted, keepHelp, review, trees, uncommitted } from './words.ts';
 
 	let { page }: { page: LocalPage } = $props();
 
@@ -88,7 +88,7 @@
 				<div class={phone.caption}><h2 class={phone.heading}>Where it goes</h2></div>
 				<div class={phone.fields}>
 					<PhoneRow one title={counted(page.openIn(r.path), 'open issue')} href="{resolve('/issues')}#{encodeURIComponent(r.path)}" />
-					<PhoneRow title="Pull requests" sub={r.forgejoRepo ? `Forgejo · ${r.forgejoRepo}` : 'Local'} />
+					<PhoneRow title="Pull requests" sub={page.pullsGo(r)} />
 					{#each r.remotes as m (m.name)}
 						{@const answer = page.pushed[r.path]?.find((p) => p.remote === m.name)}
 						<div class={phone.row()}>
@@ -103,6 +103,14 @@
 					{:else}
 						<PhoneRow title="No remote" sub="Local only" />
 					{/each}
+					{#if r.forgejoRepo}
+						<PhoneSwitch
+							label="Keep pull requests in Anvil"
+							help={keepHelp(r)}
+							bind:checked={() => page.keepPrs(r), (keep: boolean) => void page.setKeepPrs(r, keep)}
+							disabled={page.busy}
+						/>
+					{/if}
 					{#if r.remotes.length}
 						<PhoneSwitch
 							label="Always sync"

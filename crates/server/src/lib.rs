@@ -330,7 +330,12 @@ pub async fn start_actors_with_push(
             ChildSpec::worker(
                 "forges",
                 &forges,
-                (settings.clone(), local_prs.clone(), local_checks.clone()),
+                (
+                    settings.clone(),
+                    local_prs.clone(),
+                    local_checks.clone(),
+                    repos.clone(),
+                ),
             ),
             ChildSpec::worker("auth", &auth, settings.clone()),
             // Built-in web search: cache and engine health in one server; engine work runs off its loop.

@@ -2111,3 +2111,390 @@ async fn merge_anyway_is_never_merge_prs() {
     a.ok("PrService/RunPrAction", title).await;
     refused(&head, "Fine.", "ready for review").await;
 }
+
+/// "Keep pull requests in Anvil" for `a.work`, added first.
+async fn keep_prs(a: &Anvil, keep: bool) {
+    let path = a.work.path();
+    a.ok("LocalService/AddRepo", json!({ "path": path })).await;
+    a.ok(
+        "LocalService/SetKeepPrs",
+        json!({ "path": path, "keep": keep }),
+    )
+    .await;
+}
+
+/// Every branch of the bare origin, with its commit.
+fn origin_refs(a: &Anvil) -> String {
+    git(&a.dir.path().join("origin.git"), &["for-each-ref"])
+}
+
+/// Someone else's work on origin, in a branch that happens to be named `branch`.
+fn plant(a: &Anvil, branch: &str) {
+    let work = a.work.path();
+    let theirs = git(
+        work,
+        &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Theirs"],
+    );
+    let to = format!("{theirs}:refs/heads/{branch}");
+    git(work, &["push", "-q", "origin", &to]);
+}
+
+/// A commit on the local main that origin doesn't have.
+fn unpushed(a: &Anvil) -> String {
+    let work = a.work.path();
+    git(work, &["commit", "-q", "--allow-empty", "-m", "Not pushed"]);
+    git(work, &["rev-parse", "HEAD"])
+}
+
+fn has(a: &Anvil, commit: &str, branch: &str) -> bool {
+    let with = git(
+        a.work.path(),
+        &["branch", "--contains", commit, "--list", branch],
+    );
+    !with.is_empty()
+}
+
+/// The pull requests Anvil wrote on the mock Forgejo.
+fn forge_writes(shared: &support::Shared) -> Vec<String> {
+    let f = shared.lock().unwrap();
+    let pulls = f.writes.iter().filter(|(c, _)| c.contains("/pulls"));
+    pulls.map(|(c, _)| c.clone()).collect()
+}
+
+async fn gone(path: &std::path::Path) {
+    for _ in 0..200 {
+        if !path.exists() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("{} is still there", path.display());
+}
+
+#[tokio::test]
+async fn old_forgejo_prs_are_still_found_with_the_switch_on() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    let shared = crate::goals::on_forgejo(&a).await;
+    keep_prs(&a, true).await;
+    let old = crate::causes::forge_pr(&shared, 20, Some("main"));
+    let repos = a.ok("LocalService/GetLocal", json!({})).await;
+    assert_eq!(
+        (
+            &repos["repos"][0]["forgejoRepo"],
+            &repos["repos"][0]["keepPrs"]
+        ),
+        (&json!("rh/anvil"), &json!(true)),
+        "{repos}"
+    );
+    let session = start(&a, a.work.path(), "repo").await;
+    // By its url, and by its number, which no Local PR has.
+    for named in [json!(old), json!(20)] {
+        let bug = support::goals::issue_of(&a, "bug").await;
+        let r = call_tool(&a, &session, "bug_cause", json!({ "id": bug, "pr": named })).await;
+        let cause = crate::causes::cause_of(&a, &bug).await;
+        assert_eq!(cause, ("pr".to_owned(), old.clone()), "{named}: {r}");
+    }
+
+    // A commit's page, and the page of the pull request it came through.
+    let r = crate::causes::Repo::new().await;
+    let (cwd, on) = (
+        r.cwd(),
+        |keep: bool| json!({ "path": r.cwd(), "keep": keep }),
+    );
+    r.a.call("LocalService/AddRepo", json!({ "path": cwd }))
+        .await;
+    r.a.call("LocalService/SetKeepPrs", on(true)).await;
+    r.commit("Write b (#7)", &[("src/b.rs", "b\n")]);
+    let fix = r.commit("Fix b", &[("src/b.rs", "b fixed\n")]);
+    let page = r.causes().commit_page(&cwd, &fix).await.unwrap();
+    assert_eq!(page, format!("{}/o/r/commit/{fix}", r.base));
+    let fix = anvil_server::local::causes::Fix::Commit(fix);
+    let found = r.causes().candidates(&cwd, &fix).await.unwrap();
+    let seven = anvil_core::local::cause::Cause::Pr(format!("{}/o/r/pulls/7", r.base));
+    assert_eq!(found[0].cause, seven);
+}
+
+#[tokio::test]
+async fn a_repository_on_forgejo_set_to_local_opens_a_local_pr_and_pushes_nothing() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    let shared = crate::goals::on_forgejo(&a).await;
+    keep_prs(&a, true).await;
+    let ahead = unpushed(&a);
+
+    // A goal: its PR at the plan's approval, from the local main.
+    let (goal, slug) = ready_here(&a, GROUPS).await;
+    let branch = format!("{slug}-1");
+    plant(&a, &branch);
+    let before = origin_refs(&a);
+    let url = pr_url(&get_goal(&a, &goal).await, 1);
+    assert!(url.starts_with("local:"), "{url}");
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    assert!(has(&a, &ahead, &branch), "from the local main");
+    let r = finish(&a, &session, "").await;
+    assert!(r.starts_with("finished"), "{r}");
+    assert_eq!(local_prs(&a).await[0].1, "main");
+    reader_merges(&a, &url).await;
+    a.notify.check().await.unwrap();
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(group(&got, 1)["doneBy"], "merge", "{got}");
+    assert_eq!(git(a.work.path(), &["show", "main:a.txt"]), "a");
+    // Group 2 cancelled and started again after the merge: its branch goes back to main, here alone.
+    let second = group(&got, 2)["sessionId"].as_str().unwrap().to_owned();
+    a.ok("TerminalService/CancelSession", json!({ "id": second }))
+        .await;
+    start_group(&a, &goal, 2).await;
+    assert_eq!(origin_refs(&a), before, "a goal pushed or deleted");
+
+    // A goal given up before its first group: its PR is closed, in Anvil alone.
+    let (unused, slug) = ready_here(&a, GROUPS).await;
+    let made = worktree(&a, &unused, 1);
+    assert!(made.is_dir());
+    plant(&a, &format!("{slug}-1"));
+    let before = origin_refs(&a);
+    a.ok(
+        "GoalService/EndGoal",
+        json!({ "id": unused, "reason": "Not needed." }),
+    )
+    .await;
+    gone(&made).await;
+    assert_eq!(origin_refs(&a), before, "a withdrawn goal wrote to origin");
+
+    // One-shots with their PR at the start, signed in and signed out, then cancelled.
+    for signed_in in [true, false] {
+        if !signed_in {
+            a.ok("AuthService/ClearToken", json!({})).await;
+        }
+        let issue = issue(&a, true).await;
+        let (goal, session) = crate::goals::one_shot(&a, &issue, true).await;
+        let got = get_goal(&a, &goal).await;
+        let url = pr_url(&got, 1);
+        assert!(url.starts_with("local:"), "signed in {signed_in}: {url}");
+        let branch = group(&got, 1)["branch"].as_str().unwrap().to_owned();
+        plant(&a, &branch);
+        let before = origin_refs(&a);
+        a.ok("TerminalService/CancelSession", json!({ "id": session }))
+            .await;
+        gone(&worktree(&a, &goal, 1)).await;
+        assert_eq!(origin_refs(&a), before, "signed in {signed_in}");
+    }
+    assert_eq!(forge_writes(&shared), Vec::<String>::new());
+}
+
+/// A one-shot's start that fails, at its PR or when it is recorded: on Local origin keeps a branch of the same name; on
+/// Forgejo the branch the start pushed goes, and one it couldn't push over stays.
+#[tokio::test]
+async fn a_failed_local_start_leaves_origin_alone() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Fails {
+        Pr,
+        Record,
+        Push,
+    }
+    for (keep, fails) in [
+        (true, Fails::Pr),
+        (true, Fails::Record),
+        (false, Fails::Pr),
+        (false, Fails::Record),
+        (false, Fails::Push),
+    ] {
+        let case = format!("kept in Anvil {keep}, fails at {fails:?}");
+        let a = setup().await;
+        crate::goals::repository(&a);
+        let shared = crate::goals::on_forgejo(&a).await;
+        keep_prs(&a, keep).await;
+        let (issue, pool) = (issue(&a, true).await, a.pool().await);
+        let branch = "speed-up-reviews-1";
+        if keep || fails == Fails::Push {
+            plant(&a, branch);
+        }
+        match fails {
+            Fails::Record => {
+                sqlx::query(
+                    "CREATE TRIGGER no_start BEFORE UPDATE ON goal_groups WHEN NEW.state = 'running' \
+                     BEGIN SELECT RAISE(ABORT, 'not recorded'); END",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+            // The branch has an open PR into another base.
+            Fails::Pr if keep => {
+                let repo = git(a.work.path(), &["rev-parse", "--show-toplevel"]);
+                sqlx::query(
+                    "INSERT INTO local_prs (repo_path, number, head, base, title, state, merged_sha, created_ms, updated_ms) \
+                     VALUES (?, 1, ?, 'other', 'T', 'open', '', 0, 0)",
+                )
+                .bind(repo)
+                .bind(branch)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+            Fails::Pr => {
+                let call = "POST /api/v1/repos/rh/anvil/pulls".to_owned();
+                let mut f = shared.lock().unwrap();
+                f.refuse.insert(call, (422, "no".into()));
+            }
+            Fails::Push => {}
+        }
+        let before = origin_refs(&a);
+        a.refused(
+            "GoalService/OneShot",
+            json!({ "issueId": issue, "kind": "claude", "openPr": true }),
+        )
+        .await;
+        let goal: String = sqlx::query_scalar("SELECT id FROM goals")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        gone(&worktree(&a, &goal, 1)).await;
+        // The branch here goes last.
+        for _ in 0..200 {
+            if git(a.work.path(), &["branch", "--list", branch]).is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(
+            git(a.work.path(), &["branch", "--list", branch]),
+            "",
+            "{case}: undone here"
+        );
+        assert_eq!(origin_refs(&a), before, "{case}");
+    }
+}
+
+/// Group 2's file written and its step done, then finished: its PR's url.
+async fn second_finished(a: &Anvil, goal: &str) -> String {
+    let session = crate::goals::approve_planned(a, goal, 2).await;
+    let wt = worktree(a, goal, 1);
+    std::fs::write(wt.join("b.txt"), "b\n").unwrap();
+    git(&wt, &["add", "b.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Add b"]);
+    let r = call_tool(a, &session, "complete_step", json!({ "id": "2.1" })).await;
+    assert!(r.starts_with("passed"), "{r}");
+    let r = finish(a, &session, "").await;
+    assert!(r.starts_with("finished"), "{r}");
+    pr_url(&get_goal(a, goal).await, 2)
+}
+
+#[tokio::test]
+async fn a_goal_finishes_where_its_first_pr_opened() {
+    // Started on Forgejo, the switch on before group 1's finish starts group 2.
+    let a = setup().await;
+    let (goal, slug, shared) = ready_groups_on_forgejo(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    keep_prs(&a, true).await;
+    let ahead = unpushed(&a);
+    let r = finish(&a, &session, "").await;
+    assert!(r.starts_with("finished"), "{r}");
+    shared.lock().unwrap().prs[0]["merged"] = json!(true);
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(group(&got, 1)["state"], "done", "{got}");
+    let url = second_finished(&a, &goal).await;
+    assert_eq!(url, "http://forge.test/rh/anvil/pulls/2");
+    assert_eq!(local_prs(&a).await, vec![]);
+    let branch = format!("{slug}-1");
+    assert!(!has(&a, &ahead, &branch), "from origin's main");
+
+    // Started on Local, by the switch or signed out; then off, or signed in.
+    for switch in [true, false] {
+        let a = setup().await;
+        crate::goals::repository(&a);
+        if switch {
+            crate::goals::on_forgejo(&a).await;
+            keep_prs(&a, true).await;
+        }
+        let (goal, slug) = ready_here(&a, GROUPS).await;
+        let before = origin_refs(&a);
+        let session = start_group(&a, &goal, 1).await;
+        group_one_done(&a, &goal, &session, "a\n").await;
+        match switch {
+            true => keep_prs(&a, false).await,
+            false => drop(crate::goals::on_forgejo(&a).await),
+        }
+        let ahead = unpushed(&a);
+        let r = finish(&a, &session, "").await;
+        assert!(r.starts_with("finished"), "{r}");
+        let first = pr_url(&get_goal(&a, &goal).await, 1);
+        reader_merges(&a, &first).await;
+        a.notify.check().await.unwrap();
+        let url = second_finished(&a, &goal).await;
+        assert!(
+            url.starts_with("local:") && url != first,
+            "by the switch {switch}: {url} after {first}"
+        );
+        let branch = format!("{slug}-1");
+        assert!(has(&a, &ahead, &branch), "from the local main");
+        assert_eq!(origin_refs(&a), before, "by the switch {switch}");
+    }
+}
+
+/// A pull request `n` on the mock Forgejo whose head is `sha`.
+fn forge_head(shared: &support::Shared, n: u64, sha: &str) {
+    let at = "2026-12-08T00:00:00Z";
+    let pr = support::pr("http://forge.test", "rh/anvil", n, "me", at, sha);
+    shared.lock().unwrap().prs.push(pr);
+}
+
+#[tokio::test]
+async fn the_agents_tools_follow_the_goals_pull_request() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    let shared = crate::goals::on_forgejo(&a).await;
+    keep_prs(&a, true).await;
+    let (goal, slug, url) = local_group_one(&a).await;
+    let session = crate::goals::approve_planned(&a, &goal, 2).await;
+    let n: u64 = url.rsplit_once('#').unwrap().1.parse().unwrap();
+    let theirs = "f".repeat(40);
+    forge_head(&shared, n, &theirs);
+    let head = git(a.work.path(), &["rev-parse", &format!("{slug}-1")]);
+    let here = start(&a, a.work.path(), "repo").await;
+
+    // A session of no goal follows the switch; the goal's follows its PR, whatever the switch says now.
+    for (keep, session, want) in [
+        (true, &here, &head),
+        (true, &session, &head),
+        (false, &here, &theirs),
+        (false, &session, &head),
+    ] {
+        keep_prs(&a, keep).await;
+        let r = call_tool(&a, session, "ci_status", json!({ "pr": n })).await;
+        assert!(r.starts_with(&format!("head {want}")), "{keep}: {r}");
+        let r = call_tool(&a, session, "pr_comments", json!({ "pr": n })).await;
+        assert_eq!(r.trim(), format!("No comments on #{n}."), "{keep}");
+        let r = call_tool(&a, session, "review_status", json!({ "pr": n })).await;
+        let local = want == &head;
+        assert_eq!(
+            r.starts_with("none: no AI review yet"),
+            local,
+            "{keep}: {r}"
+        );
+        let r = call_tool(&a, session, "job_log", json!({ "pr": n, "job": 1 })).await;
+        assert_eq!(r.contains("no local check job 1"), local, "{keep}: {r}");
+    }
+
+    // With the switch off, its wait is read on Local too: what it says, and the look that ends it.
+    let r = call_tool(&a, &session, "wait_for", json!({ "pr": n, "ref": "main" })).await;
+    assert!(r.contains("No checks run at main here"), "{r}");
+    let r = call_tool(&a, &session, "wait_for", json!({ "pr": n })).await;
+    assert!(r.starts_with("waiting: step 2.1 waits for"), "{r}");
+    reader_merges(&a, &url).await;
+    a.notify.check().await.unwrap();
+    let got = get_goal(&a, &goal).await;
+    let over = format!("step 2.1's wait is over: #{n} merged");
+    assert!(got["history"].to_string().contains(&over), "{got}");
+
+    // A goal on Forgejo reads Forgejo with the switch on.
+    let a = setup().await;
+    let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    keep_prs(&a, true).await;
+    forge_head(&shared, 30, &theirs);
+    let r = call_tool(&a, &session, "ci_status", json!({ "pr": 30 })).await;
+    assert!(r.starts_with(&format!("head {theirs}")), "{r}");
+}

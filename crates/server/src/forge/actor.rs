@@ -11,6 +11,7 @@ use tokio::sync::OnceCell;
 use crate::actors::{AppError, ForgejoAccess, SettingsActor};
 use crate::forge::Secret;
 use crate::forgejo::{Client, host};
+use crate::local::repos::Repos;
 use crate::otp::{Ctx, GenServer, Handle, HandleCall, INFINITY, Reply};
 use crate::{casts, requests};
 
@@ -23,6 +24,8 @@ pub struct Forges {
     local: Handle<crate::local::prs::LocalPrs>,
     /// The Local forge's checks.
     checks: Handle<crate::local::checks::LocalChecks>,
+    /// The added repositories, which keep "Keep pull requests in Anvil".
+    repos: Repos,
     held: Option<Held>,
 }
 
@@ -63,12 +66,16 @@ pub struct Configured;
 /// Forgejo's base URL while signed in (a base and a token kept); sign-out clears only the token.
 pub struct SignedInBase;
 
+/// The added repositories' handle: asked by the caller, never in this server's loop.
+pub struct AddedRepos;
+
 pub mod msg {
     use super::*;
     requests!(Forges, Call {
         ForRepo => Result<Vec<RepoForge>, AppError>;
         Configured => Result<Vec<RepoForge>, AppError>;
         SignedInBase => Result<Option<String>, AppError>;
+        AddedRepos => Repos;
         NoReruns => HashMap<Attempt, NoRerun>, timeout = INFINITY;
         RerunRefused => ();
     });
@@ -80,16 +87,21 @@ impl GenServer for Forges {
         Handle<SettingsActor>,
         Handle<crate::local::prs::LocalPrs>,
         Handle<crate::local::checks::LocalChecks>,
+        Repos,
     );
     type Call = msg::Call;
     type Cast = msg::Cast;
     type Info = ();
 
-    async fn init((settings, local, checks): Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
+    async fn init(
+        (settings, local, checks, repos): Self::Args,
+        _: &Ctx<Self>,
+    ) -> Result<Self, String> {
         Ok(Self {
             settings,
             local,
             checks,
+            repos,
             held: None,
         })
     }
@@ -157,6 +169,12 @@ impl HandleCall<SignedInBase> for Forges {
     }
 }
 
+impl HandleCall<AddedRepos> for Forges {
+    async fn handle_call(&mut self, _: AddedRepos, _: &Ctx<Self>) -> Reply<Self, AddedRepos> {
+        Reply::now(self.repos.clone())
+    }
+}
+
 impl HandleCall<NoReruns> for Forges {
     async fn handle_call(
         &mut self,
@@ -205,6 +223,15 @@ pub async fn forgejo_signed_in(forges: &Handle<Forges>) -> Result<Option<String>
         .map_err(|_| AppError::Precondition("Anvil's forges are not running.".into()))?
 }
 
+/// Whether the repository `cwd` is in keeps its new pull requests in Anvil.
+pub async fn keeps_prs(forges: &Handle<Forges>, cwd: &str) -> Result<bool, AppError> {
+    let repos = forges
+        .send(AddedRepos)
+        .await
+        .map_err(|_| AppError::Precondition("Anvil's forges are not running.".into()))?;
+    repos.keeps_prs(cwd).await
+}
+
 /// The forge `repo` is on, or the sign-in precondition when there is none.
 pub async fn forge_for(forges: &Handle<Forges>, repo: &str) -> Result<RepoForge, AppError> {
     let set = forges
@@ -246,6 +273,7 @@ mod tests {
                         settings.clone(),
                         local,
                         Handle::<crate::local::checks::LocalChecks>::new(),
+                        Repos::default(),
                     ),
                 ),
             ],

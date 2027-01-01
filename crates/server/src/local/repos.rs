@@ -37,7 +37,7 @@ impl Repos {
         ChildSpec::worker("repos", &self.server, (pool, self.changed.clone()))
     }
 
-    /// Moves after a repository is added or removed: a watcher asks for the list again.
+    /// Moves after a repository is added, removed or set otherwise: a watcher asks for the list again.
     pub fn changes(&self) -> watch::Receiver<()> {
         self.changed.subscribe()
     }
@@ -66,6 +66,26 @@ impl Repos {
         self.server.send(List).await.map_err(down)?
     }
 
+    /// "Keep pull requests in Anvil" for the added repository at `path`.
+    pub(crate) async fn set_keep_prs(&self, path: &str, keep: bool) -> Result<(), AppError> {
+        let path = main_checkout(path).await?;
+        self.server
+            .send(SetKeepPrs(path, keep))
+            .await
+            .map_err(down)?
+    }
+
+    /// The added repositories that keep their new pull requests in Anvil.
+    pub(crate) async fn keeping_prs(&self) -> Result<Vec<String>, AppError> {
+        self.server.send(KeepingPrs).await.map_err(down)?
+    }
+
+    /// Whether the repository `cwd` is in (a worktree's is its main checkout) is one of them.
+    pub(crate) async fn keeps_prs(&self, cwd: &str) -> Result<bool, AppError> {
+        let kept = self.keeping_prs().await?;
+        Ok(!kept.is_empty() && kept.contains(&main_checkout(cwd).await?))
+    }
+
     /// The added repository `folder` is in; empty when none is, or it is gone or not in Git.
     pub(crate) async fn of_folder(&self, folder: &str) -> Result<String, AppError> {
         if !Path::new(folder).is_dir() {
@@ -85,12 +105,17 @@ impl Repos {
 pub struct Add(String);
 pub struct Remove(String);
 pub struct List;
+/// A main checkout's folder, and whether its new pull requests stay in Anvil.
+pub struct SetKeepPrs(String, bool);
+pub struct KeepingPrs;
 
 crate::requests!(ReposServer, Call {
     // Infinity: SQLite's wait for its lock bounds each, and a call may queue behind others that wait for it.
     Add => Result<(), AppError>, timeout = INFINITY;
     Remove => Result<(), AppError>, timeout = INFINITY;
     List => Result<Vec<String>, AppError>, timeout = INFINITY;
+    SetKeepPrs => Result<(), AppError>, timeout = INFINITY;
+    KeepingPrs => Result<Vec<String>, AppError>, timeout = INFINITY;
 });
 crate::casts!(ReposServer, Cast {});
 
@@ -148,6 +173,37 @@ impl HandleCall<List> for ReposServer {
     async fn handle_call(&mut self, _: List, _: &Ctx<Self>) -> Reply<Self, List> {
         Reply::now(
             sqlx::query_scalar("SELECT path FROM local_repos ORDER BY path")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(AppError::from),
+        )
+    }
+}
+
+impl HandleCall<SetKeepPrs> for ReposServer {
+    async fn handle_call(
+        &mut self,
+        SetKeepPrs(path, keep): SetKeepPrs,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, SetKeepPrs> {
+        let done = sqlx::query("UPDATE local_repos SET keep_prs = ? WHERE path = ?")
+            .bind(keep)
+            .bind(&path)
+            .execute(&self.pool)
+            .await;
+        if matches!(&done, Ok(d) if d.rows_affected() == 0) {
+            return Reply::now(Err(AppError::Invalid(format!(
+                "{path} is not one of Anvil's repositories: add it first."
+            ))));
+        }
+        Reply::now(self.wrote(done))
+    }
+}
+
+impl HandleCall<KeepingPrs> for ReposServer {
+    async fn handle_call(&mut self, _: KeepingPrs, _: &Ctx<Self>) -> Reply<Self, KeepingPrs> {
+        Reply::now(
+            sqlx::query_scalar("SELECT path FROM local_repos WHERE keep_prs ORDER BY path")
                 .fetch_all(&self.pool)
                 .await
                 .map_err(AppError::from),

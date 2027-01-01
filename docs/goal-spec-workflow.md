@@ -439,6 +439,9 @@ flowchart TD
 - **Editing a PR's title or description has no effect on CI**, whatever its state or last result.
 - **Anvil starts the one CI run itself:** once `WIP:` is off it adds the label `run-ci`, and the workflow runs on that
   (`docs/continuous-integration.md`). A head that already passed gets no new run; a later push runs by itself.
+- **Where a goal's PR opens** is asked once, for its first: in Anvil when the repository has "Keep pull requests in Anvil"
+  on (the Local page), else on Forgejo when origin is on the signed-in Forgejo, else in Anvil. Its later PRs open where
+  the first did, whatever changed since (`docs/decisions.md`, The goal flow on Local).
 - **CI runs once per head, in one place.** A forge PR's CI is the forge's; a Local PR's CI is the local checks. Anvil
   never runs both on one commit, and a head that already passed is not run again.
 - **The work session writes the PR's final title and description** (`write_pr_description`) once the final gate passed.
