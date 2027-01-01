@@ -31,11 +31,13 @@ service LocalService {
   // Pushes what Always sync would (the default branch, and every open Local PR's base and head) to the named remotes,
   // or to every remote when none is named, with the reader's own git credentials. Never forced.
   rpc PushRepo(PushRepoRequest) returns (PushRepoResponse);
-  // Runs a Local PR's checks at its head now: the repository's own workflow files, through act in containers. Refused
-  // in words when Docker or act is missing.
+  // Runs a Local PR's checks at its head now, through act in containers: the repository's own workflow files, else its
+  // saved commands. Refused in words when Docker or act is missing.
   rpc RunLocalChecks(RunLocalChecksRequest) returns (RunLocalChecksResponse);
   // Stops a Local PR's queued and running checks.
   rpc StopLocalChecks(StopLocalChecksRequest) returns (StopLocalChecksResponse);
+  // Replaces the repository's saved check commands. Refused when they changed since `was` was read. GetChecks reads them.
+  rpc SaveCheckCommands(SaveCheckCommandsRequest) returns (SaveCheckCommandsResponse);
   // The open Local PRs of the repository holding this folder, for an issue's Link PR.
   rpc ListLocalPrs(ListLocalPrsRequest) returns (ListLocalPrsResponse);
 }
@@ -105,7 +107,7 @@ message RunLocalChecksRequest {
 }
 
 message RunLocalChecksResponse {
-  // False when the head has no workflow files: there is nothing to run.
+  // False when there is nothing to run: no workflow files at the head, and no saved commands.
   bool ran = 1;
 }
 
@@ -116,6 +118,17 @@ message StopLocalChecksRequest {
 }
 
 message StopLocalChecksResponse {}
+
+message SaveCheckCommandsRequest {
+  // A folder of the repository (a worktree resolves to its main checkout).
+  string path = 1;
+  // The list that was edited, as GetChecks gave it.
+  repeated CheckCommand was = 2;
+  // The whole new list, in order.
+  repeated CheckCommand commands = 3;
+}
+
+message SaveCheckCommandsResponse {}
 
 // One of these, in this order of precedence.
 message ResolveRepositoryRequest {

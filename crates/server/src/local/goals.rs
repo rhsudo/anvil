@@ -427,6 +427,8 @@ pub struct GoalsServer {
     queue: Handle<crate::review::queue::QueueActor>,
     /// Asked for a repository's default agent.
     settings: Handle<SettingsActor>,
+    /// Asked whether a Local PR's head has checks to wait for.
+    checks: Handle<crate::local::checks::LocalChecks>,
     /// Goals whose group is being started, closed or verified off the loop: one at a time per goal.
     busy: HashSet<String>,
     /// Each running finish_group's or run_tests' Stop, by goal.
@@ -873,6 +875,7 @@ impl Goals {
         queue: Handle<crate::review::queue::QueueActor>,
         clock: Clock,
         settings: Handle<SettingsActor>,
+        checks: Handle<crate::local::checks::LocalChecks>,
     ) -> ChildSpec {
         ChildSpec::worker(
             "goals",
@@ -889,6 +892,7 @@ impl Goals {
                 queue,
                 clock,
                 settings,
+                checks,
             ),
         )
     }
@@ -2643,13 +2647,27 @@ impl GenServer for GoalsServer {
         Handle<crate::review::queue::QueueActor>,
         Clock,
         Handle<SettingsActor>,
+        Handle<crate::local::checks::LocalChecks>,
     );
     type Call = goal::Call;
     type Cast = goal::Cast;
     type Info = work::Info;
 
     async fn init(
-        (pool, forges, ledger, board, terminals, issues, work, inbox, queue, clock, settings): Self::Args,
+        (
+            pool,
+            forges,
+            ledger,
+            board,
+            terminals,
+            issues,
+            work,
+            inbox,
+            queue,
+            clock,
+            settings,
+            checks,
+        ): Self::Args,
         ctx: &Ctx<Self>,
     ) -> Result<Self, String> {
         work::watch_ledger(ledger.watch(), ctx);
@@ -2664,6 +2682,7 @@ impl GenServer for GoalsServer {
             issues,
             queue,
             settings,
+            checks,
             busy: HashSet::new(),
             no_container: HashMap::new(),
             stops: HashMap::new(),
@@ -6108,6 +6127,7 @@ mod tests {
             issues: Issues::new(board.clone(), Ledger::default()),
             queue: Handle::new(),
             settings: Handle::new(),
+            checks: Handle::new(),
             board,
             busy: HashSet::new(),
             no_container: HashMap::new(),
@@ -6179,6 +6199,7 @@ mod tests {
             Handle::new(),
             Handle::new(),
             crate::review::queue::system_clock(),
+            Handle::new(),
             Handle::new(),
         );
         let _root = crate::otp::Root::start(crate::ROOT_FLAGS, vec![spec])

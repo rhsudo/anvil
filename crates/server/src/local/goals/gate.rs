@@ -19,6 +19,7 @@ use crate::local::LocalRef;
 use crate::local::issues::{PrHome, StoredPr};
 use crate::proto::anvil::v1::watch_ai_review_response::State as ReviewState;
 use anvil_core::local::changes::Mode;
+use anvil_core::local::checks::ChecksSource;
 use anvil_core::local::goal::{GoalState, Progress};
 use anvil_core::local::proof::{self, AtBase, AtHead};
 use std::path::{Path, PathBuf};
@@ -1656,7 +1657,7 @@ impl GoalsServer {
     }
 
     /// The description is on its PR, or was refused: recorded, and the session answered. After the first, the reader hears
-    /// that the PR is ready to merge: now when the commit has no CI workflow, else once its CI ends (`ci_ended`).
+    /// that the PR is ready to merge: now when the commit has no CI to wait for, else once its CI ends (`ci_ended`).
     pub(super) async fn described(
         &mut self,
         goal: &str,
@@ -1929,7 +1930,7 @@ impl HandleCall<goal::WriteDescription> for GoalsServer {
         };
         let goal = d.r.goal.clone();
         let (n, url, head, session) = (d.r.n, d.url.clone(), d.head.clone(), d.session.clone());
-        let task = tokio::spawn(d.write(self.forges.clone()));
+        let task = tokio::spawn(d.write(self.forges.clone(), self.checks.clone()));
         let waited = goal.clone();
         me.monitor(task, move |got| work::Info::Described {
             goal: waited,
@@ -1961,8 +1962,12 @@ struct Description {
 }
 
 impl Description {
-    /// The edit and the CI's start, off the loop: the forge may take its time. Whether the commit has a CI workflow.
-    async fn write(self, forges: Handle<Forges>) -> Result<bool, AppError> {
+    /// The edit and the CI's start, off the loop: the forge may take its time. Whether the commit has CI to wait for.
+    async fn write(
+        self,
+        forges: Handle<Forges>,
+        checks: Handle<crate::local::checks::LocalChecks>,
+    ) -> Result<bool, AppError> {
         forge_for(&forges, &self.home)
             .await?
             .write(
@@ -1976,7 +1981,18 @@ impl Description {
                     "The forge refused the PR's description: {e} Call write_pr_description again."
                 ))
             })?;
-        let ci = crate::local::checks::workflows_at(&self.r.worktree, &self.head).await;
+        let (worktree, sha) = (&self.r.worktree, self.head);
+        // A Local PR's checks are its workflow files or the saved commands, which its main checkout keys.
+        if crate::local::parse_key(&self.home).is_some() {
+            let repo = crate::local::prs::main_checkout(worktree).await?;
+            let at = crate::local::checks::SetupAt { repo, sha };
+            let setup = checks
+                .send(at)
+                .await
+                .map_err(crate::local::checks::down)??;
+            return Ok(setup.source != ChecksSource::Nothing);
+        }
+        let ci = crate::local::checks::workflows_at(worktree, &sha).await;
         Ok(ci.is_some())
     }
 }

@@ -1,7 +1,26 @@
 #!/bin/sh
-[ -n "$FAKE_DOCKER_LOG" ] && echo "$*" >> "$FAKE_DOCKER_LOG"
+# `build` has a cleared environment: it logs beside this script, where a test's log already is.
+log="${FAKE_DOCKER_LOG:-$(dirname "$0")/docker.log}"
+if [ -n "$FAKE_DOCKER_LOG" ] || [ -e "$log" ]; then echo "$*" >> "$log"; fi
 case "$1" in
   info) if [ -e .docker-down ]; then echo "Cannot connect to the Docker daemon" >&2; exit 1; fi; echo 27.0 ;;
   context) echo unix:///fake/docker.sock ;;
+  # Replays the context's `.fake-docker-build`: `sleep N`, `exit N` and `env` do what they say, any other line is printed.
+  # Each build that ends makes a new image id for its tag.
+  build)
+    for context; do :; done
+    while read -r cmd rest; do
+      case "$cmd" in
+        sleep) sleep "$rest" ;;
+        exit) exit "$rest" ;;
+        env) env ;;
+        *) echo "$cmd $rest" ;;
+      esac
+    done < "$context/.fake-docker-build"
+    if [ -e "$log" ]; then echo "$$" > "$(dirname "$0")/$4.image"; fi ;;
+  # `len .RepoTags` of a replaced image: 1 when a test left `<id>.tagged` here, for another tag that names it.
+  image) for tag; do :; done
+    case "$*" in *RepoTags*) if [ -e "$(dirname "$0")/$tag.tagged" ]; then echo 1; else echo 0; fi; exit 0 ;; esac
+    [ -e "$(dirname "$0")/$tag.image" ] || exit 1; echo "sha256:$(cat "$(dirname "$0")/$tag.image")" ;;
 esac
 exit 0

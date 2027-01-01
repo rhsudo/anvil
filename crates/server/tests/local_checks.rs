@@ -7,17 +7,22 @@ use std::process::Command;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use anvil_core::local::checks::{HeadChecks, act_container};
-use anvil_server::local::checks::{AtHead, DOCKER_DOWN, Jobs, Latest, Log, Run, Runs, Stop};
+use anvil_core::local::checks::{
+    COMMANDS_JOB, CheckCommand, ChecksSource, HeadChecks, act_container, checks_image,
+};
+use anvil_server::local::checks::{
+    AtHead, DOCKER_DOWN, Jobs, Latest, Log, Run, Runs, SaveCommands, Setup, SetupAt, Stop,
+};
 use serde_json::Value;
 
 /// The fake `act`: replays its workdir's committed `.fake-act`, one line at a time. `sleep N`, `stderr TEXT` and
 /// `exit N` do what they say; `env`, `pwd` and `base` write act's environment, its working directory and
-/// `origin/<base>` as job `CI/env`'s output; any other line is written as it is.
+/// `origin/<base>` as job `CI/env`'s output; any other line is written as it is. With no `.fake-act`, a run of saved
+/// commands runs each step of its generated workflow with `sh`.
 const FAKE_ACT: &str = include_str!("../../../tests/fake-act/act");
 
 /// The fake `docker`: logs its arguments to `$FAKE_DOCKER_LOG` when set; `info` fails when `.docker-down` is in its
-/// working directory.
+/// working directory; `build` replays the context's `.fake-docker-build`.
 const FAKE_DOCKER: &str = include_str!("../../../tests/fake-act/docker");
 
 /// The fakes' folder, first on PATH, and the markers set once before any test reads the environment.
@@ -246,6 +251,7 @@ impl S {
             .await
             .unwrap()
             .unwrap()
+            .run
             .map(|l| (l.sha, l.stale))
     }
 
@@ -1483,6 +1489,7 @@ async fn local_changes_two_worktrees_keep_their_own_runs() {
         .await
         .unwrap()
         .unwrap()
+        .run
         .unwrap();
     assert_ne!(theirs.sha, slow);
     // Theirs was queued behind the running one: stopped all the same.
@@ -1593,4 +1600,512 @@ async fn settled_when_local_checks_reach_docker() {
     std::fs::remove_file(s.repo.join(".docker-down")).unwrap();
     s.run(1, "a", &sha).await.unwrap();
     closed(true).await;
+}
+
+// Saved commands: what runs when a commit has no workflow files.
+
+fn command(name: &str, command: &str) -> CheckCommand {
+    CheckCommand {
+        name: name.into(),
+        command: command.into(),
+    }
+}
+
+impl S {
+    async fn setup_at(&self, sha: &str) -> Setup {
+        let (repo, sha) = (self.repo(), sha.to_owned());
+        let at = SetupAt { repo, sha };
+        self.actors.local_checks.send(at).await.unwrap().unwrap()
+    }
+
+    async fn replace(&self, was: &[CheckCommand], now: &[CheckCommand]) -> Result<(), String> {
+        self.actors
+            .local_checks
+            .send(SaveCommands {
+                repo: self.repo(),
+                was: was.to_vec(),
+                commands: now.to_vec(),
+            })
+            .await
+            .unwrap()
+            .map_err(|e| format!("{e:?}"))
+    }
+
+    /// Saves these commands over whatever is saved.
+    async fn save(&self, commands: &[CheckCommand]) {
+        let was = self.setup_at("main").await.commands;
+        self.replace(&was, commands).await.unwrap();
+    }
+
+    /// Runs a new branch with these files as PR `number`: its head, its checks once over and its one job.
+    async fn run_branch(
+        &self,
+        number: u64,
+        name: &str,
+        files: &[(&str, &str)],
+    ) -> (HeadChecks, Value) {
+        let sha = self.branch(name, files);
+        assert!(self.run(number, name, &sha).await.unwrap().is_some());
+        let checks = self.settle(&sha).await;
+        let jobs = self.jobs(&sha).await;
+        assert_eq!(jobs.len(), 1, "{jobs:?}");
+        (checks, job(&jobs, COMMANDS_JOB).clone())
+    }
+}
+
+/// A job's steps: their names and states.
+fn steps(job: &Value) -> Vec<(&str, &str)> {
+    job["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["name"].as_str().unwrap(), s["status"].as_str().unwrap()))
+        .collect()
+}
+
+#[tokio::test]
+async fn commands_are_kept_in_order_and_a_stale_edit_is_refused() {
+    let s = setup().await;
+    let (tests, lint) = (command("Tests", "just test"), command("Lint", "make lint"));
+    let first = [tests.clone(), lint.clone()];
+    s.replace(&[], &first).await.unwrap();
+    assert_eq!(s.setup_at("main").await.commands, first);
+    let moved = [lint.clone(), tests.clone()];
+    s.replace(&first, &moved).await.unwrap();
+
+    // Another page still has the first order.
+    let e = s.replace(&first, &[]).await.unwrap_err();
+    assert!(e.contains("changed somewhere else"), "{e}");
+    for (bad, why) in [
+        (command(" ", "x"), "needs a name"),
+        (command("Lint", "x"), "Two commands"),
+        (command("a", " "), "needs a command line"),
+        (command("a\nb", "x"), "one line"),
+    ] {
+        let now = [lint.clone(), bad];
+        let e = s.replace(&moved, &now).await.unwrap_err();
+        assert!(e.contains(why), "{e}");
+    }
+    // A restarted Anvil reads them again, in their order; another repository has none.
+    let again = start(s.dir.path()).await;
+    let read = async |repo: String| {
+        let sha = "main".into();
+        let at = SetupAt { repo, sha };
+        again.local_checks.send(at).await.unwrap().unwrap()
+    };
+    assert_eq!(read(s.repo()).await.commands, moved);
+    assert_eq!(read("/elsewhere".into()).await.commands, []);
+    assert_eq!(git(&s.repo, &["status", "--porcelain"]), "");
+}
+
+#[tokio::test]
+async fn commands_run_in_order_when_there_are_no_workflows() {
+    let s = setup().await;
+    s.save(&[
+        command("One", "echo first > made.txt; echo '${{ typed }}'"),
+        command("Two", "cat made.txt a.txt; false"),
+        command("Three", "echo never"),
+    ])
+    .await;
+    // A PR's new head runs by itself.
+    let sha = s.branch("feature", &[("b.txt", "b\n")]);
+    s.open("feature").await;
+    s.runs_reach(&sha, 1).await;
+    assert_eq!(s.settle(&sha).await, HeadChecks::Failed);
+    let jobs = s.jobs(&sha).await;
+    let ran = job(&jobs, COMMANDS_JOB);
+    let want = [
+        ("Set up job", "success"),
+        ("Check out", "success"),
+        ("One", "success"),
+        ("Two", "failure"),
+    ];
+    assert_eq!(steps(ran), want);
+    assert!(s.log(ran, Some(2)).await.contains("${{ typed }}"));
+    assert!(s.log(ran, Some(3)).await.contains("first\na\n"));
+
+    // So does its next commit. A command saved while a run waits counts from the next run.
+    s.save(&[command("Slow", "sleep 2")]).await;
+    let other = s.branch("other", &[("c.txt", "c\n")]);
+    s.run(7, "other", &other).await.unwrap();
+    git(&s.repo, &["checkout", "-q", "feature"]);
+    s.commit(&[("b.txt", "bb\n")]);
+    let next = git(&s.repo, &["rev-parse", "HEAD"]);
+    git(&s.repo, &["checkout", "-q", "main"]);
+    s.runs_reach(&next, 1).await;
+    assert_eq!(s.settle(&next).await, HeadChecks::Passed);
+    let waits = s.branch("waits", &[("d.txt", "d\n")]);
+    s.run(7, "other", &other).await.unwrap();
+    s.run(8, "waits", &waits).await.unwrap();
+    s.save(&[command("New", "cat new.txt")]).await;
+    assert_eq!(s.settle(&waits).await, HeadChecks::Passed);
+    let jobs = s.jobs(&waits).await;
+    assert_eq!(steps(&jobs[0])[2].0, "Slow");
+
+    // A folder's working tree, its untracked files too.
+    std::fs::write(s.repo.join("new.txt"), "untracked\n").unwrap();
+    let base = s.serve().await;
+    assert!(run_folder(&base, &s).await);
+    let (sha, stale) = s.latest().await.unwrap();
+    assert!(!stale);
+    assert_eq!(s.settle(&sha).await, HeadChecks::Passed);
+    let jobs = s.jobs(&sha).await;
+    assert!(s.log(&jobs[0], None).await.contains("untracked"));
+    // Nothing of a run stays behind.
+    let left = |ext: &str| {
+        let files = std::fs::read_dir(s.checks_dir()).unwrap();
+        files
+            .filter(|f| {
+                let p = f.as_ref().unwrap().path();
+                p.extension().is_some_and(|e| e == ext)
+            })
+            .count()
+    };
+    let start = Instant::now();
+    while left("yml") + left("json") > 0 {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    s.save(&[]).await;
+    assert!(!run_folder(&base, &s).await);
+}
+
+#[tokio::test]
+async fn workflow_files_win_over_commands() {
+    let s = setup().await;
+    let saved = [command("Tests", "echo from the command")];
+    s.save(&saved).await;
+    let both = s.act_branch("both", BUILD_PASSES);
+    assert_eq!(s.at_head(&both).await, HeadChecks::NotRun);
+    s.run(1, "both", &both).await.unwrap();
+    assert_eq!(s.settle(&both).await, HeadChecks::Passed);
+    let jobs = s.jobs(&both).await;
+    assert_eq!(
+        (jobs.len(), jobs[0]["name"].as_str()),
+        (1, Some("CI/build"))
+    );
+    let at = s.setup_at(&both).await;
+    assert_eq!(at.source, ChecksSource::Workflows(".forgejo/workflows"));
+    assert_eq!(at.commands, saved);
+
+    // Without the files the commands hold the merge, until there are none.
+    let plain = s.branch("plain", &[("b.txt", "b\n")]);
+    assert_eq!(s.setup_at(&plain).await.source, ChecksSource::Commands);
+    assert_eq!(s.at_head(&plain).await, HeadChecks::NotRun);
+    s.save(&[]).await;
+    assert_eq!(s.setup_at(&plain).await.source, ChecksSource::Nothing);
+    assert_eq!(s.at_head(&plain).await, HeadChecks::NoWorkflows);
+}
+
+#[tokio::test]
+async fn a_failed_command_holds_the_merge_with_its_log() {
+    let s = setup().await;
+    s.save(&[
+        command("Fine", "true"),
+        command("Tests", "echo it broke; false"),
+    ])
+    .await;
+    let bad = s.branch("bad", &[("b.txt", "b\n")]);
+    let n = s.open("bad").await;
+    s.runs_reach(&bad, 1).await;
+    assert_eq!(s.settle(&bad).await, HeadChecks::Failed);
+    refused(s.merge(n).await, "checks failed");
+
+    s.save(&[command("Slow", "sleep 30")]).await;
+    let slow = s.branch("slow", &[("c.txt", "c\n")]);
+    let stopped = s.open("slow").await;
+    s.wait_job(&slow).await;
+    s.stop(stopped).await;
+    assert_eq!(s.at_head(&slow).await, HeadChecks::Stopped);
+    refused(s.merge(stopped).await, "checks were stopped");
+
+    let anyway = Merge {
+        contact_merges: false,
+        skip_checks: Some("Known broken".into()),
+        repo: s.repo(),
+        number: n,
+        head_sha: String::new(),
+        title: String::new(),
+        message: String::new(),
+    };
+    s.actors.local_prs.send(anyway).await.unwrap().unwrap();
+}
+
+/// The same through the tools agents already have.
+#[tokio::test]
+async fn a_failed_command_holds_the_merge_with_its_log_in_the_tools() {
+    let (a, session) = local_only(&[]).await;
+    let work = a.work.path();
+    let saved = serde_json::json!([{"name": "Fine", "command": "true"},
+                                   {"name": "Tests", "command": "echo it broke; false"}]);
+    let save = serde_json::json!({"path": work, "commands": saved});
+    a.ok("LocalService/SaveCheckCommands", save).await;
+    git(work, &["branch", "bad", "main"]);
+    git(work, &["checkout", "-q", "bad"]);
+    git(work, &["commit", "-q", "--allow-empty", "-m", "bad"]);
+    git(work, &["checkout", "-q", "main"]);
+    open_pr(&a, "bad").await;
+    run_is(&a, 1, "LOCAL_RUN_STATE_FINISHED").await;
+    let args = serde_json::json!({ "pr": 1 });
+    let status = a.tool(&session, "ci_status", args).await.unwrap();
+    let line = status.lines().find(|l| l.contains(COMMANDS_JOB));
+    let job: i64 = line
+        .and_then(|l| l.rsplit("(job ").next())
+        .and_then(|j| j.trim_end_matches(')').parse().ok())
+        .unwrap_or_else(|| panic!("no job in {status}"));
+    let args = serde_json::json!({ "job": job, "pr": 1, "step": "Tests" });
+    let log = a.tool(&session, "job_log", args).await.unwrap();
+    assert!(log.contains("it broke"), "{log}");
+}
+
+#[tokio::test]
+async fn a_dockerfile_is_built_and_the_commands_run_in_it() {
+    let s = setup().await;
+    s.save(&[command("Tests", "just test || true")]).await;
+    let forgejo = (".forgejo/Dockerfile", "FROM forgejo\n");
+    let github = (".github/Dockerfile", "FROM github\n");
+    let fine = (".fake-docker-build", "Step 1/1 : FROM\n");
+    let image = checks_image(&s.repo());
+
+    let (checks, ran) = s.run_branch(1, "both", &[forgejo, github, fine]).await;
+    assert_eq!(checks, HeadChecks::Passed);
+    let first = s.log(&ran, Some(0)).await;
+    assert_eq!(steps(&ran)[0], ("Build the container", "success"));
+    assert!(first.contains(".forgejo/Dockerfile"), "{first}");
+    assert!(first.contains("Step 1/1 : FROM"), "{first}");
+    let set_up = s.log(&ran, Some(1)).await;
+    assert!(set_up.contains(&format!("image={image}")), "{set_up}");
+    // The project's own container: Anvil installs nothing in it.
+    assert!(steps(&ran).iter().all(|s| s.0 != "Install just"));
+
+    // The next build replaces the repository's one image, which stays while another tag names it.
+    let built = || {
+        let id = std::fs::read_to_string(fakes().join(format!("{image}.image"))).unwrap();
+        format!("sha256:{}", id.trim())
+    };
+    let removed = |id: &str| docker_log().lines().any(|l| l == format!("rmi {id}"));
+    let shared = built();
+    std::fs::write(fakes().join(format!("{shared}.tagged")), "").unwrap();
+    s.run_branch(1, "again", &[forgejo, fine]).await;
+    assert!(!removed(&shared), "another tag's image went");
+    let own = built();
+    assert_ne!(own, shared);
+    let (_, ran) = s.run_branch(1, "github", &[github, fine]).await;
+    let first = s.log(&ran, Some(0)).await;
+    assert!(first.contains(".github/Dockerfile"), "{first}");
+    let builds: Vec<String> = docker_log()
+        .lines()
+        .filter(|l| l.starts_with("build ") && l.contains(&image))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(builds.len(), 3);
+    let dir = s.checks_dir().display().to_string();
+    for b in &builds {
+        let context = b.rsplit(' ').next().unwrap();
+        assert!(context.starts_with(&dir), "{b} is not the clone");
+        assert!(!b.contains("--build-arg") && !b.contains("--secret"), "{b}");
+    }
+    assert!(removed(&own));
+
+    // A failed build fails the job with its output, and no command runs.
+    let broken = (".fake-docker-build", "no such package\nexit 1\n");
+    let (checks, ran) = s.run_branch(2, "broken", &[forgejo, broken]).await;
+    assert_eq!(checks, HeadChecks::Failed);
+    assert_eq!(steps(&ran), [("Build the container", "failure")]);
+    assert!(s.log(&ran, None).await.contains("no such package"));
+
+    // A link could name a file on this Mac: never followed.
+    let secret = s.dir.path().join("secret");
+    std::fs::write(&secret, "FROM secret\n").unwrap();
+    std::fs::create_dir(s.dir.path().join("linked")).unwrap();
+    std::fs::write(s.dir.path().join("linked/Dockerfile"), "FROM x\n").unwrap();
+    for (n, path, to) in [
+        (3, ".forgejo/Dockerfile", secret.clone()),
+        (4, ".forgejo", s.dir.path().join("linked")),
+        (5, ".dockerignore", secret.clone()),
+    ] {
+        let name = format!("link{n}");
+        git(&s.repo, &["checkout", "-qb", &name, "main"]);
+        if path == ".dockerignore" {
+            s.commit(&[forgejo]);
+        } else if path != ".forgejo" {
+            std::fs::create_dir_all(s.repo.join(".forgejo")).unwrap();
+        }
+        std::os::unix::fs::symlink(to, s.repo.join(path)).unwrap();
+        git(&s.repo, &["add", "."]);
+        git(&s.repo, &["commit", "-qm", "link"]);
+        git(&s.repo, &["checkout", "-q", "main"]);
+        let sha = git(&s.repo, &["rev-parse", &name]);
+        s.run(n, &name, &sha).await.unwrap();
+        assert_eq!(s.settle(&sha).await, HeadChecks::Failed, "{path}");
+        let jobs = s.jobs(&sha).await;
+        assert_eq!(steps(&jobs[0]), [("Build the container", "failure")]);
+        let log = s.log(&jobs[0], None).await;
+        assert!(log.contains("symbolic link"), "{log}");
+    }
+
+    // Stop ends a build, and the next run goes.
+    let slow = (".fake-docker-build", "building\nsleep 60\n");
+    let sha = s.branch("slow", &[forgejo, slow]);
+    s.run(6, "slow", &sha).await.unwrap();
+    s.wait_job(&sha).await;
+    s.stop(6).await;
+    assert_eq!(s.at_head(&sha).await, HeadChecks::Stopped);
+    let (checks, _) = s.run_branch(7, "after", &[forgejo, fine]).await;
+    assert_eq!(checks, HeadChecks::Passed);
+}
+
+#[tokio::test]
+async fn the_standard_container_gets_just_when_a_command_uses_it() {
+    let s = setup().await;
+    s.save(&[command("Make", "true")]).await;
+    let (checks, ran) = s.run_branch(1, "make", &[("b.txt", "b\n")]).await;
+    assert_eq!(checks, HeadChecks::Passed);
+    let set_up = s.log(&ran, Some(0)).await;
+    assert!(set_up.contains("image=node:24-bookworm"), "{set_up}");
+    let names = |j: &Value| steps(j).iter().map(|s| s.0.to_owned()).collect::<Vec<_>>();
+    assert_eq!(names(&ran), ["Set up job", "Check out", "Make"]);
+
+    s.save(&[
+        command("Make", "true"),
+        command("Just", "just test || true"),
+    ])
+    .await;
+    let (_, ran) = s.run_branch(2, "just", &[("c.txt", "c\n")]).await;
+    let want = ["Set up job", "Check out", "Install just", "Make", "Just"];
+    assert_eq!(names(&ran), want);
+    let install = s.log(&ran, Some(2)).await;
+    for part in [
+        "/download/1.60.0/",
+        "sha256sum -c",
+        "0f87f3faa0b6de4316e75e599543d9011476299702015191ad085870466125ca",
+        "c8f0c3c43a4ad4061857a491dce23427f2828f24cff2ebb6dd8d8024ba79a131",
+    ] {
+        assert!(install.contains(part), "{part}: {install}");
+    }
+}
+
+#[tokio::test]
+async fn commands_and_builds_get_none_of_the_hosts_environment() {
+    let s = setup().await;
+    s.save(&[command("Env", "env")]).await;
+    let files = [
+        (".forgejo/Dockerfile", "FROM x\n"),
+        (".fake-docker-build", "env\n"),
+    ];
+    let (checks, ran) = s.run_branch(1, "env", &files).await;
+    assert_eq!(checks, HeadChecks::Passed);
+    let home = s.checks_dir().join("home").display().to_string();
+    let build = s.log(&ran, Some(0)).await;
+    let commands = s.log(&ran, Some(3)).await;
+    for log in [&build, &commands] {
+        assert!(log.contains(&format!("HOME={home}\n")), "{log}");
+        assert!(
+            log.contains("DOCKER_HOST=unix:///fake/docker.sock\n"),
+            "{log}"
+        );
+        for marker in ["host-token-marker", "ANVIL_TEST_MARKER", "FAKE_DOCKER_LOG"] {
+            assert!(!log.contains(marker), "{marker}: {log}");
+        }
+    }
+    assert!(
+        build.contains(&format!("DOCKER_CONFIG={home}\n")),
+        "{build}"
+    );
+    // Nothing else is set; the rest are the shell's own.
+    let known = [
+        "PATH",
+        "HOME",
+        "DOCKER_HOST",
+        "DOCKER_CONFIG",
+        "PWD",
+        "SHLVL",
+        "_",
+        "OLDPWD",
+    ];
+    for l in build.lines().filter_map(|l| l.split_once('=')) {
+        assert!(known.contains(&l.0), "{} reached the build", l.0);
+    }
+}
+
+#[tokio::test]
+async fn agents_have_no_tool_that_changes_commands() {
+    use anvil_server::access;
+    // No session lists a tool for them.
+    let (a, session) = local_only(&[]).await;
+    let meta = serde_json::json!({ "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                                   "io.modelcontextprotocol/clientCapabilities": {} });
+    let list = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list",
+                                   "params": { "_meta": meta } });
+    let (socket, key) = (a.socket(), a.token());
+    let list = support::mcp_relay(&socket, Some(&key), &session, &list)
+        .await
+        .unwrap();
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{list}"))
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"ci_status"), "{names:?}");
+    for n in names {
+        assert!(!n.contains("command") && !n.contains("save_check"), "{n}");
+    }
+
+    // The call itself is a page's: a session's token opens nothing.
+    let s = setup().await;
+    let password = access::Password::new("correct horse battery".into());
+    access::set_password(&s.actors.access, password, access::By::Desktop)
+        .await
+        .unwrap();
+    let on = access::SetState(access::State::ThisMac);
+    s.actors.access.send(on).await.unwrap().unwrap();
+    let served = anvil_server::serve_loopback(&s.actors, "127.0.0.1:0")
+        .await
+        .unwrap();
+    let body = serde_json::json!({"path": s.repo(),
+                                  "commands": [{"name": "Tests", "command": "make"}]});
+    let method = "LocalService/SaveCheckCommands";
+    let token = anvil_server::local::cli_dirs::session_token(&key, &session);
+    let res = reqwest::Client::new()
+        .post(format!("{served}/api/anvil.v1.{method}"))
+        .header("Origin", &served)
+        .bearer_auth(&token)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert!(res.status().is_client_error(), "{}", res.status());
+    assert_eq!(s.setup_at("main").await.commands, []);
+
+    // The same call from the app's own window saves, and the page reads what runs: before any run, and on a PR.
+    let base = s.serve().await;
+    let checks = async |index: u64| {
+        let local = match index {
+            0 => serde_json::json!({"path": s.repo(), "mode": "working", "base": ""}),
+            _ => serde_json::json!({"path": s.repo()}),
+        };
+        let pr = serde_json::json!({"pr": {"local": local, "index": index}});
+        let (status, v) = post(&base, "PrService/GetChecks", pr).await;
+        assert_eq!(status, 200, "{v}");
+        v
+    };
+    assert_eq!(checks(0).await["source"], "LOCAL_CHECKS_SOURCE_NOTHING");
+    let (status, v) = post(&base, method, body.clone()).await;
+    assert_eq!(status, 200, "{v}");
+    let (status, v) = post(&base, method, body.clone()).await;
+    assert_ne!(status, 200, "the same edit again is stale: {v}");
+    s.branch("plain", &[("b.txt", "b\n")]);
+    s.act_branch("files", BUILD_PASSES);
+    let (plain, files) = (s.open("plain").await, s.open("files").await);
+    for (index, source) in [
+        (0, "LOCAL_CHECKS_SOURCE_COMMANDS"),
+        (plain, "LOCAL_CHECKS_SOURCE_COMMANDS"),
+        (files, "LOCAL_CHECKS_SOURCE_WORKFLOWS"),
+    ] {
+        let v = checks(index).await;
+        assert_eq!(v["source"], source, "{v}");
+        assert_eq!(v["commands"], body["commands"], "{v}");
+    }
 }

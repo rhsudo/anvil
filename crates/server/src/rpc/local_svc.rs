@@ -80,6 +80,17 @@ impl LocalSvc {
     }
 }
 
+fn commands_of(
+    c: Vec<crate::proto::anvil::v1::CheckCommand>,
+) -> Vec<anvil_core::local::checks::CheckCommand> {
+    c.into_iter()
+        .map(|c| anvil_core::local::checks::CheckCommand {
+            name: c.name,
+            command: c.command,
+        })
+        .collect()
+}
+
 fn local_of(l: Option<&LocalRef>) -> Result<local::LocalRef, ConnectError> {
     local::local_ref(l.ok_or_else(|| ConnectError::invalid_argument("Name the local review."))?)
         .map_err(app_error)
@@ -267,6 +278,27 @@ impl LocalService for LocalSvc {
             .map_err(unavailable)?
             .map_err(app_error)?;
         Response::ok(StopLocalChecksResponse::default())
+    }
+
+    async fn save_check_commands(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SaveCheckCommandsRequest>,
+    ) -> ServiceResult<SaveCheckCommandsResponse> {
+        let r = request.to_owned_message();
+        let repo = crate::local::prs::main_checkout(r.path.trim())
+            .await
+            .map_err(app_error)?;
+        self.local_checks
+            .send(crate::local::checks::SaveCommands {
+                repo,
+                was: commands_of(r.was),
+                commands: commands_of(r.commands),
+            })
+            .await
+            .map_err(unavailable)?
+            .map_err(app_error)?;
+        Response::ok(SaveCheckCommandsResponse::default())
     }
 
     async fn get_local(

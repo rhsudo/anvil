@@ -194,3 +194,72 @@ fn each_gate_says_its_words() {
         assert_eq!(says(c), (pass, words.to_owned()));
     }
 }
+
+fn command(name: &str, command: &str) -> CheckCommand {
+    CheckCommand {
+        name: name.into(),
+        command: command.into(),
+    }
+}
+
+#[test]
+fn workflow_files_then_commands_then_nothing() {
+    let saved = [command("Tests", "make test")];
+    let dir = ".github/workflows";
+    assert_eq!(
+        ChecksSource::of(Some(dir), &saved),
+        ChecksSource::Workflows(dir)
+    );
+    assert_eq!(ChecksSource::of(None, &saved), ChecksSource::Commands);
+    assert_eq!(ChecksSource::of(None, &[]), ChecksSource::Nothing);
+}
+
+#[test]
+fn a_commands_workflow_has_one_job_with_a_step_each() {
+    let typed = "echo '${{ github.token }}'\necho \"two\" \u{2028}\u{85}";
+    let text = commands_workflow(
+        None,
+        &[command("Tests", "make test"), command("${{", typed)],
+    );
+    assert!(!text.contains(['\u{2028}', '\u{85}']), "{text}");
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["on"], "pull_request");
+    let job = &v["jobs"]["run"];
+    assert_eq!(v["jobs"].as_object().unwrap().len(), 1);
+    assert_eq!(COMMANDS_JOB, format!("{}/run", v["name"].as_str().unwrap()));
+    assert_eq!(job["container"], STANDARD_IMAGE);
+    let steps = job["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 3, "{steps:?}");
+    assert_eq!(steps[0]["uses"], "actions/checkout@v4");
+    assert_eq!(steps[1]["name"], "Tests");
+    assert_eq!(steps[1]["run"], "make test");
+    // Each `${{` is act's expression for the text itself, so the shell gets what was typed.
+    let run = steps[2]["run"].as_str().unwrap();
+    assert!(run.contains("${{ '${{' }} github.token }}"), "{run}");
+    assert_eq!(run.replace("${{ '${{' }}", "${{"), typed);
+    assert_eq!(steps[2]["name"], "${{ '${{' }}");
+}
+
+#[test]
+fn just_is_installed_only_in_the_standard_container_and_only_when_used() {
+    let installs = |image, line: &str| {
+        commands_workflow(image, &[command("T", line)]).contains("Install just")
+    };
+    for line in ["just test", "cd web && just", "(just a; b)"] {
+        assert!(installs(None, line), "{line}");
+        assert!(!installs(Some("anvil-checks-x"), line), "{line}");
+    }
+    for line in ["make test", "npm run adjust", "./just x", "just-lint"] {
+        assert!(!installs(None, line), "{line}");
+    }
+}
+
+#[test]
+fn commands_that_cannot_be_saved_say_why() {
+    let why = |c: &[CheckCommand]| commands_refusal(c).unwrap_or_default();
+    assert_eq!(why(&[command("a", "x"), command("b", "x\ny")]), "");
+    assert!(why(&[command(" ", "x")]).contains("needs a name"));
+    assert!(why(&[command("a\nb", "x")]).contains("one line"));
+    assert!(why(&[command("a", " ")]).contains("needs a command line"));
+    assert!(why(&[command("a", "x"), command("a ", "y")]).contains("Two commands"));
+}

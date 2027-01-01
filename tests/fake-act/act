@@ -7,7 +7,27 @@ let script = '';
 try { script = fs.readFileSync(dir + '/.fake-act', 'utf8'); } catch {}
 const put = s => fs.writeSync(1, s + '\n');
 const out = msg => put(JSON.stringify({ job: 'CI/env', step: 'env', msg, raw_output: true }));
+// A generated workflow (a file, not a folder) and no script: runs its steps in the clone, as act would in a container.
+// Installing `just` is only printed.
+const commands = () => {
+  const text = fs.readFileSync(arg('-W'), 'utf8'), wf = JSON.parse(text), job = `${wf.name}/run`;
+  const typed = s => s.replaceAll("${{ '${{' }}", '${{');
+  const say = (step, o) => put(JSON.stringify({ job, step, ...o }));
+  say('Set up job', { msg: `image=${wf.jobs.run.container}` });
+  say('Set up job', { msg: 'ok', stepResult: 'success' });
+  for (const s of wf.jobs.run.steps) {
+    const step = typed(s.name);
+    say(step, { msg: `Run ${step}` });
+    if (s.name === 'Install just') say(step, { msg: s.run, raw_output: true });
+    const ran = s.uses || s.name === 'Install just' ? { status: 0 } : cp.spawnSync('sh', ['-e', '-c', typed(s.run)], { cwd: dir, encoding: 'utf8' });
+    for (const l of (ran.stdout || '').split('\n').filter(Boolean)) say(step, { msg: l, raw_output: true });
+    say(step, { msg: 'done', stepResult: ran.status === 0 ? 'success' : 'failure' });
+    if (ran.status !== 0) { put(JSON.stringify({ job, msg: 'Job failed', jobResult: 'failure' })); process.exit(1); }
+  }
+  put(JSON.stringify({ job, msg: 'Job succeeded', jobResult: 'success' }));
+};
 (async () => {
+  if (!script && fs.statSync(arg('-W')).isFile()) return commands();
   for (const line of script.split('\n')) {
     const [cmd, ...rest] = line.split(' '), text = rest.join(' ');
     if (!line) continue;

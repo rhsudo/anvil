@@ -1,4 +1,7 @@
 use super::*;
+use crate::local::checks::Setup;
+use crate::proto::anvil::v1::{CheckCommand, LocalChecksSource};
+use anvil_core::local::checks::ChecksSource;
 
 /// How often a stream reads again: while something runs, and otherwise.
 const LIVE_EVERY: Duration = Duration::from_secs(2);
@@ -38,22 +41,23 @@ struct ChecksAt {
 }
 
 /// A PR's checks, or a local review's (index 0): the folder's newest working-tree run, read through the Local forge.
-/// None: the folder has had no run. Reading never starts one.
+/// None: the folder has had no run. Reading never starts one. A folder's answer also says what a run would run.
 async fn checks_at(
     local_checks: &Handle<crate::local::checks::LocalChecks>,
     pr: Option<&PrRef>,
-) -> Result<Option<ChecksAt>, ConnectError> {
+) -> Result<(Option<ChecksAt>, Option<Setup>), ConnectError> {
     let Some(l) = pr
         .filter(|p| p.index == 0)
         .and_then(|p| p.local.as_option())
     else {
         let (repo, number) = forge_ref(pr)?;
-        return Ok(Some(ChecksAt {
+        let at = ChecksAt {
             repo,
             number,
             sha: String::new(),
             stale: false,
-        }));
+        };
+        return Ok((Some(at), None));
     };
     local_pr_key(l)?;
     let folder = crate::local::top_level(l.path.trim_end_matches('/'))
@@ -62,7 +66,7 @@ async fn checks_at(
     let main = crate::local::prs::main_checkout(&folder)
         .await
         .map_err(app_error)?;
-    let latest = local_checks
+    let folder = local_checks
         .send(crate::local::checks::Latest {
             repo: main.clone(),
             folder,
@@ -70,22 +74,48 @@ async fn checks_at(
         .await
         .map_err(unavailable)?
         .map_err(app_error)?;
-    Ok(latest.map(|l| ChecksAt {
+    let at = folder.run.map(|l| ChecksAt {
         repo: crate::forge::local::repo_key(&main),
         number: 0,
         sha: l.sha,
         stale: l.stale,
-    }))
+    });
+    Ok((at, Some(folder.setup)))
+}
+
+/// The checks' answer with what they are here, and the saved commands.
+fn with_setup(checks: GetChecksResponse, setup: Option<Setup>) -> GetChecksResponse {
+    let Some(setup) = setup else { return checks };
+    let source = match setup.source {
+        ChecksSource::Workflows(_) => LocalChecksSource::LOCAL_CHECKS_SOURCE_WORKFLOWS,
+        ChecksSource::Commands => LocalChecksSource::LOCAL_CHECKS_SOURCE_COMMANDS,
+        ChecksSource::Nothing => LocalChecksSource::LOCAL_CHECKS_SOURCE_NOTHING,
+    };
+    GetChecksResponse {
+        source: source.into(),
+        commands: setup
+            .commands
+            .into_iter()
+            .map(|c| CheckCommand {
+                name: c.name,
+                command: c.command,
+                ..Default::default()
+            })
+            .collect(),
+        ..checks
+    }
 }
 
 /// The checks at `at`, or none for a folder with no run yet.
 async fn read_checks(
     actor: &Handle<PrActor>,
-    at: Option<ChecksAt>,
+    local_checks: &Handle<crate::local::checks::LocalChecks>,
+    (at, mut setup): (Option<ChecksAt>, Option<Setup>),
 ) -> Result<GetChecksResponse, ConnectError> {
     let Some(at) = at else {
-        return Ok(GetChecksResponse::default());
+        return Ok(with_setup(GetChecksResponse::default(), setup));
     };
+    let local = crate::local::parse_key(&at.repo);
     let mut checks = actor
         .send(GetChecks {
             repo: at.repo,
@@ -96,7 +126,16 @@ async fn read_checks(
         .map_err(unavailable)?
         .map_err(app_error)?;
     checks.stale = at.stale;
-    Ok(checks)
+    if let (None, Some(local)) = (&setup, local) {
+        let (repo, sha) = (local.path, checks.head_sha.clone());
+        let found = local_checks
+            .send(crate::local::checks::SetupAt { repo, sha })
+            .await
+            .map_err(unavailable)?
+            .map_err(app_error)?;
+        setup = Some(found);
+    }
+    Ok(with_setup(checks, setup))
 }
 
 /// `owner/name` and the index, refusing what cannot name a repository.
@@ -363,7 +402,7 @@ impl PrService for PrSvc {
             request.to_owned_message().pr.as_option(),
         )
         .await?;
-        Response::ok(read_checks(&self.actor, at).await?)
+        Response::ok(read_checks(&self.actor, &self.local_checks, at).await?)
     }
 
     async fn get_job_log(
@@ -376,6 +415,7 @@ impl PrService for PrSvc {
             repo, number, sha, ..
         } = checks_at(&self.local_checks, r.pr.as_option())
             .await?
+            .0
             .ok_or_else(|| ConnectError::not_found("No local checks have run here."))?;
         let response = self
             .actor
@@ -404,6 +444,7 @@ impl PrService for PrSvc {
             repo, number, sha, ..
         } = checks_at(&self.local_checks, r.pr.as_option())
             .await?
+            .0
             .ok_or_else(|| ConnectError::not_found("No local checks have run here."))?;
         self.actor
             .send(RerunCheck {
@@ -456,7 +497,7 @@ impl PrService for PrSvc {
                 tokio::time::sleep(wait?).await;
                 // A local review's newest run, and whether it is stale, read again on each tick.
                 let read = match checks_at(&local_checks, pr.as_ref()).await {
-                    Ok(at) => read_checks(&actor, at).await,
+                    Ok(at) => read_checks(&actor, &local_checks, at).await,
                     Err(e) => Err(e),
                 };
                 Some(match read {
@@ -489,6 +530,7 @@ impl PrService for PrSvc {
             repo, number, sha, ..
         } = checks_at(&self.local_checks, r.pr.as_option())
             .await?
+            .0
             .ok_or_else(|| ConnectError::not_found("No local checks have run here."))?;
         let (job_id, attempt) = (r.job_id, r.attempt);
         let actor = self.actor.clone();

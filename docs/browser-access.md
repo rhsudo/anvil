@@ -102,6 +102,9 @@ Anvil is for one person, on that person's machine. It listens on this machine on
 
 - **A password can be copied or guessed.** There is no second factor. After 3 wrong tries each next one waits, up to 5 minutes, but a short password is still a weak one: use **Generate**.
 - **Whoever signs in has a full terminal as you.** They can read, change and delete whatever you can.
+- **A signed-in browser can change a repository's saved commands**, which then run by themselves on each new commit of
+  an open Local PR. They, and a Dockerfile's build, run only in containers, with none of your sign-ins, keys or
+  environment, but they can reach the network. An agent has no tool to change them, and its token doesn't open the call.
 - **Another server under the same address name could receive a browser's sign-in.** Browsers send cookies by host name, whatever the port. Anything else served at this Mac's Tailscale name, or at `127.0.0.1`, gets the cookie when you open it in the same browser. Serve only what you trust there.
 - **A signed-in browser can read the workbench's model keys**, not only use them: the workbench runs in the page, so its secret store is read through the same calls as its settings. They are not encrypted on disk.
 - **A signed-in browser can read which models your VS Code has**: the names, addresses and settings of its Custom Endpoint

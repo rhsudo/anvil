@@ -531,6 +531,22 @@ message GetChecksResponse {
   bool stale = 9; // a local review's run ran on an earlier state of the files
   LocalRunState run_state = 10; // the newest local run at the head; UNSPECIFIED on Forgejo, or with no run
   uint32 cancelled = 11; // of `attention`: cancelled, not failed (a newer run replaced it, or someone stopped it)
+  LocalChecksSource source = 12; // what Run checks runs here; UNSPECIFIED on Forgejo
+  repeated CheckCommand commands = 13; // the repository's saved commands in order, used here or not; none on Forgejo
+}
+
+// What a commit's (or a folder's) local checks are: its workflow files, else the repository's saved commands.
+enum LocalChecksSource {
+  LOCAL_CHECKS_SOURCE_UNSPECIFIED = 0;
+  LOCAL_CHECKS_SOURCE_WORKFLOWS = 1;
+  LOCAL_CHECKS_SOURCE_COMMANDS = 2;
+  LOCAL_CHECKS_SOURCE_NOTHING = 3; // neither: nothing runs, and the merge isn't held
+}
+
+// One of a repository's saved check commands.
+message CheckCommand {
+  string name = 1; // one line, unique in the list
+  string command = 2; // a shell command line
 }
 
 // A local check run's state (a Local PR's head, or a folder's working tree on Local changes).

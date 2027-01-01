@@ -1378,7 +1378,7 @@ database only (Invariant 10). Nothing is written to the repository but the merge
 - *Gates, in order* (`anvil_core::local::pr::gates`): open; not WIP; approved at head (the reader's last non-comment
   review is Approve, on the current head); no unanswered finding (`Goals::unanswered`: the goal group on this branch);
   checks not blocking. A refusal names the first that fails ("Not merged: …"); the sidebar shows it as Merge's reason.
-  The checks gate is "Local checks" (below); a head with no workflow files passes saying "No checks ran". The reader
+  The checks gate is "Local checks" (below); a head with nothing to run passes saying "No checks ran". The reader
   can pass that gate, and no other, with "Merge anyway" (above).
 - *Readiness comes from the gates* (`Readiness::gated`): the queue's row and the PR page show the refusal Merge would
   give (`held`, and on the page a lower pull request of its goal), so "Ready to merge" and Merge can't disagree. An
@@ -1404,8 +1404,30 @@ database only (Invariant 10). Nothing is written to the repository but the merge
 ## Local checks (decided 2026-12-17; goal "Local checks: a repository's own workflow files run in CI's container")
 
 A Local PR's checks are its repository's own CI: `.forgejo/workflows/*.yml`, else `.github/workflows/*.yml`, at the
-head, run through act, so local checks and remote CI can't drift. Custom scripts from the Checks tab are left out (an
-issue of their own).
+head, run through act, so local checks and remote CI can't drift. A repository with none of these
+can have saved commands.
+- *One order decides what runs* (`ChecksSource::of`, decided 2026-12-31): the head's workflow files and nothing else;
+  with none, the repository's saved commands; with neither, nothing, and the merge isn't held. The actor answers it for
+  the run, the merge gate, a goal's "CI to wait for" and the Checks tab. A folder's working tree follows the same order.
+- *Saved commands* are a name and a shell command line each, in order, per repository, in the actor's
+  `local_check_commands` (migration 0107), never committed. The whole list is saved with the list it was edited from, and
+  refused when that changed. They are read as a run is queued, so an edit counts from the next run. Only a page saves
+  them (`SaveCheckCommands`); no agent tool does.
+- *They run through act too:* `commands_workflow` generates one job, `Commands/run`, a step each, in one container. It
+  stops at the first that fails. The file is written beside the run's clone, never in it, so runs, logs, Stop, clean-up,
+  `ci_status`, `job_log` and the merge gate are the ones workflow files have. The shell is the container's `sh`, since a
+  project's image may have no bash. act answers the checkout step itself, by copying the clone, so an image needs no
+  Node.
+- *Their container* is built from the head's `.forgejo/Dockerfile`, else `.github/Dockerfile`, with the clone as its
+  context, as the job's first step; a failed build fails the job. A Dockerfile, its folder or an ignore file that is a
+  symbolic link is refused: it could name a file on the Mac. Each repository keeps one image, `anvil-checks-<hash>`, and
+  a build removes the one it replaces, unless another tag still names it. It stays when the Dockerfile goes: `docker images 'anvil-checks-*'` lists them,
+  and `docker rmi <name>` removes one.
+- *The standard container*, with no Dockerfile, is `node:24-bookworm`: git, make, Node and Python. When a command uses
+  `just`, a step first installs just 1.60.0 from its release, its SHA-256 checked. There is no setting for an image or a
+  setup script: tools go in a Dockerfile.
+- *Limits:* the commands have an hour together, and so does the build. Anvil's wait on the child holds it (`ended`): act
+  0.2.99 reads no job's `timeout-minutes`.
 - *One actor:* `local::checks::LocalChecks` owns `local_check_runs` and `local_check_jobs` (migration 0058): a run
   per head commit, its jobs with their steps and logs. Local PRs ask it (`AtHead`) for the merge gate; the Local forge
   answers `action_runs`, `run_jobs`, `action_job`, `job_log` and `combined_status` from it in Forgejo's JSON, so the
@@ -1415,12 +1437,13 @@ issue of their own).
   (hard-linked objects, never `--shared`, never a worktree) under Anvil's data folder, removed afterwards, with
   `--container-daemon-socket -`, `--container-options-policy restrict`, `GITHUB_TOKEN=unused`, `/dev/null` for the env,
   secret, var and input files, and its environment cleared but PATH and DOCKER_HOST (from `docker context inspect`):
-  HOME and XDG_CONFIG_HOME are an empty folder, so no `~/.actrc` or registry credentials are read.
+  HOME and XDG_CONFIG_HOME are an empty folder, so no `~/.actrc` or registry credentials are read. `docker build` runs
+  the same way, DOCKER_CONFIG in that folder too, with no build arguments and no secrets.
 - *A fixed label table* (`PLATFORMS`): `ubuntu-latest`/`-24.04`/`-22.04` to catthehacker's act images, `self-hosted`
   to `node:24-bookworm`. None maps to the host; a job whose label is not in it is skipped by act and holds the merge.
 - *What holds the merge* (`head_checks`): not run yet (Docker was down, say), running, failed, stopped by the reader,
-  a finished run with no passing job (Empty), or a job with an unsupported label. No workflow files, or no job for
-  `pull_request`, passes as "No checks ran".
+  a finished run with no passing job (Empty), or a job with an unsupported label. Nothing to run (no workflow files and
+  no saved commands), or no job for `pull_request`, passes as "No checks ran".
 - *Runs:* started by a Local PR's new head (polled every 10 s while it is open, never while it is `WIP:`) or by the
   reader's Run, which also checks a Local changes folder's working tree; one at a time,
   first in first out; a newer run for a PR stops its older one. Stop sends SIGINT to act's process group, then SIGKILL

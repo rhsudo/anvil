@@ -423,6 +423,7 @@ pub async fn start_actors_with_push(
                 queue.clone(),
                 now.clone(),
                 settings.clone(),
+                local_checks.clone(),
             ),
             session_tools.child_spec(pool.clone(), terminals.cli().clone()),
             inbox.child_spec(pool.clone(), ledger.clone(), terminals.clone()),

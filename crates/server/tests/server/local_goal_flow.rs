@@ -810,6 +810,35 @@ async fn ready_to_merge_waits_for_a_local_prs_checks_gate() {
     );
 }
 
+/// With no workflow files, the repository's saved commands are what a goal's Local PR waits for.
+#[tokio::test]
+async fn a_goal_on_local_waits_for_saved_commands() {
+    use crate::goals::{approve_planned, pass_gate, write_description};
+    let a = setup().await;
+    bare_repository(&a);
+    let (goal, _, _) = local_group_one(&a).await;
+    let session = approve_planned(&a, &goal, 2).await;
+    let wt = worktree(&a, &goal, 1);
+    commit_files(&wt, &[("b.txt", "b\n")], "Add b");
+    // Saved for the repository, whose goal works in a worktree of its own.
+    let commands = json!([{ "name": "Tests", "command": "make test" }]);
+    let save = json!({ "path": a.work.path(), "commands": commands });
+    a.ok("LocalService/SaveCheckCommands", save).await;
+    steps_and_finish(&a, &session, &["2.1"]).await;
+    pass_gate(&a, &session).await;
+    write_description(&a, &session).await;
+    let ready = || crate::work_queue::threads(&a, "Ready to merge: Speed up reviews");
+    let posted = ready().await;
+    assert!(posted.is_empty(), "before its checks ran: {posted:?}");
+
+    let commands = json!([{ "name": "Tests", "command": "make test" }]);
+    let clear = json!({ "path": a.work.path(), "was": commands });
+    a.ok("LocalService/SaveCheckCommands", clear).await;
+    a.notify.check().await.unwrap();
+    a.notify.check().await.unwrap();
+    assert_eq!(ready().await.len(), 1, "nothing left to wait for");
+}
+
 /// The issue's "Done when": a goal set up, approved and queued runs to merged on a repository with no remote. Setup, plan, each
 /// group's plan and steps, finish_group, the final gate, the PR's description (out of WIP), then the point of contact's
 /// merge_pr squashes the Local PR into main.

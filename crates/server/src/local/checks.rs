@@ -1,7 +1,7 @@
 //! `LocalChecks`: the one owner of local checks (issue d91b8a40). A Local PR's head runs the repository's own
-//! workflow files (`.forgejo/workflows`, else `.github/workflows`) through act, in containers only, in a clone of the
-//! main checkout; each run and its jobs, with their steps' logs, are kept per commit. The Local forge reads them as
-//! Forgejo's Actions, and Local PRs' merge gate reads `AtHead`.
+//! workflow files (`.forgejo/workflows`, else `.github/workflows`), else the commands saved for the repository, through
+//! act, in containers only, in a clone of the main checkout; each run and its jobs, with their steps' logs, are kept per
+//! commit. The Local forge reads them as Forgejo's Actions, and Local PRs' merge gate reads `AtHead`.
 //!
 //! No handler waits on a child process: act, Docker, git and the clean-ups run in spawned tasks that report back by
 //! message. One run goes at a time, first in first out.
@@ -12,7 +12,8 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anvil_core::local::checks::{
-    CheckState, HeadChecks, JobSummary, RunState, act_args, act_container, head_checks,
+    COMMANDS_JOB, CheckCommand, CheckState, ChecksSource, HeadChecks, JobSummary, RunState,
+    act_args, act_container, checks_image, commands_refusal, commands_workflow, head_checks,
     parse_act_line,
 };
 use anvil_core::pr::actions::wip_title;
@@ -21,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 use tokio::sync::oneshot;
 
 use crate::actors::AppError;
@@ -34,12 +35,14 @@ pub const DOCKER_DOWN: &str = "Local checks can't run: Docker is not running";
 const NO_STAGES: &str = "Could not find any stages to run";
 /// How long a stopped act gets to stop its containers before it is killed.
 const STOP_GRACE: Duration = Duration::from_secs(90);
+/// How long a run of saved commands may take, and how long the build of their container may.
+const COMMANDS_LIMIT: Duration = Duration::from_secs(60 * 60);
 /// How often watched heads are read for a new commit.
 const POLL_EVERY: Duration = Duration::from_secs(10);
 
-/// Runs the workflows of a Local PR's head at `sha` (in `repo`, its main checkout): the run's id, or none when the
-/// commit has no workflow files. A newer run for the PR stops its older one. Refused, with nothing recorded, when act
-/// or Docker is missing.
+/// Runs the checks of a Local PR's head at `sha` (in `repo`, its main checkout): the run's id, or none when there is
+/// nothing to run (`ChecksSource`). Saved commands are the ones saved now: a later edit counts from the next run. A
+/// newer run for the PR stops its older one. Refused, with nothing recorded, when act or Docker is missing.
 ///
 /// With `folder` set (a worktree's top level, `number` 0), the run is the folder's working tree as `git status` shows
 /// it: `sha` and `tree` are left empty and filled from a snapshot of it, taken off the loop.
@@ -61,12 +64,35 @@ pub struct Stop {
     pub number: u64,
     pub folder: String,
 }
-/// The newest run of a folder's working tree. None when the folder has had no run. Never starts one.
+/// A folder's working tree: its newest run, if it has had one, and what a run would run. Never starts one.
 pub struct Latest {
     pub repo: String,
     pub folder: String,
 }
-/// `Latest`'s answer: the run's commit, and whether the files have changed since (stale).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderChecks {
+    pub run: Option<LatestRun>,
+    pub setup: Setup,
+}
+/// What a repository's checks are at a commit or in a folder, and its saved commands, used there or not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Setup {
+    pub source: ChecksSource,
+    pub commands: Vec<CheckCommand>,
+}
+/// What the checks at `sha` are.
+pub struct SetupAt {
+    pub repo: String,
+    pub sha: String,
+}
+/// Replaces the repository's saved commands with `commands`, in this order. Refused when they are no longer `was`, the
+/// list that was edited.
+pub struct SaveCommands {
+    pub repo: String,
+    pub was: Vec<CheckCommand>,
+    pub commands: Vec<CheckCommand>,
+}
+/// A folder's newest run: its commit, and whether the files have changed since (stale).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LatestRun {
     pub sha: String,
@@ -123,7 +149,7 @@ pub struct Enqueue {
 pub struct HeadAt {
     repo: String,
     sha: String,
-    has_workflows: bool,
+    has_checks: bool,
 }
 
 pub mod msg {
@@ -132,7 +158,9 @@ pub mod msg {
         Run => Result<Option<i64>, AppError>, timeout = INFINITY;
         Enqueue => Result<Option<i64>, AppError>;
         Stop => Result<(), AppError>;
-        Latest => Result<Option<LatestRun>, AppError>, timeout = INFINITY;
+        Latest => Result<FolderChecks, AppError>, timeout = INFINITY;
+        SetupAt => Result<Setup, AppError>, timeout = INFINITY;
+        SaveCommands => Result<(), AppError>;
         AtHead => Result<HeadChecks, AppError>, timeout = INFINITY;
         HeadAt => Result<HeadChecks, AppError>;
         Runs => Result<Vec<Value>, AppError>;
@@ -163,9 +191,9 @@ pub enum Info {
     },
 }
 
-/// A run's start needs: the workflows' folder, and where Docker is.
+/// A run's start needs: what it runs, and where Docker is.
 struct Ready {
-    workflows: &'static str,
+    setup: Setup,
     docker_host: String,
 }
 
@@ -370,17 +398,23 @@ async fn docker(cwd: &str, args: &[&str]) -> (bool, String) {
     }
 }
 
-/// What a run needs, found off the loop: none when the commit has no workflow files; why not when act or Docker is
-/// missing.
-async fn ready(repo: &str, sha: &str) -> Result<Option<Ready>, String> {
-    match workflows_at(repo, sha).await {
-        Some(workflows) => tools(repo, workflows).await.map(Some),
-        None => Ok(None),
-    }
+/// What the checks at `sha` are, given the repository's saved commands.
+async fn setup_at(repo: &str, sha: &str, commands: Vec<CheckCommand>) -> Setup {
+    let source = ChecksSource::of(workflows_at(repo, sha).await, &commands);
+    Setup { source, commands }
 }
 
-/// act and Docker, for workflows found: why not when either is missing.
-async fn tools(repo: &str, workflows: &'static str) -> Result<Ready, String> {
+/// What a run needs, found off the loop: none when there is nothing to run; why not when act or Docker is missing.
+async fn ready(setup: Setup, repo: &str) -> Result<Option<Ready>, String> {
+    if setup.source == ChecksSource::Nothing {
+        return Ok(None);
+    }
+    let docker_host = tools(repo).await?;
+    Ok(Some(Ready { setup, docker_host }))
+}
+
+/// Where Docker is, once act and Docker are found: why not when either is missing.
+async fn tools(repo: &str) -> Result<String, String> {
     if !on_path("act") {
         return Err("act is not installed: it is not on Anvil's PATH.".into());
     }
@@ -398,13 +432,9 @@ async fn tools(repo: &str, workflows: &'static str) -> Result<Ready, String> {
         ],
     )
     .await;
-    let docker_host = match host.trim() {
+    Ok(match host.trim() {
         h if h.starts_with("unix://") || h.starts_with("tcp://") => h.to_owned(),
         _ => std::env::var("DOCKER_HOST").unwrap_or_default(),
-    };
-    Ok(Ready {
-        workflows,
-        docker_host,
     })
 }
 
@@ -414,10 +444,15 @@ fn snapshots(dir: &Path) -> PathBuf {
 }
 
 /// The working tree of `folder` as `git status` shows it (tracked changes and untracked files that aren't ignored)
-/// written as a tree, and with `commit` a commit of it on HEAD: `(commit, tree)`. The folder's index, refs and files are
-/// untouched: the temporary index in `scratch` is removed on every path. Only a commit (a Run) writes objects to the
-/// repository; without one (the stale check, on every read) they go to a temporary object folder, removed with it.
-async fn snapshot(folder: &str, scratch: &Path, commit: bool) -> Result<Snapshot, AppError> {
+/// written as a tree, and with `commit` (the repository's saved commands) a commit of it on HEAD when it has anything to
+/// run. The folder's index, refs and files are untouched: the temporary index in `scratch` is removed on every path.
+/// Only a commit (a Run) writes objects to the repository; without one (the stale check, on every read) they go to a
+/// temporary object folder, removed with it.
+async fn snapshot(
+    folder: &str,
+    scratch: &Path,
+    commit: Option<&[CheckCommand]>,
+) -> Result<Snapshot, AppError> {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     tokio::fs::create_dir_all(scratch)
         .await
@@ -425,29 +460,30 @@ async fn snapshot(folder: &str, scratch: &Path, commit: bool) -> Result<Snapshot
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let index = scratch.join(format!("{}-{n}", std::process::id()));
     let objects = index.with_extension("objects");
-    if !commit {
+    if commit.is_none() {
         tokio::fs::create_dir_all(&objects).await.map_err(|e| {
             AppError::Precondition(format!("Could not make a temporary object folder: {e}"))
         })?;
     }
-    let made = snapshot_with(folder, &index, (!commit).then_some(&*objects)).await;
+    let made = snapshot_with(folder, &index, commit.ok_or(&*objects)).await;
     let _ = tokio::fs::remove_file(&index).await;
     let _ = tokio::fs::remove_file(index.with_extension("lock")).await;
     let _ = tokio::fs::remove_dir_all(&objects).await;
     made
 }
 
-/// With `objects`, the tree only, its objects written there (the repository's read as alternates); without, a commit too.
+/// `Err(objects)`: the tree only, its objects written there (the repository's read as alternates). `Ok(commands)`: a
+/// commit too, when the tree has workflow files or there are commands.
 async fn snapshot_with(
     folder: &str,
     index: &Path,
-    objects: Option<&Path>,
+    commit: Result<&[CheckCommand], &Path>,
 ) -> Result<Snapshot, AppError> {
     use crate::local::{add_all, commit_of, git_text, git_with_index};
     let head = commit_of(folder, "HEAD").await;
     let (own_objects, temp_objects);
-    let env: &[(&str, &str)] = match objects {
-        Some(dir) => {
+    let env: &[(&str, &str)] = match commit {
+        Err(dir) => {
             own_objects = git_text(
                 folder,
                 &[
@@ -466,7 +502,7 @@ async fn snapshot_with(
                 ("GIT_ALTERNATE_OBJECT_DIRECTORIES", own_objects.as_str()),
             ]
         }
-        None => &[],
+        Ok(_) => &[],
     };
     let own = git_text(
         folder,
@@ -499,7 +535,7 @@ async fn snapshot_with(
     )
     .await?;
     let workflows = workflows_in(&listed);
-    if objects.is_some() || workflows.is_none() {
+    if !commit.is_ok_and(|c| ChecksSource::of(workflows, c) != ChecksSource::Nothing) {
         return Ok(Snapshot {
             sha: String::new(),
             tree,
@@ -525,7 +561,7 @@ async fn snapshot_with(
     })
 }
 
-/// A folder's snapshot: its commit (empty when none was asked for or it has no workflow files), its tree, and its
+/// A folder's snapshot: its commit (empty when none was asked for or there is nothing to run), its tree, and its
 /// workflows' folder.
 struct Snapshot {
     sha: String,
@@ -533,13 +569,15 @@ struct Snapshot {
     workflows: Option<&'static str>,
 }
 
-/// Removes interrupted runs' clones (and their event files) and their recorded jobs' containers and volumes.
+/// Removes interrupted runs' clones (and their event and workflow files) and their recorded jobs' containers and
+/// volumes.
 // shortcut: a job's service containers (named from its container and the service id) are left; remove them too once
 // a workflow here uses `services:`.
 async fn clean_up(clones: Vec<String>, jobs: Vec<String>) {
     for c in clones.iter().filter(|c| !c.is_empty()) {
         let _ = tokio::fs::remove_dir_all(c).await;
         let _ = tokio::fs::remove_file(format!("{c}.json")).await;
+        let _ = tokio::fs::remove_file(format!("{c}.yml")).await;
     }
     let cwd = std::env::temp_dir();
     let cwd = cwd.to_str().unwrap_or("/");
@@ -555,6 +593,190 @@ fn signal(pid: i32, sig: i32) {
         // SAFETY: a signal to the process group act leads (its own, from `process_group(0)`).
         unsafe { libc::kill(-pid, sig) };
     }
+}
+
+/// A child that leads its own process group, with nothing of the reader's: no token, no `~/.actrc`, no registry
+/// credentials, no Docker sign-in. Docker only through DOCKER_HOST.
+fn contained(program: &str, cwd: &str, home: &Path, docker_host: &str) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.current_dir(cwd)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true);
+    if !docker_host.is_empty() {
+        cmd.env("DOCKER_HOST", docker_host);
+    }
+    cmd
+}
+
+/// How a run's child ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Ended {
+    /// By itself: whether it succeeded.
+    Exited(bool),
+    /// The reader stopped it, or Anvil is stopping.
+    Stopped,
+    /// It took longer than its limit.
+    TimedOut,
+}
+
+/// Waits for a `contained` child, and ends it when it is stopped or its time is up: SIGINT, so it stops its containers,
+/// then SIGKILL.
+async fn ended(
+    child: &mut Child,
+    stop: &mut oneshot::Receiver<()>,
+    limit: Option<Duration>,
+) -> Ended {
+    let pid = child.id().map_or(0, |p| p as i32);
+    let time_up = async {
+        match limit {
+            Some(l) => tokio::time::sleep(l).await,
+            None => std::future::pending().await,
+        }
+    };
+    let (how, gently) = tokio::select! {
+        s = child.wait() => return Ended::Exited(s.is_ok_and(|s| s.success())),
+        asked = stop => (Ended::Stopped, asked.is_ok()),
+        () = time_up => (Ended::TimedOut, true),
+    };
+    if gently {
+        signal(pid, libc::SIGINT);
+        if tokio::time::timeout(STOP_GRACE, child.wait()).await.is_ok() {
+            return how;
+        }
+    }
+    // Not gently: Anvil is stopping, and nothing is left to wait for it.
+    signal(pid, libc::SIGKILL);
+    let _ = child.wait().await;
+    how
+}
+
+/// The Dockerfile of a commit checked out in `clone`: `.forgejo`'s, else `.github`'s. Refused when it, its folder or an
+/// ignore file Docker reads with it is a symbolic link, which could name a file on this Mac.
+fn dockerfile(clone: &Path) -> Result<Option<&'static str>, String> {
+    let kind = |p: &str| std::fs::symlink_metadata(clone.join(p)).map(|m| m.file_type());
+    for (dir, file) in [
+        (".forgejo", ".forgejo/Dockerfile"),
+        (".github", ".github/Dockerfile"),
+    ] {
+        if kind(file).is_err() {
+            continue;
+        }
+        if kind(dir).is_ok_and(|t| t.is_symlink()) {
+            return Err(format!(
+                "{dir} is a symbolic link: Anvil builds only a Dockerfile in a folder of the repository's own."
+            ));
+        }
+        let ignore = format!("{file}.dockerignore");
+        for read in [file, &ignore, ".dockerignore"] {
+            if kind(read).is_ok_and(|t| !t.is_file()) {
+                return Err(format!(
+                    "{read} is not a regular file (a symbolic link, say): Anvil doesn't build with it."
+                ));
+            }
+        }
+        return Ok(Some(file));
+    }
+    Ok(None)
+}
+
+/// Forwards what a build prints, a line at a time, as its step's output.
+async fn forward(from: Option<impl tokio::io::AsyncRead + Unpin>, say: impl Fn(Value)) {
+    let Some(from) = from else { return };
+    let (mut from, mut line) = (BufReader::new(from), vec![]);
+    while from.read_until(b'\n', &mut line).await.is_ok_and(|n| n > 0) {
+        say(json!({ "msg": String::from_utf8_lossy(&line), "raw_output": true }));
+        line.clear();
+    }
+}
+
+/// Builds the image the commands run in from the commit's Dockerfile, as the first step of their job: its tag, or none
+/// when there is no Dockerfile. `Err`: it failed or was stopped, and its step says why.
+async fn build(
+    id: i64,
+    repo: &str,
+    clone: &Path,
+    home: &Path,
+    docker_host: &str,
+    me: &Handle<LocalChecks>,
+    stop: &mut oneshot::Receiver<()>,
+) -> Result<Option<String>, ()> {
+    let say = |mut line: Value| {
+        line["job"] = COMMANDS_JOB.into();
+        line["step"] = "Build the container".into();
+        let line = line.to_string();
+        let _ = me.info(Info::Line { run: id, line });
+    };
+    let failed = |why: &str| {
+        say(json!({ "msg": why, "stepResult": CheckState::Failure }));
+        let line =
+            json!({ "job": COMMANDS_JOB, "msg": "Job failed", "jobResult": CheckState::Failure });
+        let line = line.to_string();
+        let _ = me.info(Info::Line { run: id, line });
+    };
+    let file = match dockerfile(clone) {
+        Ok(Some(f)) => f,
+        Ok(None) => return Ok(None),
+        Err(why) => {
+            failed(&why);
+            return Err(());
+        }
+    };
+    let c = clone.to_str().unwrap_or_default();
+    let tag = checks_image(repo);
+    say(json!({ "msg": format!("Building {file}") }));
+    let image = async || {
+        let (found, id) = docker(c, &["image", "inspect", "--format", "{{.Id}}", &tag]).await;
+        found.then(|| id.trim().to_owned())
+    };
+    let before = image().await;
+    let mut cmd = contained("docker", c, home, docker_host);
+    cmd.env("DOCKER_CONFIG", home)
+        .args(["build", "--force-rm", "-t", &tag, "-f"])
+        .arg(clone.join(file))
+        .arg(c);
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            failed(&format!("Could not run docker: {e}"));
+            return Err(());
+        }
+    };
+    let (out, err) = (child.stdout.take(), child.stderr.take());
+    let (how, ..) = tokio::join!(
+        ended(&mut child, stop, Some(COMMANDS_LIMIT)),
+        forward(out, say),
+        forward(err, say)
+    );
+    match how {
+        Ended::Exited(true) => {}
+        Ended::Exited(false) => {
+            failed("The container could not be built.");
+            return Err(());
+        }
+        Ended::TimedOut => {
+            failed("Stopped: the build took more than an hour.");
+            return Err(());
+        }
+        Ended::Stopped => return Err(()),
+    }
+    // The image this one replaces goes, so a repository keeps one; not when another tag (another repository's, or the
+    // reader's own) names it too.
+    if let Some(old) = before
+        && image().await.is_some_and(|new| new != old)
+    {
+        let tags = ["image", "inspect", "--format", "{{len .RepoTags}}", &old];
+        if docker(c, &tags).await.1.trim() == "0" {
+            docker(c, &["rmi", &old]).await;
+        }
+    }
+    say(json!({ "msg": "Built", "stepResult": CheckState::Success }));
+    Ok(Some(tag))
 }
 
 /// One run, start to end, off the loop: the clone, act, and the clean-up. Every line act writes goes to the actor.
@@ -573,6 +795,7 @@ async fn run_task(
     };
     let _ = tokio::fs::remove_dir_all(&clone).await;
     let _ = tokio::fs::remove_file(clone.with_extension("json")).await;
+    let _ = tokio::fs::remove_file(clone.with_extension("yml")).await;
     let _ = me.info(Info::Exited {
         run: id,
         no_stages,
@@ -633,30 +856,33 @@ async fn act(
     tokio::fs::write(&event_path, event.to_string())
         .await
         .map_err(|e| e.to_string())?;
-    let mut cmd = Command::new("act");
+    let (workflows, limit) = match ready.setup.source {
+        ChecksSource::Workflows(dir) => (clone.join(dir), None),
+        ChecksSource::Commands | ChecksSource::Nothing => {
+            let host = &ready.docker_host;
+            let Ok(image) = build(id, &run.repo, clone, &home, host, me, &mut stop).await else {
+                // Its job says so already.
+                return Ok((false, None));
+            };
+            // Beside the clone, never in it: the commands see the commit's own files only.
+            let file = clone.with_extension("yml");
+            let text = commands_workflow(image.as_deref(), &ready.setup.commands);
+            tokio::fs::write(&file, text)
+                .await
+                .map_err(|e| e.to_string())?;
+            (file, Some(COMMANDS_LIMIT))
+        }
+    };
+    let mut cmd = contained("act", c, &home, &ready.docker_host);
     cmd.args(act_args(
-        &format!("{c}/{}", ready.workflows),
+        workflows.to_str().unwrap_or_default(),
         event_path.to_str().unwrap_or_default(),
         name,
     ))
     .args(["-C", c])
-    .current_dir(c)
-    // Nothing of the reader's: no token, no `~/.actrc`, no registry credentials. Docker only through DOCKER_HOST.
-    .env_clear()
-    .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-    .env("HOME", &home)
     .env("XDG_CONFIG_HOME", &home)
-    .env("XDG_CACHE_HOME", dir.join("act-cache"))
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .process_group(0)
-    .kill_on_drop(true);
-    if !ready.docker_host.is_empty() {
-        cmd.env("DOCKER_HOST", &ready.docker_host);
-    }
+    .env("XDG_CACHE_HOME", dir.join("act-cache"));
     let mut child = cmd.spawn().map_err(|e| format!("Could not run act: {e}"))?;
-    let pid = child.id().map_or(0, |p| p as i32);
     let (stdout, mut stderr) = (child.stdout.take(), child.stderr.take());
     let err = tokio::spawn(async move {
         let mut s = String::new();
@@ -680,29 +906,18 @@ async fn act(
             (no_stages, jobs)
         }
     });
-    let status = tokio::select! {
-        s = child.wait() => s,
-        asked = &mut stop => {
-            if asked.is_ok() {
-                signal(pid, libc::SIGINT);
-                match tokio::time::timeout(STOP_GRACE, child.wait()).await {
-                    Ok(s) => s,
-                    Err(_) => {
-                        signal(pid, libc::SIGKILL);
-                        child.wait().await
-                    }
-                }
-            } else {
-                // Anvil is stopping: nothing is left to wait for it.
-                signal(pid, libc::SIGKILL);
-                child.wait().await
-            }
-        }
-    };
+    let how = ended(&mut child, &mut stop, limit).await;
     let (no_stdout_stages, jobs) = out.await.unwrap_or_default();
     let said = err.await.unwrap_or_default();
     let no_stages = no_stdout_stages || said.contains(NO_STAGES);
-    let ok = status.is_ok_and(|s| s.success());
+    if how == Ended::TimedOut {
+        let msg = "Stopped: the commands took more than an hour.";
+        // Whatever act said of the job as it was ended.
+        let line = json!({ "job": COMMANDS_JOB, "msg": msg, "jobResult": CheckState::Failure });
+        let line = line.to_string();
+        let _ = me.info(Info::Line { run: id, line });
+    }
+    let ok = how == Ended::Exited(true);
     let failed = (!ok && !jobs && !no_stages).then(|| {
         let tail: Vec<&str> = said.lines().rev().take(40).collect();
         tail.into_iter().rev().collect::<Vec<_>>().join("\n")
@@ -784,6 +999,48 @@ fn end_job(j: &mut LiveJob, state: CheckState, now: i64) {
 }
 
 impl LocalChecks {
+    async fn commands(&self, repo: &str) -> Result<Vec<CheckCommand>, AppError> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT name, command FROM local_check_commands WHERE repo_path = ? ORDER BY position",
+        )
+        .bind(repo)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(name, command)| CheckCommand { name, command })
+            .collect())
+    }
+
+    async fn save_commands(&self, s: SaveCommands) -> Result<(), AppError> {
+        if let Some(why) = commands_refusal(&s.commands) {
+            return Err(AppError::Invalid(format!("Not saved: {why}")));
+        }
+        if self.commands(&s.repo).await? != s.was {
+            return Err(AppError::Precondition(
+                "Not saved: the commands were changed somewhere else meanwhile. Look at them again, then save.".into(),
+            ));
+        }
+        let mut tx = crate::begin(&self.pool).await?;
+        sqlx::query("DELETE FROM local_check_commands WHERE repo_path = ?")
+            .bind(&s.repo)
+            .execute(&mut *tx)
+            .await?;
+        for (n, c) in s.commands.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO local_check_commands (repo_path, position, name, command) VALUES (?, ?, ?, ?)",
+            )
+            .bind(&s.repo)
+            .bind(n as i64)
+            .bind(c.name.trim())
+            .bind(&c.command)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     async fn set_run(&self, id: i64, state: RunState) -> Result<(), AppError> {
         sqlx::query("UPDATE local_check_runs SET state = ?, ended_ms = ? WHERE id = ?")
             .bind(state.as_str())
@@ -799,7 +1056,7 @@ impl LocalChecks {
             return;
         }
         let body = format!(
-            "Local checks run this repository's workflows in containers through act, never on this Mac, and \
+            "Local checks run in containers through act, never on this Mac, and \
                  could not reach them, so nothing ran (a Local PR's merge waits on its checks). Start Docker \
                  (`colima start`), or install act, then run them again from the Checks tab.\n\n```\n{}\n```",
             why.trim()
@@ -1148,7 +1405,7 @@ impl LocalChecks {
         .fetch_optional(&self.pool)
         .await?;
         let Some((id, state)) = run else {
-            return Ok(head_checks(h.has_workflows, None));
+            return Ok(head_checks(h.has_checks, None));
         };
         let rows: Vec<(String, Option<String>)> =
             sqlx::query_as("SELECT state, unsupported FROM local_check_jobs WHERE run_id = ?")
@@ -1163,7 +1420,7 @@ impl LocalChecks {
             })
             .collect();
         let state = RunState::parse(&state).unwrap_or(RunState::Interrupted);
-        Ok(head_checks(h.has_workflows, Some((state, &jobs))))
+        Ok(head_checks(h.has_checks, Some((state, &jobs))))
     }
 
     /// The job as it is now: the running run's from memory, any other's from its row; none outside `repo`.
@@ -1207,25 +1464,30 @@ impl LocalChecks {
 
 impl HandleCall<Run> for LocalChecks {
     async fn handle_call(&mut self, mut r: Run, me: &Ctx<Self>) -> Reply<Self, Run> {
+        let commands = match self.commands(&r.repo).await {
+            Ok(c) => c,
+            Err(e) => return Reply::now(Err(e)),
+        };
         let me = me.handle();
         let scratch = snapshots(&self.dir);
         Reply::off(async move {
             let ready = if r.folder.is_empty() {
-                ready(&r.repo, &r.sha).await
+                ready(setup_at(&r.repo, &r.sha, commands).await, &r.repo).await
             } else {
                 // Nothing is written to the repository until the run will go: the workflows are read from a tree in
                 // a temporary object folder, then act and Docker are checked, then the snapshot is committed.
-                match snapshot(&r.folder, &scratch, false).await?.workflows {
-                    None => Ok(None),
-                    Some(w) => match tools(&r.repo, w).await {
-                        Err(why) => Err(why),
-                        Ok(ready) => {
-                            let s = snapshot(&r.folder, &scratch, true).await?;
-                            (r.sha, r.tree) = (s.sha, s.tree);
-                            // The files may have changed between the two: the committed snapshot decides.
-                            Ok(s.workflows.map(|workflows| Ready { workflows, ..ready }))
-                        }
-                    },
+                let found = snapshot(&r.folder, &scratch, None).await?.workflows;
+                let source = ChecksSource::of(found, &commands);
+                match ready(Setup { source, commands }, &r.repo).await {
+                    Ok(Some(mut ready)) => {
+                        let commands = &ready.setup.commands;
+                        let s = snapshot(&r.folder, &scratch, Some(commands)).await?;
+                        // The files may have changed between the two: the committed snapshot decides.
+                        ready.setup.source = ChecksSource::of(s.workflows, commands);
+                        (r.sha, r.tree) = (s.sha, s.tree);
+                        Ok((ready.setup.source != ChecksSource::Nothing).then_some(ready))
+                    }
+                    other => other,
                 }
             };
             me.send(Enqueue { run: r, ready }).await.map_err(down)?
@@ -1250,6 +1512,10 @@ impl HandleCall<Stop> for LocalChecks {
 
 impl HandleCall<Latest> for LocalChecks {
     async fn handle_call(&mut self, l: Latest, _: &Ctx<Self>) -> Reply<Self, Latest> {
+        let commands = match self.commands(&l.repo).await {
+            Ok(c) => c,
+            Err(e) => return Reply::now(Err(e)),
+        };
         let row: Result<Option<(String, String)>, _> = sqlx::query_as(
             "SELECT sha, tree FROM local_check_runs WHERE repo_path = ? AND folder = ? ORDER BY id DESC LIMIT 1",
         )
@@ -1257,31 +1523,57 @@ impl HandleCall<Latest> for LocalChecks {
         .bind(&l.folder)
         .fetch_optional(&self.pool)
         .await;
-        let (sha, tree) = match row {
-            Ok(Some(r)) => r,
-            Ok(None) => return Reply::now(Ok(None)),
+        let row = match row {
+            Ok(r) => r,
             Err(e) => return Reply::now(Err(e.into())),
         };
         let scratch = snapshots(&self.dir);
         Reply::off(async move {
-            let now = snapshot(&l.folder, &scratch, false).await?;
-            Ok(Some(LatestRun {
-                sha,
-                stale: now.tree != tree,
-            }))
+            let now = snapshot(&l.folder, &scratch, None).await?;
+            Ok(FolderChecks {
+                run: row.map(|(sha, tree)| LatestRun {
+                    sha,
+                    stale: now.tree != tree,
+                }),
+                setup: Setup {
+                    source: ChecksSource::of(now.workflows, &commands),
+                    commands,
+                },
+            })
         })
+    }
+}
+
+impl HandleCall<SetupAt> for LocalChecks {
+    async fn handle_call(&mut self, a: SetupAt, _: &Ctx<Self>) -> Reply<Self, SetupAt> {
+        match self.commands(&a.repo).await {
+            Ok(commands) => {
+                Reply::off(async move { Ok(setup_at(&a.repo, &a.sha, commands).await) })
+            }
+            Err(e) => Reply::now(Err(e)),
+        }
+    }
+}
+
+impl HandleCall<SaveCommands> for LocalChecks {
+    async fn handle_call(&mut self, s: SaveCommands, _: &Ctx<Self>) -> Reply<Self, SaveCommands> {
+        Reply::now(self.save_commands(s).await)
     }
 }
 
 impl HandleCall<AtHead> for LocalChecks {
     async fn handle_call(&mut self, a: AtHead, me: &Ctx<Self>) -> Reply<Self, AtHead> {
+        let commands = match self.commands(&a.repo).await {
+            Ok(c) => c,
+            Err(e) => return Reply::now(Err(e)),
+        };
         let me = me.handle();
         Reply::off(async move {
-            let has_workflows = workflows_at(&a.repo, &a.sha).await.is_some();
+            let setup = setup_at(&a.repo, &a.sha, commands).await;
             me.send(HeadAt {
                 repo: a.repo,
                 sha: a.sha,
-                has_workflows,
+                has_checks: setup.source != ChecksSource::Nothing,
             })
             .await
             .map_err(down)?
@@ -1369,5 +1661,30 @@ impl HandleCast<Unwatch> for LocalChecks {
             eprintln!("anvil: local checks: stopping #{} failed: {e:?}", u.number);
         }
         Flow::Continue
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_child_past_its_limit_is_ended() {
+        let home = std::env::temp_dir();
+        let cwd = home.to_str().unwrap();
+        let start = std::time::Instant::now();
+        let mut child = contained("sleep", cwd, &home, "")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let (_tx, mut stop) = oneshot::channel();
+        let how = ended(&mut child, &mut stop, Some(Duration::from_millis(50))).await;
+        assert_eq!(how, Ended::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(10));
+        let mut child = contained("true", cwd, &home, "").spawn().unwrap();
+        assert_eq!(
+            ended(&mut child, &mut stop, None).await,
+            Ended::Exited(true)
+        );
     }
 }
