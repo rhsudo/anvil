@@ -5,6 +5,7 @@
 	// pointer, and the focused canvas takes arrows, + / − and 0. Panning moves the art with a transform only.
 	import { phoneWindow } from '#lib/phone.svelte.ts';
 	import { btn } from '@anvil/design-system';
+	import { framePage } from './frame.ts';
 	import {
 		MAX_SCALE,
 		ZOOM_STEP,
@@ -25,6 +26,11 @@
 
 	const hintId = $props.id();
 	const art = $derived(svgSize(svg));
+	// Mermaid's own max-width would keep the drawing small as its frame is zoomed.
+	// Inert: nothing a label holds (a button, a popover) takes the focus or a key. The canvas around the frame has both.
+	const page = $derived(
+		framePage(`<style>body{margin:0;overflow:hidden}body>svg{display:block;width:100vw;height:100vh;max-width:none!important}</style><body inert>${svg}`)
+	);
 	let width = $state(0);
 	let fillHeight = $state(0);
 	// Undefined until the reader pans or zooms: until then the view follows the box size.
@@ -155,13 +161,13 @@
 		onlostpointercapture={(event) => stop(event.pointerId, event.currentTarget)}
 	>
 		<div
-			class="origin-top-left [&>svg]:block [&>svg]:size-full"
+			class="origin-top-left"
 			style:width="{art.width * view.scale}px"
 			style:height="{art.height * view.scale}px"
 			style:transform="translate({view.x}px, {view.y}px)"
 		>
-			<!-- eslint-disable-next-line svelte/no-at-html-tags -- sanitized when rendered (d2.ts, mermaid.ts) -->
-			{@html svg}
+			<!-- `scheme-light` matches the frame's document: where the two differ, the browser paints an opaque box behind it. -->
+			<iframe class="pointer-events-none block size-full border-0 scheme-light" title="Diagram drawing" sandbox="" tabindex="-1" srcdoc={page}></iframe>
 		</div>
 	</div>
 	<span id={hintId} class={mode === 'expanded' ? 'absolute bottom-2 left-2 text-[length:var(--type-caption)] text-muted-foreground' : 'sr-only'}>

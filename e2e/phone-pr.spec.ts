@@ -50,7 +50,7 @@ const onCode = {
 	created_at: '2026-12-01T10:00:00Z',
 	diff_hunk: '@@ -1,3 +1,4 @@\n const a = 1;\n-const b = 2;\n+const b = 3;\n+const c = 4;'
 };
-const description = ['# Why', '', '| Area | Change |', '|---|---|', '| queue | faster |', '', '```d2', 'queue -> worker: dispatch', '```'].join('\n');
+const description = ['# Why', '', '| Area | Change |', '|---|---|', '| queue | faster |', '', '```d2', 'queue -> worker: dispatch', '```', '', '```mermaid', 'flowchart LR', `  Cover["<button popovertarget='cover'>Details</button><div id='cover' popover='manual'>FAKE</div>"]`, '```'].join('\n');
 // The fake model takes its time over this diff (tests/fake-pi).
 const diff = ['diff --git a/src/retry.ts b/src/retry.ts', 'index 1111111..2222222 100644', '--- a/src/retry.ts', '+++ b/src/retry.ts', '@@ -1,3 +1,4 @@', ' const a = 1;', '-const b = 2;', '+const b = 3;', '+const c = 4; // slow-reply:2000', ' export { a };', ''].join('\n');
 
@@ -181,7 +181,14 @@ test('Summary shows the description, blockers, conversation and people, and says
 
 	const text = page.getByTestId('description');
 	await expect(text.getByRole('heading', { name: 'Why' })).toBeVisible();
-	await expect(text.getByTestId('fence-diagram').locator('svg').first()).toBeVisible();
+	const diagrams = text.getByTestId('fence-diagram');
+	await expect(diagrams.first().frameLocator('iframe').locator('svg').first()).toBeVisible();
+	// In WebKit, the Mac app's engine, too: Tab from the canvas skips a button in a label (summary.spec.ts has Chromium).
+	const cover = diagrams.nth(1);
+	await expect(cover.frameLocator('iframe').getByText('Details')).toBeVisible();
+	await cover.getByRole('group', { name: 'Diagram', exact: true }).focus();
+	await page.keyboard.press('Tab');
+	await expect(cover.getByText('Diagram source')).toBeFocused();
 
 	// What blocks the merge.
 	const blockers = page.getByRole('region', { name: 'Ready to merge?' });

@@ -299,9 +299,11 @@ Every job of the workflow needs the `if`. Without these lines CI runs on each gr
    explicit `aria-label`.
 11. Diagrams in markdown (G8): the server leaves ```d2 / ```mermaid as `<pre><code class="language-…">`; add
    `{@attach fences}` (`packages/web/src/lib/diagrams/fences.ts`) to the element holding the `{@html}` and the blocks render
-   (d2 wasm and mermaid load lazily; mermaid `strict` plus DOMPurify). The diagram mounts inside the `<pre>`, so it stays
-   within `{@html}`'s nodes. A picture plays in a sandboxed iframe (`packages/web/src/lib/illustration/document.ts`); model SVG
-   never enters the page. UI unit tests: `npm run test` (`node --test`, `src/**/*.test.ts`).
+   (d2 wasm and mermaid load lazily). A diagram is drawn and shown in sandboxed frames, never in the page, as its CSS is
+   untrusted (`docs/decisions.md`, Diagrams are drawn and shown in sandboxed frames); a test finds it with
+   `frameLocator('iframe')`. The diagram mounts inside the `<pre>`, so it stays within `{@html}`'s nodes. A
+   picture plays in a sandboxed iframe too (`packages/web/src/lib/illustration/document.ts`); model SVG never enters the
+   page. UI unit tests: `npm run test` (`node --test`, `src/**/*.test.ts`).
 
 ### Both layouts
 

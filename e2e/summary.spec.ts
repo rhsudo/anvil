@@ -1,5 +1,5 @@
 import { expect, test } from './anvil.ts';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -18,6 +18,7 @@ const commits = data('forgejo-pr-commits.json');
 
 let forgejo: Server;
 let base = '';
+const leaks: string[] = [];
 
 const description = [
 	'# Why',
@@ -55,6 +56,13 @@ const description = [
 			'%%{init: {"dompurifyConfig": {"FORBID_TAGS": ["b"]}}}%%',
 			'flowchart LR',
 			`  Label["kept <a href='https://example.invalid/'>link</a> <img src='https://tracker.invalid/label.png'><svg><image href='https://tracker.invalid/svg.png'/><filter id='f'><feImage href='https://tracker.invalid/filter.png'/></filter><rect width='9' height='9' filter='url(#f)'/></svg><video poster='https://tracker.invalid/poster.png'></video><table background='https://tracker.invalid/table.png'><tr><td>cell</td></tr></table>"]`
+		],
+		// CSS that requests a file (BASE is the fake Forgejo), and a button that opens a panel over the whole page.
+		['%%{init: {"themeCSS": ".label{background-image:url(BASE/leak/theme)}"}}%%', 'flowchart LR', '  Themed --> Done'],
+		['flowchart LR', `  Styled["<b style='background:url(BASE/leak/label)'>styled</b>"]`],
+		[
+			'flowchart LR',
+			`  Cover["<button popovertarget='cover'>Details</button><div id='cover' popover='manual' style='position:fixed;inset:0;width:100vw;height:100vh;background:red'>FAKE</div>"]`
 		]
 	].flatMap((fence) => ['', '```mermaid', ...fence, '```'])
 ].join('\n');
@@ -65,7 +73,7 @@ const pr = () => {
 		number: 1,
 		html_url: `${base}/team/sum/pulls/1`,
 		title: 'A PR with a story',
-		body: description,
+		body: description.replaceAll('BASE', base),
 		user: { login: 'ana' },
 		state: 'closed',
 		merged: true,
@@ -88,6 +96,7 @@ const pr = () => {
 test.beforeAll(async () => {
 	forgejo = createServer((req, res) => {
 		const path = req.url?.split('?')[0] ?? '';
+		if (path.startsWith('/leak/')) leaks.push(path);
 		const json = (body: unknown, count?: number) => {
 			res.setHeader('content-type', 'application/json');
 			if (count !== undefined) res.setHeader('x-total-count', String(count));
@@ -172,16 +181,14 @@ test('d2 and mermaid fences in a description are drawn; a broken one shows its e
 	await page.goto('/pr/team/sum/1');
 	const text = page.getByTestId('description');
 	const d2 = text.locator('[data-testid="fence-diagram"][data-lang="d2"]');
-	await expect(d2.locator('svg').first()).toBeVisible({ timeout: 20000 });
-	await expect(d2).toContainText('dispatch');
+	await expect(d2.frameLocator('iframe').locator('svg').first()).toContainText('dispatch', { timeout: 20000 });
 	// Its step is a frame of its own.
 	await d2.getByRole('button', { name: 'next', exact: true }).click();
 	await expect(d2.getByRole('button', { name: 'next', exact: true })).toHaveAttribute('aria-pressed', 'true');
 	const [drawn, broken] = [text.locator('[data-lang="mermaid"]').first(), text.locator('[data-lang="mermaid"]').nth(1)];
-	await expect(drawn.locator('svg').first()).toBeVisible({ timeout: 20000 });
-	await expect(drawn).toContainText('Queue');
+	await expect(drawn.frameLocator('iframe').locator('svg').first()).toBeVisible({ timeout: 20000 });
 	// The label is drawn inside its box, not only present somewhere in the SVG's text.
-	await expect(drawn.locator('foreignObject').getByText('Queue', { exact: true })).toBeVisible();
+	await expect(drawn.frameLocator('iframe').locator('foreignObject').getByText('Queue', { exact: true })).toBeVisible();
 	await expect(broken.getByRole('alert')).toContainText('Could not draw this diagram');
 	await expect(broken.locator('pre')).toContainText('A -->');
 	// The expanded view opens in a dialog and closes.
@@ -199,6 +206,10 @@ test('d2 and mermaid fences in a description are drawn; a broken one shows its e
 	const zoomIn = drawn.getByRole('button', { name: 'Zoom in' });
 	while (await zoomIn.isEnabled()) await page.keyboard.press('+');
 	const zoomed = await transform();
+	// The drawing grows with its frame.
+	const width = async (of: Locator) => (await of.boundingBox())!.width;
+	const frame = drawn.locator('iframe');
+	await expect.poll(async () => (await width(frame.contentFrame().locator('svg').first())) / (await width(frame))).toBeCloseTo(1, 1);
 	await page.keyboard.press('ArrowRight');
 	await page.keyboard.press('ArrowDown');
 	await expect.poll(transform).not.toBe(zoomed);
@@ -215,15 +226,51 @@ test('a mermaid fence never requests an image from another host', async ({ page 
 	await signIn(page);
 	await page.goto('/pr/team/sum/1');
 	const fences = page.getByTestId('description').locator('[data-lang="mermaid"]');
-	await expect(fences).toHaveCount(6);
+	await expect(fences).toHaveCount(9);
 	// Each fence ends drawn or refused. An image is requested before that: the drawing waits for it, or is in the page.
-	for (const fence of await fences.all()) await expect(fence.locator('svg, [role="alert"]').first()).toBeVisible({ timeout: 20000 });
+	for (const fence of await fences.all()) await expect(fence.locator('iframe, [role="alert"]').first()).toBeVisible({ timeout: 20000 });
 	// A link in a label keeps its text only, as the last pass over the SVG drops every <a>.
-	await expect(fences.nth(5).locator('foreignObject')).toContainText('kept link');
-	await expect(fences.nth(5).locator('foreignObject a')).toHaveCount(0);
+	await expect(fences.nth(5).frameLocator('iframe').locator('foreignObject')).toContainText('kept link');
+	await expect(fences.nth(5).frameLocator('iframe').locator('foreignObject a')).toHaveCount(0);
 	expect(requested).toEqual([]);
 	for (const [i, source] of [[2, 'shape.png'], [3, 'escaped.png'], [4, 'icon.png']] as const) {
 		await expect(fences.nth(i).getByRole('alert')).toContainText('images are disabled');
 		await expect(fences.nth(i).locator('pre')).toContainText(source);
 	}
+});
+
+test("a fence's CSS and HTML stay out of the page: no request, and nothing drawn over it", async ({ page }) => {
+	// Watched from the start: Mermaid could put a fence in the page only while it draws.
+	await page.addInitScript(() => {
+		const entered: string[] = ((window as unknown as { entered: string[] }).entered = []);
+		new MutationObserver((changes) => {
+			for (const node of changes.flatMap((c) => [...c.addedNodes])) {
+				if (!(node instanceof Element)) continue;
+				for (const e of [node, ...node.querySelectorAll('*')]) {
+					if (e.localName === 'foreignObject' || (e.localName === 'style' && e.textContent?.includes('/leak/'))) entered.push(e.localName);
+				}
+			}
+		}).observe(document, { childList: true, subtree: true });
+		// A drawing counts only from the frame that draws it: these come from the page itself.
+		if (window === top) setInterval(() => postMessage({ svg: '<svg viewBox="0 0 9 9"><text>FORGED</text></svg>' }, '*'), 5);
+	});
+	leaks.length = 0;
+	await signIn(page);
+	await page.goto('/pr/team/sum/1');
+	const fences = page.getByTestId('description').locator('[data-lang="mermaid"]');
+	await expect(fences).toHaveCount(9);
+	for (const fence of await fences.all()) await expect(fence.locator('iframe, [role="alert"]').first()).toBeVisible({ timeout: 20000 });
+	await expect.soft(fences.nth(6).frameLocator('iframe').locator('svg').first()).toContainText('Themed');
+	// A request goes out as the diagram is laid out: it would have arrived by now.
+	await page.waitForTimeout(1000);
+	expect.soft(leaks).toEqual([]);
+	expect.soft([...new Set(await page.evaluate(() => (window as unknown as { entered: string[] }).entered))]).toEqual([]);
+
+	// Tab from the canvas reaches the page's next control, never the label's button, and the page stays uncovered.
+	const cover = fences.nth(8);
+	await cover.getByRole('group', { name: 'Diagram', exact: true }).focus();
+	await page.keyboard.press('Tab');
+	await expect.soft(cover.getByText('Diagram source')).toBeFocused();
+	await page.keyboard.press('Enter');
+	await page.getByRole('link', { name: 'Summary' }).click({ trial: true, timeout: 5000 });
 });

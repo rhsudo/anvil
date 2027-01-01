@@ -1751,10 +1751,30 @@ the app's own do.
 - *Not `referrerpolicy="no-referrer"`.* It drops a header; the host still gets the IP address and the request.
 - *What it costs.* A screenshot or badge hosted elsewhere takes a click, and so does one on the forge when its author
   pasted another address of it than the one in Settings.
-- *Mermaid fences load no image at all (ANVIL-425),* as D2's don't. Mermaid requests an image while it draws, so
-  `packages/web/src/lib/diagrams/mermaid.ts` refuses an image shape or an actor's icon once the fence is parsed, and
-  Mermaid's label sanitizer drops images from labels.
-- *Not covered.* CSS in a diagram can still request a `url()` (ANVIL-82).
+- *Mermaid fences load no image at all (ANVIL-425),* as D2's don't. `packages/web/src/lib/diagrams/mermaid.ts` refuses
+  an image shape or an actor's icon once the fence is parsed, and Mermaid's label sanitizer drops images from labels. A
+  diagram's CSS loads nothing either (next section).
+
+## Diagrams are drawn and shown in sandboxed frames (ANVIL-82, decided 2026-12-31)
+
+A ```` ```mermaid ```` or ```` ```d2 ```` fence can come from anyone who can write a PR body or a comment, and it carries CSS
+and, in Mermaid, label HTML. In the page, its `url()` told another host the reader's IP address, and a label's button could
+open a `popover` over the whole page, the Merge button included. So neither enters the page's document:
+
+- *Drawing.* Mermaid puts a fence's CSS in its document before anything can sanitize the SVG. `mermaid.ts` runs it in a
+  hidden `sandbox="allow-scripts"` frame, a fresh one per diagram so one fence can't change the next. The page takes the
+  result only from that frame's window, as a string, and sanitizes it. D2 is drawn by wasm, with no document.
+- *Showing.* `DiagramCanvas.svelte` puts the SVG in a `sandbox=""` frame that runs no script, takes no pointer and is
+  inert, so nothing in a label can be pressed or focused. The canvas around it pans, zooms and has the accessible name.
+- *Both frames* have the policy in `frame.ts`: inline CSS and `data:` images and fonts, and nothing else loads.
+- *Not a CSS filter.* A fence's CSS comes from `themeCSS`, `classDef`, `style` lines and labels, and a popover needs none:
+  a filter would have to know every way in, and each one Mermaid adds.
+- *Not Mermaid's `securityLevel: 'sandbox'`.* Its frame has no policy, so a `url()` still loads, and `gitGraph` fails in it.
+- *What it costs.* About 0.2 s per Mermaid diagram, one after another. Mermaid ships as one 3.6 MB chunk, loaded when a page
+  has a Mermaid fence. A screen reader and the browser's find get a diagram's text from its "Diagram source", not its labels.
+- *A content policy for the app's window or the served page (ANVIL-79)* is inherited by these `srcdoc` frames, on top of
+  their own. It has to allow `style-src 'unsafe-inline'`, `img-src data:`, `font-src data:` and the drawing frame's inline
+  scripts, whose nonce is new for each diagram (`script-src 'unsafe-inline'`, or a nonce shared with the page).
 
 ## One PR per group is stacked, and merges while the goal is built (ANVIL-430, decided 2026-12-25)
 
