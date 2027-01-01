@@ -2192,6 +2192,8 @@ async fn named_agent_pick_is_a_copy_shown_on_the_list_and_cleared() {
     agents(&a, &[("AGENT_KIND_CLAUDE", "sonnet")]).await;
     add(&a, &other).await;
     listed_agent(&mut rx, &other, serde_json::Value::Null).await;
+    // An unchanged list isn't sent again: a new stream starts with it.
+    let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
     listed_agent(&mut rx, &one, pi.clone()).await;
 
     // Not in the pool now: refused, at queuing and on a queued item.
@@ -4621,8 +4623,9 @@ async fn repo_agent_list_says_which_agent_and_where_it_comes_from() {
     add(&a, &none).await;
     add_named(&a, &picked, ("AGENT_KIND_PI", "qwen")).await;
 
-    let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
-    let mut shows = async |issue: &str, source: &str, agent: serde_json::Value| {
+    let shows = async |issue: &str, source: &str, agent: serde_json::Value| {
+        // An unchanged list isn't sent again: a new stream starts with it.
+        let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
         let want = (json!(source), agent);
         let mut last = Default::default();
         let wait = async {
@@ -4640,12 +4643,6 @@ async fn repo_agent_list_says_which_agent_and_where_it_comes_from() {
         };
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), wait).await;
         assert_eq!(last, want);
-        // Only a change sends the list again.
-        a.ok(
-            "IssueService/AddIssueComment",
-            json!({ "id": issue, "body": "again" }),
-        )
-        .await;
     };
     let claude = json!({ "kind": "AGENT_KIND_CLAUDE", "model": "opus" });
     let pi = json!({ "kind": "AGENT_KIND_PI", "model": "qwen" });

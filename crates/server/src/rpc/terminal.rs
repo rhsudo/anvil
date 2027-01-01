@@ -67,7 +67,7 @@ impl TerminalService for TerminalSvc {
                         r = ix.changed() => r.ok()?,
                         r = mx.changed() => r.ok()?,
                         r = fx.changed() => r.ok()?,
-                        // The queue's list is sent again at every pass (every 2 s): only other starts are news here.
+                        // The queue's list changes for more than its starts: only other starts are news here.
                         r = async { wx.wait_for(|w| w.starts != sent).await.map(|_| ()) } => r.ok()?,
                     }
                 }

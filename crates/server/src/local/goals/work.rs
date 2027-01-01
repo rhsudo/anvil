@@ -928,7 +928,12 @@ impl GoalsServer {
     pub(super) async fn publish_work(&self) {
         match self.work_list().await {
             Ok(list) => {
-                self.work.send_replace(list);
+                // Every 2 s pass comes here: an unchanged list wakes nobody.
+                self.work.send_if_modified(|old| {
+                    let changed = *old != list;
+                    *old = list;
+                    changed
+                });
             }
             Err(e) => eprintln!("anvil: reading the work queue failed: {e:?}"),
         }

@@ -29,7 +29,7 @@ use crate::proto::anvil::v1 as pb;
 use crate::requests;
 use crate::review::queue::{Clock, OpenPr, OpenPrs, QueueActor};
 
-const DAY: i64 = 24 * 60 * 60 * 1000;
+pub(crate) const DAY: i64 = 24 * 60 * 60 * 1000;
 /// Throughput's weeks.
 const WEEKS: i64 = 12;
 /// Throughput's days, for its daily view.
@@ -296,7 +296,7 @@ impl StatsServer {
 }
 
 /// The local day number of `ms` at `off` (ms east of UTC).
-fn day_of(ms: i64, off: i64) -> i64 {
+pub(crate) fn day_of(ms: i64, off: i64) -> i64 {
     (ms + off).div_euclid(DAY)
 }
 

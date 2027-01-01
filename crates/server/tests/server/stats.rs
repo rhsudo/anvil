@@ -1084,8 +1084,6 @@ async fn push_adding_or_removing_a_repository_moves_the_list() {
     let mut rx = watch(&a, "").await;
     let count = |v: &Value| v["repositories"].as_array().map_or(0, Vec::len);
     until(&mut rx, |v| count(v) == 2).await;
-    // The Goals server's 2 s tick sends the work list again, which has the numbers read too. That tick can bring one of
-    // these changes in time, never each of them: the next one starts just after it.
     for (method, want) in [
         ("LocalService/RemoveRepo", 1),
         ("LocalService/AddRepo", 2),
@@ -1146,6 +1144,58 @@ async fn push_a_burst_of_ten_changes_sends_fewer_than_ten_updates_and_the_last_s
     futures::future::join_all(burst).await;
     let (_, updates) = until(&mut rx, |v| n(&v["tiles"]["open"]) == 10).await;
     assert!(updates < 10, "{updates} updates for a burst of ten");
+}
+
+/// Reads `rx` until nothing came for 5 s: over two of the Goals server's 2 s ticks.
+async fn quiet(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Value>, what: &str) {
+    let settled = async {
+        while let Ok(got) = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await
+        {
+            got.expect("the stream ended");
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), settled)
+        .await
+        .unwrap_or_else(|_| panic!("{what} is sent again while nothing changes"));
+}
+
+#[tokio::test]
+async fn push_nothing_while_nothing_changes() {
+    let (a, dir) = setup().await;
+    let (r, _) = two_repos(&a, dir.path()).await;
+    queued(&a, "i1", &r).await;
+    let mut numbers = watch(&a, "").await;
+    let mut work = stream(&a.base, "WorkService/WatchWork", json!({})).await;
+    tokio::join!(
+        quiet(&mut numbers, "the dashboard"),
+        quiet(&mut work, "the work list")
+    );
+    // A change still arrives on both.
+    a.call("WorkService/RemoveWork", json!({ "issueId": "i1" }))
+        .await;
+    until(&mut numbers, |v| n(&v["tiles"]["queued"]) == 0).await;
+    until(&mut work, |v| !v.to_string().contains("\"i1\"")).await;
+}
+
+#[tokio::test]
+async fn push_a_new_local_day_moves_today() {
+    const HOUR: i64 = 60 * 60 * 1000;
+    let dir = tempfile::tempdir().unwrap();
+    // 8 s before midnight an hour east of UTC.
+    let midnight = (NOW / DAY + 1) * DAY - HOUR;
+    let (now, at) = clock(midnight - 8_000);
+    let a = anvil(&dir.path().join("a.db"), now).await;
+    let mut rx = stream(
+        &a.base,
+        "OverviewService/WatchStats",
+        json!({ "repo": "", "utcOffsetMinutes": 60 }),
+    )
+    .await;
+    let first_day = |v: &Value| n(&v["pulse"]["firstDayMs"]);
+    let before = first_day(&rx.recv().await.unwrap());
+    quiet(&mut rx, "the dashboard").await;
+    at.store(midnight, std::sync::atomic::Ordering::SeqCst);
+    until(&mut rx, |v| first_day(v) == before + DAY).await;
 }
 
 #[tokio::test]
