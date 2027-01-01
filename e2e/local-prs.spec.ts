@@ -82,6 +82,40 @@ test('a Local PR is opened, queued, approved and squash-merged with no forge', a
 	expect(git('rev-parse', 'main^{tree}')).toBe(git('rev-parse', 'feature^{tree}'));
 });
 
+test('a merged PR stays merged when a read sent before the merge answers after it', async ({ page }) => {
+	const { dir } = repo();
+	await ok(page, 'LocalService/CreateLocalPr', { path: dir, head: 'feature', base: 'main', title: 'Late answer', body: '' });
+	await page.goto(`/local/pr?${new URLSearchParams({ path: dir, n: '1', tab: 'changes' })}`);
+	await page.getByTestId('review-button').click();
+	await page.getByRole('radio', { name: /Approve/ }).check();
+
+	await page.getByRole('button', { name: 'Submit review' }).click();
+	await page.getByRole('link', { name: 'Summary' }).click();
+	const merge = page.getByTestId('pr-sidebar').getByRole('button', { name: 'Merge', exact: true });
+	await expect(merge).toBeEnabled({ timeout: 10_000 });
+	await merge.click();
+
+	// Back at the window, the page reads the PR again: that answer, from before the merge, is held until after it.
+	const late: (() => Promise<void>)[] = [];
+	let hold = true;
+	await page.route('**/anvil.v1.PrService/GetPr', async (route) => {
+		if (!hold) return route.continue();
+		const response = await route.fetch();
+		late.push(() => route.fulfill({ response }));
+	});
+	await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+	await expect.poll(() => late.length).toBeGreaterThan(0);
+	hold = false;
+	await page.getByRole('dialog', { name: 'Merge #1' }).getByRole('button', { name: 'Confirm merge' }).click();
+	await expect(page.getByTestId('pr-state')).toHaveText('merged');
+	const answered = page.waitForResponse(/PrService\/GetPr$/);
+	for (const answer of late) await answer();
+	await answered;
+	// As long as the page would take to show it.
+	await page.waitForTimeout(500);
+	await expect(page.getByTestId('pr-state')).toHaveText('merged');
+});
+
 /** Opens a Local PR of `dir`'s feature branch; its page's address. */
 async function opened(page: Page, dir: string, title: string) {
 	await ok(page, 'LocalService/AddRepo', { path: dir });

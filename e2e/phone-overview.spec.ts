@@ -373,7 +373,10 @@ test('a pull request is merged and another snoozed from Today', async ({ page })
 	const until = sheet(page, 'Snooze #2').getByRole('button', { name: 'Snooze', exact: true });
 	await expect(until).toBeDisabled();
 	await sheet(page, 'Snooze #2').getByLabel('Until').fill(`${day(3)}T09:00`);
+	// The row goes at once, before the snooze is saved: leaving the page then would cancel it.
+	const saved = page.waitForResponse(/QueueService\/Snooze$/);
 	await until.tap();
+	await saved;
 	await expect(row(page, 2)).toHaveCount(0);
 	await page.goto('/queue');
 	await expect(page.getByText('Snoozed (2)')).toBeVisible();

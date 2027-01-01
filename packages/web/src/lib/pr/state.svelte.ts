@@ -21,6 +21,9 @@ export class PrView extends Tabbed {
 	slow = $state(false);
 	/** Retry: counts up, and the PR loads again. */
 	#tries = $state(0);
+	/** The reads `reload` sent, counted, and the newest one the page shows. */
+	#asked = 0;
+	#shown = 0;
 	/** The PR's update time: a push or a comment changes it, and what depends on it is read again. */
 	readonly updatedAt = $derived.by(() => this.p?.updatedAt ?? '');
 	readonly state = $derived.by(() => (this.p?.merged ? 'merged' : this.p?.state === 'closed' ? 'closed' : this.p?.isDraft ? 'draft' : 'open'));
@@ -91,11 +94,13 @@ export class PrView extends Tabbed {
 	/** After an action: the PR again (state, title, update time, marks), keeping what the page shows. The files stay as they
 	 * are while their code does, so no diff is asked for or drawn again. */
 	readonly reload = () => {
-		const [ref, asked] = [this.prRef, { ...review.answers }];
+		const [ref, asked, turn] = [this.prRef, { ...review.answers }, ++this.#asked];
 		const code = (r?: GetPrResponse) => [r?.pr?.headSha, ...(r?.files ?? []).map((f) => `${f.path} ${f.additions} ${f.deletions}`)].join('\n');
 		pr.getPr({ pr: ref })
 			.then((r) => {
-				if (ref !== this.prRef) return;
+				// A read from before the last one shown (a merge's, say) would put the old state back.
+				if (ref !== this.prRef || turn < this.#shown) return;
+				this.#shown = turn;
 				setMarks(this.files, r.files, asked);
 				this.detail = code(r) === code(this.detail) ? { ...r, files: this.files } : r;
 			})

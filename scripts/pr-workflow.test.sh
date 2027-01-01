@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks the workflows (a WIP PR and an edit run nothing; the run-ci label runs everything but Playwright; Playwright runs only on
-# its schedule; no run downloads what the cache holds) and what scripts/test-changed.sh plans. Run: bash scripts/pr-workflow.test.sh
+# its schedule, in two passes; no run downloads what the cache holds) and what scripts/test-changed.sh plans. Run: bash scripts/pr-workflow.test.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 fail=0
@@ -41,9 +41,27 @@ has '  schedule:' 'the browser flows have no schedule'
 has 'scripts/ci-browser.sh' "it doesn't run the browser flows"
 if grep -nE '^  (push|pull_request):' "$wf"; then echo "$wf: a push or a PR starts it" >&2; fail=1; fi
 
+# The whole suite is two passes that split it by one pattern: files side by side, then the workbench specs (memory),
+# long-log and phone-board (time) alone. A failure in the first doesn't stop the second. On a stand-in npx.
+stub=$(mktemp -d "${TMPDIR:-/tmp}/ci-browser.XXXXXX")
+trap 'rm -rf "$stub"' EXIT
+printf '#!/bin/sh\necho "$*" >>"%s/calls"\ncase "$*" in *--grep-invert*) exit 1 ;; esac\n' "$stub" >"$stub/npx"
+chmod +x "$stub/npx"
+if CI=true PATH="$stub:$PATH" scripts/ci-browser.sh >/dev/null 2>&1; then
+  echo "scripts/ci-browser.sh: passes with a failed first pass" >&2; fail=1
+fi
+calls=$(cat "$stub/calls" 2>/dev/null || true)
+apart=$(sed -n 's/^playwright test --workers=3 --grep-invert //p' <<<"$calls")
+if [ -z "$apart" ] || ! grep -qxF -- "playwright test --workers=1 --grep $apart" <<<"$calls"; then
+  echo "scripts/ci-browser.sh: want 3 workers without a pattern's specs, then those with 1, got: $calls" >&2; fail=1
+fi
+for f in e2e/workbench*.spec.ts e2e/long-log.spec.ts e2e/phone-board.spec.ts; do
+  [ -n "$apart" ] && grep -qE -- "$apart" <<<"$f" || { echo "scripts/ci-browser.sh: $f doesn't run alone" >&2; fail=1; }
+done
+
 # test-changed runs only changed specs, never the whole suite, and none with --no-e2e. Untracked files count as changed.
 probe_spec=e2e/zz-probe.spec.ts probe_shared=crates/server/src/rpc/zz_probe.rs
-trap 'rm -f "$probe_spec" "$probe_shared"' EXIT
+trap 'rm -rf "$stub" "$probe_spec" "$probe_shared"' EXIT
 touch "$probe_shared"
 plan=$(scripts/test-changed.sh -n HEAD)
 grep -q 'cargo test -q -p anvil-server$' <<<"$plan" || { echo "a shared file: want every server test, got: $plan" >&2; fail=1; }
@@ -57,7 +75,7 @@ if grep -q playwright <<<"$(scripts/test-changed.sh -n --no-e2e HEAD)"; then ech
 # it with ANVIL_PERF set.
 perf=e2e/perf.spec.ts perf_copy=$(mktemp "${TMPDIR:-/tmp}/perf-spec.XXXXXX")
 cp "$perf" "$perf_copy"
-trap 'rm -f "$probe_spec" "$probe_shared"; cp "$perf_copy" "$perf"; rm -f "$perf_copy"' EXIT
+trap 'rm -rf "$stub" "$probe_spec" "$probe_shared"; cp "$perf_copy" "$perf"; rm -f "$perf_copy"' EXIT
 echo '// probe' >>"$perf"
 plan=$(env -u ANVIL_IN_CONTAINER CI=true scripts/test-changed.sh -n HEAD)
 if grep -q "perf.spec" <<<"$(grep playwright <<<"$plan")"; then echo "CI ran the perf spec: $plan" >&2; fail=1; fi

@@ -29,6 +29,22 @@ waited for all of it. The runner takes one job at a time, so a job of its own on
 pull request's CI. On a schedule, a pull request waits only when it meets one of six runs a day. The price: a browser
 regression can show up about 4 hours after its merge, and one run can cover several merges.
 
+*Changed 2026-12-31 (ANVIL-503):* one spec file at a time, the suite had grown to 56 minutes, and with its set-up a run met
+the runner's one-hour limit on a job: cut off, it counts as cancelled and `main` gets no answer. `scripts/ci-browser.sh`
+now runs it in two passes, split by one pattern (`alone`), so every test is in exactly one:
+- **Three files at once:** every spec but those below. Each has its own server, database and port (`e2e/anvil.ts`).
+- **Alone, one worker:** the workbench specs, whose memory climbs until their server stops (measured below);
+  `long-log.spec.ts`, which fails when the page's main thread is busy for over 200 ms; and `phone-board.spec.ts`, whose
+  swipes depend on their speed. This pass runs after a red first one too.
+
+In the tests' container on the Mac (8 cores, 16 GB) the whole suite took 27 minutes, 476 tests: 19 for the first pass, 8 for the
+second, with memory at 9.7 GB at most, and 13 when the workbench specs ran beside others. The runner, which shares its
+16 GB with Forgejo, was not measured: its first scheduled run shows it.
+
+A spec that needs a quiet machine, or much memory, goes in `alone`. The runner takes one job at a time, so `main`'s and a
+pull request's CI wait for as long as a run takes, twice that when a red one is rerun; two jobs would shorten neither.
+When a run nears the hour again, look at its slowest files (the log gives each test's time) before adding workers.
+
 When a red run's automatic rerun passes, Anvil reads that failed attempt's log and records its failing test (or,
 when the log couldn't be read, the failed job) as unreliable at that commit in the repository's Orchestration thread
 as an info note, so the reader and the point of contact can see it without being asked anything.

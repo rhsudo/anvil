@@ -104,10 +104,11 @@ async fn head_sha(pr: &LocalPr) -> Result<Option<String>, ForgeError> {
     }
 }
 
-/// Where the PR's head left its base: what its diff and commits start from. The base itself once the head is gone.
-async fn merge_base(pr: &LocalPr) -> Result<String, ForgeError> {
-    match head_sha(pr).await? {
-        Some(head) => git(&pr.repo, &["merge-base", &pr.base, &head]).await,
+/// Where the PR's head (`head_sha`, as this read found it) left its base: what its diff and commits start from. The base
+/// itself once the head is gone.
+async fn merge_base(pr: &LocalPr, head: Option<&str>) -> Result<String, ForgeError> {
+    match head {
+        Some(head) => git(&pr.repo, &["merge-base", &pr.base, head]).await,
         None => prs::branch_sha(&pr.repo, &pr.base).await.map_err(refused),
     }
 }
@@ -132,14 +133,11 @@ async fn numstat(repo: &str, base: &str, head: &str) -> (Option<u64>, Option<u64
     (Some(a), Some(d), Some(n))
 }
 
-/// Whether the head merges into the base with no conflict.
-async fn merges_cleanly(pr: &LocalPr) -> bool {
-    git(
-        &pr.repo,
-        &["merge-tree", "--write-tree", &pr.base, &pr.head],
-    )
-    .await
-    .is_ok()
+/// Whether `head`, the commit this read found, merges into the base with no conflict.
+async fn merges_cleanly(pr: &LocalPr, head: &str) -> bool {
+    git(&pr.repo, &["merge-tree", "--write-tree", &pr.base, head])
+        .await
+        .is_ok()
 }
 
 fn review_json(r: &StoredReview) -> Value {
@@ -292,7 +290,7 @@ impl LocalForge {
                 .unwrap_or_default(),
         };
         let mergeable = match open {
-            true => Some(merges_cleanly(pr).await),
+            true => Some(merges_cleanly(pr, &head_sha).await),
             false => None,
         };
         let reviews = self.reviews(pr).await?;
@@ -507,7 +505,10 @@ impl Forge for LocalForge {
         role: Role,
     ) -> Result<(ReviewMember, String), ForgeError> {
         let pr = self.get(repo, number).await?;
-        Ok((self.member(&pr, role).await?, merge_base(&pr).await?))
+        let member = self.member(&pr, role).await?;
+        let head = Some(member.head_sha.as_str()).filter(|h| !h.is_empty());
+        let from = merge_base(&pr, head).await?;
+        Ok((member, from))
     }
 
     async fn pull_text(&self, repo: &str, number: u64) -> Result<(String, String), ForgeError> {
@@ -645,7 +646,7 @@ impl Forge for LocalForge {
         let Some(head) = head_sha(&pr).await? else {
             return Ok(String::new());
         };
-        let from = git(&pr.repo, &["merge-base", &pr.base, &head]).await?;
+        let from = merge_base(&pr, Some(&head)).await?;
         crate::local::diff(&pr.repo, &[from, head])
             .await
             .map_err(refused)
@@ -656,7 +657,7 @@ impl Forge for LocalForge {
         let Some(head) = head_sha(&pr).await? else {
             return Ok(vec![]);
         };
-        let from = git(&pr.repo, &["merge-base", &pr.base, &head]).await?;
+        let from = merge_base(&pr, Some(&head)).await?;
         commits(&pr.repo, &format!("{from}..{head}")).await
     }
 
@@ -1120,6 +1121,42 @@ mod tests {
         git(&r, &["commit", "-qam", "Change a\n\nBecause."]);
         git(&r, &["checkout", "-q", "main"]);
         r.display().to_string()
+    }
+
+    /// A merge deletes its goal's branch while the page reads the PR again: a read that found the head keeps to it.
+    #[tokio::test]
+    async fn a_merged_prs_read_outlives_its_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = repo(dir.path());
+        let at = Path::new(&path);
+        let left = git(at, &["rev-parse", "main"]);
+        git(at, &["commit", "-qm", "main moved on", "--allow-empty"]);
+        let mut pr = LocalPr {
+            repo: path.clone(),
+            number: 1,
+            head: "feature".into(),
+            base: "main".into(),
+            title: String::new(),
+            body: String::new(),
+            state: LocalPrState::Merged,
+            merged_sha: String::new(),
+            merged_ms: 0,
+            merged_by: None,
+            skipped_checks: String::new(),
+            created_ms: 0,
+            updated_ms: 0,
+        };
+        let head = head_sha(&pr).await.unwrap();
+        assert_eq!(head, Some(git(at, &["rev-parse", "feature"])));
+        git(at, &["branch", "-qD", "feature"]);
+        assert_eq!(merge_base(&pr, head.as_deref()).await.unwrap(), left);
+        assert!(merges_cleanly(&pr, head.as_deref().unwrap()).await);
+        // A read that starts after it has no code to show; an open PR says its branch is missing.
+        assert_eq!(head_sha(&pr).await.unwrap(), None);
+        let base = git(at, &["rev-parse", "main"]);
+        assert_eq!(merge_base(&pr, None).await.unwrap(), base);
+        pr.state = LocalPrState::Open;
+        assert!(head_sha(&pr).await.is_err());
     }
 
     #[tokio::test]

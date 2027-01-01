@@ -134,6 +134,8 @@ const run = (page: Page, wb: FrameLocator, name: string) =>
 	expect(async () => {
 		await page.keyboard.press('Escape');
 		await page.keyboard.press('F1');
+		// Shown before it has the focus: what is filled in then can land in the open editor.
+		await expect(wb.locator('.quick-input-widget input')).toBeFocused({ timeout: 1000 });
 		await wb.locator('.quick-input-widget input').fill(`>${name}`);
 		await wb.locator('.quick-input-list .monaco-list-row', { hasText: name }).first().click({ timeout: 1000 });
 	}).toPass({ timeout: 30_000 });

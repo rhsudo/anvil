@@ -14,6 +14,7 @@ export default defineConfig({
 	testDir: 'e2e',
 	// Each spec file starts its own server and database (e2e/anvil.ts), built once here.
 	globalSetup: './e2e/build.ts',
+	// The whole suite runs three files at once, some alone: scripts/ci-browser.sh.
 	workers: 1,
 	// Names each test that passed, in CI too (its default prints dots): the final gate reads them (proof.rs, `passed`).
 	reporter: 'list',
