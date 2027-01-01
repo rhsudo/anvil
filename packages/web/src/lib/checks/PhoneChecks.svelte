@@ -5,7 +5,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { untrack } from 'svelte';
-	import { PhoneRow, phone, press, toneText, type Tone } from '@anvil/design-system';
+	import { PhoneRow, PhoneTextField, phone, press, toneText, type Tone } from '@anvil/design-system';
 	import { noun } from '#lib/comments.svelte.ts';
 	import type { Tabbed } from '#lib/pr/tabs.svelte.ts';
 	import TopBar from '#lib/shell/TopBar.svelte';
@@ -69,6 +69,26 @@
 	{/each}
 {/snippet}
 
+<!-- A command, added or edited; an edited one is also moved and removed here. -->
+{#snippet form(label: string, at?: number)}
+	{#if tab.form}
+		<form class="border-b border-border bg-card" aria-label={label} onsubmit={press(tab.saveForm)} {@attach (el: HTMLFormElement) => el.querySelector('input')?.focus()}>
+			<PhoneTextField label="Name" placeholder="Tests" autocomplete="off" bind:value={tab.form.name} />
+			<PhoneTextField label="Command line" placeholder="just test" autocomplete="off" literal bind:value={tab.form.command} />
+			<div class="flex flex-col gap-2 p-4">
+				{#if tab.refused}<p role="alert" class={alert}>{tab.refused}</p>{/if}
+				<button type="submit" class={phone.btn('primary')} disabled={tab.acting}>Save</button>
+				<button type="button" class={phone.btn()} disabled={tab.acting} onclick={tab.closeForm}>Cancel</button>
+				{#if at !== undefined}
+					<button type="button" class={phone.btn()} disabled={tab.acting || at === 0} onclick={press(() => tab.move(at, -1))}>Move up</button>
+					<button type="button" class={phone.btn()} disabled={tab.acting || at === tab.commands.length - 1} onclick={press(() => tab.move(at, 1))}>Move down</button>
+					<button type="button" class={phone.btn('danger')} disabled={tab.acting} onclick={press(() => tab.remove(tab.commands[at]))}>Remove</button>
+				{/if}
+			</div>
+		</form>
+	{/if}
+{/snippet}
+
 {#if view.job && !check}
 	<TopBar sub="Check" back={list} />
 	<div class="flex flex-col gap-3 p-4 font-sans text-[15px]">
@@ -121,6 +141,24 @@
 				{:else}<button type="button" class={phone.btn()} disabled={tab.acting} onclick={press(tab.run)}>{checks?.stale ? 'Run again' : 'Run checks'}</button>{/if}
 			</div>
 		{/if}
+		{#if tab.setup}
+			<section aria-label={tab.setup.title} data-testid="check-commands">
+				<div class="flex flex-col gap-1 border-b border-border p-4">
+					<h2 class="font-[650]">{tab.setup.title}</h2>
+					{#each tab.setup.lines as line (line)}<p class={quiet}>{line}</p>{/each}
+				</div>
+				{#each tab.commands as c, i (c.name)}
+					{#if tab.form?.of === c.name}{@render form(`Edit ${c.name}`, i)}
+					{:else}<PhoneRow title={c.name} sub={c.command} disabled={tab.acting} onclick={() => tab.openForm(c)} />{/if}
+				{/each}
+				{#if tab.adding}{@render form('Add a command')}
+				{:else if !tab.form}
+					<div class="flex flex-col border-b border-border p-4">
+						<button type="button" class={phone.btn()} disabled={tab.acting} onclick={() => tab.openForm()}>Add command</button>
+					</div>
+				{/if}
+			</section>
+		{/if}
 		{#if tab.error}
 			<div class="flex flex-col gap-3 p-4">
 				<p role="alert" class={alert}>{tab.error}</p>
@@ -130,7 +168,7 @@
 			<p role="status" class="p-4 text-muted-foreground">Loading checks…</p>
 		{:else}
 			{#if checks.warning}<p role="status" class="p-4 pb-0 {quiet}">{checks.warning}</p>{/if}
-			{#if !listed.length && !tab.superseded.length}<p class="p-4 text-muted-foreground">{tab.none}</p>{/if}
+			{#if tab.none && !listed.length && !tab.superseded.length}<p class="p-4 text-muted-foreground">{tab.none}</p>{/if}
 			{#if failure}
 				<section class="flex flex-col gap-3 border-b border-border p-4" aria-label="What failed" data-testid="failure">
 					<div>

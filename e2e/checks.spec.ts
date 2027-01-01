@@ -172,6 +172,8 @@ test('the Checks tab lists attention first, opens a job with its steps and store
 	await expect(rows.first()).toHaveAttribute('data-check', 'job:21');
 	await expect(rows.nth(1)).toHaveAttribute('data-check', 'job:22');
 	await expect(page.getByTestId('checks')).toContainText('1 check needs attention');
+	// Saved commands are for local reviews.
+	await expect(page.getByTestId('check-commands')).toHaveCount(0);
 
 	// The first check opens: the failed step open on its log (ANSI codes stripped), the finished one closed.
 	const detail = page.getByTestId('check-detail');

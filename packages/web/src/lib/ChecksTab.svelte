@@ -2,7 +2,7 @@
 	// The Checks tab on a computer: one card per check, with its steps and their logs. Its behaviour is checks/state.svelte.ts's.
 	import { resolve } from '$app/paths';
 	import { tail } from './tail.ts';
-	import { btn, press, toneText } from '@anvil/design-system';
+	import { TextField, btn, press, toneText } from '@anvil/design-system';
 	import { Checks, about } from '#lib/checks/state.svelte.ts';
 	import type { CheckStep, PrCheck } from '../client/anvil/v1/pr_pb.ts';
 	import type { PrRef } from '#lib/review.svelte.ts';
@@ -155,6 +155,20 @@
 	</li>
 {/snippet}
 
+{#snippet form(label: string)}
+	{#if tab.form}
+		<form class="grid max-w-[560px] gap-3 py-2" aria-label={label} onsubmit={press(tab.saveForm)} {@attach (el: HTMLFormElement) => el.querySelector('input')?.focus()}>
+			<TextField label="Name" placeholder="Tests" autocomplete="off" bind:value={tab.form.name} />
+			<TextField label="Command line" placeholder="just test" autocomplete="off" bind:value={tab.form.command} />
+			{#if tab.refused}<p class="m-0 text-[13px] text-[var(--ds-danger)]" role="alert">{tab.refused}</p>{/if}
+			<div class="flex gap-2">
+				<button type="submit" class={btn('primary')} disabled={acting}>Save</button>
+				<button type="button" class={btn()} disabled={acting} onclick={tab.closeForm}>Cancel</button>
+			</div>
+		</form>
+	{/if}
+{/snippet}
+
 <div class="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="checks">
 	{#if prRef.local}
 		<div class="mb-3 flex flex-wrap items-center gap-3">
@@ -168,6 +182,38 @@
 			{#if failed && !failed.id}<p class="m-0 text-[13px] text-[var(--ds-danger)]" role="alert">{failed.why}</p>{/if}
 		</div>
 	{/if}
+	<!-- The commands and the checks scroll as one. The side padding keeps a focus ring from being cut off. -->
+	<div class="-mx-1 min-h-0 flex-1 overflow-auto overscroll-contain px-1 pb-4">
+	{#if tab.setup}
+		<section class="mb-4 text-[13px]" aria-label={tab.setup.title} data-testid="check-commands">
+			<h2 class="m-0 mb-1 text-[13px] font-semibold">{tab.setup.title}</h2>
+			{#each tab.setup.lines as line (line)}<p class="m-0 mb-1 text-muted-foreground">{line}</p>{/each}
+			{#if tab.commands.length}
+				<ol class="m-0 my-2 list-none p-0" aria-label="Saved commands">
+					{#each tab.commands as c, i (c.name)}
+						<li class="border-b py-1.5 last:border-b-0">
+							{#if tab.form?.of === c.name}{@render form(`Edit ${c.name}`)}
+							{:else}
+								<div class="flex flex-wrap items-center gap-2">
+									<span class="font-medium [overflow-wrap:anywhere]">{c.name}</span>
+									<code class="min-w-0 flex-1 font-code text-xs text-muted-foreground [overflow-wrap:anywhere]">{c.command}</code>
+									<button type="button" class={btn('ghost')} aria-label="Move {c.name} up" disabled={acting || i === 0} onclick={press(() => tab.move(i, -1))}>Move up</button>
+									<button type="button" class={btn('ghost')} aria-label="Move {c.name} down" disabled={acting || i === tab.commands.length - 1} onclick={press(() => tab.move(i, 1))}>Move down</button>
+									<button type="button" class={btn('ghost')} aria-label="Edit {c.name}" disabled={acting} onclick={() => tab.openForm(c)}>Edit</button>
+									<button type="button" class={btn('ghost')} aria-label="Remove {c.name}" disabled={acting} onclick={press(() => tab.remove(c))}>Remove</button>
+								</div>
+							{/if}
+						</li>
+					{/each}
+				</ol>
+			{/if}
+			{#if tab.adding}{@render form('Add a command')}
+			{:else if !tab.form}
+				{#if tab.refused}<p class="m-0 mb-2 text-[var(--ds-danger)]" role="alert">{tab.refused}</p>{/if}
+				<button type="button" class="{btn()} mt-1" disabled={acting} onclick={() => tab.openForm()}>Add command</button>
+			{/if}
+		</section>
+	{/if}
 	{#if error}
 		<p class="m-5 text-[13px] text-[var(--ds-danger)]" role="alert">
 			{error} <button type="button" class="underline underline-offset-3" onclick={retry}>Retry</button>
@@ -176,12 +222,9 @@
 		<p class="m-5 text-[13px] text-muted-foreground" role="status">Loading checks…</p>
 	{:else if !checks.checks.length && !checks.superseded.length}
 		{#if checks.warning}<p class="mx-5 mt-3 text-[13px] text-muted-foreground" role="status">{checks.warning}</p>{/if}
-		<p class="m-5 text-[13px] text-muted-foreground">
-			{tab.none}
-		</p>
+		{#if tab.none}<p class="m-5 text-[13px] text-muted-foreground">{tab.none}</p>{/if}
 	{:else}
 		{#if checks.warning}<p class="mx-5 mt-3 text-[13px] text-muted-foreground" role="status">{checks.warning}</p>{/if}
-		<div class="min-h-0 flex-1 overflow-auto overscroll-contain pb-4">
 			{#if checks.summary}<p class="m-0 mb-2 text-[length:var(--type-caption)] text-muted-foreground">{checks.summary}</p>{/if}
 			<!-- Failing jobs first, then running ones (the server's order). -->
 			<ul class="m-0 flex list-none flex-col gap-2 p-0" aria-label="Checks" data-testid="checks-list">
@@ -195,6 +238,6 @@
 					<ul class="m-0 mt-2 flex list-none flex-col gap-2 p-0">{#each checks.superseded as c (c.id)}{@render card(c)}{/each}</ul>
 				{/if}
 			{/if}
-		</div>
 	{/if}
+	</div>
 </div>

@@ -1412,7 +1412,8 @@ can have saved commands.
 - *Saved commands* are a name and a shell command line each, in order, per repository, in the actor's
   `local_check_commands` (migration 0107), never committed. The whole list is saved with the list it was edited from, and
   refused when that changed. They are read as a run is queued, so an edit counts from the next run. Only a page saves
-  them (`SaveCheckCommands`); no agent tool does.
+  them (`SaveCheckCommands`); no agent tool does. The Checks tab of a Local PR and of Local changes lists them, on a
+  computer and a phone; a forge's pull request never does.
 - *They run through act too:* `commands_workflow` generates one job, `Commands/run`, a step each, in one container. It
   stops at the first that fails. The file is written beside the run's clone, never in it, so runs, logs, Stop, clean-up,
   `ci_status`, `job_log` and the merge gate are the ones workflow files have. The shell is the container's `sh`, since a

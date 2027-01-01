@@ -1,12 +1,12 @@
 // The Checks tab, for both layouts: the head's jobs and commit statuses, attention first, superseded runs apart; the open
 // check's steps and its log, stored by Anvil once the job completes; running a failed job again, asking an agent to fix it, and a Local PR's checks run,
-// run again and stopped. The donor's Graph view, annotations and stacks are not ported (docs/parity.md).
+// run again and stopped, with the repository's saved commands. The donor's Graph view, annotations and stacks are not ported (docs/parity.md).
 import { ConnectError } from '@connectrpc/connect';
 import { local, pr } from '#lib/api.ts';
 import { assistant } from '#lib/mode.svelte.ts';
 import type { PrRef } from '#lib/review.svelte.ts';
 import { follow } from '#lib/stream.ts';
-import { LocalRunState, type GetChecksResponse, type GetJobLogResponse, type PrCheck } from '../../client/anvil/v1/pr_pb.ts';
+import { LocalChecksSource, LocalRunState, type CheckCommand, type GetChecksResponse, type GetJobLogResponse, type PrCheck } from '../../client/anvil/v1/pr_pb.ts';
 
 export interface ChecksOf {
 	prRef: PrRef;
@@ -21,6 +21,11 @@ export interface ChecksOf {
 	/** Told the tab's count ("5/6"), as the server words it. */
 	ontally: (tally: string) => void;
 }
+
+/** What no workflow files and no saved commands means, on the tab and as Run checks' answer. */
+const NO_CHECKS = 'No checks are set up';
+/** `failed`'s id for a save of the commands. */
+const COMMANDS = 'commands';
 
 /** Create it as the tab's component starts: it follows the checks, and the open one's log. */
 export class Checks {
@@ -37,7 +42,7 @@ export class Checks {
 	/** Run, Run again and Stop close the tab's streams while they are on their way, and follow
 	 * them afresh after. */
 	acting = $state(false);
-	/** Why the last of them failed, and the check it was for; none for a local run. */
+	/** Why the last of them failed, and the check it was for, or COMMANDS; none for a local run. */
 	failed = $state<{ id?: string; why: string }>();
 
 	/** A local review (Local changes): the folder's working tree, number 0. Its run's state comes from the server. */
@@ -58,11 +63,13 @@ export class Checks {
 	);
 	/** What the list says when it has none. */
 	readonly none = $derived.by(() =>
-		this.folder && !this.now?.headSha
-			? "No checks have run on these files yet. Run checks runs the repository's workflows on the working tree."
-			: this.folder
-				? 'No checks reported for these files.'
-				: 'No checks reported for this commit.'
+		this.now?.source === LocalChecksSource.NOTHING
+			? '' // `setup` says it.
+			: this.folder && !this.now?.headSha
+				? `No checks have run on these files yet. Run checks runs the repository's ${this.now?.source === LocalChecksSource.COMMANDS ? 'commands' : 'workflows'} on the working tree.`
+				: this.folder
+					? 'No checks reported for these files.'
+					: 'No checks reported for this commit.'
 	);
 
 	// No filters: the server lists failing checks first, then running ones (crates/core/src/pr/checks.rs).
@@ -93,6 +100,11 @@ export class Checks {
 		$effect(() => this.#log());
 		$effect(() => {
 			if (this.superseded.some((c) => c.id === this.#selected)) this.supersededOpen = true;
+		});
+		// What was typed is for one repository: it never follows the tab to another.
+		$effect(() => {
+			void this.#path;
+			this.form = undefined;
 		});
 		// A running check's duration ticks each second.
 		$effect(() => {
@@ -168,17 +180,88 @@ export class Checks {
 		}, c.id);
 
 	// A Local PR's checks are Anvil's own runs (act in containers): the reader runs them again, or stops them.
-	readonly #at = $derived.by(() => ({ path: this.prRef.local?.path ?? '', number: this.prRef.index }));
+	readonly #path = $derived.by(() => this.prRef.local?.path ?? '');
+	readonly #at = $derived.by(() => ({ path: this.#path, number: this.prRef.index }));
 	readonly run = () =>
 		this.#act(async () => {
 			const r = await local.runLocalChecks(this.#at);
-			return r.ran ? undefined : `${this.folder ? 'These files have' : 'This head has'} no workflow files (.forgejo/workflows or .github/workflows): there is nothing to run.`;
+			return r.ran ? undefined : `${NO_CHECKS}: there is nothing to run.`;
 		});
 	readonly stop = () =>
 		this.#act(async () => {
 			await local.stopLocalChecks(this.#at);
 			return undefined;
 		});
+
+	// The repository's saved commands, which run where it has no workflow files. Each save sends the whole list.
+	readonly commands = $derived.by(() => this.now?.commands ?? []);
+	/** What the commands are for here, and what else there is to set up; none on a forge's pull request. */
+	readonly setup = $derived.by(
+		() =>
+			(
+				({
+					[LocalChecksSource.WORKFLOWS]: {
+						title: 'Commands',
+						lines: ["Not used here: the repository's CI files (.forgejo/workflows or .github/workflows) run instead."]
+					},
+					[LocalChecksSource.COMMANDS]: { title: 'Commands', lines: ['They run in order in one container, and stop at the first that fails. Anvil keeps them, not the repository.'] },
+					[LocalChecksSource.NOTHING]: {
+						title: NO_CHECKS,
+						lines: [
+							'Recommended: add CI files in .forgejo/workflows or .github/workflows. They are committed with the code.',
+							'Or add a command, like just test. Anvil keeps it and runs it in a container.',
+							'Commands that need more than git, make, just, Node and Python: add a .forgejo/Dockerfile or .github/Dockerfile.'
+						]
+					}
+				}) as Partial<Record<LocalChecksSource, { title: string; lines: string[] }>>
+			)[this.now?.source ?? LocalChecksSource.UNSPECIFIED]
+	);
+	/** The command being added, or edited (`of`, its saved name), and the list it was opened on. */
+	form = $state<{ of?: string; was?: CheckCommand[]; name: string; command: string }>();
+	/** Why the last save of the commands was refused. */
+	readonly refused = $derived.by(() => (this.failed?.id === COMMANDS ? this.failed.why : ''));
+	/** The form is for a command that isn't in the list: a new one, or one removed somewhere else meanwhile. */
+	readonly adding = $derived.by(() => !!this.form && !this.commands.some((c) => c.name === this.form?.of));
+
+	readonly openForm = (c?: CheckCommand) => {
+		if (this.refused) this.failed = undefined;
+		this.form = { of: c?.name, was: this.commands, name: c?.name ?? '', command: c?.command ?? '' };
+	};
+	readonly closeForm = () => {
+		if (this.refused) this.failed = undefined;
+		this.form = undefined;
+	};
+
+	#save(was: CheckCommand[], commands: Pick<CheckCommand, 'name' | 'command'>[]) {
+		return this.#act(async () => {
+			await local.saveCheckCommands({ path: this.#path, was, commands });
+			// Until the list is read again, so the next change starts from what was saved.
+			if (this.now) this.now.commands = commands as CheckCommand[];
+			// An open form goes on that list too: moving the command being edited doesn't refuse its save.
+			if (this.form) this.form.was = undefined;
+			return undefined;
+		}, COMMANDS);
+	}
+	readonly saveForm = async () => {
+		const form = this.form;
+		if (!form) return;
+		const { of, was = this.commands } = form;
+		const typed = { name: form.name.trim(), command: form.command };
+		await this.#save(was, was.some((c) => c.name === of) ? was.map((c) => (c.name === of ? typed : c)) : [...was, typed]);
+		// Refused, it stays as typed, and the next save goes on the list that shows then.
+		if (this.refused) form.was = undefined;
+		else this.form = undefined;
+	};
+	readonly remove = async (c: CheckCommand) => {
+		await this.#save(this.commands, this.commands.filter((o) => o.name !== c.name));
+		if (!this.refused && this.form?.of === c.name) this.form = undefined;
+	};
+	/** Up (-1) or down (1) by one. */
+	readonly move = (at: number, by: -1 | 1) => {
+		const to = [...this.commands];
+		to.splice(at + by, 0, ...to.splice(at, 1));
+		return this.#save(this.commands, to);
+	};
 
 	/** How long a check or a step took, or has run until now. */
 	readonly took = ({ group, startedAt, duration }: Pick<PrCheck, 'group' | 'startedAt' | 'duration'>) => {
