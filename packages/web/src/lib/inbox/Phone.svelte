@@ -72,10 +72,11 @@
 		{:else if inbox.taggable.length}
 			<div class="flex gap-2 overflow-x-auto px-2.5 pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="group" aria-label="Tag sessions">
 				{#each inbox.taggable as s (s.id)}
-					<button type="button" class={phone.btn(s.on ? 'primary' : 'default', true)} aria-pressed={s.on} aria-label="@{s.full}" onmousedown={(e) => e.preventDefault()} onclick={() => inbox.toggleTag(s.id)}>@{s.label}</button>
+					<button type="button" class={phone.btn(s.on ? 'primary' : 'default', true)} aria-pressed={s.on} aria-disabled={s.always} aria-label="@{s.full}" title={s.title} onmousedown={(e) => e.preventDefault()} onclick={() => inbox.toggleTag(s.id)}>@{s.label}</button>
 				{/each}
 			</div>
 		{/if}
+		{#if inbox.unheard}<p class="px-4 pb-2 font-sans text-[13px] text-[var(--ds-warning)]" role="status">No session gets this reply: tag one.</p>{/if}
 		<PhoneComposer {label} bind:value={inbox.body} sending={inbox.busy} {blocked} onsend={go} />
 	</div>
 {/snippet}

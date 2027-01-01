@@ -300,6 +300,60 @@ test('composer: Send clears the text and the tags, a typed @name tags its sessio
 	}
 });
 
+test('a thread the reader started: a session that answers gets every reply, its tag shows so, and the box says when no one does', async ({ page }) => {
+	const dir = repo();
+	let session = '';
+	await setCommands(page, fake);
+	try {
+		expect((await api(page, 'LocalService/AddRepo', { path: dir })).ok()).toBe(true);
+		const r = await api(page, 'TerminalService/StartTerminal', { kind: 'claude', cwd: dir, prompt: '', purpose: 'repo' });
+		expect(r.ok()).toBe(true);
+		session = (await r.json()).session.id;
+		const name = `Repository: ${basename(dir)}`;
+		const { threadId: thread } = await (await api(page, 'InboxService/StartThread', { repo: dir, subject: 'Mine', body: 'Why?', tags: [session] })).json();
+		const messages = page.getByTestId('inbox-message');
+		const tag = page.getByRole('group', { name: 'Tag sessions' }).getByRole('button', { name: `@${name}` });
+		const unheard = page.getByText('No session gets this reply: tag one.');
+
+		// No one has answered: an untagged reply would reach no one, and the box says so until a session is tagged.
+		await page.goto(`/inbox?thread=${thread}`);
+		await expect(unheard).toBeVisible();
+		await tag.click();
+		await expect(unheard).toHaveCount(0);
+		await tag.click();
+		await expect(unheard).toBeVisible();
+		await typeIn(page, page, 'Message', `@${name} hello`);
+		await expect(unheard).toHaveCount(0);
+		await typeIn(page, page, 'Message', 'Fix it.');
+		await expect(unheard).toBeVisible();
+
+		// It answers while the thread is open: its tag turns on, and stays on.
+		const terminal = await page.context().newPage();
+		await agentCalls(terminal, session, 'inbox_send', { thread, body: 'A race.' }, 'answer: Sent: message');
+		await terminal.close();
+		await expect(messages.nth(1)).toContainText('A race.');
+		await expect(tag).toHaveAttribute('aria-pressed', 'true');
+		await expect(tag).toHaveAttribute('title', `${name} gets every reply here`);
+		await expect(unheard).toHaveCount(0);
+		// Playwright waits for an enabled button: this one says it is not.
+		await tag.click({ force: true });
+		await expect(tag).toHaveAttribute('aria-pressed', 'true');
+		await page.getByRole('button', { name: 'Send' }).click();
+		await expect(messages.nth(2)).toContainText('Fix it.');
+		await expect(messages.nth(2)).toContainText(`@${name}`);
+		await expect(tag).toHaveAttribute('aria-pressed', 'true');
+
+		// Over, it is told nothing.
+		await api(page, 'TerminalService/CancelSession', { id: session });
+		await expect(unheard).toBeVisible();
+	} finally {
+		if (session) await api(page, 'TerminalService/CancelSession', { id: session });
+		if (session) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id: session })).ok()).toBe(true);
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+		await setCommands(page, '');
+	}
+});
+
 test('close: a closed thread leaves the list and the badge, the Closed filter shows it, and writing in it brings it back', async ({ page }) => {
 	const dir = repo();
 	let session = '';

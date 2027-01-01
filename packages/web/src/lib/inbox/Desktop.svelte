@@ -278,13 +278,14 @@
 		{/if}
 		<div class="flex flex-wrap items-center gap-1" role="group" aria-label="Tag sessions">
 			{#each inbox.taggable as s (s.id)}
-				<button type="button" class={btn('ghost')} aria-pressed={s.on} aria-label="@{s.full}" title={s.name} onclick={() => inbox.toggleTag(s.id)}
+				<button type="button" class={btn('ghost')} aria-pressed={s.on} aria-disabled={s.always} aria-label="@{s.full}" title={s.title} onclick={() => inbox.toggleTag(s.id)}
 					>@{s.label}</button
 				>
 			{:else}
 				<span class="text-[12px] text-muted-foreground">No running session to tag.</span>
 			{/each}
 		</div>
+		{#if inbox.unheard}<p class="text-[12px] text-[var(--ds-warning)]" role="status">No session gets this reply: tag one.</p>{/if}
 		<button type="button" class="{btn()} self-start" disabled={inbox.busy || blocked || !inbox.body.trim()} onclick={press(go)}>{label}</button>
 	</div>
 {/snippet}

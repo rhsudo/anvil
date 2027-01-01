@@ -2424,6 +2424,76 @@ async fn a_reply_reaches_the_session_that_started_the_thread() {
     );
 }
 
+/// In a thread the reader started, their untagged reply reaches the sessions that wrote in it, while they can be reached.
+/// A session's own message there tags no one.
+#[tokio::test]
+async fn a_reply_in_a_thread_the_reader_started_reaches_who_wrote_in_it() {
+    let a = setup().await;
+    let repo = repo(&a);
+    let (x, y) = (session(&a, &repo).await, session(&a, &repo).await);
+    let start = json!({ "repo": repo, "subject": "Flaky spec", "body": "Why?", "tags": [x] });
+    let r = a.ok("InboxService/StartThread", start).await;
+    let thread = r["threadId"].as_str().unwrap().to_owned();
+    let reply = async |body: &str| {
+        let m = json!({ "threadId": thread, "body": body, "tags": [] });
+        a.ok("InboxService/SendMessage", m).await;
+    };
+    let writes = async |s: &str, body: &str| {
+        let sent = tool(
+            &a,
+            s,
+            "inbox_send",
+            json!({ "thread": thread, "body": body }),
+        )
+        .await;
+        assert!(sent.starts_with("Sent: message"), "{sent}");
+    };
+
+    reply("Anyone?").await;
+    writes(&x, "A race.").await;
+    inbox_hook(&a, &x, "PostToolUse").await;
+    reply("Fix it.").await;
+    let handed = inbox_hook(&a, &x, "PostToolUse").await.to_string();
+    assert!(handed.contains("Fix it."), "{handed}");
+    writes(&y, "I saw it too.").await;
+    writes(&x, "Fixed.").await;
+    reply("Thanks, both.").await;
+    let inbox = inbox_until(&a, |i| messages(i, &thread).len() == 7).await;
+    assert_eq!(thread_in(&inbox, &thread)["hears"], json!([x, y]));
+
+    a.ok("TerminalService/StopTerminal", json!({ "id": y }))
+        .await;
+    support::goals::session_until(&a.base, &y, |s| s["running"] != true).await;
+    reply("Still there?").await;
+    let inbox = inbox_until(&a, |i| messages(i, &thread).len() == 8).await;
+    let tagged: Vec<Vec<&str>> = messages(&inbox, &thread)
+        .iter()
+        .map(|m| {
+            let tags = m["tags"].as_array().into_iter().flatten();
+            tags.map(|t| match t["sessionId"].as_str().unwrap() {
+                id if id == x => "x",
+                id if id == y => "y",
+                other => panic!("{other}"),
+            })
+            .collect()
+        })
+        .collect();
+    let none: Vec<&str> = vec![];
+    assert_eq!(
+        tagged,
+        [
+            vec!["x"],
+            none.clone(),
+            none.clone(),
+            vec!["x"],
+            none.clone(),
+            none,
+            vec!["x", "y"],
+            vec!["x"],
+        ]
+    );
+}
+
 /// A session's info message (a report, a pick) asks the reader nothing: its thread waits on no one, in the badge,
 /// inbox_read and Since you left.
 #[tokio::test]

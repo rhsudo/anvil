@@ -30,8 +30,7 @@ export interface Draft {
 }
 
 type Event =
-	/** `tags`: a thread's own tag, the session that started it. */
-	| { type: 'OPEN'; open: Open; tags: string[] }
+	| { type: 'OPEN'; open: Open }
 	| { type: 'WRITE'; draft: Partial<Draft> }
 	/** One at a time: the buttons wait meanwhile. `then`: the draft once it is done, but for what was typed since. */
 	| { type: 'CALL'; call: () => Promise<unknown>; then?: Partial<Draft> };
@@ -83,7 +82,7 @@ export const inboxMachine = setup({
 						const key = keyOf(event.open);
 						const draft = draftOf({ drafts: context.drafts, key });
 						// A half-written text comes back with the tags it had.
-						return { id: event.open.id, key, drafts: { ...context.drafts, [key]: draft.body ? draft : { ...draft, tags: event.tags } } };
+						return { id: event.open.id, key, drafts: { ...context.drafts, [key]: draft.body ? draft : { ...draft, tags: [] } } };
 					})
 				}))
 			}

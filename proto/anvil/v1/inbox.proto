@@ -120,6 +120,9 @@ message InboxThread {
   string goal_id = 8;
   // Its notice says this pull request of the goal is ready to merge: its number, 0 for a goal's branch without one.
   optional int64 merge_pr = 9;
+  // The sessions a reply of the reader's reaches without a tag, while they can be reached: the one that started the
+  // thread, else each that wrote in it.
+  repeated string hears = 10;
 }
 
 message InboxMessage {

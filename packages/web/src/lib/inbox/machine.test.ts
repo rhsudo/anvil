@@ -9,10 +9,10 @@ const flush = () => new Promise((r) => setImmediate(r));
 /** The machine on thread `t1`, with `draft` typed. */
 function writing(draft: Partial<Draft>) {
 	const actor = createActor(inboxMachine, { input: {} }).start();
-	actor.send({ type: 'OPEN', open: { kind: 'thread', id: 't1' }, tags: ['starter'] });
+	actor.send({ type: 'OPEN', open: { kind: 'thread', id: 't1' } });
 	actor.send({ type: 'WRITE', draft });
 	const now = () => actor.getSnapshot();
-	return { actor, now, draft: () => draftOf(now().context), error: () => errorOf(now()), open: (id: string) => actor.send({ type: 'OPEN', open: { kind: 'thread', id }, tags: [`starter of ${id}`] }) };
+	return { actor, now, draft: () => draftOf(now().context), error: () => errorOf(now()), open: (id: string) => actor.send({ type: 'OPEN', open: { kind: 'thread', id } }) };
 }
 
 /** A call the test ends itself. */
@@ -43,11 +43,11 @@ void test('a failed call keeps everything typed, with its reason, and the next o
 	assert.equal(draft().body, 'Hi');
 	assert.deepEqual(draft().tags, ['s2']);
 
-	actor.send({ type: 'CALL', call: () => Promise.resolve(), then: { body: '', tags: ['starter'] } });
+	actor.send({ type: 'CALL', call: () => Promise.resolve(), then: { body: '', tags: [] } });
 	await flush();
 	assert.ok(now().matches({ call: 'idle' }));
 	assert.equal(draft().body, '');
-	assert.deepEqual(draft().tags, ['starter']);
+	assert.deepEqual(draft().tags, []);
 });
 
 void test('a sent message empties only what was sent: what was typed meanwhile stays', async () => {
@@ -80,14 +80,14 @@ void test('a half-written text stays with what it was written for, with its tags
 	const { actor, draft, open } = writing({ body: 'Half a reply', tags: ['s2'] });
 	open('t2');
 	assert.equal(draft().body, '');
-	assert.deepEqual(draft().tags, ['starter of t2']);
+	assert.deepEqual(draft().tags, []);
 	open('t1');
 	assert.equal(draft().body, 'Half a reply');
 	assert.deepEqual(draft().tags, ['s2']);
-	// With no text, the thread's own tag again.
+	// With no text, no tags either.
 	actor.send({ type: 'WRITE', draft: { body: '' } });
 	open('t1');
-	assert.deepEqual(draft().tags, ['starter of t1']);
+	assert.deepEqual(draft().tags, []);
 });
 
 void test('a call ends where it was made: another thread opened meanwhile is neither emptied nor marked', async () => {
@@ -111,7 +111,7 @@ void test('a call ends where it was made: another thread opened meanwhile is nei
 		open('t1');
 		assert.equal(error(), 'late');
 		assert.equal(draft()[typed], 'For the first');
-		actor.send({ type: 'OPEN', open: { kind: 'nothing', id: '' }, tags: [] });
+		actor.send({ type: 'OPEN', open: { kind: 'nothing', id: '' } });
 		assert.equal(error(), 'late', 'the list says it too');
 
 		open('t1');

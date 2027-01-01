@@ -212,6 +212,58 @@ test('a thread is read, answered, replied to with a tag, released, closed and re
 	await api(page, 'LocalService/RemoveRepo', { path: dir });
 });
 
+test('a thread the reader started: a session that answers gets every reply, its tag shows so, and the box says when no one does', async ({ page }) => {
+	const dir = repo();
+	await ok(page, 'LocalService/AddRepo', { path: dir });
+	await agents(page);
+	const agent = await start(page, dir, { purpose: 'repo' });
+	const { threadId: id } = await ok(page, 'InboxService/StartThread', { repo: dir, subject: 'Mine', body: 'Why?', tags: [agent] });
+	const messages = page.getByTestId('inbox-message');
+	const box = page.getByRole('textbox', { name: 'Write a reply' });
+	const send = page.getByRole('button', { name: 'Send', exact: true });
+	const tag = page.getByRole('group', { name: 'Tag sessions' }).getByRole('button');
+	const unheard = page.getByText('No session gets this reply: tag one.');
+
+	// No one has answered: an untagged reply would reach no one, and the box says so, with Send still above the keyboard.
+	await page.goto(`/inbox?thread=${id}`);
+	await box.fill('Fix it.');
+	await expect(unheard).toBeVisible();
+	await fits(page, 'a reply no one gets');
+	await keyboard(page, 300);
+	await expect
+		.poll(async () => {
+			const at = (await send.boundingBox())!;
+			return at.y + at.height;
+		})
+		.toBeLessThan(page.viewportSize()!.height - 300);
+	await expect(unheard).toBeInViewport({ ratio: 1 });
+	await keyboard(page, 0);
+	await tag.tap();
+	await expect(unheard).toHaveCount(0);
+	await tag.tap();
+	await expect(unheard).toBeVisible();
+
+	// It answers while the thread is open: its tag turns on, and the reply reaches it.
+	const computer = await page.context().newPage();
+	await computer.setViewportSize({ width: 1280, height: 720 });
+	await computer.goto(`/local/terminal?id=${encodeURIComponent(agent)}`);
+	await expect(screen(computer)).toContainText('--session-id');
+	await say(computer, `tool inbox_send ${JSON.stringify({ thread: id, body: 'A race.' })}`);
+	await expect(messages.nth(1)).toContainText('A race.');
+	await computer.close();
+	await expect(tag).toHaveAttribute('aria-pressed', 'true');
+	await expect(tag).toHaveAttribute('title', `Repository: ${basename(dir)} gets every reply here`);
+	await expect(unheard).toHaveCount(0);
+	await send.tap();
+	await expect(messages.nth(2)).toContainText('Fix it.');
+	await expect(messages.nth(2)).toContainText(`@Repository: ${basename(dir)}`);
+
+	// Over, it is told nothing.
+	await ok(page, 'TerminalService/CancelSession', { id: agent });
+	await expect(unheard).toBeVisible();
+	await api(page, 'LocalService/RemoveRepo', { path: dir });
+});
+
 test('a step is ticked with its note, and red CI is read and rerun', async ({ page }) => {
 	test.setTimeout(150_000);
 	const sessions: string[] = [];

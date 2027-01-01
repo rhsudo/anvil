@@ -32,6 +32,16 @@ export function stillShut(typing: { at: number; query: string } | null, closed: 
 	return !!typing && !!closed && typing.at === closed.at && typing.query.startsWith(closed.query);
 }
 
+/** Whether `text` names one of the sessions called `names` as the server reads it (`mentioned`, local/inbox.rs): at an @,
+ * the longest name that ends there, unless two sessions share it. */
+export const namesOne = (text: string, names: string[]) =>
+	[...text.matchAll(/@/g)].some(({ index }) => {
+		const rest = text.slice(index + 1);
+		const here = names.filter((n) => rest.startsWith(n) && !/^[\p{Alphabetic}\p{N}_./-]/u.test(rest.slice(n.length)));
+		const longest = Math.max(...here.map((n) => n.length));
+		return here.filter((n) => n.length === longest).length === 1;
+	});
+
 /** A tag chip's label: the name cut to its first 30 characters, plus the CLI when another chip has the same name. */
 export function tagLabel(name: string, cli: string, twin: boolean): string {
 	const short = name.length > 30 ? `${name.slice(0, 29).trimEnd()}…` : name;

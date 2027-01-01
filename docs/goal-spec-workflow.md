@@ -257,7 +257,7 @@ Merge · Done, a card each across the top of the goal page (a one-shot has only 
   conversation is kept: the dock says "waiting on its pull request" over its last screen. While it waits on a decision during setup or a
   group it keeps running: its tool call is open.
 - **What wakes it:** red CI, an AI review with findings, a new comment on the PR, a conflict with the base branch, and
-  an inbox message (one that tags it, a reply in a thread it started, an answer to its question). Anvil resumes its
+  an inbox message (one that tags it, a reply in a thread it started, the reader's reply in one of theirs it wrote in, an answer to its question). Anvil resumes its
   conversation and types one fixed line naming the event and the tool that reads it, never the comment or the check's
   own text. CI that passed, a review with no findings and its own comments don't wake it.
 - **A step can wait on an outside event:** `wait_for` names a pull request to merge, a branch or commit whose CI is to

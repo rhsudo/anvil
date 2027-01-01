@@ -958,6 +958,11 @@ read this repository's issues, goals and code, and change nothing in Anvil.
 - **Information only.** The tools are `inbox_read` and `inbox_send`. They write inbox rows and nothing else: no
   approve, tick, close or cancel. A tag reaches a running agent session or a goal's work session that isn't over: one at
   rest is woken, one paused hears it at its Resume (ANVIL-365); the inbox never starts a session.
+- **A conversation needs no tag.** A reply reaches the session that started the thread. In a thread the reader or Anvil
+  started, the reader's reply reaches each session that wrote in it, while it can be reached; a session's message there
+  reaches only who it tags, so agents don't wake each other. The server decides it once (`hears` in `local/inbox.rs`) and
+  sends it with the thread (`InboxThread.hears`): the reply box shows those tags as on, which can't be turned off, and
+  says so when a reply would reach no session.
 - **The cap.** After 3 agent messages in a thread since the reader last wrote, the next one is held: shown, but given
   to no one until the reader lets it through. Each later agent message is held too, until the reader writes; the
   reader's own message lets what was held through. Either way the thread stops waiting for the reader.

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mentionAt, mentionCandidates, stillShut, tagLabel } from './mentions.ts';
+import { mentionAt, mentionCandidates, namesOne, stillShut, tagLabel } from './mentions.ts';
 
 void test('an @ at the end of the text, at the start or after a space, with what follows it', () => {
 	assert.deepEqual(mentionAt('@'), { at: 0, query: '' });
@@ -53,4 +53,14 @@ void test('a tag chip shows a long name cut short, and the CLI only when two ses
 	assert.equal(tagLabel('Repository: anvil', 'pi', false), 'Repository: anvil');
 	assert.equal(tagLabel('Repository: anvil', 'pi', true), 'Repository: anvil · pi');
 	assert.equal(tagLabel('Group 1: e2e fails when run from an Anvil session: the server inherits', 'Claude Code', false), 'Group 1: e2e fails when run f…');
+});
+
+void test('a typed @name counts as the server reads it: whole, the longest, and one session\'s alone', () => {
+	const all = ['Repository: anvil', 'Setup: Login', 'Setup: Login page', 'Setup: Login page', 'Work session'];
+	assert.ok(namesOne('@Repository: anvil, look', all));
+	assert.ok(namesOne('a@b, then @Setup: Login', all));
+	assert.ok(!namesOne('@Repository: anvil2', all), 'a longer word');
+	assert.ok(!namesOne('@Setup: Login page', all), 'two sessions share it, and the shorter name is not meant');
+	assert.ok(!namesOne('Repository: anvil', all), 'no @');
+	assert.ok(!namesOne('@Work session', []));
 });

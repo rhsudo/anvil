@@ -9,7 +9,7 @@ import { page } from '$app/state';
 import { goal, inbox, issue, local } from '#lib/api.ts';
 import { inboxList } from '#lib/inbox.svelte.ts';
 import { proposals } from '#lib/issues.svelte.ts';
-import { mentionAt, mentionCandidates, reachable, stillShut, tagLabel } from '#lib/mentions.ts';
+import { mentionAt, mentionCandidates, namesOne, reachable, stillShut, tagLabel } from '#lib/mentions.ts';
 import { assistant, mode, pairAvailable } from '#lib/mode.svelte.ts';
 import { shown } from '#lib/shown.svelte.ts';
 import { keepTyped, takeTyped } from '#lib/signIn.ts';
@@ -151,10 +151,14 @@ export class Inbox {
 	readonly taggable = $derived(
 		this.#reachable.map((s) => {
 			const name = sessionName(s);
+			/** Every reply here reaches it, tagged or not (the server's rule). */
+			const always = !!this.thread?.hears.includes(s.id);
 			const twin = this.#reachable.some((o) => o.id !== s.id && sessionName(o) === name);
-			return { id: s.id, name, label: tagLabel(name, kindLabel(s.kind), twin), full: `${name}${twin ? ` · ${kindLabel(s.kind)}` : ''}`, on: this.#draft.tags.includes(s.id) };
+			return { id: s.id, name, label: tagLabel(name, kindLabel(s.kind), twin), full: `${name}${twin ? ` · ${kindLabel(s.kind)}` : ''}`, on: always || this.#draft.tags.includes(s.id), always, title: always ? `${name} gets every reply here` : name };
 		})
 	);
+	/** The reply would reach no session: none is tagged, by its chip or its name typed, and the thread has none of its own. */
+	readonly unheard = $derived(!!this.thread && sessions.loaded && !this.taggable.some((s) => s.on) && !namesOne(this.body, this.taggable.map((s) => s.name)));
 
 	// The @ list: typing @ offers the repository's running repository and goal sessions; a pick tags it.
 	readonly #typing = $derived(mentionAt(this.body));
@@ -176,7 +180,7 @@ export class Inbox {
 			const open = openOf(page.url.searchParams);
 			untrack(() => {
 				if (open.kind === this.#open.kind && open.id === this.#open.id) return;
-				this.#actor.send({ type: 'OPEN', open, tags: open.kind === 'thread' ? this.#ownTags(inboxList.threads.find((t) => t.id === open.id)) : [] });
+				this.#actor.send({ type: 'OPEN', open });
 			});
 		});
 
@@ -254,12 +258,6 @@ export class Inbox {
 		return { kind, id, query: `${kind}=${encodeURIComponent(id)}`, current: kind === this.#open.kind && id === this.#open.id, ...row };
 	}
 
-	/** A reply reaches the session that started the thread (Anvil tags it): the box shows that tag, while it runs. */
-	#ownTags(thread?: InboxThread) {
-		const starter = thread?.messages[0]?.sessionId;
-		return starter && this.#reachable.some((s) => s.id === starter) ? [starter] : [];
-	}
-
 	#write = (draft: Partial<Draft>) => this.#actor.send({ type: 'WRITE', draft });
 	get body() {
 		return this.#draft.body;
@@ -288,6 +286,7 @@ export class Inbox {
 	}
 
 	toggleTag(id: string) {
+		if (this.thread?.hears.includes(id)) return;
 		const tags = this.#draft.tags;
 		this.#write({ tags: tags.includes(id) ? tags.filter((t) => t !== id) : [...tags, id] });
 	}
@@ -331,7 +330,7 @@ export class Inbox {
 		if (!thread) return;
 		const { body, tags } = this.#draft;
 		const had = thread.messages.length;
-		await this.#call(() => inbox.sendMessage({ threadId: thread.id, body, tags }), { then: { body: '', tags: this.#ownTags(thread) }, shows: () => this.#threadOf(thread.id)?.messages.length !== had });
+		await this.#call(() => inbox.sendMessage({ threadId: thread.id, body, tags }), { then: { body: '', tags: [] }, shows: () => this.#threadOf(thread.id)?.messages.length !== had });
 	};
 
 	start = () => {

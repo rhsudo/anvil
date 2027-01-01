@@ -873,6 +873,21 @@ fn mentioned(body: &str, names: &[(String, Vec<String>)]) -> Vec<String> {
     out
 }
 
+/// The sessions the reader's reply reaches untagged, while they can be reached, from a thread's `author_session`s, oldest
+/// first: the one that started it (it asked, and waits for the answer), else each that wrote in it.
+fn hears(writers: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for id in writers.iter().filter(|id| !id.is_empty()) {
+        if !out.contains(id) {
+            out.push(id.clone());
+        }
+    }
+    if writers.first().is_some_and(|id| !id.is_empty()) {
+        out.truncate(1);
+    }
+    out
+}
+
 /// A subject as one short line, safe to type: no control characters.
 fn one_line(subject: &str) -> String {
     let line: String = subject
@@ -1224,22 +1239,23 @@ impl InboxServer {
             return Err(AppError::Invalid(format!("No thread {thread}.")));
         };
         let (contact, missing) = self.contact(&repo, &m.actor, &mut tags).await?;
-        // The session that started the thread hears every reply in it, untagged: it asked, and waits for the answer.
-        let starter: Option<String> = sqlx::query_scalar(
-            "SELECT author_session FROM inbox_messages WHERE thread_id = ? ORDER BY at_ms, rowid LIMIT 1",
+        let writers: Vec<String> = sqlx::query_scalar(
+            "SELECT author_session FROM inbox_messages WHERE thread_id = ? ORDER BY at_ms, rowid",
         )
         .bind(thread)
-        .fetch_optional(&self.pool)
-        .await?
-        .flatten();
-        if let Some(id) = starter.filter(|id| {
-            !id.is_empty()
-                && !tags.iter().any(|(t, _)| t == id)
-                && !matches!(&m.actor, Actor::Session(me) if me == id)
-        }) && self.terminals.reachable(&id).await
-        {
-            let name = self.name(&id);
-            tags.push((id, name));
+        .fetch_all(&self.pool)
+        .await?;
+        for id in hears(&writers) {
+            // Only the reader's reply reaches the sessions of a thread no session started: theirs would wake each other.
+            let told = match &m.actor {
+                Actor::Reader => true,
+                Actor::Session(me) => *me != id && writers[0] == id,
+                Actor::System(_) => writers[0] == id,
+            };
+            if told && !tags.iter().any(|(t, _)| *t == id) && self.terminals.reachable(&id).await {
+                let name = self.name(&id);
+                tags.push((id, name));
+            }
         }
         let mut tx = crate::begin(&self.pool).await?;
         let mut sent = self
@@ -1587,6 +1603,12 @@ impl InboxServer {
                     ..Default::default()
                 });
             }
+            let writers: Vec<String> = thread
+                .messages
+                .iter()
+                .map(|m| m.session_id.clone())
+                .collect();
+            thread.hears = hears(&writers);
             let ms = &thread.messages;
             // The last message that isn't held or info (it asks nothing): an agent's or Anvil's waits for the reader,
             // unless the reader released it.
