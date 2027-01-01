@@ -123,6 +123,11 @@ async function opened(page: Page, dir: string, title: string) {
 	return { path: path as string, number: number as number, href: `/local/pr?${new URLSearchParams({ path, n: String(number) })}` };
 }
 
+test("Forgejo's own folders are not a mention of Forgejo", async ({ page }) => {
+	await page.setContent('<p>Add .forgejo/workflows or a .forgejo/Dockerfile.</p><p title="Open in Forgejo">.forgejo/workflows runs on Forgejo</p><p>.forgejo/token</p>');
+	expect(await forgejoWords(page.locator('body'))).toEqual(['Open in Forgejo', '.forgejo/workflows runs on Forgejo', '.forgejo/token']);
+});
+
 test('a Local PR offers only what it can do', async ({ page }) => {
 	test.setTimeout(120_000);
 	const { dir, git } = repo();
@@ -162,6 +167,7 @@ test('a Local PR offers only what it can do', async ({ page }) => {
 	for (const tab of [/^Checks/, /^Guide/, /^Review/]) {
 		await page.getByRole('link', { name: tab }).click();
 		await expect(page).toHaveURL(/tab=/);
+		if (tab.source === '^Checks') await expect(page.getByTestId('check-commands')).toBeVisible();
 		await silent(String(tab));
 	}
 	await page.getByRole('link', { name: /^Changes/ }).click();

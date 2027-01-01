@@ -43,11 +43,13 @@ async function start(wb: FrameLocator) {
 	await wb.locator('.start-debug-action-item .codicon-debug-start').click();
 }
 const frames = (wb: FrameLocator) => wb.locator('.debug-call-stack .monaco-list-row');
+/** The call stack's row for `fn` stopped at `at` (as `main.js:6`). */
+const frameAt = (wb: FrameLocator, fn: string, at: string) => frames(wb).filter({ hasText: fn }).filter({ hasText: `${at.replace(':', '')}:` });
 /** Waits until the program is stopped in `fn` at `at` (as `main.js:6`) and can be stepped. VS Code announces a stop as it
  * makes it the active one; the call stack shows it earlier, when a step or Continue is still lost. */
 async function stoppedIn(wb: FrameLocator, fn: string, at: string) {
 	await expect(wb.locator('.monaco-alert', { hasText: 'debugging paused' }).filter({ hasText: new RegExp(`${at}$`) })).toBeAttached({ timeout: 60_000 });
-	await expect(frames(wb).filter({ hasText: fn }).filter({ hasText: `${at.replace(':', '')}:` })).toBeVisible({ timeout: 30_000 });
+	await expect(frameAt(wb, fn, at)).toBeVisible({ timeout: 30_000 });
 }
 const variable = (wb: FrameLocator, text: RegExp) => wb.locator('.debug-variables .monaco-list-row', { hasText: text });
 
@@ -173,7 +175,9 @@ test('breakpoints and watches survive a reload', async ({ page }) => {
 	await runAndDebug(wb);
 	await expect(wb.locator('.debug-breakpoints .monaco-list-row', { hasText: 'main.js' })).toBeVisible({ timeout: 90_000 });
 	await expect(watches.filter({ hasText: 'n * 100' })).toBeVisible();
-	await startTo(page, wb, 'twice', 'main.js:4');
+	// Not stoppedIn: VS Code announces the watch's value too, which can replace "debugging paused" at once.
+	await start(wb);
+	await expect(frameAt(wb, 'twice', 'main.js:4')).toBeVisible({ timeout: 60_000 });
 	await expect(watches.filter({ hasText: /n \* 100.*2000/ })).toBeVisible({ timeout: 30_000 });
 });
 

@@ -1,4 +1,5 @@
 // What a page says of Forgejo: every text, title, label and placeholder under `within`, folded parts and shadow roots too.
+// Not the paths of a repository's own CI files, which run with no Forgejo.
 import type { Locator } from '@playwright/test';
 
 export const forgejoWords = (within: Locator) =>
@@ -13,5 +14,5 @@ export const forgejoWords = (within: Locator) =>
 			node.childNodes.forEach(look);
 		};
 		roots.forEach(look);
-		return said.filter((s) => /forgejo/i.test(s));
+		return said.filter((s) => /forgejo/i.test(s.replace(/\.forgejo\/(workflows|Dockerfile)\b/g, '')));
 	});

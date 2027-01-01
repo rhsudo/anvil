@@ -149,6 +149,7 @@ test('a Local PR offers only what it can do', async ({ page }) => {
 	// Every tab, a commit's details, a comment's thread and the finish-review form.
 	for (const name of ['Checks', 'Guide', 'Review', 'Commits']) {
 		await pr(name).tap();
+		if (name === 'Checks') await expect(page.getByTestId('check-commands')).toBeVisible();
 		await silent(name);
 	}
 	await page.getByTestId('commits').getByRole('link').first().tap();
