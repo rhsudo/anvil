@@ -6,18 +6,19 @@ import { EXPLAINER_MOTION_RUNTIME } from './motion.ts';
 export function buildSvgIllustrationDocument(
   illustration: Illustration,
   token: string,
+  nonce: string,
   theme: 'light' | 'dark' = 'light'
 ) {
-  if (!/^[\w-]+$/.test(token)) throw new Error('Invalid illustration token');
+  if (![token, nonce].every((t) => /^[\w-]+$/.test(t))) throw new Error('Invalid illustration token');
   const config = JSON.stringify({ illustration, token, theme }).replace(/</g, '\\u003c');
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${token}'; style-src 'unsafe-inline'; img-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"><style>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"><style>
   :root{color-scheme:light;--paper:#fcfcfd;--ink:#242a35;--muted:#626b7b;--line:#7a8596;--accent:#345fc1;--success:#33764a;--warning:#95600c;--danger:#b33f3f}
   :root.dark{color-scheme:dark;--paper:#171a20;--ink:#e3e7ef;--muted:#a2adbf;--line:#69788f;--accent:#a6bfff;--success:#83c59c;--warning:#e9ba6e;--danger:#ef9b9b}
   *{box-sizing:border-box}html,body,#drawing{margin:0;width:100%;height:100%;overflow:hidden;background:var(--paper)}svg{display:block;width:100%;height:100%;font-family:system-ui,sans-serif}text:not([fill]){fill:var(--ink)}
   [data-entity-id],[data-relationship-id]{cursor:pointer;transition:opacity 120ms ease-out}
   .diagram-quiet text{fill:var(--muted)} .diagram-focused[data-relationship-id] [stroke]:not([stroke='none']){stroke:var(--accent)} .diagram-focused[data-relationship-id] text{fill:var(--accent)} [data-entity-id]:focus-visible,[data-relationship-id]:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
   @media(prefers-reduced-motion:reduce){[data-entity-id],[data-relationship-id]{transition:none}}
-  </style></head><body><div id="drawing"></div><script nonce="${token}">const config=${config};${EXPLAINER_MOTION_RUNTIME}${SVG_PLAYER_RUNTIME}</script></body></html>`;
+  </style></head><body><div id="drawing"></div><script nonce="${nonce}">const config=${config};${EXPLAINER_MOTION_RUNTIME}${SVG_PLAYER_RUNTIME}</script></body></html>`;
 }
 const SVG_PLAYER_RUNTIME = String.raw`
 (()=>{

@@ -164,13 +164,13 @@ void test('keys go as bytes, the size as text, and closing ends the view, all wi
 	assert.equal(socket.readyState, WebSocket.CLOSED);
 });
 
-void test('two pages in one window start their ids apart, within what a u64 and a JS number both hold', () => {
+void test('a reloaded page and the one before start their ids apart, within what a u64 and a JS number both hold', () => {
 	const ids = new Set(Array.from({ length: 50 }, firstId));
 	assert.equal(ids.size, 50);
 	for (const id of ids) assert.ok(Number.isSafeInteger(id) && id >= 0);
 });
 
-void test("bytes from another window (the iframe's parent runs the app's callbacks) are bytes", () => {
+void test("bytes made in another realm are bytes", () => {
 	const theirs = runInNewContext('new ArrayBuffer(2)') as ArrayBuffer;
 	assert.equal(theirs instanceof ArrayBuffer, false);
 	assert.equal(isBytes(theirs), true);

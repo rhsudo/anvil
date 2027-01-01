@@ -2,7 +2,7 @@
  * its document while it draws, before anything can sanitize them, so each diagram is drawn in a sandboxed frame of its
  * own (frame.ts), one at a time. */
 import DOMPurify from 'dompurify';
-import { framePage } from './frame.ts';
+import { framePage, scriptNonce } from './frame.ts';
 
 let pending: Promise<unknown> = Promise.resolve();
 
@@ -28,7 +28,7 @@ const DRAW = String.raw`
 
 async function draw(chart: string, config: object): Promise<string> {
 	const { default: library } = await import('mermaid/dist/mermaid.min.js?raw');
-	const nonce = crypto.randomUUID();
+	const nonce = scriptNonce();
 	const script = (code: string) => `<script nonce="${nonce}">${code}</script>`;
 	const inputs = JSON.stringify({ chart, config }).replaceAll('<', '\\u003c');
 	const frame = document.createElement('iframe');

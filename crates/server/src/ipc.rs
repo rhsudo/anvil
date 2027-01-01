@@ -115,7 +115,12 @@ async fn respond(router: Router, request: Request, sink: &mut impl FnMut(Frame) 
     let mut builder = http::Request::builder()
         .method(request.method.as_str())
         .uri(request.path.as_str());
-    for (name, value) in &request.headers {
+    // Only what Connect sends. `Host` and the app's mark, below, are never the page's to name.
+    let connects = |name: &str| {
+        let name = name.to_ascii_lowercase();
+        name == "content-type" || name.starts_with("connect-")
+    };
+    for (name, value) in request.headers.iter().filter(|(name, _)| connects(name)) {
         builder = builder.header(name.as_str(), value.as_str());
     }
     let mut req = match builder.body(Body::from(request.body)) {

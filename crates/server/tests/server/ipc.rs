@@ -448,3 +448,42 @@ async fn terminal_a_session_that_is_not_running_is_refused() {
     }
     assert!(rx.recv().await.is_none());
 }
+
+/// The app sends what Connect does; anything else a page names stops here (docs/decisions.md, "The app reaches the API
+/// over IPC").
+#[tokio::test]
+async fn only_connects_own_headers_reach_the_router() {
+    let echo = axum::Router::new().route(
+        "/api/x",
+        axum::routing::post(|headers: axum::http::HeaderMap| async move {
+            let mut names: Vec<_> = headers.keys().map(|k| k.to_string()).collect();
+            names.sort();
+            names.join(" ")
+        }),
+    );
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let named = [
+        "Content-Type",
+        "Connect-Protocol-Version",
+        "connect-timeout-ms",
+        "cookie",
+        "origin",
+        "x-forwarded-proto",
+        "host",
+    ];
+    Ipc::new(echo).fetch(
+        1,
+        Request {
+            method: "POST".into(),
+            path: "/api/x".into(),
+            headers: named.map(|n| (n.into(), "1".into())).into(),
+            body: vec![],
+        },
+        move |frame| tx.send(frame).is_ok(),
+    );
+    assert_eq!(head(&mut rx).await, 200);
+    assert_eq!(
+        chunk(&mut rx).await,
+        "connect-protocol-version connect-timeout-ms content-type host"
+    );
+}

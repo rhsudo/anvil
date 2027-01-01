@@ -16,8 +16,7 @@ type Invoke = (cmd: string, args: Record<string, unknown>) => Promise<unknown>;
 type NewChannel = new () => { onmessage: (message: Message) => void };
 
 /**
- * A body chunk. Not `instanceof ArrayBuffer`: in the Workbench sub-tab's iframe the app's callbacks run in the parent
- * window, whose `ArrayBuffer` is another one.
+ * A body chunk. Not `instanceof ArrayBuffer`, which is false for a buffer made in another realm.
  */
 export function isBytes(message: unknown): message is ArrayBuffer {
 	return Object.prototype.toString.call(message) === '[object ArrayBuffer]';
@@ -29,8 +28,8 @@ export function inTauri(): boolean {
 }
 
 /**
- * Where a page's call and view ids start. The app keeps one id space per window, and the Workbench sub-tab's iframe is
- * a second page in it: counting from 0, each page would reuse the other's ids, and the app stops the older call.
+ * Where a page's call and view ids start. The app keeps one id space per window, and a reloaded page is a new page in
+ * it: counting from 0, it would reuse the ids of the page before, whose late cancels and closes would end its calls.
  */
 export function firstId(): number {
 	return crypto.getRandomValues(new Uint32Array(1))[0] * 2 ** 20;

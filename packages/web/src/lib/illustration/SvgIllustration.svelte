@@ -5,6 +5,7 @@
 	// donor's xyflow explorer canvas (pan and zoom over the drawing); the drawing selects its own parts.
 	import type { Evidence, Illustration } from '../../client/anvil/v1/guide_pb.ts';
 	import { btn, SelectField } from '@anvil/design-system';
+	import { scriptNonce } from '#lib/diagrams/frame.ts';
 	import { buildSvgIllustrationDocument } from './document.ts';
 	import { diagramFocus } from './exploration.ts';
 	import DiagramInspector from './DiagramInspector.svelte';
@@ -28,7 +29,7 @@
 	const doc = $derived.by(() => {
 		void reload;
 		const token = crypto.randomUUID();
-		return { token, html: buildSvgIllustrationDocument($state.snapshot(illustration), token, dark() ? 'dark' : 'light') };
+		return { token, html: buildSvgIllustrationDocument($state.snapshot(illustration), token, scriptNonce(), dark() ? 'dark' : 'light') };
 	});
 	const selected = $derived(illustration.scenarios[scenario]);
 	const frame = $derived(selected.frames[index]);

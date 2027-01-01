@@ -76,6 +76,7 @@ Anvil is for one person, on that person's machine. It listens on this machine on
 - **A browser that hasn't signed in**, on this Mac or on your Tailscale network. It gets the password page and nothing else. A tab whose sign-in ended keeps what was half typed in it (a reply, a comment) in its own `sessionStorage` until the next sign-in there, never a password.
 - **Any other website you have open.** A request must come from Anvil's own page, by its address, or it is refused.
 - **Other users of this Mac.** They can reach the address, and need the password.
+- **Another page or script in the Anvil app's window.** The window runs only the scripts Anvil was built with, and Tauri answers only the app's own page, not a page framed in it (`docs/decisions.md`, "The app's window has a content policy").
 
 **What each secret protects:**
 
@@ -101,6 +102,7 @@ Anvil is for one person, on that person's machine. It listens on this machine on
 **Risks that stay:**
 
 - **A password can be copied or guessed.** There is no second factor. After 3 wrong tries each next one waits, up to 5 minutes, but a short password is still a weak one: use **Generate**.
+- **A script that did get into the app's window could do all that Anvil can**, terminals included: they ask for no token there. It could also send what it reads to another host, inside an image's address, since the window may show images from any web address (your forge's is a setting).
 - **Whoever signs in has a full terminal as you.** They can read, change and delete whatever you can.
 - **A signed-in browser can change a repository's saved commands**, which then run by themselves on each new commit of
   an open Local PR. They, and a Dockerfile's build, run only in containers, with none of your sign-ins, keys or

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { Illustration } from '../../client/anvil/v1/guide_pb.ts';
+import { scriptNonce } from '../diagrams/frame.ts';
 import { buildSvgIllustrationDocument } from './document.ts';
 import { diagramFocus } from './exploration.ts';
 import type { Exploration } from '../../client/anvil/v1/guide_pb.ts';
@@ -22,11 +23,28 @@ const sample = generated.find((e) => e.id === 'queue')!.slide.svgIllustration;
 void test('model markup is serialized inertly into a sandbox document', () => {
 	const hostile = structuredClone(sample);
 	hostile.title = '</script><script>alert(1)</script>';
-	const html = buildSvgIllustrationDocument(hostile, 'test-token');
+	const html = buildSvgIllustrationDocument(hostile, 'test-token', 'test-nonce');
 	assert.ok(!html.includes(hostile.title));
 	assert.match(html, /connect-src 'none'/);
-	assert.match(html, /script-src 'nonce-test-token'/);
-	assert.throws(() => buildSvgIllustrationDocument(sample, 'bad"token'));
+	assert.match(html, /script-src 'nonce-test-nonce'/);
+	assert.match(html, /<script nonce="test-nonce">/);
+	assert.throws(() => buildSvgIllustrationDocument(sample, 'bad"token', 'n'));
+	assert.throws(() => buildSvgIllustrationDocument(sample, 't', 'bad"nonce'));
+});
+
+void test("a frame's scripts take the app's nonce, and in a browser a new one each", () => {
+	const g = globalThis as { document?: unknown };
+	const page = (nonce: string) => (g.document = { querySelector: () => ({ nonce }) });
+	try {
+		page('1234567890');
+		assert.equal(scriptNonce(), '1234567890');
+		page('__TAURI_SCRIPT_NONCE__');
+		const first = scriptNonce();
+		assert.match(first, /^[0-9a-f-]{36}$/);
+		assert.notEqual(scriptNonce(), first);
+	} finally {
+		delete g.document;
+	}
 });
 
 void test('focus follows only the selection and its direct relationships', () => {
