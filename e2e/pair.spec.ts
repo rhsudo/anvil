@@ -6,6 +6,7 @@ import { expect, streamsOverHttp, test } from './anvil.ts';
 import { choose, combobox } from './combobox.ts';
 import { editorText, typeIn } from './editor.ts';
 import { api, repo } from './goal.ts';
+import { longAnswer } from './long-answer.ts';
 import type { Page, Route } from '@playwright/test';
 
 const dock = (page: Page) => page.getByTestId('repo-side-panel');
@@ -289,4 +290,65 @@ test('Pair is hidden in Quiet, with its switcher and split menu entries, and ret
 		await api(page, 'LocalService/RemoveRepo', { path });
 		await api(page, 'SettingsService/SetMode', { mode: 'MODE_ASSISTANT' });
 	}
+});
+
+/** A new repository's Pair, open. */
+async function openPair(page: Page) {
+	await pairModel(page, 'local/fast');
+	const path = await addRepo(page, repo());
+	await page.goto(`/sessions?pair=${encodeURIComponent(path)}`);
+	await expect(pane(page)).toContainText('Ask pi anything', { timeout: 20_000 });
+}
+
+test('a long answer stays in view as its thinking folds and its sources show', async ({ page }) => {
+	test.setTimeout(120_000);
+	await longAnswer(page, pane(page), () => openPair(page), (text) => ask(page, text));
+});
+
+test('a lost stream: the answer pi saved still shows once Pair\'s turn ends', async ({ page }) => {
+	test.setTimeout(90_000);
+	let streams = 0;
+	await page.routeWebSocket(/AgentService\/WatchChat/, (ws) => {
+		const server = ws.connectToServer();
+		if (++streams > 1) return;
+		// From the first tool result on, only the sign that the connection is alive comes through.
+		let lost = false;
+		server.onMessage((m) => {
+			lost ||= typeof m !== 'string' && m.includes('"toolResult"');
+			if (!lost || typeof m === 'string') ws.send(m);
+		});
+	});
+	await openPair(page);
+	await ask(page, 'Tell me replay-long');
+	await expect(pane(page).getByTestId('answer').locator('strong').last()).toHaveText('last', { timeout: 40_000 });
+	await expect(pane(page).getByTestId('tool')).toHaveCount(5);
+	await expect(pane(page).getByRole('button', { name: 'Send', exact: true })).toBeVisible();
+	expect(streams).toBe(2);
+});
+
+test('a stopped or failed answer is not read again, and keeps saying so', async ({ page }) => {
+	test.setTimeout(90_000);
+	let streams = 0;
+	await page.routeWebSocket(/AgentService\/WatchChat/, (ws) => {
+		streams++;
+		ws.connectToServer();
+	});
+	await openPair(page);
+	await ask(page, 'Explain it slow-reply:3000');
+	await pane(page).getByRole('button', { name: 'Stop', exact: true }).click();
+	const stopped = pane(page).getByText('Answer stopped.');
+	await expect(stopped).toBeVisible({ timeout: 15_000 });
+	const before = streams;
+	// A page that lost an answer reads it again after a second.
+	await page.waitForTimeout(2500);
+	expect(streams).toBe(before);
+	await expect(stopped).toBeVisible();
+
+	await ask(page, 'exit 1');
+	const failed = pane(page).getByRole('alert').filter({ hasText: 'Answer interrupted.' });
+	await expect(failed).toBeVisible({ timeout: 15_000 });
+	const then = streams;
+	await page.waitForTimeout(2500);
+	expect(streams).toBe(then);
+	await expect(failed).toBeVisible();
 });

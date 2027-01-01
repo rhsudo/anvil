@@ -445,7 +445,7 @@ test('every sessions screen fits three phone sizes', async ({ page }) => {
 	await expect(pair.getByText('Answer stopped.')).toBeVisible({ timeout: 15_000 });
 	const link = `https://example.com/${long}`;
 	const turns = [{ id: 'a', role: 'PAIR_ROLE_PAIR', text: 'So.', state: 'PAIR_TURN_STATE_DONE', sources: [{ url: link, title: long }] }];
-	await stubPair(page, turns);
+	await stubPair(page, () => turns);
 	await page.reload();
 	await pair.getByText('Sources (1)').tap();
 	await fits(page, "an answer's sources");

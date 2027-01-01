@@ -52,7 +52,7 @@
 		{#each pair.errors as error, i (i)}<p role="alert" class={alert}>{error}</p>{/each}
 		{#if opened}
 			{#key opened.key}
-				<PhoneChat label="Ask about your code" chatId={opened.chatId} onsend={pair.ask} onstop={pair.stop} onrunning={pair.onrunning}>
+				<PhoneChat label="Ask about your code" chatId={opened.chatId} onsend={pair.ask} onstop={pair.stop} onrunning={pair.onrunning} answered={done?.id}>
 					{#snippet after()}
 						{#if done?.sources.length}
 							<details class="flex-none border-t border-border" data-testid="pair-sources">

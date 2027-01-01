@@ -20,10 +20,14 @@ export interface ChatOptions {
 	onstop?: () => Promise<void>;
 	/** Told each time pi starts or ends a reply. */
 	onrunning?: (running: boolean) => void;
+	/** The caller's id of the last answer that ended well: a chat without it a moment later lost it, and is read again. */
+	answered?: string;
 }
 
 const REWATCH_TRIES = 5;
 const REWATCH_MS = 300;
+/** The chat's own stream says the end at about the same time: a healthy one has by then. */
+const LOST_MS = 1000;
 
 /** One chat: create it as its component starts. */
 export class ChatRun {
@@ -36,6 +40,7 @@ export class ChatRun {
 	sending = $state<{ id: number; text: string; state: 'pending' | 'failed'; error: string }[]>([]);
 	readonly running = $derived(this.chat?.running ?? false);
 	readonly #options: () => ChatOptions;
+	readonly #answered = $derived.by(() => this.#options().answered);
 	#next = 0;
 	#unwatch = () => {};
 
@@ -45,6 +50,12 @@ export class ChatRun {
 		this.draft = draftFor(name);
 		$effect(() => keepDraft(name, this.draft));
 		$effect(() => this.#options().onrunning?.(this.running));
+		$effect(() => {
+			// Once per answer: only its id is tracked.
+			if (!this.#answered) return;
+			const look = setTimeout(() => this.#lost && this.watch(), LOST_MS);
+			return () => clearTimeout(look);
+		});
 		onMount(() => {
 			this.watch();
 			const back = onReturn(() => this.watchError && this.watch());
@@ -53,6 +64,11 @@ export class ChatRun {
 				this.#unwatch();
 			};
 		});
+	}
+
+	/** It says it still runs, stopped watching, or ends without an answer. */
+	get #lost() {
+		return !!this.watchError || (!!this.chat && (this.running || !this.chat.turns.at(-1)?.html));
 	}
 
 	watch = () => {

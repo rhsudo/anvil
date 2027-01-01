@@ -17,8 +17,8 @@ export const start = async (page: Page, cwd: string, session: object) => (await 
 export const title = (page: Page) => page.locator('header').getByRole('heading', { level: 1 });
 export const back = (page: Page) => page.getByRole('link', { name: 'Back', exact: true });
 
-/** Pair's stream answers with these turns, whichever the repository. */
-export async function stubPair(page: Page, turns: object[]) {
+/** Pair's stream answers with these turns (as they are when it is asked), whichever the repository. */
+export async function stubPair(page: Page, turns: () => { state: string }[]) {
 	// As Connect frames a server stream: a flag, the length, the message.
 	const frame = (flag: number, body: object) => {
 		const json = Buffer.from(JSON.stringify(body));
@@ -28,9 +28,11 @@ export async function stubPair(page: Page, turns: object[]) {
 		return Buffer.concat([head, json]);
 	};
 	await streamsOverHttp(page);
-	await page.route('**/anvil.v1.PairService/WatchPair', (r) =>
-		r.fulfill({ contentType: 'application/connect+json', body: Buffer.concat([frame(0, { turns, running: false, error: '' }), frame(2, {})]) })
-	);
+	await page.route('**/anvil.v1.PairService/WatchPair', (r) => {
+		const now = turns();
+		const running = now.some((t) => t.state === 'PAIR_TURN_STATE_RUNNING');
+		return r.fulfill({ contentType: 'application/connect+json', body: Buffer.concat([frame(0, { turns: now, running, error: '' }), frame(2, {})]) });
+	});
 }
 
 /** Runs `what` with a computer's window: a terminal can be typed in there. */

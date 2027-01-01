@@ -35,12 +35,13 @@
 		{#each pair.errors as error, i (i)}<Banner tone="danger" icon="alert">{error}</Banner>{/each}
 		{#if opened}
 			{#key opened.key}
-				<ChatView chatId={opened.chatId} onsend={pair.ask} onstop={pair.stop} onrunning={pair.onrunning}>
+				<ChatView chatId={opened.chatId} onsend={pair.ask} onstop={pair.stop} onrunning={pair.onrunning} answered={done?.id}>
 					{#snippet after()}
 						{#if done?.sources.length}
 							<section class="flex flex-none flex-col gap-1" aria-label="Sources" data-testid="pair-sources">
 								<h4 class="m-0 text-[12px] font-medium text-muted-foreground">Sources</h4>
-								<ol class="m-0 flex list-none flex-col gap-1 p-0">
+								<!-- A few at a time: the conversation keeps its room in a short console. -->
+								<ol class="m-0 flex max-h-24 list-none flex-col gap-1 overflow-y-auto p-0">
 									{#each done.sources as source, i (i)}
 										<li class="flex min-w-0 flex-col">
 											<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- a cited page on the web, outside Anvil -->

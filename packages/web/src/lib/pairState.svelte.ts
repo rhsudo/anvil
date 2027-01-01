@@ -59,29 +59,47 @@ export function errorMessage(e: unknown): string {
 }
 
 /**
- * Reads one repository's Pair snapshot once: its turns/running/error replace the projection, it is marked loaded and
- * streamError clears. The WatchPair stream is held only for its first message: the pane's live view is the pi chat's
- * stream. Returns whether an answer runs; a failure sets streamError.
+ * Reads one repository's Pair snapshot: its turns/running/error replace the projection, it is marked loaded and
+ * streamError clears. The WatchPair stream is held until `done(running)` holds (default: its first message) or `signal`
+ * ends it. Returns whether an answer runs; a failure sets streamError.
  */
-export async function readPair(repo: string, client: PairClient): Promise<boolean> {
+export async function readPair(
+	repo: string,
+	client: PairClient,
+	done: (running: boolean) => boolean = () => true,
+	signal?: AbortSignal
+): Promise<boolean> {
 	const state = ensurePair(repo);
 	const abort = new AbortController();
+	const ends = signal ? AbortSignal.any([abort.signal, signal]) : abort.signal;
+	let heard = false;
 	try {
-		for await (const snap of client.watchPair({ path: repo }, { signal: abort.signal })) {
+		for await (const snap of client.watchPair({ path: repo }, { signal: ends })) {
+			heard = true;
 			state.turns = snap.turns;
 			state.running = snap.running;
 			state.error = snap.error;
 			state.loaded = true;
 			state.streamError = '';
-			return snap.running;
+			if (done(snap.running)) return snap.running;
 		}
-		state.streamError = 'Pair sent no conversation.';
+		if (!heard) state.streamError = 'Pair sent no conversation.';
 	} catch (e) {
-		state.streamError = errorMessage(e);
+		if (!signal?.aborted) state.streamError = errorMessage(e);
 	} finally {
 		abort.abort();
 	}
 	return state.running;
+}
+
+/** Holds WatchPair until no answer runs, so its end is known whatever the chat's own stream lost; a stream that broke is
+ * asked for again, `ms` later. */
+export async function followPair(repo: string, client: PairClient, signal: AbortSignal, ms = 300): Promise<void> {
+	while (!signal.aborted) {
+		const running = await readPair(repo, client, (r) => !r, signal);
+		if (!running && !pairFor(repo).streamError) return;
+		await new Promise((r) => setTimeout(r, ms));
+	}
 }
 
 /** Reads the snapshot until `done(running)` holds (default: no answer runs), at most `tries` times, `ms` apart. */

@@ -119,6 +119,32 @@ void test('settlePair reads until no answer runs, and stops after its tries', as
 	assert.equal(busy.calls.watch.length, 3);
 });
 
+void test('followPair holds the stream until the answer ends, and asks again when it breaks', async () => {
+	state.resetPairState();
+	const client = fakeClient(function* (_path, n) {
+		yield snap([turn('a1', 2, '', 2)], true);
+		if (n === 0) throw new Error('connection refused');
+		if (n === 1) return;
+		yield snap([turn('a1', 2, 'half', 2)], true);
+		yield snap([turn('a1', 2, 'done')]);
+	});
+	await state.followPair('r', client, new AbortController().signal, 1);
+	assert.equal(client.calls.watch.length, 3, 'one stream from then on, not one per snapshot');
+	assert.equal(state.pairFor('r').turns[0].text, 'done');
+	assert.equal(state.pairFor('r').streamError, '');
+});
+
+void test('followPair goes on when the first read fails, and ends with its page', async () => {
+	state.resetPairState();
+	const gone = new AbortController();
+	const client = fakeClient((_path, n) => {
+		if (n === 2) gone.abort();
+		throw new Error('offline');
+	});
+	await state.followPair('r', client, gone.signal, 1);
+	assert.equal(client.calls.watch.length, 3);
+});
+
 void test('askPair passes attachments and records refusals in actionError', async () => {
 	state.resetPairState();
 	const attachment = { path: 'src/a.rs', startLine: 1, endLine: 2, text: 'fn a() {}' } as unknown as Attachment;

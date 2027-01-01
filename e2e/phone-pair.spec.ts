@@ -6,6 +6,7 @@ import { basename } from 'node:path';
 import { showsNoAi } from './ai-free.ts';
 import { expect, test } from './anvil.ts';
 import { repo } from './goal.ts';
+import { endInView, longAnswer } from './long-answer.ts';
 import { back, ok, onComputer, stubPair, title } from './phone.ts';
 
 test.use({ ...devices['iPhone 15'] });
@@ -126,7 +127,7 @@ test('Pair answers on the phone and can be stopped, cleared and given a model', 
 		{ id: 'r1', role: 'PAIR_ROLE_READER', text: 'How?', state: 'PAIR_TURN_STATE_DONE' },
 		{ id: 'a1', role: 'PAIR_ROLE_PAIR', text: 'So.', state: 'PAIR_TURN_STATE_DONE', sources: [{ url: 'https://doc.rust-lang.org/', title: 'Rust documentation' }] }
 	];
-	await stubPair(page, turns);
+	await stubPair(page, () => turns);
 	await page.reload();
 	await pane(page).getByText('Sources (1)').tap();
 	await expect(pane(page).getByRole('link', { name: 'Rust documentation' })).toHaveAttribute('href', 'https://doc.rust-lang.org/');
@@ -145,6 +146,30 @@ test('Pair answers on the phone and can be stopped, cleared and given a model', 
 	await page.getByRole('button', { name: 'Try again' }).tap();
 	await expect(box(page)).toBeVisible();
 	await expect(pane(page).getByRole('alert')).toHaveCount(0);
+});
+
+/** A new repository's Pair, open. */
+async function openPair(page: Page) {
+	await ok(page, 'SettingsService/UpdateSettings', { settings: { pair: { model: 'local/fast', thinking: 'low', maxSearches: 3, maxFetches: 3 } } });
+	const { path } = await ok(page, 'LocalService/AddRepo', { path: repo() });
+	await page.goto(`/sessions?pair=${encodeURIComponent(path)}`);
+	await expect(pane(page)).toContainText('Ask pi anything', { timeout: 20_000 });
+}
+
+test('a long answer stays in view on the phone as its thinking folds and its sources show', async ({ page }) => {
+	test.setTimeout(120_000);
+	await longAnswer(page, pane(page), () => openPair(page), (text) => ask(page, text));
+});
+
+test('five short answers in a row each end in view', async ({ page }) => {
+	test.setTimeout(120_000);
+	await openPair(page);
+	for (let n = 1; n <= 5; n++) {
+		await ask(page, `Question ${n} replay-tool`);
+		await expect(answers(page)).toHaveCount(n, { timeout: 20_000 });
+		await expect(pane(page).getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0);
+		await endInView(pane(page), `answer ${n}`);
+	}
 });
 
 test('a web search gives links without any AI', async ({ page }) => {

@@ -168,6 +168,34 @@ async function takeIn(text, delay) {
 		process.stderr.write('model endpoint refused the request\n');
 		process.exit(1);
 	}
+	// A long run as a real one goes: five tool steps, a 40 KB result, then a long Markdown answer after much thinking.
+	if (text.includes('replay-long')) {
+		const upd = (assistantMessageEvent) => send({ type: 'message_update', assistantMessageEvent });
+		const say = async (kind, t) => { for (let i = 0; i < t.length; i += 20) { upd({ type: `${kind}_delta`, contentIndex: 0, delta: t.slice(i, i + 20) }); await sleep(8); } };
+		const think = (n) => 'Weighing what the page says about it. '.repeat(Math.ceil(n / 38)).slice(0, n);
+		for (const [i, size] of [2188, 8101, 7873, 3144, 40045].entries()) {
+			const toolCall = { type: 'toolCall', id: `c${i}`, name: i % 2 ? 'web_fetch' : 'web_search', arguments: { url: `https://example.org/${i}` } };
+			const thinking = think(400);
+			await say('thinking', thinking);
+			upd({ type: 'toolcall_end', contentIndex: 1, toolCall });
+			const m = { role: 'assistant', content: [{ type: 'thinking', thinking }, toolCall], stopReason: 'toolUse' };
+			send({ type: 'message_end', message: m }); keep(m);
+			const result = 'page text '.repeat(size / 10);
+			send({ type: 'tool_execution_end', toolCallId: toolCall.id, toolName: toolCall.name, result: { content: [{ type: 'text', text: result }] }, isError: false });
+			const r = { role: 'toolResult', toolCallId: toolCall.id, content: [{ type: 'text', text: result }] };
+			send({ type: 'message_end', message: r }); keep(r);
+			await sleep(150);
+		}
+		const thinking = think(1749);
+		await say('thinking', thinking);
+		const answer = '**First.** Opening words.\n\n' + Array.from({ length: 9 }, (_, i) => `**Point ${i}** ([page ${i}](https://example.org/${i}), fetched): ${'some words about it and more of them; '.repeat(5)}`).join('\n\n') + '\n\nThe very **last** words.';
+		await say('text', answer);
+		await sleep(2000);
+		upd({ type: 'text_end', contentIndex: 1, content: answer });
+		const m = { role: 'assistant', content: [{ type: 'thinking', thinking }, { type: 'text', text: answer }], stopReason: 'stop' };
+		send({ type: 'message_end', message: m }); keep(m);
+		return;
+	}
 	if (process.env.ANVIL_PAIR_TOKEN && !text.includes('replay-tool')) {
 		const { answer, calls } = pairScript();
 		for (const [i, call] of calls.entries()) {

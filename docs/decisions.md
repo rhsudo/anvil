@@ -1591,6 +1591,14 @@ web citations. Its server lives in `crates/server/src/ai/pair.rs` (`PairActor`),
   chat, renames the saved session `<file>.cleared-<ms>` (never deleted) and deletes the repository's turns, so the next
   open starts a fresh session with a new token. Both refuse a change while an answer runs. The pane has no archive
   search; `SearchArchive` stays on the server for `buf breaking`.
+- *The conversation keeps its end in view* (`packages/web/src/lib/tail.ts`, check logs too). It follows new content and
+  every size change of the list or its turns: as an answer ends, its thinking folds and its sources take room below. Only
+  the reader pauses it, by scrolling up or opening a block; a position the browser lowers because the content shrank is
+  not theirs. While paused, "Jump to the answer" goes back to the end, and so does sending a message.
+- *A saved answer reaches the page whatever the live stream lost.* The page holds `WatchPair` while an answer runs. A
+  second after Pair's turn is `Done`, a chat that still runs, stopped watching or ends without an answer is watched
+  again, once per answer: a fresh `WatchChat` starts with pi's saved history. A `Stopped` or `Error` turn is never read
+  again: it has no answer, and the page would lose what it said of its end.
 
 ## The three modes: Assistant, Pair and Quiet
 

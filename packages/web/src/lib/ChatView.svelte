@@ -10,9 +10,9 @@
 	import Editor from './Editor.svelte';
 
 	/** `readonly`: no message box (a finished AI review's run, shown as it went). `after`: shown below the transcript. */
-	let { chatId, model = '', readonly = false, onsend, onstop, onrunning, after }: ChatOptions & { readonly?: boolean; after?: Snippet } = $props();
+	let { chatId, model = '', readonly = false, onsend, onstop, onrunning, answered, after }: ChatOptions & { readonly?: boolean; after?: Snippet } = $props();
 
-	const run = new ChatRun(() => ({ chatId, model, onsend, onstop, onrunning }));
+	const run = new ChatRun(() => ({ chatId, model, onsend, onstop, onrunning, answered }));
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col gap-3">

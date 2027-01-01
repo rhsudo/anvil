@@ -5,7 +5,7 @@ import { PairRole, PairTurnState } from '../client/anvil/v1/pair_pb.ts';
 import { ai, loadAi } from './ai.svelte.ts';
 import { pair } from './api.ts';
 import { pairAvailable } from './mode.svelte.ts';
-import { askPair, clearPair, openPairChat, pairFor, readPair, settlePair, stopPair } from './pairState.svelte.ts';
+import { askPair, clearPair, followPair, openPairChat, pairFor, readPair, settlePair, stopPair } from './pairState.svelte.ts';
 
 /** One repository's Pair: create it as its component starts, one per repository (`{#key}`), so a late answer can't reach another's. */
 export class PairChat {
@@ -16,6 +16,9 @@ export class PairChat {
 	/** pi is writing a reply in the chat. */
 	#chatRunning = $state(false);
 	#opens = 0;
+	/** Ends as the page goes. */
+	#gone = new AbortController();
+	#following?: AbortController;
 	readonly state = $derived.by(() => pairFor(this.repo));
 	readonly busy = $derived(this.#chatRunning || this.state.running || this.state.asking);
 	readonly #answer = $derived(this.state.turns.findLast((t) => t.role === PairRole.PAIR));
@@ -30,7 +33,9 @@ export class PairChat {
 	constructor(readonly repo: string) {
 		$effect(() => {
 			if (!pairAvailable() || !this.repo) return;
+			const gone = (this.#gone = new AbortController());
 			untrack(this.start);
+			return () => gone.abort();
 		});
 	}
 
@@ -68,7 +73,8 @@ export class PairChat {
 	ask = async (text: string) => {
 		await askPair(this.repo, text, [], pair, this.model);
 		if (this.state.actionError) return false;
-		// Until pi starts (then its end reads the answer), or the answer ended before it did (a refusal to start).
+		void this.#follow();
+		// Until pi starts, or the answer ended before it did (a refusal to start).
 		await settlePair(this.repo, pair, (running) => !running || this.#chatRunning);
 		return true;
 	};
@@ -78,10 +84,18 @@ export class PairChat {
 		await settlePair(this.repo, pair);
 	};
 
-	/** pi started or ended a reply: once it ends, Pair's answer turn (its sources) is read. */
+	/** pi started or ended a reply, also one found running as the page opens. */
 	onrunning = (running: boolean) => {
-		const ended = untrack(() => this.#chatRunning) && !running;
 		this.#chatRunning = running;
-		if (ended) void settlePair(this.repo, pair);
+		if (running) void this.#follow();
+	};
+
+	/** Reads Pair's turns until its answer ends, and its sources with it. */
+	#follow = async () => {
+		const gone = this.#gone;
+		if (this.#following === gone) return;
+		this.#following = gone;
+		await followPair(this.repo, pair, gone.signal);
+		if (this.#following === gone) this.#following = undefined;
 	};
 }
