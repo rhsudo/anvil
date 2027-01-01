@@ -1024,8 +1024,6 @@ impl Forge for LocalForge {
         head_sha: &str,
     ) -> Result<String, ForgeError> {
         let pr = self.get(repo, number).await?;
-        let event = ReviewEvent::from_forgejo(plan.event)
-            .ok_or_else(|| no(&format!("Unknown review event {}.", plan.event)))?;
         let comments: Vec<Value> = plan
             .comments
             .iter()
@@ -1038,7 +1036,7 @@ impl Forge for LocalForge {
             .send(prs::AddReview {
                 repo: pr.repo.clone(),
                 number,
-                event,
+                event: plan.event,
                 body: plan.body.clone(),
                 comments: Value::Array(comments),
                 head_sha: head_sha.into(),
@@ -1231,7 +1229,7 @@ mod tests {
         assert!(f.write(&key, 1, merge()).await.is_err());
 
         let plan = ReviewPlan {
-            event: ReviewEvent::Approve.forgejo(),
+            event: ReviewEvent::Approve,
             body: "Good.".into(),
             comments: vec![],
             folded: 0,

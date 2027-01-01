@@ -153,7 +153,7 @@ fn a_review_sends_drafts_inline_and_folds_the_rest_into_its_body() {
         &lines(),
     )
     .unwrap();
-    assert_eq!(r.event, "COMMENT");
+    assert_eq!(r.event, ReviewEvent::Comment);
     assert_eq!(r.comments.len(), 1);
     assert_eq!(r.comments[0].body, "Inline");
     assert_eq!(r.folded, 2);
@@ -198,7 +198,7 @@ fn a_review_needs_words_unless_it_approves_and_the_author_only_comments() {
         plan_review(ReviewEvent::Approve, "", &[], "head", &p, &l)
             .unwrap()
             .event,
-        "APPROVED"
+        ReviewEvent::Approve
     );
     // Comments alone are enough.
     assert!(

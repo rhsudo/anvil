@@ -514,7 +514,7 @@ impl HandleCall<Comments> for PrActor {
                         c.body = ranged(start_line, line, &c.body);
                     }
                     let plan = anvil_core::pr::review_write::ReviewPlan {
-                        event: ReviewEvent::Comment.forgejo(),
+                        event: ReviewEvent::Comment,
                         body: String::new(),
                         comments: vec![c],
                         folded: 0,

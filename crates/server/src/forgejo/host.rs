@@ -1171,7 +1171,7 @@ pub async fn create_review(
     let (owner, name) = split(repo);
     let options = CreatePullReviewOptions {
         body: Some(plan.body.clone()),
-        event: Some(plan.event.into()),
+        event: Some(plan.event.forgejo().into()),
         commit_id: Some(head_sha.into()),
         comments: Some(
             plan.comments

@@ -63,7 +63,7 @@ pub struct PlannedComment {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewPlan {
-    pub event: &'static str,
+    pub event: ReviewEvent,
     pub body: String,
     pub comments: Vec<PlannedComment>,
     /// Drafts written into the body because their line is not in the current diff.
@@ -186,7 +186,7 @@ pub fn plan_review(
         text += &notes.join("\n\n");
     }
     Ok(ReviewPlan {
-        event: event.forgejo(),
+        event,
         body: text.trim_start().to_string(),
         comments: inline
             .iter()
