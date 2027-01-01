@@ -233,3 +233,41 @@ test('a web search gives links without any AI', async ({ page }) => {
 	await expect(turns).toHaveCount(5);
 	await expect(input).toHaveValue('half a thought');
 });
+
+test("a pasted address and a result's Read here open the page on the phone", async ({ page }) => {
+	const wide = `<table><tbody><tr>${'<td>a wide cell</td>'.repeat(30)}</tr></tbody></table><pre><code>${'x'.repeat(600)}</code></pre><p>${'y'.repeat(600)}</p>`;
+	const html = `<p>The first line.</p>${wide}${'<p>More of it.</p>'.repeat(80)}<p>The last line.</p>`;
+	const opened: string[] = [];
+	await page.route('**/anvil.v1.SearchService/Fetch', (r) => {
+		const { url } = r.request().postDataJSON() as { url: string };
+		opened.push(url);
+		return r.fulfill({ json: { page: { title: 'T'.repeat(200), url: `${url}?${'q'.repeat(200)}`, markdown: 'text', html } } });
+	});
+	const results = Array.from({ length: 30 }, (_, i) => ({ title: `Result ${i + 1}`, url: `https://example.com/${i + 1}`, snippet: 'What it says.', engines: ['ENGINE_BING'] }));
+	await page.route('**/anvil.v1.SearchService/Search', (r) => r.fulfill({ json: { results, answered: ['ENGINE_BING'], benched: [] } }));
+	const turns = page.getByTestId('turn');
+	const send = async (text: string) => {
+		await page.getByRole('textbox', { name: 'Search the web' }).fill(text);
+		await page.getByRole('button', { name: 'Send', exact: true }).tap();
+	};
+	/** The last turn is the page, from its top, no wider than the screen. */
+	const reads = async () => {
+		const shown = turns.last().getByTestId('fetched-page');
+		await expect(shown.getByText('The first line.')).toBeInViewport();
+		await expect(shown.getByText('The last line.')).not.toBeInViewport();
+		const over = await page.getByTestId('search-pane').evaluate((pane) => [pane, ...pane.querySelectorAll('ol, li, article'), document.documentElement].map((e) => e.scrollWidth - e.clientWidth));
+		expect(Math.max(...over)).toBeLessThanOrEqual(0);
+	};
+
+	await page.goto('/sessions?search');
+	await send('guides');
+	const read = turns.first().getByRole('button', { name: 'Read here' }).first();
+	expect((await read.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+	await read.tap();
+	await reads();
+	await send('https://site.example/guide');
+	await expect(turns).toHaveCount(3);
+	await reads();
+	expect((await turns.last().getByRole('button', { name: 'Copy as Markdown' }).boundingBox())!.height).toBeGreaterThanOrEqual(44);
+	expect(opened).toEqual(['https://example.com/1', 'https://site.example/guide']);
+});

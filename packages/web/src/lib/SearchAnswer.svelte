@@ -1,9 +1,21 @@
 <script lang="ts">
-	import { Banner, EmptyState, Spinner, tag } from '@anvil/design-system';
+	import { Banner, btn, EmptyState, Spinner, tag } from '@anvil/design-system';
 	import { BenchReason, Engine } from '../client/anvil/v1/search_pb.ts';
 	import type { SearchAnswerState } from './searchState.svelte.ts';
 
-	let { query, answer }: { query: string; answer: SearchAnswerState } = $props();
+	let {
+		query,
+		answer,
+		busy,
+		onread
+	}: {
+		query: string;
+		answer: SearchAnswerState;
+		/** An answer is on its way: nothing else can be asked. */
+		busy: boolean;
+		/** Opens a result's page in the pane. */
+		onread: (url: string) => void;
+	} = $props();
 
 	function engineLabel(engine: Engine | string | number): string {
 		switch (engine) {
@@ -77,6 +89,7 @@
 							{/each}
 						</div>
 					{/if}
+					<button type="button" class="{btn()} mt-1 self-start" disabled={busy} aria-label="Read here: {result.title || result.url}" onclick={() => onread(result.url)}>Read here</button>
 				</li>
 			{/each}
 		</ul>

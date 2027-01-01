@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { EmptyState } from '@anvil/design-system';
 	import ConversationView from './ConversationView.svelte';
+	import FetchedPage from './FetchedPage.svelte';
 	import SearchAnswer from './SearchAnswer.svelte';
 	import { Searches, type SearchTurn } from './searchState.svelte.ts';
 
@@ -18,7 +19,7 @@
 		bind:draft={searches.draft}
 		label="Search history"
 		inputLabel="Search the web"
-		placeholder="Ask a question"
+		placeholder="Ask a question or paste a link"
 		submitLabel="Search"
 		onsubmit={searches.ask}
 	>
@@ -29,11 +30,15 @@
 				>
 					{turn.query}
 				</p>
-				<SearchAnswer query={turn.query} answer={turn.answer} />
+				{#if turn.kind === 'page'}
+					<FetchedPage url={turn.query} answer={turn.answer} />
+				{:else}
+					<SearchAnswer query={turn.query} answer={turn.answer} busy={searches.loading} onread={searches.ask} />
+				{/if}
 			</div>
 		{/snippet}
 		{#snippet empty()}
-			<EmptyState title="Search the web" text="Ask a question to get links from the search engines." />
+			<EmptyState title="Search the web" text="Ask a question to get links from the search engines, or paste a link to read that page here." />
 		{/snippet}
 	</ConversationView>
 </section>

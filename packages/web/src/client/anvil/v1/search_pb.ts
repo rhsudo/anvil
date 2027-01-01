@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/search.proto.
  */
 export const file_anvil_v1_search: GenFile = /*@__PURE__*/
-  fileDesc("ChVhbnZpbC92MS9zZWFyY2gucHJvdG8SCGFudmlsLnYxIh4KDVNlYXJjaFJlcXVlc3QSDQoFcXVlcnkYASABKAkiXgoMU2VhcmNoUmVzdWx0Eg0KBXRpdGxlGAEgASgJEgsKA3VybBgCIAEoCRIPCgdzbmlwcGV0GAMgASgJEiEKB2VuZ2luZXMYBCADKA4yEC5hbnZpbC52MS5FbmdpbmUibwoNQmVuY2hlZEVuZ2luZRIgCgZlbmdpbmUYASABKA4yEC5hbnZpbC52MS5FbmdpbmUSJQoGcmVhc29uGAIgASgOMhUuYW52aWwudjEuQmVuY2hSZWFzb24SFQoNcmV0cnlfc2Vjb25kcxgDIAEoDSKHAQoOU2VhcmNoUmVzcG9uc2USJwoHcmVzdWx0cxgBIAMoCzIWLmFudmlsLnYxLlNlYXJjaFJlc3VsdBIiCghhbnN3ZXJlZBgCIAMoDjIQLmFudmlsLnYxLkVuZ2luZRIoCgdiZW5jaGVkGAMgAygLMhcuYW52aWwudjEuQmVuY2hlZEVuZ2luZSpdCgZFbmdpbmUSFgoSRU5HSU5FX1VOU1BFQ0lGSUVEEAASDwoLRU5HSU5FX0JJTkcQARITCg9FTkdJTkVfUklHSFREQU8QAhIVChFFTkdJTkVfRFVDS0RVQ0tHTxADKpwBCgtCZW5jaFJlYXNvbhIcChhCRU5DSF9SRUFTT05fVU5TUEVDSUZJRUQQABIYChRCRU5DSF9SRUFTT05fQ0FQVENIQRABEhgKFEJFTkNIX1JFQVNPTl9SRUZVU0VEEAISHQoZQkVOQ0hfUkVBU09OX1JBVEVfTElNSVRFRBADEhwKGEJFTkNIX1JFQVNPTl9VTlJFQUNIQUJMRRAEMkwKDVNlYXJjaFNlcnZpY2USOwoGU2VhcmNoEhcuYW52aWwudjEuU2VhcmNoUmVxdWVzdBoYLmFudmlsLnYxLlNlYXJjaFJlc3BvbnNlYgZwcm90bzM");
+  fileDesc("ChVhbnZpbC92MS9zZWFyY2gucHJvdG8SCGFudmlsLnYxIh4KDVNlYXJjaFJlcXVlc3QSDQoFcXVlcnkYASABKAkiXgoMU2VhcmNoUmVzdWx0Eg0KBXRpdGxlGAEgASgJEgsKA3VybBgCIAEoCRIPCgdzbmlwcGV0GAMgASgJEiEKB2VuZ2luZXMYBCADKA4yEC5hbnZpbC52MS5FbmdpbmUibwoNQmVuY2hlZEVuZ2luZRIgCgZlbmdpbmUYASABKA4yEC5hbnZpbC52MS5FbmdpbmUSJQoGcmVhc29uGAIgASgOMhUuYW52aWwudjEuQmVuY2hSZWFzb24SFQoNcmV0cnlfc2Vjb25kcxgDIAEoDSKHAQoOU2VhcmNoUmVzcG9uc2USJwoHcmVzdWx0cxgBIAMoCzIWLmFudmlsLnYxLlNlYXJjaFJlc3VsdBIiCghhbnN3ZXJlZBgCIAMoDjIQLmFudmlsLnYxLkVuZ2luZRIoCgdiZW5jaGVkGAMgAygLMhcuYW52aWwudjEuQmVuY2hlZEVuZ2luZSIbCgxGZXRjaFJlcXVlc3QSCwoDdXJsGAEgASgJIlcKC0ZldGNoZWRQYWdlEg0KBXRpdGxlGAEgASgJEgsKA3VybBgCIAEoCRIQCghtYXJrZG93bhgDIAEoCRIMCgRodG1sGAQgASgJEgwKBHRoaW4YBSABKAgiTQoMRmV0Y2hGYWlsdXJlEiwKBnJlYXNvbhgBIAEoDjIcLmFudmlsLnYxLkZldGNoRmFpbHVyZVJlYXNvbhIPCgdtZXNzYWdlGAIgASgJImwKDUZldGNoUmVzcG9uc2USJQoEcGFnZRgBIAEoCzIVLmFudmlsLnYxLkZldGNoZWRQYWdlSAASKQoHZmFpbHVyZRgCIAEoCzIWLmFudmlsLnYxLkZldGNoRmFpbHVyZUgAQgkKB291dGNvbWUqXQoGRW5naW5lEhYKEkVOR0lORV9VTlNQRUNJRklFRBAAEg8KC0VOR0lORV9CSU5HEAESEwoPRU5HSU5FX1JJR0hUREFPEAISFQoRRU5HSU5FX0RVQ0tEVUNLR08QAyqcAQoLQmVuY2hSZWFzb24SHAoYQkVOQ0hfUkVBU09OX1VOU1BFQ0lGSUVEEAASGAoUQkVOQ0hfUkVBU09OX0NBUFRDSEEQARIYChRCRU5DSF9SRUFTT05fUkVGVVNFRBACEh0KGUJFTkNIX1JFQVNPTl9SQVRFX0xJTUlURUQQAxIcChhCRU5DSF9SRUFTT05fVU5SRUFDSEFCTEUQBCrnAwoSRmV0Y2hGYWlsdXJlUmVhc29uEiQKIEZFVENIX0ZBSUxVUkVfUkVBU09OX1VOU1BFQ0lGSUVEEAASJAogRkVUQ0hfRkFJTFVSRV9SRUFTT05fSU5WQUxJRF9VUkwQARIrCidGRVRDSF9GQUlMVVJFX1JFQVNPTl9VTlNVUFBPUlRFRF9TQ0hFTUUQAhIlCiFGRVRDSF9GQUlMVVJFX1JFQVNPTl9SRUZVU0VEX0hPU1QQAxIoCiRGRVRDSF9GQUlMVVJFX1JFQVNPTl9SRUZVU0VEX0FERFJFU1MQBBInCiNGRVRDSF9GQUlMVVJFX1JFQVNPTl9SRVNPTFZFX0ZBSUxFRBAFEisKJ0ZFVENIX0ZBSUxVUkVfUkVBU09OX1RPT19NQU5ZX1JFRElSRUNUUxAGEiAKHEZFVENIX0ZBSUxVUkVfUkVBU09OX1RJTUVPVVQQBxIiCh5GRVRDSF9GQUlMVVJFX1JFQVNPTl9UT09fTEFSR0UQCBIhCh1GRVRDSF9GQUlMVVJFX1JFQVNPTl9OT1RfVEVYVBAJEiQKIEZFVENIX0ZBSUxVUkVfUkVBU09OX0hUVFBfU1RBVFVTEAoSIgoeRkVUQ0hfRkFJTFVSRV9SRUFTT05fVFJBTlNQT1JUEAsyhgEKDVNlYXJjaFNlcnZpY2USOwoGU2VhcmNoEhcuYW52aWwudjEuU2VhcmNoUmVxdWVzdBoYLmFudmlsLnYxLlNlYXJjaFJlc3BvbnNlEjgKBUZldGNoEhYuYW52aWwudjEuRmV0Y2hSZXF1ZXN0GhcuYW52aWwudjEuRmV0Y2hSZXNwb25zZWIGcHJvdG8z");
 
 /**
  * @generated from message anvil.v1.SearchRequest
@@ -124,6 +124,119 @@ export const SearchResponseSchema: GenMessage<SearchResponse> = /*@__PURE__*/
   messageDesc(file_anvil_v1_search, 3);
 
 /**
+ * @generated from message anvil.v1.FetchRequest
+ */
+export type FetchRequest = Message<"anvil.v1.FetchRequest"> & {
+  /**
+   * @generated from field: string url = 1;
+   */
+  url: string;
+};
+
+/**
+ * Describes the message anvil.v1.FetchRequest.
+ * Use `create(FetchRequestSchema)` to create a new message.
+ */
+export const FetchRequestSchema: GenMessage<FetchRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_search, 4);
+
+/**
+ * @generated from message anvil.v1.FetchedPage
+ */
+export type FetchedPage = Message<"anvil.v1.FetchedPage"> & {
+  /**
+   * @generated from field: string title = 1;
+   */
+  title: string;
+
+  /**
+   * after redirects
+   *
+   * @generated from field: string url = 2;
+   */
+  url: string;
+
+  /**
+   * @generated from field: string markdown = 3;
+   */
+  markdown: string;
+
+  /**
+   * the Markdown, sanitized; its pictures are links
+   *
+   * @generated from field: string html = 4;
+   */
+  html: string;
+
+  /**
+   * almost no text, and a script: the page may need its scripts
+   *
+   * @generated from field: bool thin = 5;
+   */
+  thin: boolean;
+};
+
+/**
+ * Describes the message anvil.v1.FetchedPage.
+ * Use `create(FetchedPageSchema)` to create a new message.
+ */
+export const FetchedPageSchema: GenMessage<FetchedPage> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_search, 5);
+
+/**
+ * @generated from message anvil.v1.FetchFailure
+ */
+export type FetchFailure = Message<"anvil.v1.FetchFailure"> & {
+  /**
+   * @generated from field: anvil.v1.FetchFailureReason reason = 1;
+   */
+  reason: FetchFailureReason;
+
+  /**
+   * one plain line for the reader
+   *
+   * @generated from field: string message = 2;
+   */
+  message: string;
+};
+
+/**
+ * Describes the message anvil.v1.FetchFailure.
+ * Use `create(FetchFailureSchema)` to create a new message.
+ */
+export const FetchFailureSchema: GenMessage<FetchFailure> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_search, 6);
+
+/**
+ * @generated from message anvil.v1.FetchResponse
+ */
+export type FetchResponse = Message<"anvil.v1.FetchResponse"> & {
+  /**
+   * @generated from oneof anvil.v1.FetchResponse.outcome
+   */
+  outcome: {
+    /**
+     * @generated from field: anvil.v1.FetchedPage page = 1;
+     */
+    value: FetchedPage;
+    case: "page";
+  } | {
+    /**
+     * @generated from field: anvil.v1.FetchFailure failure = 2;
+     */
+    value: FetchFailure;
+    case: "failure";
+  } | { case: undefined; value?: undefined };
+};
+
+/**
+ * Describes the message anvil.v1.FetchResponse.
+ * Use `create(FetchResponseSchema)` to create a new message.
+ */
+export const FetchResponseSchema: GenMessage<FetchResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_search, 7);
+
+/**
  * A search engine in the built-in starting set.
  *
  * @generated from enum anvil.v1.Engine
@@ -195,6 +308,79 @@ export const BenchReasonSchema: GenEnum<BenchReason> = /*@__PURE__*/
   enumDesc(file_anvil_v1_search, 1);
 
 /**
+ * Why a page couldn't be opened.
+ *
+ * @generated from enum anvil.v1.FetchFailureReason
+ */
+export enum FetchFailureReason {
+  /**
+   * @generated from enum value: FETCH_FAILURE_REASON_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: FETCH_FAILURE_REASON_INVALID_URL = 1;
+   */
+  INVALID_URL = 1,
+
+  /**
+   * @generated from enum value: FETCH_FAILURE_REASON_UNSUPPORTED_SCHEME = 2;
+   */
+  UNSUPPORTED_SCHEME = 2,
+
+  /**
+   * @generated from enum value: FETCH_FAILURE_REASON_REFUSED_HOST = 3;
+   */
+  REFUSED_HOST = 3,
+
+  /**
+   * @generated from enum value: FETCH_FAILURE_REASON_REFUSED_ADDRESS = 4;
+   */
+  REFUSED_ADDRESS = 4,
+
+  /**
+   * @generated from enum value: FETCH_FAILURE_REASON_RESOLVE_FAILED = 5;
+   */
+  RESOLVE_FAILED = 5,
+
+  /**
+   * @generated from enum value: FETCH_FAILURE_REASON_TOO_MANY_REDIRECTS = 6;
+   */
+  TOO_MANY_REDIRECTS = 6,
+
+  /**
+   * @generated from enum value: FETCH_FAILURE_REASON_TIMEOUT = 7;
+   */
+  TIMEOUT = 7,
+
+  /**
+   * @generated from enum value: FETCH_FAILURE_REASON_TOO_LARGE = 8;
+   */
+  TOO_LARGE = 8,
+
+  /**
+   * @generated from enum value: FETCH_FAILURE_REASON_NOT_TEXT = 9;
+   */
+  NOT_TEXT = 9,
+
+  /**
+   * @generated from enum value: FETCH_FAILURE_REASON_HTTP_STATUS = 10;
+   */
+  HTTP_STATUS = 10,
+
+  /**
+   * @generated from enum value: FETCH_FAILURE_REASON_TRANSPORT = 11;
+   */
+  TRANSPORT = 11,
+}
+
+/**
+ * Describes the enum anvil.v1.FetchFailureReason.
+ */
+export const FetchFailureReasonSchema: GenEnum<FetchFailureReason> = /*@__PURE__*/
+  enumDesc(file_anvil_v1_search, 2);
+
+/**
  * The built-in web search: plain HTTP requests to the ported engines, merged by agreement and position.
  *
  * @generated from service anvil.v1.SearchService
@@ -209,6 +395,16 @@ export const SearchService: GenService<{
     methodKind: "unary";
     input: typeof SearchRequestSchema;
     output: typeof SearchResponseSchema;
+  },
+  /**
+   * Opens one web page as text, under the guard that refuses this machine and its network. No model is asked.
+   *
+   * @generated from rpc anvil.v1.SearchService.Fetch
+   */
+  fetch: {
+    methodKind: "unary";
+    input: typeof FetchRequestSchema;
+    output: typeof FetchResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_anvil_v1_search, 0);

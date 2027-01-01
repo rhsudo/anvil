@@ -8,7 +8,7 @@
 //! Dropped: "stack readiness does not infer merge eligibility from checks or approval counts" (27): stacks and merge
 //! readiness are not part of the Summary.
 
-use anvil_core::markdown::{Links, render};
+use anvil_core::markdown::{Links, render, render_page};
 use regex::Regex;
 
 fn links() -> Links {
@@ -383,4 +383,48 @@ fn a_links_title_never_breaks_its_attributes() {
         html.contains(r#"<a title=" href=" href="https://git.example/rh/anvil/src/commit/abc123/x onmouseover=alert(1) y" target="_blank" rel="noopener noreferrer">"#),
         "{html}"
     );
+}
+
+#[test]
+fn a_pages_addresses_resolve_against_the_page() {
+    let page = "https://site.example/docs/guide?v=2".parse().unwrap();
+    let links = |markdown: &str| {
+        let html = render_page(markdown, &page, 3);
+        assert!(!html.contains("<img"), "{markdown}: {html}");
+        let href = Regex::new(r#"<a href="([^"]*)" target="_blank""#).unwrap();
+        assert_eq!(
+            href.find_iter(&html).count(),
+            html.matches("<a ").count(),
+            "{html}"
+        );
+        href.captures_iter(&html)
+            .map(|c| c[1].to_string())
+            .collect::<Vec<_>>()
+    };
+    for (markdown, to) in [
+        ("[a](next)", "https://site.example/docs/next"),
+        ("[a](../up#x)", "https://site.example/up#x"),
+        ("[a](/local)", "https://site.example/local"),
+        ("[a](?v=3)", "https://site.example/docs/guide?v=3"),
+        ("[a](#part)", "https://site.example/docs/guide?v=2#part"),
+        ("[a](//cdn.example/x)", "https://cdn.example/x"),
+        ("[a](https://other.example/)", "https://other.example/"),
+        ("<a href=\"/raw\">a</a>", "https://site.example/raw"),
+        ("![p](p.png)", "https://site.example/docs/p.png"),
+        ("![p](/p.png)", "https://site.example/p.png"),
+        ("![p](//cdn.example/p.png)", "https://cdn.example/p.png"),
+        (
+            "<img src=\"p.png\" alt=\"p\">",
+            "https://site.example/docs/p.png",
+        ),
+        ("[![p](p.png)](next)", "https://site.example/docs/next"),
+    ] {
+        assert_eq!(links(markdown), [to], "{markdown}");
+    }
+    let html = render_page(
+        "[a](javascript:alert(1)) <a href=\"java\tscript:x\">b</a>",
+        &page,
+        3,
+    );
+    assert!(!html.contains("script:"), "{html}");
 }

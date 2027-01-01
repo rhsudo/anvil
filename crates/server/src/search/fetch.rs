@@ -5,10 +5,10 @@ use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::time::Duration;
 
-use anvil_core::search::{ExtractedPage, extract_markdown, is_refused_host, is_refused_ip};
+use anvil_core::search::{ContentKind, ExtractedPage, is_refused_host, is_refused_ip, read_page};
 use futures::StreamExt;
 use reqwest::Url;
-use reqwest::header::LOCATION;
+use reqwest::header::{CONTENT_TYPE, LOCATION};
 use reqwest::redirect::Policy;
 use url::Host;
 
@@ -30,6 +30,7 @@ pub enum FetchError {
     TooManyRedirects,
     Timeout,
     TooLarge,
+    NotText,
     HttpStatus(u16),
     Transport,
 }
@@ -45,17 +46,19 @@ impl std::fmt::Display for FetchError {
             FetchError::TooManyRedirects => f.write_str("too many redirects"),
             FetchError::Timeout => f.write_str("the fetch timed out"),
             FetchError::TooLarge => f.write_str("the page is too large"),
+            FetchError::NotText => f.write_str("this file isn't text"),
             FetchError::HttpStatus(status) => write!(f, "HTTP {status}"),
             FetchError::Transport => f.write_str("the request failed"),
         }
     }
 }
 
-/// The first page's HTML and the final URL after redirects.
+/// The reply's text (HTML unless `kind` says otherwise) and the final URL after redirects.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FetchedHtml {
     pub url: String,
     pub html: String,
+    pub kind: ContentKind,
 }
 
 /// One HTTP hop's reply, with the decompressed body. The transport enforces the byte cap while streaming.
@@ -63,6 +66,8 @@ pub struct FetchedHtml {
 pub struct TransportResponse {
     pub status: u16,
     pub location: Option<String>,
+    pub content_type: Option<String>,
+    /// Left empty when nothing would read it: an error's, or a file that isn't text.
     pub body: Vec<u8>,
 }
 
@@ -112,10 +117,10 @@ impl<R: Resolver, T: Transport> FetchClient<R, T> {
             .map_err(|_| FetchError::Timeout)?
     }
 
-    /// Fetches the page under the guard and extracts its main content as Markdown.
+    /// Fetches the page under the guard and reads it as Markdown.
     pub async fn fetch(&self, url: &str) -> Result<ExtractedPage, FetchError> {
         let fetched = self.fetch_html(url).await?;
-        Ok(extract_markdown(&fetched.html, &fetched.url))
+        Ok(read_page(fetched.kind, &fetched.html, &fetched.url))
     }
 
     async fn fetch_html_inner(&self, input: &str) -> Result<FetchedHtml, FetchError> {
@@ -138,6 +143,8 @@ impl<R: Resolver, T: Transport> FetchClient<R, T> {
             if !(200..300).contains(&response.status) {
                 return Err(FetchError::HttpStatus(response.status));
             }
+            let kind = ContentKind::of(response.content_type.as_deref(), current.path())
+                .ok_or(FetchError::NotText)?;
             if response.body.len() > FETCH_MAX_BYTES {
                 return Err(FetchError::TooLarge);
             }
@@ -145,6 +152,7 @@ impl<R: Resolver, T: Transport> FetchClient<R, T> {
             return Ok(FetchedHtml {
                 url: current.to_string(),
                 html,
+                kind,
             });
         }
     }
@@ -250,14 +258,17 @@ impl Transport for ReqwestTransport {
             let client = builder.build().map_err(|_| FetchError::Transport)?;
             let response = client.get(url).send().await.map_err(map_reqwest_error)?;
             let status = response.status().as_u16();
-            let location = response
-                .headers()
-                .get(LOCATION)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned);
+            let header = |name| {
+                let value = response.headers().get(name)?;
+                value.to_str().ok().map(str::to_owned)
+            };
+            let location = header(LOCATION);
+            let content_type = header(CONTENT_TYPE);
+            let read = (200..300).contains(&status)
+                && ContentKind::of(content_type.as_deref(), response.url().path()).is_some();
             let mut stream = response.bytes_stream();
             let mut body = Vec::new();
-            while let Some(chunk) = stream.next().await {
+            while read && let Some(chunk) = stream.next().await {
                 let chunk = chunk.map_err(map_reqwest_error)?;
                 if body.len() + chunk.len() > FETCH_MAX_BYTES {
                     return Err(FetchError::TooLarge);
@@ -267,6 +278,7 @@ impl Transport for ReqwestTransport {
             Ok(TransportResponse {
                 status,
                 location,
+                content_type,
                 body,
             })
         })

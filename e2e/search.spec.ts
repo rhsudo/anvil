@@ -6,6 +6,7 @@ import { api, repo } from './goal.ts';
 import type { Page, Route } from '@playwright/test';
 
 const SEARCH = '**/api/anvil.v1.SearchService/Search';
+const FETCH = '**/api/anvil.v1.SearchService/Fetch';
 const dock = (page: Page) => page.getByTestId('repo-side-panel');
 const pane = (page: Page) => page.getByTestId('search-pane');
 const input = (page: Page) => pane(page).getByLabel('Search the web');
@@ -19,6 +20,29 @@ function queryOf(route: Route): string {
 		return '';
 	}
 }
+
+/** Stubs both calls and keeps what each was asked: a search gives 40 results, an address the page `pages` has for it. */
+async function stub(page: Page, pages: Record<string, object>) {
+	const asked = { searched: [] as string[], opened: [] as string[] };
+	const results = Array.from({ length: 40 }, (_, i) => ({ title: `Result ${i + 1}`, url: `https://example.com/${i + 1}`, snippet: 'What it says.', engines: ['ENGINE_BING'] }));
+	await page.route(SEARCH, (route) => {
+		asked.searched.push(queryOf(route));
+		return route.fulfill({ json: { results, answered: ['ENGINE_BING'], benched: [] } });
+	});
+	await page.route(FETCH, (route) => {
+		const { url } = route.request().postDataJSON() as { url: string };
+		asked.opened.push(url);
+		return route.fulfill({ json: pages[url] ?? { failure: { reason: 'FETCH_FAILURE_REASON_HTTP_STATUS', message: 'HTTP 404' } } });
+	});
+	return asked;
+}
+const ask = async (page: Page, text: string) => {
+	await input(page).fill(text);
+	await input(page).press('Enter');
+};
+const longPage = (url: string) => ({
+	page: { title: 'The long guide', url, markdown: '# Guide\n\nAll of it, as *Markdown*.\n', html: Array.from({ length: 80 }, (_, i) => `<p>Paragraph ${i + 1}.</p>`).join('') }
+});
 
 /** Opens the console if it is folded, then opens the switcher's Search item. */
 async function openSearch(page: Page) {
@@ -93,7 +117,7 @@ test('the Search item opens a pane: empty state, loading, a result turn, history
 	await openSearch(page);
 	await expect(pane(page)).toHaveAccessibleName('Search');
 	await expect(pane(page).getByRole('heading', { name: 'Search the web' })).toBeVisible();
-	await expect(input(page)).toHaveAttribute('placeholder', 'Ask a question');
+	await expect(input(page)).toHaveAttribute('placeholder', 'Ask a question or paste a link');
 	// Blank input does not submit; disabled until there is text.
 	await expect(pane(page).getByRole('button', { name: 'Search', exact: true })).toBeDisabled();
 	await input(page).fill('   ');
@@ -266,6 +290,105 @@ test('in Quiet mode the console opens, Search works, results show, no AI shows, 
 		await expect(pane(page).getByTestId('search-status')).toContainText('Answered: Bing');
 		expect(queries).toEqual(['quiet search']);
 		await showsNoAi(page, 'the Search pane in Quiet mode');
+		expect(forbidden).toEqual([]);
+	} finally {
+		await api(page, 'SettingsService/SetMode', { mode: 'MODE_ASSISTANT' });
+	}
+});
+
+test('a pasted address opens the page as text, and anything else is searched', async ({ page }) => {
+	const thin = { page: { title: 'App', url: 'https://app.example/', markdown: 'Loading', html: '<p>Loading</p>', thin: true } };
+	const asked = await stub(page, { 'https://site.example/start': longPage('https://site.example/docs/guide'), 'HTTP://app.example': thin });
+	await openSearch(page);
+	await expect(pane(page)).toContainText('paste a link to read that page here');
+
+	// Anything that isn't one whole address is searched.
+	const words = ['example.com', 'what is https://site.example/start', 'https://site.example/start down?'];
+	for (const [i, text] of words.entries()) {
+		await ask(page, text);
+		await expect(turns(page).nth(i).getByTestId('search-status')).toBeVisible();
+	}
+	expect(asked).toEqual({ searched: words, opened: [] });
+
+	// The page reads from its top, below the long answers before it.
+	await ask(page, '  https://site.example/start ');
+	const opened = turns(page).last().getByTestId('fetched-page');
+	await expect(opened.getByRole('heading', { name: 'The long guide' })).toBeInViewport();
+	await expect(opened.getByText('Paragraph 1.', { exact: true })).toBeInViewport();
+	await expect(opened.getByText('Paragraph 80.')).not.toBeInViewport();
+	const address = opened.getByRole('link', { name: 'https://site.example/docs/guide' });
+	await expect(address).toHaveAttribute('href', 'https://site.example/docs/guide');
+	await expect(address).toHaveAttribute('target', '_blank');
+
+	// A page that needs its scripts says so, with what there is and the original.
+	await ask(page, 'HTTP://app.example');
+	await expect(turns(page).last()).toContainText('It may need its own scripts to fill in.');
+	await expect(turns(page).last().getByText('Loading', { exact: true })).toBeVisible();
+	await expect(turns(page).last().getByRole('link', { name: 'Open the original' })).toHaveAttribute('href', 'https://app.example/');
+
+	// One that can't be opened says why, and keeps its link.
+	await ask(page, 'https://site.example/gone');
+	await expect(turns(page).last().getByRole('alert')).toHaveText('Couldn’t open this page: HTTP 404');
+	await expect(turns(page).last().getByRole('link', { name: 'https://site.example/gone' })).toHaveAttribute('href', 'https://site.example/gone');
+	expect(asked).toEqual({ searched: words, opened: ['https://site.example/start', 'HTTP://app.example', 'https://site.example/gone'] });
+});
+
+test('Read here opens a result in the pane', async ({ page }) => {
+	const asked = await stub(page, {});
+	let release = () => {};
+	const gate = new Promise<void>((done) => (release = done));
+	await page.route(FETCH, async (route) => {
+		const { url } = route.request().postDataJSON() as { url: string };
+		asked.opened.push(url);
+		await gate;
+		await route.fulfill({ json: longPage(url) });
+	});
+	await openSearch(page);
+	await ask(page, 'guides');
+	const result = turns(page).first().getByTestId('search-result').nth(1);
+	const read = result.getByRole('button', { name: 'Read here' });
+	await read.click();
+	// One answer at a time.
+	await expect(turns(page).last()).toContainText('Opening the page…');
+	await expect(read).toBeDisabled();
+	release();
+	await expect(turns(page)).toHaveCount(2);
+	await expect(turns(page).last().getByRole('heading', { name: 'The long guide' })).toBeInViewport();
+	await expect(turns(page).last().getByText('Paragraph 1.', { exact: true })).toBeInViewport();
+	await expect(read).toBeEnabled();
+	expect(asked.opened).toEqual(['https://example.com/2']);
+	// The title still leaves for the site.
+	const title = result.getByRole('link', { name: 'Result 2' });
+	await expect(title).toHaveAttribute('href', 'https://example.com/2');
+	await expect(title).toHaveAttribute('target', '_blank');
+});
+
+test('Copy on an opened page copies its Markdown', async ({ page }) => {
+	await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+	const url = 'https://site.example/guide';
+	const guide = longPage(url);
+	await stub(page, { [url]: guide });
+	await openSearch(page);
+	await ask(page, url);
+	await turns(page).getByRole('button', { name: 'Copy as Markdown' }).click();
+	await expect(turns(page).getByRole('button', { name: 'Copied' })).toBeVisible();
+	expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(guide.page.markdown);
+});
+
+test('in Quiet mode a page opens, and no agent is asked', async ({ page }) => {
+	try {
+		expect((await api(page, 'SettingsService/SetMode', { mode: 'MODE_QUIET' })).ok()).toBe(true);
+		const url = 'https://site.example/quiet';
+		await stub(page, { [url]: longPage(url) });
+		const forbidden: string[] = [];
+		page.on('request', (req) => {
+			if (/StartTerminal|OpenChat|OpenPair|AgentService\/Send|PairService|GuideService|AiReviewService/.test(req.url())) forbidden.push(req.url());
+		});
+		await openSearch(page);
+		await expect(page.getByTestId('mode-toggle')).toHaveText('QUIET MODE');
+		await ask(page, url);
+		await expect(turns(page).getByRole('heading', { name: 'The long guide' })).toBeVisible();
+		await showsNoAi(page, 'an opened page in Quiet mode');
 		expect(forbidden).toEqual([]);
 	} finally {
 		await api(page, 'SettingsService/SetMode', { mode: 'MODE_ASSISTANT' });

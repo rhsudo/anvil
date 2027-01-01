@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anvil_core::search::{BenchReason, Engine, RawResult, SearchResult};
+use anvil_core::search::{BenchReason, ContentKind, Engine, RawResult, SearchResult};
 use anvil_server::search::actor::Fetch;
 use anvil_server::search::engines::{
     self, ACCEPT_ENCODING_VALUE, ACCEPT_LANGUAGE_VALUE, ACCEPT_VALUE, ENGINE_GAP_MS, EngineSet,
@@ -17,8 +17,8 @@ use anvil_server::search::engines::{
     postsearch, rightdao,
 };
 use anvil_server::search::fetch::{
-    FETCH_MAX_BYTES, FetchClient, FetchError, FetchedHtml, Fetcher, Resolver, Transport,
-    TransportResponse,
+    FETCH_MAX_BYTES, FetchClient, FetchError, FetchedHtml, Fetcher, ReqwestTransport, Resolver,
+    Transport, TransportResponse,
 };
 use serde_json::{Value, json};
 use url::Url;
@@ -764,6 +764,7 @@ enum FakeReply {
     Response {
         status: u16,
         location: Option<String>,
+        content_type: Option<String>,
         body: Vec<u8>,
     },
     Error(FetchError),
@@ -775,7 +776,17 @@ impl FakeReply {
         Self::Response {
             status: 200,
             location: None,
+            content_type: None,
             body: body.as_bytes().to_vec(),
+        }
+    }
+
+    fn typed(content_type: &str, body: &[u8]) -> Self {
+        Self::Response {
+            status: 200,
+            location: None,
+            content_type: Some(content_type.to_owned()),
+            body: body.to_vec(),
         }
     }
 
@@ -783,6 +794,7 @@ impl FakeReply {
         Self::Response {
             status: 302,
             location: Some(location.to_owned()),
+            content_type: None,
             body: Vec::new(),
         }
     }
@@ -825,10 +837,12 @@ impl Transport for FakeTransport {
                 Some(FakeReply::Response {
                     status,
                     location,
+                    content_type,
                     body,
                 }) => Ok(TransportResponse {
                     status,
                     location,
+                    content_type,
                     body,
                 }),
                 Some(FakeReply::Error(error)) => Err(error),
@@ -837,6 +851,7 @@ impl Transport for FakeTransport {
                     Ok(TransportResponse {
                         status: 200,
                         location: None,
+                        content_type: None,
                         body: Vec::new(),
                     })
                 }
@@ -1026,6 +1041,7 @@ async fn fetch_refuses_oversized_bodies() {
     let transport = FakeTransport::new(vec![FakeReply::Response {
         status: 200,
         location: None,
+        content_type: None,
         body: vec![b'a'; FETCH_MAX_BYTES + 1],
     }]);
     let client = fetch_client(resolver, transport.clone());
@@ -1042,6 +1058,7 @@ async fn fetch_maps_non_2xx_statuses_and_transport_errors() {
     let transport = FakeTransport::new(vec![FakeReply::Response {
         status: 404,
         location: None,
+        content_type: None,
         body: Vec::new(),
     }]);
     let client = fetch_client(resolver, transport);
@@ -1090,6 +1107,148 @@ async fn fetch_connects_to_a_public_ip_literal_without_resolving() {
             8080
         )]
     );
+}
+
+#[tokio::test]
+async fn fetch_tells_pages_text_and_other_files_apart() {
+    let html =
+        "<html><body><article><h1>Title</h1><p>Alpha <b>text</b>.</p></article></body></html>";
+    let notes = "# Notes\n\n| a | b |\n|---|---|\n| <i>x</i> | 2 |\n";
+    let code = "# not a heading\n```\n  <b>kept</b>\n```\n";
+    let fenced = format!("````\n{code}````");
+    // Each address, its type, its body, and what it reads as; none when it isn't text.
+    type Case<'a> = (&'a str, Option<&'a str>, &'a [u8], Option<&'a str>);
+    let cases: [Case; 12] = [
+        (
+            "page",
+            Some("text/html; charset=utf-8"),
+            html.as_bytes(),
+            Some("Alpha **text**."),
+        ),
+        ("untyped", None, html.as_bytes(), Some("Alpha **text**.")),
+        (
+            "page.md",
+            Some("TEXT/HTML"),
+            html.as_bytes(),
+            Some("Alpha **text**."),
+        ),
+        (
+            "notes",
+            Some("text/markdown"),
+            notes.as_bytes(),
+            Some(notes),
+        ),
+        (
+            "notes.md?raw=1",
+            Some("text/plain"),
+            notes.as_bytes(),
+            Some(notes),
+        ),
+        (
+            "notes.markdown",
+            Some("text/plain"),
+            notes.as_bytes(),
+            Some(notes),
+        ),
+        (
+            "code.txt",
+            Some("text/plain; charset=utf-8"),
+            code.as_bytes(),
+            Some(&fenced),
+        ),
+        (
+            "data.json",
+            Some("application/json"),
+            b"{\"a\": 1}",
+            Some("```\n{\"a\": 1}\n```"),
+        ),
+        (
+            "feed",
+            Some("application/atom+xml"),
+            b"<feed/>\n",
+            Some("```\n<feed/>\n```"),
+        ),
+        ("paper.pdf", Some("application/pdf"), b"%PDF-1.7 \xff", None),
+        ("logo.svg", Some("image/svg+xml"), b"<svg/>", None),
+        (
+            "tool.md",
+            Some("application/octet-stream"),
+            b"\x7fELF",
+            None,
+        ),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let (engines, _) = fake(|engine, _| answered(engine));
+    let (now, _at) = clock(NOW);
+    let replies = cases
+        .iter()
+        .map(|(_, content_type, body, _)| match content_type {
+            Some(content_type) => FakeReply::typed(content_type, body),
+            None => FakeReply::ok(std::str::from_utf8(body).unwrap()),
+        })
+        .collect();
+    let client = fetch_client(
+        FakeResolver::new(&[("example.com", &["93.184.216.34"])]),
+        FakeTransport::new(replies),
+    );
+    let a = anvil_search_fetch(
+        &dir.path().join("search.db"),
+        now,
+        engines,
+        Arc::new(client),
+    )
+    .await;
+    for (path, _, _, reads) in cases {
+        let url = format!("https://example.com/{path}");
+        let urls = vec![url.clone()];
+        let mut got = a.actors.search.send(Fetch { urls }).await.unwrap();
+        match (got.remove(0).result, reads) {
+            (Ok(page), Some(text)) if text.starts_with("Alpha") => {
+                assert!(page.markdown.contains(text), "{path}: {}", page.markdown);
+            }
+            (Ok(page), Some(text)) => {
+                assert_eq!(page.markdown, text, "{path}");
+                assert_eq!(page.title, path.split('?').next().unwrap());
+                assert_eq!(page.url, url);
+            }
+            (Err(error), None) => assert_eq!(error, FetchError::NotText, "{path}"),
+            (got, reads) => panic!("{path}: {got:?}, not {reads:?}"),
+        }
+    }
+}
+
+/// The real transport, asked straight (the guard is the client's): it passes the type on, and leaves the body of a file
+/// that isn't text unread, so a large one is told apart from a page that is too large.
+#[tokio::test]
+async fn the_transport_reads_the_type_and_skips_what_is_not_text() {
+    use axum::{http::header::CONTENT_TYPE, routing::get as route};
+    let big = || vec![b'x'; FETCH_MAX_BYTES + 1];
+    let app = axum::Router::new()
+        .route(
+            "/note",
+            route(|| async { ([(CONTENT_TYPE, "text/markdown")], "hi") }),
+        )
+        .route(
+            "/pdf",
+            route(move || async move { ([(CONTENT_TYPE, "application/pdf")], big()) }),
+        )
+        .route(
+            "/text",
+            route(move || async move { ([(CONTENT_TYPE, "text/plain")], big()) }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let get = |path: &str| {
+        ReqwestTransport.get(format!("http://{addr}{path}").parse().unwrap(), vec![addr])
+    };
+    let note = get("/note").await.unwrap();
+    assert_eq!(note.content_type.as_deref(), Some("text/markdown"));
+    assert_eq!(note.body, b"hi");
+    let pdf = get("/pdf").await.unwrap();
+    assert_eq!(pdf.content_type.as_deref(), Some("application/pdf"));
+    assert!(pdf.body.is_empty());
+    assert_eq!(get("/text").await, Err(FetchError::TooLarge));
 }
 
 struct MapFetcher {
@@ -1142,6 +1301,7 @@ async fn actor_owns_search_and_fetch_with_per_url_markdown_results() {
         (
             url1,
             Ok(FetchedHtml {
+                kind: ContentKind::Html,
                 url: url1.to_owned(),
                 html: "<html><head><title>First Page</title></head><body><article><h1>First</h1><p>Alpha text.</p></article></body></html>".to_owned(),
             }),
@@ -1150,6 +1310,7 @@ async fn actor_owns_search_and_fetch_with_per_url_markdown_results() {
         (
             url3,
             Ok(FetchedHtml {
+                kind: ContentKind::Html,
                 url: url3.to_owned(),
                 html: "<html><head><title>Third Page</title></head><body><div><p>Gamma</p></div><script>bad()</script></body></html>".to_owned(),
             }),
@@ -1230,6 +1391,144 @@ async fn a_crashed_engine_task_is_unreachable_while_others_answer() {
     assert_eq!(list(&r, "results").len(), 2);
 }
 
+async fn fetch(a: &Anvil, url: &str) -> Value {
+    a.call("SearchService/Fetch", json!({ "url": url })).await
+}
+
+#[tokio::test]
+async fn fetch_rpc_answers_each_failure_with_its_reason() {
+    let cases = [
+        (FetchError::InvalidUrl, "INVALID_URL", "invalid URL"),
+        (
+            FetchError::UnsupportedScheme,
+            "UNSUPPORTED_SCHEME",
+            "only http and https are supported",
+        ),
+        (
+            FetchError::RefusedHost,
+            "REFUSED_HOST",
+            "this host is refused",
+        ),
+        (
+            FetchError::RefusedAddress,
+            "REFUSED_ADDRESS",
+            "this address is refused",
+        ),
+        (
+            FetchError::ResolveFailed,
+            "RESOLVE_FAILED",
+            "the host could not be resolved",
+        ),
+        (
+            FetchError::TooManyRedirects,
+            "TOO_MANY_REDIRECTS",
+            "too many redirects",
+        ),
+        (FetchError::Timeout, "TIMEOUT", "the fetch timed out"),
+        (FetchError::TooLarge, "TOO_LARGE", "the page is too large"),
+        (FetchError::NotText, "NOT_TEXT", "this file isn't text"),
+        (FetchError::HttpStatus(404), "HTTP_STATUS", "HTTP 404"),
+        (FetchError::Transport, "TRANSPORT", "the request failed"),
+    ];
+    let failure = |reason: &str, message: &str| json!({ "failure": { "reason": format!("FETCH_FAILURE_REASON_{reason}"), "message": message } });
+    let dir = tempfile::tempdir().unwrap();
+    let (engines, _) = fake(|engine, _| answered(engine));
+    let (now, _at) = clock(NOW);
+    let url = |reason: &str| format!("https://example.com/{reason}");
+    let pages = cases
+        .iter()
+        .map(|(error, reason, _)| (url(reason), Err(error.clone())));
+    let fetcher = Arc::new(MapFetcher {
+        pages: pages.collect(),
+        calls: Arc::default(),
+    });
+    let a = anvil_search_fetch(
+        &dir.path().join("a.db"),
+        now.clone(),
+        engines.clone(),
+        fetcher,
+    )
+    .await;
+    for (_, reason, message) in &cases {
+        assert_eq!(fetch(&a, &url(reason)).await, failure(reason, message));
+    }
+
+    // The same guard as Pair's: this Mac, its network, and a name that leads there, none of them asked.
+    let transport = FakeTransport::new(vec![]);
+    let resolver = FakeResolver::new(&[("rebind.example", &["127.0.0.1"])]);
+    let client = Arc::new(fetch_client(resolver, transport.clone()));
+    let a = anvil_search_fetch(&dir.path().join("b.db"), now, engines, client).await;
+    for (url, reason, message) in [
+        (
+            "http://127.0.0.1:7878/",
+            "REFUSED_ADDRESS",
+            "this address is refused",
+        ),
+        (
+            "http://192.168.1.1/",
+            "REFUSED_ADDRESS",
+            "this address is refused",
+        ),
+        (
+            "http://rebind.example/",
+            "REFUSED_ADDRESS",
+            "this address is refused",
+        ),
+        (
+            "http://localhost:7878/",
+            "REFUSED_HOST",
+            "this host is refused",
+        ),
+        ("http://nas.local/", "REFUSED_HOST", "this host is refused"),
+    ] {
+        assert_eq!(fetch(&a, url).await, failure(reason, message), "{url}");
+    }
+    assert!(transport.calls().is_empty());
+}
+
+#[tokio::test]
+async fn fetch_rpc_renders_outside_links_and_loads_no_pictures() {
+    let body = r##"<html><head><title>The Guide</title></head><body><article><h1>Guide</h1>
+        <p>See <a href="next">next</a>, <a href="#part">part</a> and <a href="https://other.example/x">other</a>.</p>
+        <p><img src="/shot.png" alt="Shot"></p></article></body></html>"##;
+    let dir = tempfile::tempdir().unwrap();
+    let (engines, _) = fake(|engine, _| answered(engine));
+    let (now, _at) = clock(NOW);
+    let client = fetch_client(
+        FakeResolver::new(&[("site.example", &["93.184.216.34"])]),
+        FakeTransport::new(vec![
+            FakeReply::redirect("/docs/guide"),
+            FakeReply::typed("text/html", body.as_bytes()),
+        ]),
+    );
+    let a = anvil_search_fetch(&dir.path().join("a.db"), now, engines, Arc::new(client)).await;
+    let got = fetch(&a, "https://site.example/start").await;
+    let page = &got["page"];
+    assert_eq!(page["url"], "https://site.example/docs/guide");
+    assert_eq!(page["title"], "The Guide");
+    assert!(
+        page["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("[other](https://other.example/x)"),
+        "{page}"
+    );
+    assert_eq!(page.get("thin"), None, "{page}");
+    let html = page["html"].as_str().unwrap();
+    for to in [
+        "https://site.example/docs/next",
+        "https://site.example/docs/guide#part",
+        "https://other.example/x",
+        "https://site.example/shot.png",
+    ] {
+        assert!(
+            html.contains(&format!("<a href=\"{to}\" target=\"_blank\"")),
+            "{to}: {html}"
+        );
+    }
+    assert!(!html.contains("<img"), "{html}");
+}
+
 struct GatedFetcher {
     barrier: Arc<tokio::sync::Barrier>,
 }
@@ -1243,6 +1542,7 @@ impl Fetcher for GatedFetcher {
         Box::pin(async move {
             barrier.wait().await;
             Ok(FetchedHtml {
+                kind: ContentKind::Html,
                 html: format!("<html><body><article><p>{url}</p></article></body></html>"),
                 url: url.clone(),
             })
@@ -1285,6 +1585,7 @@ async fn search_and_fetch_work_with_no_settings_including_quiet_mode() {
     let (fetcher, _) = MapFetcher::new(vec![(
         url,
         Ok(FetchedHtml {
+            kind: ContentKind::Html,
             url: url.to_owned(),
             html: "<html><head><title>Quiet Page</title></head><body><article><p>Still readable.</p></article></body></html>".to_owned(),
         }),
@@ -1340,6 +1641,7 @@ async fn postsearch_enriches_stackexchange_result() {
     let (fetcher, calls) = MapFetcher::new(vec![(
         url,
         Ok(FetchedHtml {
+            kind: ContentKind::Html,
             url: url.to_owned(),
             html: include_str!("../data/postsearch/stackexchange.html").to_owned(),
         }),
@@ -1365,6 +1667,7 @@ async fn postsearch_enriches_docs_rs_result() {
     let (fetcher, _) = MapFetcher::new(vec![(
         url,
         Ok(FetchedHtml {
+            kind: ContentKind::Html,
             url: url.to_owned(),
             html: include_str!("../data/postsearch/docs_rs.html").to_owned(),
         }),
@@ -1394,6 +1697,7 @@ async fn postsearch_enriches_github_result() {
     let (fetcher, _) = MapFetcher::new(vec![(
         url,
         Ok(FetchedHtml {
+            kind: ContentKind::Html,
             url: url.to_owned(),
             html: include_str!("../data/postsearch/github.html").to_owned(),
         }),
@@ -1418,6 +1722,7 @@ async fn postsearch_enriches_mdn_result() {
     let (fetcher, _) = MapFetcher::new(vec![(
         url,
         Ok(FetchedHtml {
+            kind: ContentKind::Html,
             url: url.to_owned(),
             html: include_str!("../data/postsearch/mdn.html").to_owned(),
         }),
@@ -1467,6 +1772,7 @@ async fn postsearch_uses_enricher_order_and_scans_only_the_first_eight_results()
         (
             github,
             Ok(FetchedHtml {
+                kind: ContentKind::Html,
                 url: github.to_owned(),
                 html: include_str!("../data/postsearch/github.html").to_owned(),
             }),
@@ -1474,6 +1780,7 @@ async fn postsearch_uses_enricher_order_and_scans_only_the_first_eight_results()
         (
             stackexchange,
             Ok(FetchedHtml {
+                kind: ContentKind::Html,
                 url: stackexchange.to_owned(),
                 html: include_str!("../data/postsearch/stackexchange.html").to_owned(),
             }),
@@ -1493,6 +1800,7 @@ async fn postsearch_uses_enricher_order_and_scans_only_the_first_eight_results()
     let (fetcher, calls) = MapFetcher::new(vec![(
         stackexchange,
         Ok(FetchedHtml {
+            kind: ContentKind::Html,
             url: stackexchange.to_owned(),
             html: include_str!("../data/postsearch/stackexchange.html").to_owned(),
         }),

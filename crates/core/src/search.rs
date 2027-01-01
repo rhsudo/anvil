@@ -310,12 +310,71 @@ pub fn is_refused_host(host: &str) -> bool {
         || host.ends_with(".ts.net")
 }
 
-/// A fetched page extracted to Markdown: its title and its main content.
+/// What a fetched reply is, when it can be read as text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContentKind {
+    Html,
+    Markdown,
+    /// Any other text: shown as written.
+    Text,
+}
+
+impl ContentKind {
+    /// From the reply's content type and its address's path; `None` is a file that isn't text. No type counts as HTML.
+    pub fn of(content_type: Option<&str>, path: &str) -> Option<Self> {
+        let full = content_type.unwrap_or_default().to_ascii_lowercase();
+        let mime = full.split(';').next().unwrap_or_default().trim();
+        let path = path.to_ascii_lowercase();
+        let structured = mime.strip_prefix("application/").is_some_and(|sub| {
+            matches!(sub, "json" | "xml") || sub.ends_with("+json") || sub.ends_with("+xml")
+        });
+        match mime {
+            "" | "text/html" | "application/xhtml+xml" => Some(Self::Html),
+            "text/markdown" | "text/x-markdown" => Some(Self::Markdown),
+            _ if !mime.starts_with("text/") && !structured => None,
+            _ if path.ends_with(".md") || path.ends_with(".markdown") => Some(Self::Markdown),
+            _ => Some(Self::Text),
+        }
+    }
+}
+
+/// A fetched page as Markdown: its final address, its title and its main content.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtractedPage {
+    pub url: String,
     pub title: String,
     pub markdown: String,
+    /// Almost no text, and a script: the page may need its scripts to fill in.
+    pub thin: bool,
+}
+
+/// A fetched reply as Markdown: HTML's main content, and any other text as written, titled by its file name.
+pub fn read_page(kind: ContentKind, text: &str, url: &str) -> ExtractedPage {
+    let markdown = match kind {
+        ContentKind::Html => return extract_markdown(text, url),
+        ContentKind::Markdown => text.to_owned(),
+        ContentKind::Text if text.trim().is_empty() => String::new(),
+        ContentKind::Text => code_block(text),
+    };
+    let file = Url::parse(url).ok().and_then(|url| {
+        let name = url.path_segments()?.next_back()?.to_owned();
+        Some(urlencoding::decode(&name).map_or(name.clone(), |name| name.into_owned()))
+    });
+    ExtractedPage {
+        url: url.to_owned(),
+        title: file.unwrap_or_default(),
+        markdown,
+        thin: false,
+    }
+}
+
+/// `text` in a code block whose fence is longer than any run of backticks in it, so nothing in it ends the block.
+fn code_block(text: &str) -> String {
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(3.max(longest + 1));
+    let end = if text.ends_with('\n') { "" } else { "\n" };
+    format!("{fence}\n{text}{end}{fence}")
 }
 
 /// Extracts the main content of `html` as Markdown using `dom_smoothie`'s Readability and `htmd`. A JavaScript-only
@@ -339,7 +398,12 @@ pub fn extract_markdown(html: &str, url: &str) -> ExtractedPage {
             } else {
                 article.title.trim().to_owned()
             };
-            return ExtractedPage { title, markdown };
+            return ExtractedPage {
+                url: url.to_owned(),
+                title,
+                thin: is_thin(html, &markdown),
+                markdown,
+            };
         }
     }
     let title = if header_title.trim().is_empty() {
@@ -347,10 +411,26 @@ pub fn extract_markdown(html: &str, url: &str) -> ExtractedPage {
     } else {
         header_title.trim().to_owned()
     };
+    let markdown = html_to_markdown(html).trim().to_owned();
     ExtractedPage {
+        url: url.to_owned(),
         title,
-        markdown: html_to_markdown(html).trim().to_owned(),
+        thin: is_thin(html, &markdown),
+        markdown,
     }
+}
+
+/// A page with a script and less text than this may need its scripts. A guess: it only adds a notice.
+const THIN_CHARS: usize = 200;
+
+/// Whether `html` has a script and its `markdown` almost no text. A link's address is not text.
+fn is_thin(html: &str, markdown: &str) -> bool {
+    static SCRIPT: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)<script[\s>]").expect("script regex"));
+    static ADDRESS: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"\]\([^)]*\)").expect("address regex"));
+    let text = ADDRESS.replace_all(markdown, "]");
+    SCRIPT.is_match(html) && text.chars().filter(|c| !c.is_whitespace()).count() < THIN_CHARS
 }
 
 fn html_to_markdown(html: &str) -> String {

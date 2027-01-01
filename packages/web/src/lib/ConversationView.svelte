@@ -1,7 +1,8 @@
 <!--
 	A generic conversation: oldest-first turns rendered by `render`, an optional empty snippet, and a bottom input.
 	The caller owns the turn model and sending; this component only handles the draft, Enter submission and the guard.
-	A new turn scrolls to its top, so a long answer reads from its start; nothing follows it to the end.
+	A new turn scrolls to its top, and again once its answer gives it the room, so a long one reads from its start; nothing
+	follows it to the end.
 -->
 <script lang="ts" generics="T">
 	import { Button, input } from '@anvil/design-system';
@@ -34,12 +35,15 @@
 
 	let box: HTMLDivElement | undefined = $state();
 	let shown = 0;
+	let waited = false;
 
 	$effect(() => {
 		const n = turns.length;
 		const grew = n > shown;
+		const answered = waited && !loading;
 		shown = n;
-		if (grew) void tick().then(() => toTop(box?.querySelector('ol > li:last-child')));
+		waited = loading;
+		if (grew || answered) void tick().then(() => toTop(box?.querySelector('ol > li:last-child')));
 	});
 
 	/** Scrolls only this box (never the page) so the turn's top sits at the box's top. */

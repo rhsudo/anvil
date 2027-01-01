@@ -244,7 +244,11 @@ impl Fetcher for FakeFetcher {
         let page = self.pages.lock().unwrap().get(&url).cloned();
         Box::pin(async move {
             match page {
-                Some(html) => Ok(FetchedHtml { url, html }),
+                Some(html) => Ok(FetchedHtml {
+                    url,
+                    html,
+                    kind: anvil_core::search::ContentKind::Html,
+                }),
                 None => Err(FetchError::HttpStatus(404)),
             }
         })

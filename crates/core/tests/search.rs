@@ -1,8 +1,8 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use anvil_core::search::{
-    BenchReason, Engine, RawResult, extract_markdown, is_refused_host, is_refused_ip, merge,
-    normalize_url,
+    BenchReason, ContentKind, Engine, RawResult, extract_markdown, is_refused_host, is_refused_ip,
+    merge, normalize_url, read_page,
 };
 
 fn raw(url: &str, title: &str, snippet: &str) -> RawResult {
@@ -410,4 +410,38 @@ fn extract_markdown_handles_empty_and_malformed_html() {
         "{:?}",
         broken.markdown
     );
+}
+
+#[test]
+fn a_page_that_needs_its_scripts_is_marked_thin() {
+    let page = |body: &str| {
+        let html = format!("<html><head><title>T</title></head><body>{body}</body></html>");
+        extract_markdown(&html, "https://example.com/app")
+    };
+    let script = "<SCRIPT src=\"/app.js\"></SCRIPT>";
+    let article = format!(
+        "<article><h1>Rust</h1><p>{}</p></article>",
+        "A sentence, with a comma, in it. ".repeat(20)
+    );
+
+    let shell = page(&format!("<div id=\"root\"><p>Loading</p></div>{script}"));
+    assert!(shell.thin);
+    assert!(shell.markdown.contains("Loading"), "{}", shell.markdown);
+    assert!(page(script).thin, "nothing but a script");
+    let address = "a".repeat(300);
+    let link = format!("<p><a href=\"https://example.com/{address}\">Home</a></p>{script}");
+    assert!(page(&link).thin, "a long address is not text");
+
+    assert!(!page("<p>Short, and whole.</p>").thin, "no script");
+    assert!(!page(&format!("{article}{script}")).thin, "a full article");
+}
+
+#[test]
+fn a_file_with_no_text_reads_as_nothing() {
+    for kind in [ContentKind::Html, ContentKind::Markdown, ContentKind::Text] {
+        for text in ["", " \n\n"] {
+            let page = read_page(kind, text, "https://example.com/empty.txt");
+            assert_eq!(page.markdown.trim(), "", "{kind:?} {text:?}");
+        }
+    }
 }

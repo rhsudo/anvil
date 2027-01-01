@@ -1574,10 +1574,29 @@ Anvil has its own in-process web search and fetch, needing no external server, n
   and 3xx without `Location` are not followed). A 15 s total deadline covers the whole loop; the decompressed body is
   streamed under a 5 MB cap; non-2xx final statuses are `HttpStatus(u16)`. Per-URL `FetchError` is a Rust enum
   (`InvalidUrl`, `UnsupportedScheme`, `RefusedHost`, `RefusedAddress`, `ResolveFailed`, `TooManyRedirects`, `Timeout`,
-  `TooLarge`, `HttpStatus(u16)`, `Transport`), so one URL's failure never fails another.
+  `TooLarge`, `NotText`, `HttpStatus(u16)`, `Transport`), so one URL's failure never fails another.
+- *Pages, other text and the rest* (`ContentKind::of`, `read_page`, decided 2027-01-01): the reply's content type decides.
+  HTML, or no type, goes through the extraction below. Other text (`text/*`, JSON, XML) is kept as written: as Markdown
+  by its type or a path ending in `.md` or `.markdown`, else in a code block whose fence nothing in the file can end.
+  Anything else, an SVG picture included, is `NotText`, and its body isn't read. Pair's `web_fetch` goes the same way: a
+  PDF is now a plain refusal to the model, where it was garbage.
 - *Markdown extraction* (`anvil_core::search::extract_markdown`, `dom_smoothie` Readability + `htmd`): returns the
   title and main-content Markdown. When Readability errors or yields no content (a JavaScript-only page), it converts
   the full document with `script`/`style` skipped, so the static HTML is returned; malformed or empty HTML never panics.
+- *Opening a page in Search* (`SearchService.Fetch`, decided 2027-01-01): no model, no stored state, in every mode, and the
+  same guard, size and time limits as above.
+  - **Fetch or search:** what was typed, trimmed, is one address starting with `http://` or `https://` and no space
+    (`searchState.svelte.ts`). Everything else is searched, `example.com` included. Read here on a result takes the same
+    way. No separate Fetch entry: one box does both.
+  - **Almost empty:** HTML with a `<script>` and under 200 characters of extracted text, spaces and link addresses not
+    counted, is `thin`: the page shows with a notice and a link to the original. The number is a guess, and it only ever
+    adds the notice.
+  - **Links and pictures:** `markdown::render_page` resolves every address, an in-page `#` one included, against the page's
+    final address, so none leads into Anvil and all open a new tab. Every picture is a link, those on the page's own site
+    too, so opening a page asks its site for nothing else.
+  - **Limits:** the fetch sends no cookies, so a page behind a sign-in shows its sign-in page or a refusal, and a site that
+    refuses programs shows what it answers. Text that isn't UTF-8 can show wrong characters. A page near the 5 MB limit can
+    be slow to draw. An opened page isn't kept over a reload, like a search, and can't be saved yet.
 - *Postsearch* (`crates/server/src/search/engines/postsearch/`) ports metasearch2's StackExchange, docs.rs, GitHub and
   MDN enrichers over the same guarded `Fetcher`. `enrich` scans the first 8 results, picks the first match in that
   enricher order, and replaces its snippet with the site-specific plain text; failed fetches or unparsable pages leave

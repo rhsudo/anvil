@@ -6,6 +6,8 @@ package anvil.v1;
 service SearchService {
   // Searches the web for the query. An empty query is refused.
   rpc Search(SearchRequest) returns (SearchResponse);
+  // Opens one web page as text, under the guard that refuses this machine and its network. No model is asked.
+  rpc Fetch(FetchRequest) returns (FetchResponse);
 }
 
 // A search engine in the built-in starting set.
@@ -23,6 +25,22 @@ enum BenchReason {
   BENCH_REASON_REFUSED = 2;
   BENCH_REASON_RATE_LIMITED = 3;
   BENCH_REASON_UNREACHABLE = 4;
+}
+
+// Why a page couldn't be opened.
+enum FetchFailureReason {
+  FETCH_FAILURE_REASON_UNSPECIFIED = 0;
+  FETCH_FAILURE_REASON_INVALID_URL = 1;
+  FETCH_FAILURE_REASON_UNSUPPORTED_SCHEME = 2;
+  FETCH_FAILURE_REASON_REFUSED_HOST = 3;
+  FETCH_FAILURE_REASON_REFUSED_ADDRESS = 4;
+  FETCH_FAILURE_REASON_RESOLVE_FAILED = 5;
+  FETCH_FAILURE_REASON_TOO_MANY_REDIRECTS = 6;
+  FETCH_FAILURE_REASON_TIMEOUT = 7;
+  FETCH_FAILURE_REASON_TOO_LARGE = 8;
+  FETCH_FAILURE_REASON_NOT_TEXT = 9;
+  FETCH_FAILURE_REASON_HTTP_STATUS = 10;
+  FETCH_FAILURE_REASON_TRANSPORT = 11;
 }
 
 message SearchRequest {
@@ -47,4 +65,28 @@ message SearchResponse {
   repeated SearchResult results = 1;
   repeated Engine answered = 2; // engines that answered this query
   repeated BenchedEngine benched = 3; // engines skipped or benched for this query
+}
+
+message FetchRequest {
+  string url = 1;
+}
+
+message FetchedPage {
+  string title = 1;
+  string url = 2; // after redirects
+  string markdown = 3;
+  string html = 4; // the Markdown, sanitized; its pictures are links
+  bool thin = 5; // almost no text, and a script: the page may need its scripts
+}
+
+message FetchFailure {
+  FetchFailureReason reason = 1;
+  string message = 2; // one plain line for the reader
+}
+
+message FetchResponse {
+  oneof outcome {
+    FetchedPage page = 1;
+    FetchFailure failure = 2;
+  }
 }

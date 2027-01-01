@@ -20,6 +20,40 @@ pub struct Links {
 
 /// Markdown as sanitized HTML. Headings are scoped to start at `start_level`; empty input renders as "".
 pub fn render(markdown: &str, links: &Links, start_level: u8) -> String {
+    render_from(markdown, &Source::Repo(links.clone()), start_level)
+}
+
+/// As `render`, for a web page at `page`: every address in it, an in-page `#` one too, resolves against the page's own,
+/// so no link leads into Anvil, and every picture is a link, so nothing loads.
+pub fn render_page(markdown: &str, page: &Url, start_level: u8) -> String {
+    render_from(markdown, &Source::Page(page.clone()), start_level)
+}
+
+/// Where the Markdown comes from, which its addresses resolve against.
+#[derive(Clone)]
+enum Source {
+    Repo(Links),
+    Page(Url),
+}
+
+impl Source {
+    fn resolve(&self, url: &str, image: bool) -> Option<String> {
+        match self {
+            Source::Repo(links) => Some(resolve(url, image, links)),
+            Source::Page(page) => page.join(url).ok().map(String::from),
+        }
+    }
+
+    /// Whether an image may load from `src` rather than be a link.
+    fn loads(&self, src: &str) -> bool {
+        match self {
+            Source::Repo(links) => own(src, &links.base),
+            Source::Page(_) => false,
+        }
+    }
+}
+
+fn render_from(markdown: &str, from: &Source, start_level: u8) -> String {
     if markdown.trim().is_empty() {
         return String::new();
     }
@@ -33,7 +67,7 @@ pub fn render(markdown: &str, links: &Links, start_level: u8) -> String {
     name_tasks(&mut events);
     let mut out = String::new();
     html::push_html(&mut out, events.into_iter());
-    sanitize(&out, links)
+    sanitize(&out, from)
 }
 
 static INLINE_CALLOUT: LazyLock<Regex> = LazyLock::new(|| {
@@ -166,8 +200,8 @@ fn escape(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
-fn sanitize(html: &str, links: &Links) -> String {
-    let filter_links = links.clone();
+fn sanitize(html: &str, from: &Source) -> String {
+    let filter_from = from.clone();
     let clean = ammonia::Builder::default()
         .add_tags(["input"])
         .add_tag_attributes("input", ["checked", "aria-label"])
@@ -188,14 +222,17 @@ fn sanitize(html: &str, links: &Links) -> String {
                 ("blockquote", "class") => {
                     value.starts_with("markdown-alert-").then(|| value.into())
                 }
-                ("a", "href") => Some(resolve(value, false, &filter_links).into()),
-                ("img", "src") => loadable(resolve(value, true, &filter_links)).map(Into::into),
+                ("a", "href") => filter_from.resolve(value, false).map(Into::into),
+                ("img", "src") => filter_from
+                    .resolve(value, true)
+                    .and_then(loadable)
+                    .map(Into::into),
                 _ => Some(value.into()),
             },
         )
         .clean(html)
         .to_string();
-    new_tab(&outside_images_as_links(&clean, &links.base))
+    new_tab(&outside_images_as_links(&clean, from))
 }
 
 static A_TAG: LazyLock<Regex> =
@@ -218,7 +255,7 @@ static LINK_OR_IMG: LazyLock<Regex> = LazyLock::new(|| {
 /// An image from outside the forge becomes a link, so opening a page never tells its host who reads what
 /// (docs/decisions.md, "Remote images in Markdown are links"). Inside a link, only its name is left. It runs on
 /// ammonia's output, so it escapes what it writes.
-fn outside_images_as_links(html: &str, base: &str) -> String {
+fn outside_images_as_links(html: &str, from: &Source) -> String {
     let mut in_link = false;
     LINK_OR_IMG
         .replace_all(html, |tag: &regex::Captures| {
@@ -226,7 +263,7 @@ fn outside_images_as_links(html: &str, base: &str) -> String {
                 in_link = &tag[0] != "</a>";
                 return tag[0].to_string();
             };
-            let Some((_, src)) = attribute(attrs, "src").filter(|(_, src)| !own(src, base)) else {
+            let Some((_, src)) = attribute(attrs, "src").filter(|(_, src)| !from.loads(src)) else {
                 return tag[0].to_string();
             };
             let alt = attribute(attrs, "alt").map_or("", |(_, alt)| alt);

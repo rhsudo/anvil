@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anvil_core::search::{
-    BenchReason, Benched, Engine, ExtractedPage, RawResult, SearchResponse, SearchResult,
-    extract_markdown, merge,
+    BenchReason, Benched, Engine, ExtractedPage, RawResult, SearchResponse, SearchResult, merge,
+    read_page,
 };
 
 use crate::actors::AppError;
@@ -289,7 +289,7 @@ impl HandleCall<Fetch> for SearchActor {
                 let fetcher = fetcher.clone();
                 async move {
                     let result = match fetcher.fetch_html(url.clone()).await {
-                        Ok(fetched) => Ok(extract_markdown(&fetched.html, &fetched.url)),
+                        Ok(fetched) => Ok(read_page(fetched.kind, &fetched.html, &fetched.url)),
                         Err(error) => Err(error),
                     };
                     FetchedUrl { url, result }
