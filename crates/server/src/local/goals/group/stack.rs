@@ -1047,6 +1047,25 @@ impl HandleCall<goal::MadeBy> for GoalsServer {
     }
 }
 
+impl HandleCall<goal::PrOfSession> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        goal::PrOfSession(session): goal::PrOfSession,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::PrOfSession> {
+        let found = sqlx::query_as(
+            "SELECT g.id, gg.pr_url FROM goals g JOIN goal_groups gg ON gg.goal_id = g.id \
+             WHERE gg.pr_number IS NOT NULL AND gg.pr_url != '' \
+             AND g.id IN (SELECT goal_id FROM goal_groups WHERE session_id = ?1) \
+             ORDER BY gg.n DESC LIMIT 1",
+        )
+        .bind(&session)
+        .fetch_optional(self.pool())
+        .await;
+        Reply::now(found.map_err(Into::into))
+    }
+}
+
 impl HandleCall<goal::NextLook> for GoalsServer {
     async fn handle_call(
         &mut self,

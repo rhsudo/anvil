@@ -684,3 +684,70 @@ fn a_cast_is_named_by_its_message() {
         "ReplyDeferred"
     );
 }
+
+/// The server's Rust sources (by path from `src`) that say one of `words`.
+fn sources_naming(words: &[&str]) -> Vec<String> {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let (mut dirs, mut found) = (vec![src.clone()], vec![]);
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                if words.iter().any(|w| text.contains(w)) {
+                    let name = path.strip_prefix(&src).unwrap();
+                    found.push(name.to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// `spans` is the goals server's state (`docs/decisions.md`, Spans): nothing outside its module reads or writes it.
+#[test]
+fn spans_are_touched_only_by_the_goals_server() {
+    let named = sources_naming(&["FROM spans", "INTO spans", "UPDATE spans", "JOIN spans"]);
+    assert!(
+        named.contains(&"local/goals/spans.rs".to_owned()),
+        "{named:?}"
+    );
+    let outside: Vec<_> = named
+        .iter()
+        .filter(|f| !f.starts_with("local/goals"))
+        .collect();
+    assert!(outside.is_empty(), "{outside:?}");
+}
+
+/// The goals server's tables, as SQL names them (`goal_groups`, `goal_steps` and the rest start with `goal_`).
+const GOAL_TABLES: [&str; 8] = [
+    "FROM goals",
+    "JOIN goals",
+    "FROM goal_",
+    "JOIN goal_",
+    "INTO goal",
+    "UPDATE goal",
+    "FROM review_sessions",
+    "JOIN review_sessions",
+];
+
+/// An MCP tool asks the goals server (invariant 8); it never queries its tables.
+#[test]
+fn mcp_tools_read_no_goal_table() {
+    let named = sources_naming(&GOAL_TABLES);
+    assert!(named.contains(&"local/goals.rs".to_owned()), "{named:?}");
+    assert!(!named.contains(&"local/mcp.rs".to_owned()), "{named:?}");
+}
+
+/// The terminals' list asks the goals server for each session's goal (`docs/decisions.md`, OTP actors).
+#[test]
+fn terminals_read_no_goal_table() {
+    let named = sources_naming(&GOAL_TABLES);
+    assert!(
+        !named.contains(&"local/terminals.rs".to_owned()),
+        "{named:?}"
+    );
+}

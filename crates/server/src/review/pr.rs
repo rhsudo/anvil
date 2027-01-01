@@ -2150,10 +2150,7 @@ impl HandleCall<GetSummary> for PrActor {
 
 /// A PR's stats from its states (oldest first).
 fn pr_stats(states: &[(i64, PrPhase)]) -> crate::proto::anvil::v1::Stats {
-    crate::local::issues::stats_proto(anvil_core::stats::stats(
-        states,
-        crate::local::spans::now_ms(),
-    ))
+    crate::local::issues::stats_proto(anvil_core::stats::stats(states, now_ms()))
 }
 
 /// A local branch's states: working from its first commit to its last, idle since. A branch doesn't end.
@@ -2193,10 +2190,7 @@ fn branch_stats(commits: &[PrCommit]) -> crate::proto::anvil::v1::Stats {
         }
         _ => vec![],
     };
-    crate::local::issues::stats_proto(anvil_core::stats::stats(
-        &changes,
-        crate::local::spans::now_ms(),
-    ))
+    crate::local::issues::stats_proto(anvil_core::stats::stats(&changes, now_ms()))
 }
 
 /// Reads the PR (cheap) for its head; the list is read again only when the head moved.

@@ -8,11 +8,11 @@ use anvil_core::ai::review::{Severity, severities};
 use anvil_core::workbench::iso_ms;
 use serde_json::{Map, Value, json};
 
-use super::{GoalsServer, goal};
+use super::spans::Span;
+use super::{GoalsServer, goal, now_ms};
 use crate::actors::AppError;
 use crate::local::issues::{stats_json, stats_proto};
 use crate::local::proposals::ProposalKind;
-use crate::local::spans::{self, Span};
 use crate::local::terminals::Purpose;
 use crate::otp::{Ctx, HandleCall, Reply};
 use crate::proto::anvil::v1 as pb;
@@ -151,13 +151,13 @@ impl GoalsServer {
         .bind(issue)
         .fetch_all(self.pool())
         .await?;
-        let now = spans::now_ms();
+        let now = now_ms();
         let mut out = vec![];
         for (id, created, setup) in goals {
-            let stats = spans::goal_stats(self.pool(), &id, created, now).await?;
+            let stats = self.goal_stats(&id, created, now).await?;
             let mut one = stats_json(&stats_proto(stats));
             one["goal"] = json!(id);
-            one["spans"] = json!(spans::of_goal(self.pool(), &id).await?);
+            one["spans"] = json!(self.spans(&id).await?);
             for (k, v) in self.goal_timings(&id, created, &setup).await? {
                 one[k] = v;
             }

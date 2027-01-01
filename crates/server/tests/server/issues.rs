@@ -655,9 +655,15 @@ async fn after_an_anvil_restart_a_running_issue_session_can_propose_at_once() {
     let session = start(&a.base, "claude", work.path(), "issue").await;
     // A second Anvil on the same database and helper, asked before its first list of what runs.
     let restarted = anvil_server::local::terminals::Terminals::new(a.pool().await).unwrap();
-    let _root = anvil_server::otp::Root::start(Default::default(), vec![restarted.child_spec()])
-        .await
-        .unwrap();
+    let _root = anvil_server::otp::Root::start(
+        Default::default(),
+        vec![restarted.child_spec(anvil_server::local::goals::Goals::new(
+            Default::default(),
+            Default::default(),
+        ))],
+    )
+    .await
+    .unwrap();
     assert!(
         restarted
             .purpose_session(&session, anvil_server::local::terminals::Purpose::Issue)

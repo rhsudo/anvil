@@ -1903,14 +1903,11 @@ async fn stored_plan_and_group_sessions_are_work_sessions_after_the_migration() 
     pool.close().await;
 
     let base = serve(&db).await;
-    let l = list_until(&base, |l| l.len() == 2).await;
     for id in ["p", "q"] {
-        let s = l.iter().find(|s| s["id"] == id).unwrap();
-        assert_eq!(
-            (s["purpose"].as_str(), s["title"].as_str()),
-            (Some("work"), Some("Work: Stats")),
-            "{s}"
-        );
+        session_until(&base, id, |s| {
+            s["purpose"] == "work" && s["title"] == "Work: Stats"
+        })
+        .await;
     }
 }
 
@@ -2941,4 +2938,130 @@ fn the_session_helpers_protocol_is_unchanged() {
     ] {
         assert_eq!(sent, want);
     }
+}
+
+/// The list never waits for the goals server. Until that has answered, a goal's session can't be closed and an ended
+/// one isn't said to be over; what it answered stays while it is down; and an answer that says nothing new sends nothing.
+#[tokio::test]
+async fn sessions_are_listed_while_the_goals_server_is_down() {
+    use anvil_server::local::{goals, inbox, issues, ledger, proposals, terminals};
+    use anvil_server::otp::{Handle, Root};
+    let dir = tempfile::tempdir().unwrap();
+    let pool = anvil_server::open_db(&dir.path().join("anvil.db"))
+        .await
+        .unwrap();
+    let cwd = dir.path().to_str().unwrap();
+    let session = async |id: &str, purpose: &str, state: &str| {
+        sqlx::query(
+            "INSERT INTO terminals (id, kind, cwd, argv, agent_session_id, started_ms, ended_ms, purpose, state) \
+             VALUES (?, 'claude', ?, '[]', ?, 1, 2, ?, ?)",
+        )
+        .bind(id)
+        .bind(cwd)
+        .bind(id)
+        .bind(purpose)
+        .bind(state)
+        .execute(&pool)
+        .await
+        .unwrap();
+    };
+    session("finished", "work", "paused").await;
+    session("goes-on", "work", "closed").await;
+    session("over", "work", "closed").await;
+    session("issue-open", "issue", "paused").await;
+    session("issue-ended", "issue", "closed").await;
+    for q in [
+        "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, state, created_ms, updated_ms) \
+         VALUES ('i', '/repo', 'issue-open', 'claude', 'T', 'B', 'saved', 'in_progress', 0, 0), \
+         ('j', '/repo', 'issue-ended', 'claude', 'T', 'B', 'saved', 'open', 0, 0)",
+        "INSERT INTO goals (id, issue_id, session_id, slug, title, cwd, kind, progress, created_ms, updated_ms) VALUES \
+         ('g', 'i', 'goes-on', 't', 'T', '/repo', 'claude', 'ready', 0, 0), \
+         ('d', 'i', 'over', 'd', 'T', '/repo', 'claude', 'done', 0, 0)",
+        "INSERT INTO goal_groups (goal_id, n, title, state, session_id, finished_head) \
+         VALUES ('g', 1, 'One', 'running', 'finished', 'h')",
+        "INSERT INTO goal_steps (goal_id, group_n, id, text, done_ms) VALUES ('g', 1, '1.1', 'Do', 1)",
+    ] {
+        sqlx::query(q).execute(&pool).await.unwrap();
+    }
+    let (board, ledger) = (proposals::Board::default(), ledger::Ledger::default());
+    let of_goals = goals::Goals::new(board.clone(), ledger.clone());
+    let list = terminals::Terminals::new(pool.clone()).unwrap();
+    let mut seen = list.watch();
+    let _terminals = Root::start(
+        anvil_server::ROOT_FLAGS,
+        vec![list.child_spec(of_goals.clone())],
+    )
+    .await
+    .unwrap();
+    let of = |l: &anvil_server::proto::anvil::v1::WatchTerminalsResponse, id: &str| {
+        l.sessions.iter().find(|s| s.id == id).unwrap().clone()
+    };
+    let wait = Duration::from_secs(10);
+
+    let now = tokio::time::timeout(wait, seen.wait_for(|l| l.sessions.len() == 5))
+        .await
+        .expect("listed without the goals")
+        .unwrap()
+        .clone();
+    assert!(!of(&now, "finished").can_close, "nothing says it may close");
+    assert!(of(&now, "issue-open").can_close, "its issue is saved");
+    assert!(!of(&now, "issue-ended").can_close, "it has ended already");
+    for id in ["goes-on", "over"] {
+        assert!(of(&now, id).resumable, "nothing says {id} is over");
+    }
+
+    let mut goals_root = Root::start(
+        anvil_server::ROOT_FLAGS,
+        vec![of_goals.child_spec(
+            pool.clone(),
+            list.clone(),
+            issues::Issues::new(board, ledger),
+            inbox::Inbox::default(),
+            Handle::new(),
+            Handle::new(),
+            anvil_server::review::queue::system_clock(),
+            Handle::new(),
+            Handle::new(),
+        )],
+    )
+    .await
+    .unwrap();
+    let told = tokio::time::timeout(
+        wait,
+        seen.wait_for(|l| !of(l, "finished").goal_id.is_empty()),
+    )
+    .await
+    .expect("the goals are asked once they run")
+    .unwrap()
+    .clone();
+    let finished = of(&told, "finished");
+    assert!(finished.can_close);
+    assert_eq!(
+        (
+            finished.title.as_str(),
+            finished.goal_id.as_str(),
+            finished.repo.as_str()
+        ),
+        ("Work: T", "g", "/repo")
+    );
+    assert_eq!((finished.group, finished.steps.len()), (1, 1));
+    assert!(of(&told, "goes-on").resumable);
+    assert!(!of(&told, "over").resumable, "its goal is done");
+
+    // Two rounds of the list and its question, with nothing new.
+    seen.borrow_and_update();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(!seen.has_changed().unwrap(), "an idle list is sent again");
+
+    goals_root.shutdown().await;
+    session("new", "work", "closed").await;
+    let down = tokio::time::timeout(wait, seen.wait_for(|l| l.sessions.len() == 6))
+        .await
+        .expect("listed while the goals are down")
+        .unwrap()
+        .clone();
+    for id in ["finished", "goes-on", "over"] {
+        assert_eq!(of(&down, id), of(&told, id), "what the goals said stays");
+    }
+    assert!(of(&down, "new").resumable, "nothing says it is over");
 }

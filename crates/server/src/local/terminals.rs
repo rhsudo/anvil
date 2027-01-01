@@ -27,12 +27,13 @@ use tokio::net::UnixStream;
 use tokio::sync::watch;
 
 use crate::actors::AppError;
+use crate::local::goals::{Goals, OfSession};
 use crate::local::pty::{self, In, Out, Request};
 use crate::otp::{
-    CallError, ChildSpec, Ctx, Flags, Flow, GenServer, Handle, HandleCall, HandleCast, INFINITY,
-    Reason, Reply, Restart, Strategy, Supervisor,
+    CallError, ChildSpec, Ctx, DEFAULT_TIMEOUT, Flags, Flow, GenServer, Handle, HandleCall,
+    HandleCast, INFINITY, Reason, Reply, Restart, Strategy, Supervisor,
 };
-use crate::proto::anvil::v1::{GoalStep, TerminalSession, WatchTerminalsResponse};
+use crate::proto::anvil::v1::{TerminalSession, WatchTerminalsResponse};
 use crate::{casts, requests};
 
 fn now_ms() -> i64 {
@@ -75,7 +76,7 @@ pub fn socket_path(db: &Path) -> PathBuf {
 }
 
 /// A session row: id, kind, cwd, prompt, agent session id, started, ended, exit code, last screen, purpose, state,
-/// can close, title, notify, repository, and a review session's goal ('' for any other session).
+/// whether that state is open, whether its issue lets it close, title (without its goal's) and notify.
 type Row = (
     String,
     String,
@@ -89,10 +90,9 @@ type Row = (
     String,
     Option<String>,
     bool,
-    String,
     bool,
     String,
-    String,
+    bool,
 );
 
 /// A stall candidate row: id, kind, purpose, agent session id, stall_since_ms, stall_retries, stall_gave_up.
@@ -327,24 +327,6 @@ struct WaitingRow {
     driver: String,
 }
 
-/// A group session's step, for its aside: session, goal, id, text, verify, done, output, and what its group's
-/// finish_group runs now.
-type GroupStepRow = (
-    String,
-    String,
-    String,
-    String,
-    Option<String>,
-    Option<i64>,
-    String,
-    String,
-    String,
-    String,
-    String,
-    bool,
-    String,
-);
-
 /// A purpose session's supervisor gives up on its third exit within `CRASH_PERIOD` (two restarts are allowed), and
 /// the session is left `crashing`. This is that supervisor's restart intensity.
 const CRASH_RESTARTS: usize = 2;
@@ -369,6 +351,8 @@ pub struct Shared {
     /// Anvil's CLI directories and MCP token, for purpose sessions.
     cli: CliDirs,
     list: watch::Sender<WatchTerminalsResponse>,
+    /// The goals have spoken of the sessions listed, once at least.
+    described: watch::Sender<bool>,
     /// Pair and Quiet modes pause agent sessions and refuse agent starts (Settings' pushed copy; never written here).
     mode: watch::Receiver<crate::actors::Mode>,
     /// The goals' clock, whose time limits count from `turn_ms`.
@@ -429,6 +413,7 @@ impl Terminals {
                 socket,
                 cli,
                 list: watch::channel(WatchTerminalsResponse::default()).0,
+                described: watch::channel(false).0,
                 mode: watch::channel(crate::actors::Mode::Assistant).1,
                 clock: crate::review::queue::system_clock(),
             }),
@@ -475,7 +460,8 @@ impl Terminals {
     }
 
     /// `terminals_sup`: the sessions supervisor first, since the server starts its children.
-    pub fn child_spec(&self) -> ChildSpec {
+    /// `goals`: asked for each session's goal, off the server's loop.
+    pub fn child_spec(&self, goals: Goals) -> ChildSpec {
         ChildSpec::supervisor(
             "terminals_sup",
             &self.sup,
@@ -489,7 +475,7 @@ impl Terminals {
                 ChildSpec::worker(
                     "terminals",
                     &self.server,
-                    (self.shared.clone(), self.sessions.clone()),
+                    (self.shared.clone(), self.sessions.clone(), goals),
                 ),
             ],
         )
@@ -607,9 +593,14 @@ impl Terminals {
         self.server.send(SyncNow).await.ok();
     }
 
-    /// Whether the list says what runs now: right after a start it says nothing until the helper answered.
+    /// Whether the list says what runs now, and for which goal: right after a start it says nothing until the helper
+    /// answered, and no goal until the goals did, which this waits for a little.
     pub async fn known(&self) -> bool {
+        let mut described = self.shared.described.subscribe();
         self.server.send(SyncNow).await.unwrap_or(false)
+            && tokio::time::timeout(DEFAULT_TIMEOUT, described.wait_for(|d| *d))
+                .await
+                .is_ok_and(|d| d.is_ok())
     }
 
     /// A running session with this purpose: its kind and folder. Anything else (unknown, ended, another purpose) is
@@ -1141,6 +1132,8 @@ pub struct Ensure(pub String);
 pub struct MarkSeen(pub String);
 /// A goal linked a session: its listed repository and title are read again now, not at the next list.
 pub struct Relist;
+/// What the goals say of the sessions they were asked about.
+pub struct GoalsSaid(pub HashMap<String, OfSession>);
 /// What became of a line typed into a session.
 pub struct Tried(pub String, pub TypeOutcome);
 /// View `.1` of session `.0` was used, or wants another size.
@@ -1152,6 +1145,7 @@ casts!(
     TerminalsServer,
     Cast {
         Ensure,
+        GoalsSaid,
         MarkSeen,
         Relist,
         Tried,
@@ -1271,17 +1265,39 @@ pub struct TerminalsServer {
     views: HashMap<String, Views>,
     /// The last view's number.
     opened: u64,
+    /// What the goals last said of each session. One they haven't spoken of yet is not in it.
+    goals: HashMap<String, OfSession>,
+    /// The sessions to ask the goals about, for `follow_goals`.
+    ask: watch::Sender<Vec<(String, Purpose)>>,
+}
+
+/// Asks the goals about the sessions of each new list and casts what they say back. The server itself never waits for
+/// the goals server, whose handlers wait for it. One question at a time: a busy goals server is next asked about the
+/// newest list. Without an answer the server keeps what it knew. It ends with the server, which holds the sender.
+async fn follow_goals(
+    goals: Goals,
+    mut asked: watch::Receiver<Vec<(String, Purpose)>>,
+    server: Handle<TerminalsServer>,
+) {
+    while asked.changed().await.is_ok() {
+        let sessions = asked.borrow_and_update().clone();
+        if let Some(said) = goals.of_sessions(sessions).await {
+            server.cast(GoalsSaid(said)).ok();
+        }
+    }
 }
 
 impl GenServer for TerminalsServer {
-    type Args = (Arc<Shared>, Handle<Supervisor>);
+    type Args = (Arc<Shared>, Handle<Supervisor>, Goals);
     type Call = Call;
     type Cast = Cast;
     type Info = Info;
 
     /// A helper left running by a previous Anvil is adopted (or, from another version, reported). The first list
     /// runs at once: it ends rows the helper no longer has and supervises running purpose sessions again.
-    async fn init((shared, sessions): Self::Args, me: &Ctx<Self>) -> Result<Self, String> {
+    async fn init((shared, sessions, goals): Self::Args, me: &Ctx<Self>) -> Result<Self, String> {
+        let (ask, asked) = watch::channel(vec![]);
+        tokio::spawn(follow_goals(goals, asked, me.handle()));
         let mut s = Self {
             shared,
             sessions,
@@ -1292,6 +1308,8 @@ impl GenServer for TerminalsServer {
             started: 0,
             views: HashMap::new(),
             opened: 0,
+            goals: HashMap::new(),
+            ask,
         };
         // Another version is recorded as the problem; a helper that does not answer is started on the first session.
         if s.shared.socket.exists() {
@@ -1604,6 +1622,18 @@ impl HandleCast<Ensure> for TerminalsServer {
     async fn handle_cast(&mut self, Ensure(id): Ensure, _: &Ctx<Self>) -> Flow {
         self.ensure_or_exit(&id).await;
         self.publish().await;
+        Flow::Continue
+    }
+}
+
+impl HandleCast<GoalsSaid> for TerminalsServer {
+    async fn handle_cast(&mut self, GoalsSaid(said): GoalsSaid, _: &Ctx<Self>) -> Flow {
+        // Most answers say nothing new: the list is read and sent again only for one that does.
+        if self.goals != said {
+            self.goals = said;
+            self.list().await;
+        }
+        self.shared.described.send_replace(true);
         Flow::Continue
     }
 }
@@ -2602,62 +2632,32 @@ impl TerminalsServer {
         Ok(true)
     }
 
-    /// Reads every row again and sends the list when it changed.
+    /// Reads every row again and sends the list when it changed, with what the goals last said of each session; then
+    /// has them asked again (`follow_goals`).
     async fn publish(&self) {
+        let asked = self.list().await;
+        if let Some(asked) = asked {
+            self.ask.send_replace(asked);
+        }
+    }
+
+    /// [`Self::publish`] without asking the goals: the sessions listed, or `None` when the rows can't be read.
+    async fn list(&self) -> Option<Vec<(String, Purpose)>> {
         let rows: Vec<Row> = match sqlx::query_as(
             "SELECT id, kind, cwd, prompt, agent_session_id, started_ms, ended_ms, exit_code, last_screen, \
-             purpose, state, state IN ('running', 'paused', 'awaiting', 'crashing') AND (\
-               purpose = 'issue' AND EXISTS (\
-                 SELECT 1 FROM issues WHERE issues.session_id = terminals.id \
-                 AND progress IN ('approved', 'saved', 'filed')) \
-               OR purpose = 'work' AND EXISTS (\
-                 SELECT 1 FROM goals g JOIN goal_stages s ON s.goal_id = g.id \
-                 WHERE g.session_id = terminals.id AND g.progress = 'setup' AND s.stage = 'plan' \
-                 AND s.n = (SELECT MAX(n) FROM goal_stages WHERE goal_id = g.id AND stage = 'plan') \
-                 AND json_extract(s.json, '$.decision') IN ('approved', 'approved_with_feedback')) \
-               OR purpose = 'work' AND EXISTS (\
-                 SELECT 1 FROM goal_groups gg WHERE gg.session_id = terminals.id AND gg.state = 'running' \
-                 AND gg.finished_head != '' AND gg.finishing = '' \
-                 AND EXISTS (SELECT 1 FROM goal_steps st WHERE st.goal_id = gg.goal_id AND st.group_n = gg.n \
-                   AND st.replaced_ms IS NULL) \
-                 AND NOT EXISTS (SELECT 1 FROM goal_steps st WHERE st.goal_id = gg.goal_id \
-                   AND st.group_n = gg.n AND st.done_ms IS NULL AND st.replaced_ms IS NULL))), \
+             purpose, state, COALESCE(state IN ('running', 'paused', 'awaiting', 'crashing'), 0), \
+             purpose = 'issue' AND EXISTS (\
+               SELECT 1 FROM issues WHERE issues.session_id = terminals.id \
+               AND progress IN ('approved', 'saved', 'filed')), \
              COALESCE(CASE purpose \
                WHEN 'issue' THEN (SELECT upper(substr(i.type, 1, 1)) || substr(i.type, 2) || ': ' || i.title \
                  FROM issues i WHERE i.session_id = terminals.id AND i.title <> '' \
                  ORDER BY i.created_ms DESC LIMIT 1) \
-               WHEN 'work' THEN COALESCE((SELECT 'Work: ' || COALESCE(NULLIF(g.title, ''), i.title) \
-                 FROM goals g LEFT JOIN issues i ON i.id = g.issue_id WHERE g.session_id = terminals.id LIMIT 1), \
-                 (SELECT 'Work: ' || g.title FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
-                 WHERE gg.session_id = terminals.id OR gg.plan_session_id = terminals.id LIMIT 1)) \
-                 WHEN 'review' THEN (SELECT 'Review: ' || g.title || ' · group ' || rs.n \
-                 FROM review_sessions rs JOIN goals g ON g.id = rs.goal_id WHERE rs.session_id = terminals.id LIMIT 1) \
-                 WHEN 'council' THEN (SELECT 'Plan council: ' || COALESCE(NULLIF(g.title, ''), i.title) \
-                 FROM goal_stages s JOIN goals g ON g.id = s.goal_id LEFT JOIN issues i ON i.id = g.issue_id \
-                 WHERE s.stage = 'council' AND json_extract(s.json, '$.council') = terminals.id LIMIT 1) \
              END, CASE purpose WHEN 'issue' THEN 'New ' || COALESCE(NULLIF(issue_type, ''), 'issue') \
                WHEN 'work' THEN 'Goal work' WHEN 'review' THEN 'Review session' \
                WHEN 'council' THEN 'Plan council' \
                WHEN 'repo' THEN 'Repository: ' || replace(cwd, rtrim(cwd, replace(cwd, '/', '')), '') ELSE '' END) \
-             , notify, \
-             COALESCE((SELECT g.cwd FROM goals g WHERE g.session_id = terminals.id), \
-               (SELECT g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
-                WHERE gg.session_id = terminals.id LIMIT 1), \
-               (SELECT g.cwd FROM review_sessions rs JOIN goals g ON g.id = rs.goal_id \
-                WHERE rs.session_id = terminals.id LIMIT 1), \
-               (SELECT g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
-                WHERE gg.plan_session_id = terminals.id LIMIT 1), \
-               CASE purpose WHEN 'council' THEN (SELECT g.cwd FROM goal_stages s JOIN goals g ON g.id = s.goal_id \
-                WHERE s.stage = 'council' AND json_extract(s.json, '$.council') = terminals.id LIMIT 1) END, cwd), \
-             COALESCE((SELECT rs.goal_id FROM review_sessions rs WHERE rs.session_id = terminals.id LIMIT 1), \
-               (SELECT gg.goal_id FROM goal_groups gg WHERE gg.session_id = terminals.id \
-                ORDER BY gg.state = 'running' DESC, gg.n DESC LIMIT 1), \
-               (SELECT gg.goal_id FROM goal_groups gg WHERE gg.plan_session_id = terminals.id LIMIT 1), \
-               (SELECT g.id FROM goals g WHERE g.session_id = terminals.id AND terminals.purpose = 'work' LIMIT 1), \
-               CASE purpose WHEN 'council' THEN (SELECT s.goal_id FROM goal_stages s \
-                WHERE s.stage = 'council' AND json_extract(s.json, '$.council') = terminals.id LIMIT 1) END, \
-               '') \
-             FROM terminals ORDER BY started_ms DESC",
+             , notify FROM terminals ORDER BY started_ms DESC",
         )
         .fetch_all(&self.shared.pool)
         .await
@@ -2665,53 +2665,35 @@ impl TerminalsServer {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("anvil: reading terminal sessions failed: {e}");
-                return;
+                return None;
             }
         };
-        // Stall timestamps, waiting wakes and the group a work session builds, read beside Row (which is at sqlx's
-        // 16-column tuple limit).
-        // And whether a purpose session can be resumed though it isn't paused: it keeps exiting, or ended while its goal goes on.
-        let beside: HashMap<String, (i64, bool, bool, i64, String)> = match sqlx::query_as::<_, (String, Option<i64>, bool, bool, i64, String)>(
+        // Stall timestamps and waiting wakes, read beside Row (which is near sqlx's 16-column tuple limit).
+        // And whether a purpose session can be resumed though it isn't paused: it keeps exiting, or it ended and its
+        // goal goes on.
+        let beside: HashMap<String, (i64, bool, bool, bool, String)> = match sqlx::query_as::<_, (String, Option<i64>, bool, bool, bool, String)>(
             "SELECT id, stall_since_ms, COALESCE(state = 'awaiting', 0) AND wake != '', \
-             COALESCE(state = 'crashing' OR purpose = 'work' AND state IN ('cancelled', 'closed') AND EXISTS (\
-               SELECT 1 FROM goals g WHERE g.session_id = terminals.id AND g.progress = 'ready'), 0), \
-             CASE purpose WHEN 'work' THEN COALESCE((SELECT gg.n FROM goal_groups gg \
-               WHERE gg.session_id = terminals.id AND gg.state = 'running' LIMIT 1), 0) ELSE 0 END, model FROM terminals",
+             COALESCE(state = 'crashing', 0), \
+             COALESCE(purpose = 'work' AND state IN ('cancelled', 'closed'), 0), model FROM terminals",
         )
         .fetch_all(&self.shared.pool)
         .await
         {
             Ok(r) => r
                 .into_iter()
-                .map(|(id, since, waking, back, group, model)| (id, (since.unwrap_or(0), waking, back, group, model)))
+                .map(|(id, since, waking, crashing, over, model)| {
+                    (id, (since.unwrap_or(0), waking, crashing, over, model))
+                })
                 .collect(),
             Err(e) => {
                 eprintln!("anvil: reading terminal stalls and wakes failed: {e}");
-                return;
+                return None;
             }
         };
-        // Each group session's goal and steps, for the aside beside its terminal: its latest group's only, since one
-        // session runs every group of a goal.
-        let steps: Vec<GroupStepRow> = match sqlx::query_as(
-                "SELECT gg.session_id, gg.goal_id, st.id, st.text, st.verify, st.done_ms, st.output, gg.finishing, \
-                 COALESCE(gg.worktree, ''), gg.verifying, st.run_command, st.run_passed, st.run_output \
-                 FROM goal_groups gg JOIN goal_steps st ON st.goal_id = gg.goal_id AND st.group_n = gg.n \
-                 AND st.replaced_ms IS NULL \
-                 WHERE gg.session_id IS NOT NULL AND (gg.state = 'running' OR NOT EXISTS (\
-                   SELECT 1 FROM terminals t WHERE t.id = gg.session_id AND t.purpose = 'repo')) \
-                 AND gg.n = (SELECT MAX(g2.n) FROM goal_groups g2 \
-                   WHERE g2.goal_id = gg.goal_id AND g2.session_id = gg.session_id) \
-                 ORDER BY CAST(substr(st.id, instr(st.id, '.') + 1) AS INTEGER)",
-            )
-            .fetch_all(&self.shared.pool)
-            .await
-            {
-                Ok(r) => r,
-                Err(e) => {
-                    eprintln!("anvil: reading group steps failed: {e}");
-                    return;
-                }
-            };
+        let asked = rows
+            .iter()
+            .filter_map(|r| Some((r.0.clone(), Purpose::parse(&r.9)?)))
+            .collect();
         let now = now_ms();
         let problem = self.problem.clone().unwrap_or_default();
         let live = self.live.clone();
@@ -2732,7 +2714,9 @@ impl TerminalsServer {
                             Purpose::Council => "a plan council",
                             _ => return None,
                         };
-                        let repo = Path::new(&r.14).file_name()?.to_string_lossy();
+                        let repo = self.goals.get(&r.0).map_or("", |g| g.cwd.as_str());
+                        let repo = if repo.is_empty() { &r.2 } else { repo };
+                        let repo = Path::new(repo).file_name()?.to_string_lossy();
                         Some(format!("{what} in {repo}"))
                     })
                     .collect();
@@ -2759,15 +2743,20 @@ impl TerminalsServer {
                     screen,
                     purpose,
                     state,
-                    can_close,
+                    open,
+                    issue_closes,
                     title,
                     notify,
-                    repo,
-                    reviewed,
                 )| {
+                    let goal = self.goals.get(&id);
+                    // Said only once the goals answered: until then it can't be closed, and an ended one's Resume is
+                    // offered, since `resume_work` checks its goal at the press.
+                    let can_close = open && (issue_closes || goal.is_some_and(|g| g.can_close));
+                    let goes_on = goal.is_none_or(|g| g.goes_on);
+                    let goal = goal.cloned().unwrap_or_default();
                     let activity = live.get(&id);
                     let held_since_ms = self.held.get(&id).map_or(0, |h| h.0);
-                    let (stall_since_ms, waking, back, group, _) =
+                    let (stall_since_ms, waking, crashing, over, _) =
                         beside.get(&id).cloned().unwrap_or_default();
                     let waits_for = waits_for.get(&id).cloned().unwrap_or_default();
                     // One that waits its turn has no process, so its row has an end; it hasn't ended.
@@ -2777,28 +2766,20 @@ impl TerminalsServer {
                     let running = activity.is_some() || ended.is_none();
                     let parsed = Kind::parse(&kind).unwrap_or(Kind::Shell);
                     let folder_gone = !Path::new(&cwd).is_dir();
-                    let mine = || steps.iter().filter(|st| st.0 == id);
-                    let goal_id = mine().next().map(|st| st.1.clone()).unwrap_or(reviewed);
-                    let finishing = mine().next().map(|st| st.7.clone()).unwrap_or_default();
-                    let verifying = mine().next().map(|st| st.9.clone()).unwrap_or_default();
                     // A repository session works in its group's worktree, not in its own folder.
-                    let worktree = mine()
-                        .next()
-                        .map(|st| st.8.clone())
+                    let worktree = Some(goal.worktree)
                         .filter(|w| *w != cwd)
                         .unwrap_or_default();
-                    let group_steps = mine()
-                        .map(|st| GoalStep {
-                            id: st.2.clone(),
-                            text: st.3.clone(),
-                            manual: st.4.is_none(),
-                            verify: st.4.clone().unwrap_or_default(),
-                            done_ms: st.5.unwrap_or_default(),
-                            output: st.6.clone(),
-                            run: super::goals::step_run(&st.10, st.11, &st.12).into(),
-                            ..Default::default()
-                        })
-                        .collect();
+                    let repo = if goal.cwd.is_empty() {
+                        cwd.clone()
+                    } else {
+                        goal.cwd
+                    };
+                    let title = if goal.title.is_empty() {
+                        title
+                    } else {
+                        goal.title
+                    };
                     let title = if title.is_empty() {
                         prompt_title(&prompt)
                     } else {
@@ -2809,18 +2790,19 @@ impl TerminalsServer {
                         stall_since_ms,
                         held_since_ms,
                         waking,
-                        group: group as i32,
-                        goal_id,
-                        finishing,
-                        verifying,
+                        group: goal.group as i32,
+                        goal_id: goal.goal,
+                        finishing: goal.finishing,
+                        verifying: goal.verifying,
                         worktree,
-                        steps: group_steps,
+                        steps: goal.steps,
                         running,
                         folder_gone,
                         attention: activity.is_some_and(|a| attention(parsed, *a, now)),
                         // A purpose session is resumed with ResumeSession, never as an ordinary ended one.
                         resumable: !running
-                            && (back
+                            && (crashing
+                                || over && goes_on
                                 || state.is_none() && parsed != Kind::Shell && !agent.is_empty())
                             && !folder_gone,
                         last_screen: if running { String::new() } else { screen },
@@ -2852,6 +2834,7 @@ impl TerminalsServer {
             *old = next;
             changed
         });
+        Some(asked)
     }
 
     /// Starts a session; a purpose session is supervised from here on. A review or plan council over the limit of its

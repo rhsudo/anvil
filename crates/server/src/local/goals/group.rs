@@ -2,7 +2,6 @@
 //! `group` terminal session. The agent ticks steps through Anvil's MCP tools (Anvil runs each verify command), the
 //! reader ticks manual ones, Close checks the commits, and Group done unlocks the next group without a merge.
 
-use crate::local::spans;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -773,6 +772,7 @@ impl WorkJob {
     /// to start, group 1's start prepares the worktree.
     pub(super) async fn run(
         self,
+        goals: Handle<GoalsServer>,
         pool: SqlitePool,
         forges: Handle<Forges>,
         terminals: Terminals,
@@ -782,7 +782,7 @@ impl WorkJob {
         let Some(mut prompt) = self.prompt else {
             return Ok(None);
         };
-        prompt += &prepare(&pool, &self.goal, 1, &self.path).await;
+        prompt += &prepare(&goals, &self.goal, 1, &self.path).await;
         let started = terminals
             .start_session(StartSession {
                 kind: self.kind.as_str().to_owned(),
@@ -902,14 +902,14 @@ pub(super) async fn remove_setup_worktree(
 /// server). Only for a worktree just cut from the default branch, before any session starts there: afterwards a session
 /// could have changed the script, or what it runs (`npm ci`'s own scripts). A failure is a span and the note returned
 /// for the session, never a failed start; "" when it passed, or the repository has no such script.
-async fn prepare(pool: &SqlitePool, goal: &str, n: i64, path: &Path) -> String {
+async fn prepare(goals: &Handle<GoalsServer>, goal: &str, n: i64, path: &Path) -> String {
     if !path.join(PREPARE).is_file() {
         return String::new();
     }
-    let started = spans::now_ms();
+    let started = now_ms();
     let (ran, output) = run_shell(&path.to_string_lossy(), PREPARE, PREPARE_LIMIT, None).await;
     let passed = ran.passed();
-    spans::ran(pool, spans::Span::Prepare { passed }, goal, n, "", started).await;
+    spans::ran(goals, spans::Span::Prepare { passed }, goal, n, "", started);
     if passed {
         return String::new();
     }
@@ -953,7 +953,12 @@ impl StartJob {
 
     /// Makes (or reuses) the worktree, writes the goal's copy into it, and starts the group session: what it made,
     /// for the loop to record.
-    async fn run(mut self, pool: SqlitePool, terminals: Terminals) -> Result<Started, AppError> {
+    async fn run(
+        mut self,
+        goals: Handle<GoalsServer>,
+        pool: SqlitePool,
+        terminals: Terminals,
+    ) -> Result<Started, AppError> {
         let shared = self.shared.take();
         let path = shared
             .as_ref()
@@ -1015,7 +1020,7 @@ impl StartJob {
             eprintln!("anvil: seeding worktree {path_s} from {}: {e:?}", self.cwd);
         }
         if untouched {
-            self.brief += &prepare(&pool, &self.goal, self.n, &path).await;
+            self.brief += &prepare(&goals, &self.goal, self.n, &path).await;
         }
         self.write_copy(&path).await?;
         // One session plans and builds the group: the live one given, or a work session Anvil starts for it.
@@ -3140,6 +3145,7 @@ pub(super) struct Verifying {
 /// with its build, so a later fix is made there; it goes when the group is done or its PR is closed (`remove_worktree`).
 /// The loop records it (`GoalsServer::close_running`).
 async fn close(
+    goals: Handle<GoalsServer>,
     r: Running,
     pool: SqlitePool,
     forges: Handle<Forges>,
@@ -3153,12 +3159,12 @@ async fn close(
             "There are commits since finish_group passed: the session calls finish_group again first.".into(),
         ));
     }
-    let pushing = spans::now_ms();
+    let pushing = now_ms();
     let closed = publish(&r, &pool, &forges, &pr).await?;
     let span = spans::Span::Push {
         local: !closed.pushed,
     };
-    spans::ran(&pool, span, &r.goal, r.n, &finished, pushing).await;
+    spans::ran(&goals, span, &r.goal, r.n, &finished, pushing);
     Ok(closed)
 }
 
@@ -3735,13 +3741,14 @@ impl HandleCall<goal::StartGroup> for GoalsServer {
         self.busy.insert(m.goal_id.clone());
         let goal = m.goal_id;
         let started_goal = goal.clone();
-        let (pool, terminals, forges) = (
+        let (goals, pool, terminals, forges) = (
+            me.handle(),
             self.pool.clone(),
             self.terminals.clone(),
             self.forges.clone(),
         );
         let task = tokio::spawn(async move {
-            let mut started = job.run(pool.clone(), terminals).await?;
+            let mut started = job.run(goals, pool.clone(), terminals).await?;
             if let Some((cwd, pr)) = missing {
                 let (wt, base, branch) = (&started.worktree, &started.base, &started.branch);
                 let at = (&pool, &forges, started_goal.as_str(), cwd.as_str());
@@ -4018,7 +4025,8 @@ impl HandleCall<goal::OneShot> for GoalsServer {
             }
         };
         self.busy.insert(id.clone());
-        let (pool, terminals, forges) = (
+        let (goals, pool, terminals, forges) = (
+            me.handle(),
             self.pool.clone(),
             self.terminals.clone(),
             self.forges.clone(),
@@ -4036,7 +4044,7 @@ impl HandleCall<goal::OneShot> for GoalsServer {
         let pushes = pushed.clone();
         let task = tokio::spawn(async move {
             let run = async {
-                let mut started = job.run(pool.clone(), terminals.clone()).await?;
+                let mut started = job.run(goals, pool.clone(), terminals.clone()).await?;
                 if open_pr {
                     let Started {
                         worktree,
@@ -4111,7 +4119,7 @@ impl GoalsServer {
             Ok(Err(e)) => Err(e),
             Ok(Ok(s)) => match self.start_running(goal, &s).await {
                 Ok(()) => {
-                    spans::begin_group(self.pool(), goal, s.n).await;
+                    self.begin_group(goal, s.n).await;
                     if let Err(e) = self.clear_held(goal).await {
                         eprintln!("anvil: clearing goal {goal}'s held group failed: {e}");
                     }
@@ -4365,8 +4373,8 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
             self.busy.remove(&r.goal);
             return Reply::now(Err(e));
         }
-        let (pool, main, worktree, goal, n, step) = (
-            self.pool.clone(),
+        let (goals, main, worktree, goal, n, step) = (
+            me.handle(),
             r.cwd.clone(),
             r.worktree.clone(),
             r.goal.clone(),
@@ -4374,12 +4382,12 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
             id.clone(),
         );
         let task = tokio::spawn(async move {
-            let ran_at = spans::now_ms();
+            let ran_at = now_ms();
             let (ran, output) = run_verify(&main, &worktree, &verify, VERIFY_LIMIT).await;
             let span = spans::Span::Verify {
                 passed: ran.passed(),
             };
-            spans::ran(&pool, span, &goal, n, &step, ran_at).await;
+            spans::ran(&goals, span, &goal, n, &step, ran_at);
             (ran, output)
         });
         let goal = r.goal.clone();
@@ -4468,7 +4476,7 @@ impl GoalsServer {
             to.reply(Err(e));
             return;
         }
-        spans::end_group(self.pool(), &r.goal, r.n, spans::GroupEnd::Closed).await;
+        self.end_group(&r.goal, r.n, spans::GroupEnd::Closed).await;
         let (pool, inbox, goal) = (self.pool.clone(), self.inbox.clone(), goal.to_owned());
         let terminals = self.terminals.clone();
         tokio::spawn(async move {
@@ -4939,6 +4947,7 @@ impl HandleCall<goal::CloseGroup> for GoalsServer {
         }
         let goal = r.goal.clone();
         let task = tokio::spawn(close(
+            me.handle(),
             r.clone(),
             self.pool.clone(),
             self.forges.clone(),

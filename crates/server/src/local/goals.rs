@@ -9,6 +9,8 @@ mod group;
 mod held_up;
 mod phases;
 mod review;
+mod sessions;
+mod spans;
 mod state;
 mod timings;
 mod wait;
@@ -20,6 +22,7 @@ pub(crate) use group::add_worktree;
 pub use group::finish::{Fixing, finish_group};
 pub use group::sync::{Landed, Stop, sync};
 pub use group::trusted;
+pub use sessions::OfSession;
 pub(crate) use wait::ref_head;
 pub use wait::{Wait, Waiting};
 pub(crate) use work::{OPEN_PR_LIMIT, orchestrating, pool_pick, ready_agent};
@@ -645,6 +648,14 @@ impl Goals {
     /// The goal that built one of these pull requests (by url): its id and title.
     pub async fn of_pr(&self, urls: Vec<String>) -> Result<Option<(String, String)>, AppError> {
         self.server.send(goal::OfPr(urls)).await.map_err(down)?
+    }
+
+    /// The goal whose group `session` built, and the url of its newest pull request; none before it has one.
+    pub async fn pr_of_session(&self, session: &str) -> Result<Option<(String, String)>, AppError> {
+        self.server
+            .send(goal::PrOfSession(session.to_owned()))
+            .await
+            .map_err(down)?
     }
 
     /// The folder of goal `id`; none for an unknown one.
@@ -2435,6 +2446,10 @@ pub mod goal {
     pub struct OfMerged(pub String);
     /// The goal that built one of the PRs at these urls.
     pub struct OfPr(pub Vec<String>);
+    /// What the goals say of each of these sessions, for the terminals' list.
+    pub struct OfSessions(pub Vec<(String, super::Purpose)>);
+    /// The goal a session built a group of, with its newest PR's url.
+    pub struct PrOfSession(pub String);
     /// The goal's folder.
     pub struct Cwd(pub String);
     /// Every goal's name.
@@ -2535,6 +2550,17 @@ pub mod goal {
         pub issues: Vec<String>,
     }
 
+    /// A finished piece of group `n`'s work, timed where it ran.
+    pub struct Ran {
+        pub span: super::spans::Span,
+        pub goal: String,
+        pub n: i64,
+        /// Its head sha or step id.
+        pub reference: String,
+        pub started_ms: i64,
+        pub ended_ms: i64,
+    }
+
     // Infinity: Set up and Continue start a CLI through the terminals server, and every call may queue behind one.
     requests!(GoalsServer, Call {
         StartSetup => Result<(Goal, String), AppError>, timeout = INFINITY;
@@ -2609,6 +2635,8 @@ pub mod goal {
         MadeBy => Result<Option<(String, String)>, AppError>, timeout = INFINITY;
         OfMerged => Result<Option<super::Merged>, AppError>;
         OfPr => Result<Option<(String, String)>, AppError>;
+        OfSessions => Option<HashMap<String, super::OfSession>>, timeout = INFINITY;
+        PrOfSession => Result<Option<(String, String)>, AppError>, timeout = INFINITY;
         Names => Result<Vec<Named>, AppError>;
         Counted => Result<(), AppError>;
         LargePr => Result<Option<String>, AppError>;
@@ -2634,7 +2662,7 @@ pub mod goal {
         Cover => Result<usize, AppError>;
         ReadFixing => Result<Fixing, AppError>, timeout = INFINITY;
     });
-    casts!(GoalsServer, Cast {});
+    casts!(GoalsServer, Cast { Ran });
 }
 
 impl GenServer for GoalsServer {
@@ -2720,6 +2748,8 @@ impl GenServer for GoalsServer {
         server.fail_unstarted().await;
         server.follow_titles().await;
         server.run_queue(ctx).await;
+        // The terminals started first and could ask nothing yet: a list now has them ask, as soon as this runs.
+        server.terminals.relist().ok();
         ctx.send_after(work::STALL_TICK, work::Info::StallTick);
         Ok(server)
     }
@@ -3480,6 +3510,7 @@ impl GoalsServer {
         // Busy in the loop: End and a closed issue wait for the start, which `link_session` then refuses.
         self.busy.insert(id.clone());
         let task = tokio::spawn(job.run(
+            me.handle(),
             self.pool.clone(),
             self.forges.clone(),
             self.terminals.clone(),
@@ -5426,7 +5457,7 @@ impl GoalsServer {
         .fetch_all(self.pool())
         .await?;
         let mut out = vec![];
-        let now = crate::local::spans::now_ms();
+        let now = now_ms();
         let whose = self.whose_turns().await?;
         for r in rows {
             let mut goal = self.goal_of(r).await?;
@@ -5440,9 +5471,7 @@ impl GoalsServer {
                     Err(e) => eprintln!("anvil: goal {}'s phases can't be read: {e:?}", goal.id),
                 }
             }
-            let stats =
-                crate::local::spans::goal_stats(self.pool(), &goal.id, goal.created_ms, now)
-                    .await?;
+            let stats = self.goal_stats(&goal.id, goal.created_ms, now).await?;
             goal.stats = Some(crate::local::issues::stats_proto(stats)).into();
             out.push(goal);
         }
@@ -5741,8 +5770,8 @@ impl GoalsServer {
             ..Default::default()
         };
         let created = got.goal.as_option().map_or(0, |g| g.created_ms);
-        let now = crate::local::spans::now_ms();
-        let stats = crate::local::spans::goal_stats(self.pool(), id, created, now).await?;
+        let now = now_ms();
+        let stats = self.goal_stats(id, created, now).await?;
         got.stats = Some(crate::local::issues::stats_proto(stats)).into();
         // The stage bars: an open stage counts up to now only while its setup or group is still under way.
         let derived = self.derive(id, created).await?;
@@ -6162,6 +6191,27 @@ mod tests {
         }
     }
 
+    /// The goals server alone, running on `pool`.
+    async fn running(pool: &SqlitePool) -> (Goals, crate::otp::Root) {
+        let board = stopped_board().await;
+        let goals = Goals::new(board.clone(), Ledger::default());
+        let spec = goals.child_spec(
+            pool.clone(),
+            Terminals::new(pool.clone()).unwrap(),
+            Issues::new(board, Ledger::default()),
+            crate::local::inbox::Inbox::default(),
+            Handle::new(),
+            Handle::new(),
+            crate::review::queue::system_clock(),
+            Handle::new(),
+            Handle::new(),
+        );
+        let root = crate::otp::Root::start(crate::ROOT_FLAGS, vec![spec])
+            .await
+            .unwrap();
+        (goals, root)
+    }
+
     /// The task that writes a description panicked: its goal takes work again, and the session hears why.
     #[tokio::test]
     async fn a_description_whose_task_panicked_frees_its_goal() {
@@ -6194,23 +6244,37 @@ mod tests {
         ] {
             sqlx::query(q).execute(&pool).await.unwrap();
         }
-        let board = stopped_board().await;
-        let goals = Goals::new(board.clone(), Ledger::default());
-        let spec = goals.child_spec(
-            pool.clone(),
-            Terminals::new(pool.clone()).unwrap(),
-            Issues::new(board, Ledger::default()),
-            crate::local::inbox::Inbox::default(),
-            Handle::new(),
-            Handle::new(),
-            crate::review::queue::system_clock(),
-            Handle::new(),
-            Handle::new(),
-        );
-        let _root = crate::otp::Root::start(crate::ROOT_FLAGS, vec![spec])
+        let _running = running(&pool).await;
+        assert_eq!(goal_by_id(&pool, "g").await.unwrap().title, "New");
+    }
+
+    /// A span no goal owns can't be written: the server goes on, and the next one cast is there when asked.
+    #[tokio::test]
+    async fn a_span_that_cannot_be_written_stops_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::open_db(&dir.path().join("anvil.db")).await.unwrap();
+        for q in [
+            "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, state, created_ms, updated_ms) \
+             VALUES ('i', '/w', 'n', 'claude', 'T', 'B', 'saved', 'in_progress', 0, 0)",
+            "INSERT INTO goals (id, issue_id, session_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
+             VALUES ('g', 'i', 's', 't', 'T', '/w', 'claude', 'ready', 0, 0)",
+        ] {
+            sqlx::query(q).execute(&pool).await.unwrap();
+        }
+        let (goals, _root) = running(&pool).await;
+        let verify = spans::Span::Verify { passed: true };
+        spans::ran(&goals.server, verify, "gone", 1, "1.1", 5);
+        spans::ran(&goals.server, verify, "g", 1, "1.2", 5);
+        let timings = goals.timings("i").await.unwrap();
+        let spans = timings[0]["spans"].as_array().unwrap();
+        assert_eq!(spans.len(), 1, "{spans:?}");
+        assert_eq!(spans[0]["ref"], "1.2");
+        assert_eq!(spans[0]["started_ms"], 5);
+        let stray: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM spans WHERE goal_id = 'gone'")
+            .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(goal_by_id(&pool, "g").await.unwrap().title, "New");
+        assert_eq!(stray, 0, "its write failed");
     }
 
     #[tokio::test]

@@ -7,7 +7,6 @@
 //! the reader started the group (invariant 6); the session page shows the phase and Stop ends it (`StopFinish`). The
 //! review deadline lives in the Goals actor's tick, from the review's start (its turn, when it waited for one).
 
-use crate::local::spans;
 use tokio::sync::watch;
 
 use super::*;
@@ -31,7 +30,6 @@ pub struct Job {
     reviews: bool,
     /// The touched tests passed at `head` in an earlier call (its review started, which only follows them).
     tested: bool,
-    pool: SqlitePool,
     /// Turns true on Stop.
     stop: watch::Receiver<bool>,
 }
@@ -307,9 +305,9 @@ pub async fn finish_group(
     session: &str,
     notes: &str,
 ) -> Result<String, AppError> {
-    let began = spans::now_ms();
+    let began = now_ms();
     let job = goals.finish_begin(session, notes).await?;
-    let (pool, goal, n, started) = (job.pool.clone(), job.goal.clone(), job.n, spans::now_ms());
+    let (goal, n, started) = (job.goal.clone(), job.n, now_ms());
     let ending = Ending::new(goals, session, &job.goal, job.n);
     // Off the actors' loops: git reads the candidates, and the issues actor may be waiting on this one.
     let done = match causes_named(goals, causes, session).await {
@@ -320,7 +318,7 @@ pub async fn finish_group(
     let span = spans::Span::Finish {
         refused: done.is_err(),
     };
-    spans::ran(&pool, span, &goal, n, "", started).await;
+    spans::ran(&goals.server, span, &goal, n, "", started);
     done
 }
 
@@ -472,7 +470,7 @@ async fn finish(
     if *job.stop.borrow() {
         return Err(stopped());
     }
-    let reviewing = spans::now_ms();
+    let reviewing = now_ms();
     let review = goals
         .start_review(&job.goal, job.n, &worktree, &base, &head)
         .await?;
@@ -514,7 +512,7 @@ async fn finish(
         Err(_) => spans::Review::Failed,
     };
     let span = spans::Span::Review(outcome);
-    spans::ran(&job.pool, span, &job.goal, job.n, &head, reviewing).await;
+    spans::ran(&goals.server, span, &job.goal, job.n, &head, reviewing);
     let findings = got?;
     let said = if findings.is_empty() {
         format!(
@@ -808,7 +806,6 @@ impl GoalsServer {
             head,
             reviews,
             tested,
-            pool: self.pool.clone(),
             stop,
         })
     }

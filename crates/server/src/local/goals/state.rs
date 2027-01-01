@@ -7,7 +7,6 @@ use super::group::{
     close_issue, goal_continues, group_change, to_build,
 };
 use super::*;
-use crate::local::spans;
 
 impl GoalsServer {
     /// The one way a goal reaches an end state: `to`, from the progress read in this transaction. `Ok(None)` when the
@@ -478,7 +477,8 @@ impl GoalsServer {
         );
         ledger::record(&mut tx, &Actor::Reader, change).await?;
         self.ledger.commit(tx).await?;
-        spans::end_group(self.pool(), &r.goal, r.n, spans::GroupEnd::Cancelled).await;
+        self.end_group(&r.goal, r.n, spans::GroupEnd::Cancelled)
+            .await;
         if !problems.is_empty() {
             return Err(AppError::Precondition(format!(
                 "The group is cancelled, but {}.",

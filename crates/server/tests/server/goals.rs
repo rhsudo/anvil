@@ -13658,8 +13658,11 @@ async fn cancel_drops_only_the_group_it_names() {
     }
     a.ok("TerminalService/CancelSession", cancel(1)).await;
     assert_eq!(group(&get_goal(&a, &goal).await, 1)["state"], "not_started");
-    let s = session_until(&a.base, &session, |s| s["state"] == "cancelled").await;
-    assert!(s.get("group").is_none(), "it builds none now: {s}");
+    // It builds none now: the goals server's answer comes just after the cancelled row.
+    session_until(&a.base, &session, |s| {
+        s["state"] == "cancelled" && s.get("group").is_none()
+    })
+    .await;
 }
 
 /// A goal's fact is the reader's to change: the point of contact can't accept a correction that rewords one.

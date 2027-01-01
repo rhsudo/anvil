@@ -25,7 +25,6 @@ pub mod relay;
 pub mod repos;
 pub mod session_log;
 pub mod session_tools;
-pub mod spans;
 pub mod stats;
 pub mod terminals;
 pub(crate) mod waits;

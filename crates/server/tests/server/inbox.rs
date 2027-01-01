@@ -113,7 +113,10 @@ async fn inbox_survives_a_restart_and_every_change_is_in_the_ledger() {
     let _root = anvil_server::otp::Root::start(
         anvil_server::ROOT_FLAGS,
         vec![
-            terminals.child_spec(),
+            terminals.child_spec(anvil_server::local::goals::Goals::new(
+                Default::default(),
+                Default::default(),
+            )),
             restarted.child_spec(pool.clone(), Default::default(), terminals.clone()),
         ],
     )

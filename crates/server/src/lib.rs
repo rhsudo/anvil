@@ -417,7 +417,7 @@ pub async fn start_actors_with_push(
                 ],
             ),
             board.child_spec(),
-            terminals.child_spec(),
+            terminals.child_spec(goals.clone()),
             issues.child_spec(pool.clone(), forges.clone(), goals.clone()),
             goals.child_spec(
                 pool.clone(),

@@ -2500,16 +2500,7 @@ impl Mcp {
     /// The goal whose group `session` built, and that goal's PR: its url, and the repository and number its forge
     /// knows it by.
     async fn goal_pr(&self, session: &str) -> Result<(String, String, String, u64), AppError> {
-        let found: Option<(String, String)> = sqlx::query_as(
-            "SELECT g.id, gg.pr_url FROM goals g JOIN goal_groups gg ON gg.goal_id = g.id \
-             WHERE gg.pr_number IS NOT NULL AND gg.pr_url != '' \
-             AND g.id IN (SELECT goal_id FROM goal_groups WHERE session_id = ?1) \
-             ORDER BY gg.n DESC LIMIT 1",
-        )
-        .bind(session)
-        .fetch_optional(&self.pool)
-        .await?;
-        let Some((goal, url)) = found else {
+        let Some((goal, url)) = self.goals.pr_of_session(session).await? else {
             return Err(AppError::Precondition(
                 "This session works on no goal with a pull request yet.".into(),
             ));
