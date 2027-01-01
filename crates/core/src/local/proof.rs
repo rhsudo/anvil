@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 /// A fact's test at the goal's head.
@@ -84,10 +85,16 @@ impl AtBase {
     /// one: the command failing says nothing about which of its parts did.
     pub fn of(command: &str, test: Test, ok: bool, output: &str) -> Self {
         let cargo = cargo_part(command, test).is_some();
+        // Alone in the command, a script's failed check is its own; one that stopped early says none.
+        let script_failed = || {
+            runs_script(command, test.0)
+                && parts(command).count() == 1
+                && output.lines().any(|l| holds(l, "FAIL"))
+        };
         if !is_test_file(test.0) {
             // The base has its own version of that file, so what ran there isn't the goal's test.
             Self::NotProven
-        } else if failed(cargo, test.1, output) {
+        } else if failed(cargo, test.1, output) || !ok && script_failed() {
             Self::Fails
         } else if !ok && cargo && output.contains(NOT_COMPILED) {
             Self::DoesNotCompile
@@ -117,9 +124,35 @@ fn is_rust(file: &str) -> bool {
         .is_none_or(|e| e == "rs")
 }
 
+/// The characters of `command` outside its quotes, with where each is.
+fn outside_quotes(command: &str) -> impl Iterator<Item = (usize, char)> {
+    let mut quote = None;
+    command.char_indices().filter(move |&(at, c)| {
+        match (quote, c) {
+            (Some('"') | None, _) if command[..at].ends_with('\\') => {}
+            (Some(open), _) => quote = quote.filter(|_| c != open),
+            (None, '\'' | '"') => quote = Some(c),
+            _ => return true,
+        }
+        false
+    })
+}
+
 /// The commands a verify joins.
 fn parts(command: &str) -> impl Iterator<Item = &str> {
-    command.split("&&").flat_map(|p| p.split([';', '|', '\n']))
+    let (mut parts, mut start) = (vec![], 0);
+    for (at, c) in outside_quotes(command) {
+        let joint = match c {
+            ';' | '|' | '\n' => 1,
+            // Not the second of a pair already cut (`&&&`).
+            '&' if at >= start && command[at..].starts_with("&&") => 2,
+            _ => continue,
+        };
+        parts.push(&command[start..at]);
+        start = at + joint;
+    }
+    parts.push(&command[start..]);
+    parts.into_iter()
 }
 
 /// The part of `command` whose cargo run holds the test: a verify may join commands (`cargo test a && grep -q b c`),
@@ -141,28 +174,26 @@ fn cargo_part<'a>(command: &'a str, (file, name): Test) -> Option<&'a str> {
 /// shortcut: `|&` and output sent to a file stay hidden, until a verify needs them.
 pub fn unfiltered(command: &str) -> String {
     let mut out = String::new();
-    // The open quote, and where the command being read starts.
-    let (mut quote, mut start) = (None, 0);
-    for (at, c) in command.char_indices() {
-        out.push(c);
-        let before = &command[..at];
-        match (quote, c) {
-            (Some('"') | None, _) if before.ends_with('\\') => {}
-            (Some(open), _) => quote = quote.filter(|_| c != open),
-            (None, '\'' | '"') => quote = Some(c),
-            (None, ';' | '\n') => start = at + 1,
-            (None, '&') if before.ends_with('&') => start = at + 1,
-            (None, '|') => {
+    // How much of it `out` has, and where the command being read starts.
+    let (mut copied, mut start) = (0, 0);
+    for (at, c) in outside_quotes(command) {
+        match c {
+            ';' | '\n' => start = at + 1,
+            '&' if command[..at].ends_with('&') => start = at + 1,
+            '|' => {
                 // `||` is no pipe.
                 let pipe = !command[at + 1..].starts_with(['|', '&']);
                 if pipe && command[start..at].contains(CARGO) {
+                    out.push_str(&command[copied..=at]);
                     out.push_str(" tee /dev/stderr |");
+                    copied = at + 1;
                 }
                 start = at + 1;
             }
             _ => {}
         }
     }
+    out.push_str(&command[copied..]);
     out
 }
 
@@ -200,13 +231,14 @@ pub fn command_for<'a>(test: Test, verifies: &'a [String]) -> Option<&'a str> {
         |runs: &dyn Fn(&str) -> bool| verifies.iter().rev().map(String::as_str).find(|&v| runs(v));
     latest(&|v| holds(v, name)).or_else(|| {
         latest(&|v| {
-            parts(v).any(|p| {
-                if is_rust(file) {
-                    cargo_runs_file(p, file)
-                } else {
-                    runner_runs_file(p, test)
-                }
-            })
+            runs_script(v, file)
+                || parts(v).any(|p| {
+                    if is_rust(file) {
+                        cargo_runs_file(p, file)
+                    } else {
+                        runner_runs_file(p, test)
+                    }
+                })
         })
     })
 }
@@ -255,17 +287,33 @@ fn cargo_runs_file(part: &str, file: &str) -> bool {
             .any(|f| names(f) || f.strip_suffix("::tests").is_some_and(names))
 }
 
+/// Whether a command's `word` is the path of `file`, from its folder or one above.
+fn names_file(word: &str, file: &str) -> bool {
+    let word = word.trim_start_matches("./");
+    word.contains('.')
+        && file
+            .strip_suffix(word)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
+}
+
+/// Whether `command` runs the shell test script `file` and passes only if the script does: its commands are joined by
+/// `&&` alone. Such a script prints no test names, so how it ends stands for its tests.
+fn runs_script(command: &str, file: &str) -> bool {
+    file.ends_with(".sh")
+        && !outside_quotes(command).any(|(_, c)| matches!(c, ';' | '|' | '\n'))
+        && parts(command).any(|p| {
+            let mut words = p
+                .split_whitespace()
+                .map(unquoted)
+                .skip_while(|w| w.contains('=') || matches!(*w, "bash" | "sh"));
+            words.next().is_some_and(|w| names_file(w, file)) && words.all(|w| w.contains('>'))
+        })
+}
+
 /// Whether `part` is another runner's run of `file` that takes in the test called `name`: it names the file, with no
-/// line, and at most one filter by title, whose text is part of that name.
-/// shortcut: a filter is read as plain text, not as a regular expression, until a verify needs one.
+/// line, and at most one filter by title, a regular expression that matches in that name.
 fn runner_runs_file(part: &str, (file, name): Test) -> bool {
-    let is_file = |w: &str| {
-        let w = w.trim_start_matches("./");
-        w.contains('.')
-            && file
-                .strip_suffix(w)
-                .is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
-    };
+    let is_file = |w: &str| names_file(w, file);
     let filters = |w: &str| {
         let flag = w.split('=').next().unwrap_or(w);
         matches!(flag, "-g" | "-G" | "-t")
@@ -281,7 +329,9 @@ fn runner_runs_file(part: &str, (file, name): Test) -> bool {
     let mut titles = words.iter().filter(|w| filters(w));
     let takes_in = match (titles.next(), titles.next()) {
         (None, _) => true,
-        (Some(_), None) => title_filter(part).is_some_and(|t| name.contains(t)),
+        (Some(_), None) => title_filter(part)
+            .and_then(|t| Regex::new(t).ok())
+            .is_some_and(|t| t.is_match(name)),
         _ => false,
     };
     runner && words.iter().any(|w| is_file(w)) && takes_in
@@ -334,10 +384,12 @@ fn result(output: &str, name: &str, result: &str) -> bool {
 
 /// Whether a run that passed really ran the test: a filter that matches nothing passes too. `cargo test -q <name>`
 /// names no passing test, so there one passing test is enough, and another runner's output is read only when the command
-/// doesn't name the test: a module or file passes without it.
+/// doesn't name the test, or names it among alternatives (`-g "a|b"`): a module, a file or another test passes without it.
 fn ran(command: &str, test: Test, output: &str) -> bool {
     let Some(part) = cargo_part(command, test) else {
-        return holds(command, test.1) || output.lines().any(|l| passed(l, test.1));
+        let named = parts(command)
+            .any(|p| holds(p, test.1) && !title_filter(p).is_some_and(|t| t.contains('|')));
+        return runs_script(command, test.0) || named || output.lines().any(|l| passed(l, test.1));
     };
     let quiet = holds(part, test.1) && part.split_whitespace().any(|w| w == "-q" || w == "--quiet");
     result(output, test.1, "ok")
@@ -614,6 +666,110 @@ mod tests {
             "e2e/held-up.spec.ts -g \"page links\" --grep-invert phone",
         ] {
             assert!(!picks(args), "{args}");
+        }
+    }
+
+    #[test]
+    fn a_filter_with_alternatives_runs_each_test_it_names() {
+        let test = ("e2e/a.spec.ts", "asks only the model server");
+        let run = |filter: &str| format!("npx playwright test e2e/a.spec.ts -g {filter}");
+        for filter in [
+            "\"only the model server|no agent host|with no model\"",
+            "'no agent host|only the model server'",
+            "\"no agent host|asks only the model server\"",
+            "\"only the (agent|model) server\" && grep -q 'a|b' README",
+            "\"only the model\"",
+        ] {
+            let verify = run(filter);
+            let picked = command_for(test, std::slice::from_ref(&verify));
+            assert_eq!(picked, Some(&*verify));
+            // It passes on another alternative alone, so only this test's own line counts.
+            let line = |mark, name| format!("  {mark}  1 e2e/a.spec.ts:2:1 › {name} (1ms)");
+            let other = line('✓', "no agent host");
+            assert_eq!(AtHead::of(&verify, test, true, &other), AtHead::NotRun);
+            assert_eq!(AtBase::of(&verify, test, true, &other), AtBase::NotProven);
+            let ok = line('✓', test.1);
+            assert_eq!(AtHead::of(&verify, test, true, &ok), AtHead::Passed);
+            assert_eq!(AtBase::of(&verify, test, true, &ok), AtBase::Passes);
+            let failed = line('✘', test.1);
+            assert_eq!(AtBase::of(&verify, test, false, &failed), AtBase::Fails);
+        }
+        // The last two aren't valid expressions.
+        for filter in [
+            "\"no agent host|with no model\"",
+            "\"only the (model\"",
+            "\"only the [model\"",
+        ] {
+            assert_eq!(command_for(test, &[run(filter)]), None, "{filter}");
+        }
+    }
+
+    #[test]
+    fn another_parts_alternatives_say_nothing_about_this_test() {
+        let b = "npx playwright test e2e/b.spec.ts -g \"x|y\"";
+        let run = format!("npx playwright test e2e/a.spec.ts -g \"it adds\" && {b}");
+        assert_eq!(AtHead::of(&run, IT_ADDS, true, ""), AtHead::Passed);
+        let run = format!("npx playwright test -g \"it adds|z\" && {b}");
+        assert_eq!(AtHead::of(&run, IT_ADDS, true, ""), AtHead::NotRun);
+    }
+
+    #[test]
+    fn a_verify_is_cut_where_its_commands_join() {
+        for (command, cut) in [
+            ("a && b; c | d", vec!["a ", " b", " c ", " d"]),
+            ("a 'b && c' \"d|e\" 2>&1", vec!["a 'b && c' \"d|e\" 2>&1"]),
+            ("a || b &", vec!["a ", "", " b &"]),
+            // Mistyped, but never a panic.
+            ("a &&& b", vec!["a ", "& b"]),
+            ("a &&&& b", vec!["a ", "", " b"]),
+            ("&&", vec!["", ""]),
+            ("a 'b && c", vec!["a 'b && c"]),
+            ("", vec![""]),
+        ] {
+            assert_eq!(parts(command).collect::<Vec<_>>(), cut, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_shell_test_script_is_proved_by_how_it_ends() {
+        let test = ("scripts/build.test.sh", "refuses a missing licence");
+        let picks = |v: &str| command_for(test, &[v.to_owned()]).is_some();
+        let failed = "[run/1]   | FAIL: a missing licence passed";
+        for run in [
+            "bash scripts/build.test.sh",
+            "CI=true sh ./scripts/build.test.sh 2>&1",
+            "scripts/build.test.sh",
+        ] {
+            assert!(picks(run), "{run}");
+            assert_eq!(AtHead::of(run, test, true, ""), AtHead::Passed);
+            assert_eq!(AtHead::of(run, test, false, failed), AtHead::Failed);
+            assert_eq!(AtBase::of(run, test, true, ""), AtBase::Passes);
+            assert_eq!(AtBase::of(run, test, false, failed), AtBase::Fails);
+            // It stopped before it checked anything.
+            let broken = "cp: scripts/build.sh: No such file or directory";
+            assert_eq!(AtBase::of(run, test, false, broken), AtBase::NotProven);
+        }
+        // Passing takes every command; a failure may be any one's.
+        let joined = "cd scripts && bash build.test.sh && bash other.test.sh";
+        assert!(picks(joined));
+        assert_eq!(AtHead::of(joined, test, true, ""), AtHead::Passed);
+        assert_eq!(AtBase::of(joined, test, false, failed), AtBase::NotProven);
+        // It doesn't run, or the command can pass without it passing.
+        for run in [
+            "bash -n scripts/build.test.sh",
+            "test -f scripts/build.test.sh",
+            "! bash scripts/build.test.sh",
+            "grep -q licence scripts/build.test.sh",
+            "bash scripts/other-build.test.sh",
+            "bash scripts/build.test.sh --only other",
+            "bash scripts/build.test.sh &",
+            "bash scripts/build.test.sh | tail -5",
+            "bash scripts/build.test.sh || true",
+            "bash scripts/build.test.sh; ls",
+            "ls || bash scripts/build.test.sh",
+        ] {
+            assert!(!picks(run), "{run}");
+            assert_eq!(AtHead::of(run, test, true, ""), AtHead::NotRun, "{run}");
         }
     }
 

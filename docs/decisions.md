@@ -1339,14 +1339,19 @@ group's fact unseen. Code in `local/goals/gate.rs`; the rules for a fact's test 
   that fails at the head blocks. The command is the approved step verify that names the test, else the latest that
   names its module or file (`-- flags::`, `e2e/flags.spec.ts`): the session can't hand Anvil a command of its own. A
   module or file passes without the test too (skipped, renamed), so such a run counts only when its output shows the
-  test passing. So does a run of a browser test's file filtered by part of its name (`-g "part"`), read as plain text,
-  not as a regular expression. Refusing these verifies in the plan was the alternative: it would turn away commands
-  that do run the test.
+  test passing. So does a run of a browser test's file filtered by part of its name (`-g "part"`), read as a regular
+  expression, as the runners do, so `-g "a|b"` runs both. With a `|` in the filter the output must show the test passing
+  even when the filter holds its whole name: the run passes on the other alone. Refusing these verifies in the plan was
+  the alternative: it would turn away commands that do run the test.
   A Rust test a fact names in words (`a.rs › it adds`) is its function (`it_adds`); capitals and punctuation must match.
 - *Failing at the base is seen, not assumed:* the named test itself must be shown failing. A compile error, a timeout, a
   missing container or another part of a compound verify failing is a mark ("not proven at the base") the final review
   judges. So is a test inside a source file, which can't go over the base without the change it tests. In a verify that
   joins commands, only the part that runs the test is read, by the runner of the test's file.
+- *A shell test script is proved as a whole* (`bash scripts/x.test.sh`): it prints no test names, so exit 0 is its tests
+  passing, in a verify joined only by `&&` (after `|`, `;` or `||` the exit may be another command's). At the base it
+  fails only when it is the whole verify and prints a `FAIL` line: one that stopped early, for a file the base lacks,
+  is "not proven". Having scripts print each test's name was the alternative: every script would change for the gate.
 - *A verify that pipes cargo through a filter* (`cargo test … 2>&1 | grep 'test result'`) runs with `tee /dev/stderr`
   before the filter, so the gate sees the lines that name the test and the filter still decides how the verify ends.
   Refusing such a verify in the plan was the alternative: it would turn away sound commands. Another runner's pipe is

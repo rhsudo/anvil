@@ -410,7 +410,10 @@ flowchart TD
     can't break an earlier group's fact unseen; and it fails without the goal's change (Anvil runs the final test
     files against the goal's base code). A test that passes either way proves nothing and is a finding. The command is
     the latest step verify that names the test, else the latest that names its module or file (a browser test's file
-    may be filtered by part of its name, `-g "part"`), which counts only when its output shows the test passing.
+    may be filtered by part of its name, `-g "part"`, or by several, `-g "a|b"`), which counts only when its output
+    shows the test passing. A shell test script (`bash scripts/x.test.sh`) prints no test names, so how it ends counts
+    for all its tests, in a verify joined only by `&&`; at the base it fails only when it is the whole verify and prints
+    a `FAIL` line.
     A verify that pipes `cargo test` through a filter is read by all cargo printed, not by what the filter kept.
     "Checked by hand" facts are judged by the final review, when the PR has one;
   - *coherence:* the plan's decisions followed, every departure recorded.
