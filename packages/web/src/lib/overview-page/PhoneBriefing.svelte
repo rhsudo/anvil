@@ -35,7 +35,7 @@
 			</div>
 		{/if}
 		{#if aiOff()}
-			<PhoneRow title="Briefings are off: no model is set up" sub="{ai.unavailable} Set one up in Settings." icon="info" href="{resolve('/')}?section=ai" />
+			<PhoneRow title="Briefings are off: no model is set up" sub="{ai.unavailable} Set one up in Settings." icon="info" href="{resolve('/settings')}?section=ai" />
 		{:else}
 			<PhoneSelect label="Time it covers" value={briefing.choice} options={briefing.options} disabled={briefing.running} onchange={(v: string) => (briefing.picked = v)} />
 			<div class="px-4 pt-3">

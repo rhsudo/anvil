@@ -55,7 +55,7 @@
 					<div class={phone.caption}><h2 class={phone.heading}>{g.name}</h2></div>
 					<div class={phone.fields}>
 						{#each g.sections as x (x.title)}
-							<PhoneRow one title={x.title} href="{resolve('/')}?section={slug(x.title)}">
+							<PhoneRow one title={x.title} href="{resolve('/settings')}?section={slug(x.title)}">
 								{#snippet right()}<Icon name="chevron-right" size={22} class="text-muted-foreground" />{/snippet}
 							</PhoneRow>
 						{/each}
@@ -76,7 +76,7 @@
 									<span class={phone.fieldHelp}>{a.adds}</span>
 									<span class={phone.fieldHelp}>{a.state}</span>
 								</div>
-								{#if a.section}<a class={phone.btn()} href="{resolve('/')}?section={a.section}">Set up</a>{/if}
+								{#if a.section}<a class={phone.btn()} href="{resolve('/settings')}?section={a.section}">Set up</a>{/if}
 							</li>
 						{/each}
 					</ul>

@@ -38,7 +38,7 @@ export function samePage(a: string, b: string): boolean {
 }
 
 const NAMES: Record<string, string> = {
-	'/': 'Settings',
+	'/settings': 'Settings',
 	'/inbox': 'Inbox',
 	'/overview': 'Overview',
 	'/queue': 'Pull requests',
@@ -159,6 +159,9 @@ export function closed(list: Tab[], close: (t: Tab) => boolean, active: string):
 /** Whether a saved address is a path of this app. A browser reads `/\host` as `//host`, and drops a tab or newline first. */
 const isPath = (url: unknown): url is string => typeof url === 'string' && /^\/(?![/\\\t\n\r])/.test(url);
 
+/** A saved address as it is now: Settings was at `/` before it had its own. */
+export const moved = (url: string) => url.replace(/^\/(?=$|\?)/, '/settings');
+
 /** A saved list (this shape, or the older pull request and local review tabs), cleaned: a damaged entry is dropped,
  * and the pinned tabs come first. */
 export function parseTabs(raw: unknown, newId: () => string): Tab[] {
@@ -169,9 +172,9 @@ export function parseTabs(raw: unknown, newId: () => string): Tab[] {
 		const title = typeof o.title === 'string' ? o.title : '';
 		if (typeof o.id === 'string' && isPath(o.url)) {
 			const trail = Array.isArray(o.trail)
-				? o.trail.flatMap((p: Partial<Place> | null): Place[] => (isPath(p?.url) && typeof p.name === 'string' ? [{ url: p.url, name: p.name }] : []))
+				? o.trail.flatMap((p: Partial<Place> | null): Place[] => (isPath(p?.url) && typeof p.name === 'string' ? [{ url: moved(p.url), name: p.name }] : []))
 				: undefined;
-			return [{ id: o.id, url: o.url, title, ...(o.pinned === true ? { pinned: true } : {}), ...(trail ? { trail } : {}) }];
+			return [{ id: o.id, url: moved(o.url), title, ...(o.pinned === true ? { pinned: true } : {}), ...(trail ? { trail } : {}) }];
 		}
 		// Before every page had a tab: a local review by its folder, a PR by its repository and number.
 		const query = typeof o.query === 'string' && o.query ? `?${o.query}` : '';

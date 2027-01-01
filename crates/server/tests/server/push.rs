@@ -717,7 +717,7 @@ async fn a_signed_in_browser_turns_its_own_on_and_off() {
     let got = r.got(&phone);
     assert_eq!(got.len(), 1);
     assert_eq!(got[0]["waiting"], 1);
-    assert_eq!(got[0]["url"], "/?section=notifications");
+    assert_eq!(got[0]["url"], "/settings?section=notifications");
     assert_eq!(call(&base, others, "TestPush", json!({})).await.0, 400);
 
     // One that failed says so, and isn't tried again by itself.

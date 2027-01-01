@@ -188,7 +188,7 @@ test("five tabs, the inbox's live count, and Back", async ({ page, browser, base
 		await page.getByRole('link', { name, exact: true }).click();
 		await expect(title(page)).toHaveText(name);
 		await back(page).click();
-		await expect(page).toHaveURL('/');
+		await expect(page).toHaveURL('/settings');
 	}
 	await back(page).click();
 	await expect(page).toHaveURL('/more');
@@ -241,7 +241,7 @@ test('the top bar counts running AI on every page, and Stop stops each kind', as
 
 	// Two sessions (a shell is no AI) and six model runs, on a tab's page and on one opened from it.
 	await expect(count).toHaveText('8', { timeout: 30_000 });
-	for (const url of ['/inbox', '/issues', '/goals', '/work', '/sessions', '/more', '/overview', '/files', '/', `/local/terminal?id=${ordinary}`]) {
+	for (const url of ['/inbox', '/issues', '/goals', '/work', '/sessions', '/more', '/overview', '/files', '/settings', `/local/terminal?id=${ordinary}`]) {
 		await page.goto(url);
 		await expect(count, url).toHaveText('8');
 	}
@@ -448,7 +448,7 @@ test("targets are 44 px, nothing scrolls sideways and fields don't zoom, at thre
 		[`/local/issue?id=${issues[0].id}`]: () => expect(page.getByTestId('issue-body')).toBeVisible(),
 		[`/local/goal?id=${goals[0].id}`]: () => expect(page.getByTestId('goal-waits')).toBeVisible(),
 		'/sessions': () => expect(page.locator('a[href^="/local/terminal"]').first()).toBeVisible(),
-		'/': () => expect(page.getByRole('link', { name: 'Terminals', exact: true })).toBeVisible(),
+		'/settings': () => expect(page.getByRole('link', { name: 'Terminals', exact: true })).toBeVisible(),
 		'/local': () => expect(page.getByTestId('repository').first()).toBeVisible(),
 		'/files': () => expect(page.getByTestId('entry').first()).toBeVisible(),
 		'/overview': () => expect(page.getByTestId('count').first()).toBeVisible(),
@@ -586,7 +586,7 @@ test('More leads everywhere and shows the mode, running AI and the Mac', async (
 	await agents(page);
 	const main = page.getByRole('main');
 	await page.goto('/more');
-	for (const [name, url] of [['Overview', '/overview'], ['Local', '/local'], ['Files', '/files'], ['Settings', '/']]) {
+	for (const [name, url] of [['Overview', '/overview'], ['Local', '/local'], ['Files', '/files'], ['Settings', '/settings']]) {
 		await main.getByRole('link', { name: new RegExp(`^${name}`) }).tap();
 		await expect(page).toHaveURL(url);
 		await expect(title(page)).toHaveText(name);
@@ -755,11 +755,11 @@ test('every page under More fits the phone', async ({ page }) => {
 
 	// Settings: each section, and each field typed in there with the button that takes it.
 	const sections = page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link');
-	await fit('/', sections.filter({ hasText: 'Terminals' }), 'Settings');
+	await fit('/settings', sections.filter({ hasText: 'Terminals' }), 'Settings');
 	const goes: Record<string, string> = { 'New password': 'Set password', 'Current password': 'Set password', 'Forgejo access token (scope all)': 'Sign in', 'Project name': 'Create', 'Key prefix': 'Create' };
 	const seen: string[] = [];
 	for (const name of (await sections.allTextContents()).map((t) => t.trim())) {
-		await page.goto('/');
+		await page.goto('/settings');
 		await sections.filter({ hasText: new RegExp(`^\\s*${name}\\s*$`) }).tap();
 		await expect(title(page)).toHaveText(name);
 		const section = page.getByTestId('settings-section');
@@ -820,7 +820,7 @@ test("the phone's pages load no VS Code, editor or terminal code", async ({ page
 		[`/sessions?${new URLSearchParams({ pair: dir })}`]: page.getByRole('textbox', { name: 'Ask about your code' }),
 		'/sessions?search': page.getByRole('textbox', { name: 'Search the web' }),
 		'/more': page.getByText('Connected'),
-		'/': page.getByRole('link', { name: 'Terminals', exact: true }),
+		'/settings': page.getByRole('link', { name: 'Terminals', exact: true }),
 		'/overview': page.getByTestId('count').first(),
 		'/overview?part=charts': page.getByRole('slider').first(),
 		'/local': page.getByTestId('repository').first(),

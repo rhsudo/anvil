@@ -161,7 +161,7 @@
 					{:else if !setup}<p class={quiet} role="status">Reading the PR…</p>
 					{:else if setup.unavailable}
 						<p role="status">Guides are off: no model is set up. <span class={quiet}>{setup.unavailable}</span></p>
-						<a class={phone.btn()} href="{resolve('/')}?section=ai">Set up in Settings</a>
+						<a class={phone.btn()} href="{resolve('/settings')}?section=ai">Set up in Settings</a>
 					{/if}
 				</div>
 				{#if options && setup && !setup.unavailable}

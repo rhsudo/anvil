@@ -160,7 +160,7 @@
 	{/if}
 
 	<div class="min-h-0 flex-1 overflow-y-auto" data-testid="review-list" {@attach keepPlace}>
-		{#if list.noForge}<PhoneRow title="Remote pull requests come from the Forgejo adapter" sub="Set it up in Settings. Local PRs are listed without it." icon="info" href="{resolve('/')}?section=forgejo" />{/if}
+		{#if list.noForge}<PhoneRow title="Remote pull requests come from the Forgejo adapter" sub="Set it up in Settings. Local PRs are listed without it." icon="info" href="{resolve('/settings')}?section=forgejo" />{/if}
 		{#if list.streamError}<p role="alert" class={alert}>Queue updates stopped: {list.streamError}. Retrying…</p>{/if}
 		{#if !filtersOpen && !menu}{@render refused()}{/if}
 		{#each list.failures() as p (p.id)}<p role="alert" class={alert}>{p.error}</p>{/each}
@@ -190,7 +190,7 @@
 						<button type="button" class={phone.btn('default', true)} onclick={press(list.cancelBriefing)}>Cancel</button>
 					</div>
 				{:else if list.briefingsOff}
-					<PhoneRow title="Briefings are off: no model is set up" sub="{list.briefingsOff} Set one up in Settings." icon="info" href="{resolve('/')}?section=ai" />
+					<PhoneRow title="Briefings are off: no model is set up" sub="{list.briefingsOff} Set one up in Settings." icon="info" href="{resolve('/settings')}?section=ai" />
 				{:else if b?.toBrief}
 					<div class="px-4 pb-3"><button type="button" class="{phone.btn('primary')} w-full" onclick={press(list.briefAll)}>Brief {b.toBrief} PR{b.toBrief === 1 ? '' : 's'}</button></div>
 				{/if}

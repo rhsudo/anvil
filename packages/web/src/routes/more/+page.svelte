@@ -27,7 +27,7 @@
 	{@render row({ icon: 'overview', title: 'Overview', sub: 'Where everything stands', href: resolve('/overview') })}
 	{@render row({ icon: 'folder', title: 'Local', sub: 'Repositories, branches and worktrees', href: resolve('/local') })}
 	{@render row({ icon: 'file', title: 'Files', sub: 'Browse, search and make small edits', href: resolve('/files') })}
-	{@render row({ icon: 'settings', title: 'Settings', sub: 'Agents, models and features', href: resolve('/') })}
+	{@render row({ icon: 'settings', title: 'Settings', sub: 'Agents, models and features', href: resolve('/settings') })}
 	<div class={phone.caption}><h2 class={phone.heading}>Anvil on your Mac</h2></div>
 	{#if current}
 		{@render row({ dot: current.mode === Mode.QUIET ? 'muted' : 'ok', title: `${current.name} mode`, sub: current.hint, onclick: () => (choosing = true) })}

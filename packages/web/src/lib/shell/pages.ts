@@ -21,7 +21,7 @@ export interface PhonePage {
 	/** The tab opens on it: the tabs show below it, and it has no Back. */
 	root?: true;
 	/** Where Back leads, when it isn't the page before. */
-	back?: '/inbox' | '/sessions' | '/more' | '/local' | '/';
+	back?: '/inbox' | '/sessions' | '/more' | '/local' | '/settings';
 	/** Whether the phone's layout has it: `ready`, `never` (VS Code, which says so itself: OpenOnComputer.svelte), or the issue
 	 * that will draw it. */
 	layout: 'ready' | 'never' | `ANVIL-${number}`;
@@ -46,7 +46,9 @@ const PAGES: Record<RouteId, PhonePage> = {
 	'/overview': { tab: 'more', name: 'Overview', back: '/more', layout: 'ready' },
 	'/local': { tab: 'more', name: 'Local', back: '/more', layout: 'ready' },
 	'/files': { tab: 'more', name: 'Files', back: '/more', layout: 'ready' },
-	'/': { tab: 'more', name: 'Settings', back: '/more', layout: 'ready' },
+	'/settings': { tab: 'more', name: 'Settings', back: '/more', layout: 'ready' },
+	// No page: it leads to one (routes/+page.ts).
+	'/': { tab: 'inbox', name: 'Anvil', layout: 'ready' },
 	'/workbench': { tab: 'review', name: 'VS Code', layout: 'never' }
 };
 
@@ -63,6 +65,6 @@ export function phonePage(route: RouteId, query: Parameters<typeof openOf>[0]): 
 	const open = route === '/sessions' && openInSessions(query);
 	if (open) return { tab: 'sessions', name: open === 'pair' ? 'Pair' : 'Search the web', back: '/sessions', layout: 'ready' };
 	if (route === '/local' && query.has('repo')) return { ...PAGES[route], name: 'Repository', back: '/local' };
-	if (route === '/' && query.has('section')) return { ...PAGES[route], back: '/' };
+	if (route === '/settings' && query.has('section')) return { ...PAGES[route], back: '/settings' };
 	return PAGES[route];
 }

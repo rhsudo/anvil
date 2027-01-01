@@ -49,9 +49,9 @@
 	// The size of a phone's text: before the first paint, and as it is changed.
 	$effect.pre(() => drawPhoneScale(phone && !bare ? phoneScale.now : 100));
 
-	// The app reopens on the last screen (screen.ts): kept on every navigation; when the window opens on its start page
-	// (`/`, Settings) it goes there instead, or to its nearest parent when it no longer loads. A browser tab keeps its own
-	// URL, so it never restores.
+	// The app reopens on the last screen (screen.ts): kept on every navigation. The window opens on `/`,
+	// which is no page, and goes there, or to its nearest parent when it no longer loads; with none kept, to Settings. A
+	// browser tab keeps its own URL, so it never restores.
 	function savedScreen() {
 		try {
 			return parseSaved(localStorage.getItem(SCREEN_KEY));
@@ -59,12 +59,12 @@
 			return null;
 		}
 	}
-	const reopen = !bare && inTauri() && page.url.pathname === '/' && !page.url.search ? savedScreen() : null;
-	/** Nothing shows in the content until the restore has gone, so Settings never flashes. */
-	let restoring = $state(reopen !== null && reopen !== '/');
-	afterNavigate(({ type }) => {
+	const reopen = !bare && inTauri() && page.url.pathname === '/' && !page.url.search ? (savedScreen() ?? '/settings') : null;
+	/** Nothing shows in the content until the restore has gone, so no other page flashes. */
+	let restoring = $state(reopen !== null);
+	afterNavigate(() => {
 		const url = page.url.pathname + page.url.search;
-		if (bare || !shouldSave(url, type === 'enter')) return;
+		if (bare || !shouldSave(url)) return;
 		try {
 			localStorage.setItem(SCREEN_KEY, url);
 		} catch {
@@ -125,7 +125,7 @@
 			return;
 		}
 		if (id === 'close-tab' && openTabs.active) close(openTabs.active);
-		else if (id === 'settings') void goto(resolve('/'));
+		else if (id === 'settings') void goto(resolve('/settings'));
 	}
 
 	const waiting = $derived(inboxWaiting());
@@ -161,7 +161,7 @@
 	});
 	const review: NavGroupData = { caption: 'Review', items: [{ id: resolve('/queue'), label: 'Pull requests', icon: 'queue', href: resolve('/queue') }] };
 	const groups: NavGroupData[] = $derived([top, review, work]);
-	const pinned: NavItemData[] = [{ id: resolve('/'), label: 'Settings', icon: 'settings', href: resolve('/') }];
+	const pinned: NavItemData[] = [{ id: resolve('/settings'), label: 'Settings', icon: 'settings', href: resolve('/settings') }];
 
 	// The terminal dock beside every page, about the repository this page is about (a review's folder, an issue, a
 	// goal, a PR's repository), else the last one. A session's own page shows it at full width, so no dock there.

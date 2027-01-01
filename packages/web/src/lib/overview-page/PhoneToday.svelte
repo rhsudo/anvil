@@ -151,9 +151,9 @@
 	{@render caption('Pull requests')}
 	<div class="border-t border-border">
 		{#if page.noForge}
-			<PhoneRow title="Your pull requests on a Forgejo server show here with the Forgejo adapter" sub="Set it up in Settings." icon="info" href="{resolve('/')}?section=forgejo" />
+			<PhoneRow title="Your pull requests on a Forgejo server show here with the Forgejo adapter" sub="Set it up in Settings." icon="info" href="{resolve('/settings')}?section=forgejo" />
 		{:else if page.s && !page.s.login}
-			<PhoneRow title="Sign in to Forgejo to see your PRs" sub="In Settings." icon="info" href="{resolve('/')}?section=forgejo" />
+			<PhoneRow title="Sign in to Forgejo to see your PRs" sub="In Settings." icon="info" href="{resolve('/settings')}?section=forgejo" />
 		{:else if page.synced}
 			{#if page.summary}<p class={quiet}>{page.summary}</p>{/if}
 			{#if page.allClear}<p role="status" class={quiet}>All clear. Nothing needs you right now.</p>{:else}{#each page.action as l (l.id)}{@render lane(l)}{/each}{/if}

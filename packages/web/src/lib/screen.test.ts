@@ -44,11 +44,17 @@ void test('a damaged, foreign or workbench entry is nothing to restore', () => {
 	assert.equal(parseSaved('/local/goal?id=g1'), '/local/goal?id=g1');
 });
 
-void test('`/` is not saved on the first load but is later; any other first URL is saved; the workbench never', () => {
-	assert.equal(shouldSave('/', true), false);
-	assert.equal(shouldSave('/', false), true);
-	assert.equal(shouldSave('/inbox?x=1', true), true);
-	assert.equal(shouldSave('/workbench', false), false);
+void test('Settings saved at its old address, `/`, comes back at its own', () => {
+	assert.equal(parseSaved('/'), '/settings');
+	assert.equal(parseSaved('/?section=ai'), '/settings?section=ai');
+	assert.equal(restore('/settings?section=ai', true, []), '/settings?section=ai');
+});
+
+void test('`/` is never saved, nor the workbench; any other page is', () => {
+	assert.equal(shouldSave('/'), false);
+	assert.equal(shouldSave('/settings'), true);
+	assert.equal(shouldSave('/inbox?x=1'), true);
+	assert.equal(shouldSave('/workbench'), false);
 });
 
 void test('the restore goes only while the window still shows the start page; a screen picked during the check stands', () => {

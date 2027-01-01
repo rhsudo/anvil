@@ -399,7 +399,7 @@ component), and pick one at the doorway; the code after it calls what it was han
    line for the reader, its default and its wire value. A flag that hides unfinished work is off by default. The compiler
    names every `match` to fill in. Settings › Features then lists it: no UI change.
 3. **UI doorway**: `flagOn` (`packages/web/src/lib/flags.svelte.ts`), once, where the feature shows. Settings › Adapters
-   (`packages/web/src/routes/+page.svelte`):
+   (`packages/web/src/lib/settings-page/state.svelte.ts`):
 
    ```ts
    ...(flagOn(Flag.GITHUB) ? [{ id: 'github', name: 'GitHub', … }] : []),

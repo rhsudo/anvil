@@ -45,7 +45,7 @@
 	<div class="grid min-h-0 grid-cols-[200px_minmax(0,1fr)]">
 		<nav class="min-h-0 overflow-y-auto border-r border-[var(--ds-line)] p-2 pb-6" aria-label="Settings sections">
 			{#each page.sections as x (x.title)}
-				<a class={navItem} href="{resolve('/')}?section={slug(x.title)}" aria-current={x === page.current ? 'page' : undefined}>{x.title}</a>
+				<a class={navItem} href="{resolve('/settings')}?section={slug(x.title)}" aria-current={x === page.current ? 'page' : undefined}>{x.title}</a>
 			{/each}
 		</nav>
 	<SettingsForm sections={[page.current]}>
@@ -61,7 +61,7 @@
 								<span class="text-[12px] leading-[1.45] text-muted-foreground">{a.adds}</span>
 								<span class="text-[12px] text-muted-foreground">{a.state}</span>
 							</span>
-							{#if a.section}<a class={btn()} href="{resolve('/')}?section={a.section}">Set up</a>{/if}
+							{#if a.section}<a class={btn()} href="{resolve('/settings')}?section={a.section}">Set up</a>{/if}
 						</li>
 					{/each}
 				</ul>

@@ -157,7 +157,7 @@
 	{#if page.noForge}
 		<AdapterHint text="Your pull requests on a Forgejo server show here with the Forgejo adapter." section="forgejo" />
 	{:else if page.s && !page.s.login}
-		<p class="px-3 py-4 text-muted-foreground"><a class="underline" href="{resolve('/')}?section=forgejo">Sign in to Forgejo</a> to see your PRs.</p>
+		<p class="px-3 py-4 text-muted-foreground"><a class="underline" href="{resolve('/settings')}?section=forgejo">Sign in to Forgejo</a> to see your PRs.</p>
 	{:else if page.synced}
 		<OverviewLanes
 			lanes={page.action}

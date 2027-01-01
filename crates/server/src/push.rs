@@ -519,7 +519,7 @@ impl PushServer {
                 item: "test".into(),
                 title: title.into(),
                 says: says.into(),
-                link: "/?section=notifications".into(),
+                link: "/settings?section=notifications".into(),
                 first_ms: (self.push.owners.now)(),
                 tries: 0,
             },

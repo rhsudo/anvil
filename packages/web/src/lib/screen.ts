@@ -1,6 +1,6 @@
 // The screen the app reopens on: which URLs are kept (`anvil.screen`), what a saved one needs to load, and where a gone
 // one falls back to. Plain functions, so the rule is tested without a browser (screen.test.ts); the layout wires it.
-import { closed, samePage, type Tab } from './tabs.ts';
+import { closed, moved, samePage, type Tab } from './tabs.ts';
 
 export const SCREEN_KEY = 'anvil.screen';
 
@@ -8,9 +8,9 @@ const ORIGIN = 'http://x';
 
 const bare = (path: string) => path === '/workbench' || path.startsWith('/workbench/') || path.startsWith('/workbench?');
 
-/** Whether to keep `url` (path and query) as the last screen: never the workbench's iframe, nor `/` on the first load
+/** Whether to keep `url` (path and query) as the last screen: never the workbench's iframe, nor `/`, which is no page
  * (the app always opens there, and the saved screen must survive until the restore has read it). */
-export const shouldSave = (url: string, first: boolean) => !bare(url) && !(first && url === '/');
+export const shouldSave = (url: string) => !bare(url) && url !== '/';
 
 /** A saved screen, or null when the entry is damaged, foreign (another origin) or the workbench's. */
 export function parseSaved(raw: unknown): string | null {
@@ -19,7 +19,7 @@ export function parseSaved(raw: unknown): string | null {
 		const url = new URL(raw, ORIGIN);
 		if (url.origin !== ORIGIN) return null;
 		const path = url.pathname + url.search;
-		return bare(path) ? null : path;
+		return bare(path) ? null : moved(path);
 	} catch {
 		return null;
 	}
@@ -34,7 +34,7 @@ export type Check =
 	| { kind: 'page' }
 	| { kind: 'unknown' };
 
-const PAGES = ['/', '/inbox', '/overview', '/queue', '/local', '/files', '/issues', '/goals', '/work', '/local/terminal'];
+const PAGES = ['/settings', '/inbox', '/overview', '/queue', '/local', '/files', '/issues', '/goals', '/work', '/local/terminal'];
 
 export function checkFor(url: string): Check {
 	const { pathname, searchParams: q } = new URL(url, ORIGIN);

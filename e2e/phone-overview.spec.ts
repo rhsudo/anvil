@@ -266,7 +266,7 @@ test('a briefing is written, followed and stopped', async ({ page }) => {
 	const models = '**/anvil.v1.AgentService/ListModels';
 	await page.route(models, (route) => route.fulfill({ json: { unavailable: 'No models in models.json' } }));
 	await page.goto('/overview?part=today');
-	await expect(box.getByRole('link', { name: /no model is set up/ })).toHaveAttribute('href', '/?section=ai');
+	await expect(box.getByRole('link', { name: /no model is set up/ })).toHaveAttribute('href', '/settings?section=ai');
 	await expect(box.getByRole('button')).toHaveCount(0);
 	await page.unroute(models);
 	await ok(page, 'SettingsService/UpdateSettings', { settings: { forgejoBaseUrl: base, briefings: { model: 'local/fast', thinking: 'off' } } });

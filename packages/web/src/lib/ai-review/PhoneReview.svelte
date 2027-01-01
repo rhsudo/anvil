@@ -62,7 +62,7 @@
 	{:else if setup.unavailable}
 		<div class="flex flex-col gap-3 p-4">
 			<p role="status">AI reviews are off: no model is set up. <span class={quiet}>{setup.unavailable}</span></p>
-			<a class={phone.btn()} href="{resolve('/')}?section=ai">Set up in Settings</a>
+			<a class={phone.btn()} href="{resolve('/settings')}?section=ai">Set up in Settings</a>
 		</div>
 	{:else if options}
 		<form

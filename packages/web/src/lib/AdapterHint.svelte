@@ -8,5 +8,5 @@
 
 <Banner tone="info" icon="info">
 	<span data-testid="adapter-hint">{text}{#if caption}<span class="text-muted-foreground"> {caption}</span>{/if}</span>
-	<a class="ml-auto underline" href="{resolve('/')}?section={section}">Set up in Settings</a>
+	<a class="ml-auto underline" href="{resolve('/settings')}?section={section}">Set up in Settings</a>
 </Banner>

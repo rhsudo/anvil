@@ -61,6 +61,13 @@ void test('a saved trail loads without its damaged entries; a tab saved before t
 	assert.deepEqual(parseTabs([{ id: 'x', url: '/issues', title: '', trail: 7 }], () => ''), [{ id: 'x', url: '/issues', title: '' }]);
 });
 
+void test('Settings saved at its old address, `/`, is at its own, as a tab and in a trail', () => {
+	const saved = (url: string) => [{ id: 'x', url, title: '', pinned: true, trail: [{ url, name: 'Settings' }] }];
+	assert.deepEqual(parseTabs(saved('/'), () => ''), saved('/settings'));
+	assert.deepEqual(parseTabs(saved('/?section=ai'), () => ''), saved('/settings?section=ai'));
+	assert.deepEqual(parseTabs(saved('/inbox'), () => ''), saved('/inbox'));
+});
+
 void test('a saved address a browser would read as another site is dropped, as a tab and in a trail', () => {
 	for (const url of ['//evil', '/\\evil', '/\t/evil', '/\n\\evil', '/\r/evil', 'https://evil', '']) {
 		assert.deepEqual(parseTabs([{ id: 'x', url, title: '' }], () => ''), [], JSON.stringify(url));

@@ -401,7 +401,7 @@ test('the test button sends one to this browser', async ({ page, baseURL }) => {
 	await button(page, 'Send a test').click();
 	await expect(page.getByRole('status').filter({ hasText: 'Sent. It shows in a moment.' })).toBeVisible();
 	const told = await phone.next();
-	expect(told).toMatchObject({ title: 'Anvil', body: 'Notifications reach this browser', url: '/?section=notifications' });
+	expect(told).toMatchObject({ title: 'Anvil', body: 'Notifications reach this browser', url: '/settings?section=notifications' });
 	await arrives(page, baseURL!, told);
 	expect(posts).toHaveLength(1);
 

@@ -72,7 +72,7 @@ test('every section of the desktop has its page', async ({ page }) => {
 		await ok(page, 'SettingsService/SetMode', { mode });
 		const desktop: Record<string, string[]> = {};
 		await onComputer(page, async () => {
-			await page.goto('/');
+			await page.goto('/settings');
 			// The mode comes after the page: the sections it adds with it.
 			await expect.poll(async () => {
 				const names = await listed(page).allTextContents();
@@ -87,7 +87,7 @@ test('every section of the desktop has its page', async ({ page }) => {
 		// What the scan is worth: it opened the sections whose controls are named above.
 		expect(Object.keys(desktop)).toEqual(expect.arrayContaining(Object.keys(LATE).filter((name) => name !== 'Terminals' || mode === 'MODE_ASSISTANT')));
 
-		await page.goto('/');
+		await page.goto('/settings');
 		// The size of text is the phone's alone: a computer's browser has its own zoom.
 		await expect.poll(async () => (await listed(page).allTextContents()).map((t) => t.trim()).sort()).toEqual([...Object.keys(desktop), 'Appearance'].sort());
 		await fits(page, `the list in ${mode}`);
@@ -97,7 +97,7 @@ test('every section of the desktop has its page', async ({ page }) => {
 			await expect.poll(() => controls(page, PHONE), `${name} in ${mode}`).toEqual(there);
 			if (mode === 'MODE_ASSISTANT') await fits(page, name);
 			await back(page).tap();
-			await expect(page).toHaveURL('/');
+			await expect(page).toHaveURL('/settings');
 		}
 	}
 	// A section this mode hides isn't reached by its address either: the list shows.
@@ -165,7 +165,7 @@ test('settings are changed on the phone, each by itself', async ({ page }) => {
 	await expect(page.getByTestId('auth')).toContainText('Signed in as me');
 
 	// Browser access: a generated password shows until its section is left.
-	await page.goto('/');
+	await page.goto('/settings');
 	const access = listed(page).filter({ hasText: 'Browser access' });
 	await access.tap();
 	await page.getByRole('button', { name: 'Generate' }).tap();
