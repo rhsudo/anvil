@@ -2132,6 +2132,58 @@ async fn rounds() {
     tokio::time::sleep(Duration::from_millis(6500)).await;
 }
 
+/// A Resume right after a Pause never takes the CLI that is still stopping for the session's own: it would show
+/// `running` and then be refused its tools once that CLI is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_resumed_while_its_cli_stops_keeps_its_access() {
+    use anvil_server::local::terminals::{Driver, Purpose, StartSession};
+    pty_or_skip!();
+    let a = paused_setup().await;
+    let pid_file = a.dir.path().join("deaf.pid");
+    let deaf = format!(
+        r#"sh -c 'trap "" HUP; echo $$ > "{}"; while :; do sleep 1; done' deaf"#,
+        pid_file.display()
+    );
+    let id = a
+        .terminals
+        .start_session(StartSession {
+            kind: "claude".into(),
+            cwd: a.work.path().display().to_string(),
+            prompt: "build it".into(),
+            command: deaf,
+            model: String::new(),
+            size: (100, 30),
+            purpose: Purpose::Work,
+            driver: Driver::Unattended,
+            issue_type: String::new(),
+            resume: String::new(),
+        })
+        .await
+        .unwrap()
+        .id;
+    let read_pid = || {
+        std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+    };
+    until("the deaf CLI runs", || read_pid().is_some_and(alive)).await;
+    let old = read_pid().unwrap();
+
+    for what in ["PauseSession", "ResumeSession"] {
+        a.ok(&format!("TerminalService/{what}"), json!({ "id": id }))
+            .await;
+    }
+    assert!(!alive(old), "resumed on the CLI that was stopping");
+    let resumed = session_until(&a.base, &id, |s| s["state"] == "running").await;
+    let end = tokio::time::Instant::now() + Duration::from_millis(6500);
+    while tokio::time::Instant::now() < end {
+        assert!(a.terminals.may_speak(&id).await, "refused while it runs");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let after = session_until(&a.base, &id, |_| true).await;
+    assert_eq!(after["startedAt"], resumed["startedAt"], "reopened once");
+}
+
 /// Everything session `id` was typed since it started, `rounds` later.
 async fn typed(a: &support::goals::Anvil, id: &str) -> String {
     rounds().await;

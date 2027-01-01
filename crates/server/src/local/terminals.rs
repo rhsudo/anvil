@@ -2484,6 +2484,13 @@ impl TerminalsServer {
     ) -> Result<(), AppError> {
         // Before `running` is set: a refused resume leaves the row as it was. Purpose sessions are all agents.
         self.shared.refuse_ai_start()?;
+        // Paused or ended a moment ago, its CLI may still be stopping: `ensure` would take it for a running one.
+        let running = purpose_state(&self.shared.pool, id)
+            .await?
+            .is_some_and(|(_, state)| SessionState::parse(&state) == Some(SessionState::Running));
+        if !running && self.live.contains_key(id) {
+            self.wait_stopped(id, None).await?;
+        }
         // Read by the launch `ensure` makes.
         if let Some(driver) = driver {
             sqlx::query("UPDATE terminals SET driver = ? WHERE id = ?")
@@ -3244,28 +3251,7 @@ impl TerminalsServer {
         if let Some(e) = killed.error {
             return Err(AppError::Precondition(e));
         }
-        // Wait until the helper has reported the old pane ended; keep any other ended events this list carries.
-        let mut stopped = false;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        while tokio::time::Instant::now() < deadline {
-            if let Ok(pty::Reply {
-                list: Some(listed), ..
-            }) = self.request(&Request::List).await
-            {
-                stopped = listed.ended.iter().any(|e| e.id == id);
-                self.save_screens(&listed, Some(id)).await?;
-                if stopped {
-                    break;
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        if !stopped {
-            return Err(AppError::Precondition(
-                "The session did not stop in time.".into(),
-            ));
-        }
-        self.live.remove(id);
+        self.wait_stopped(id, Some(id)).await?;
         let driver = Driver::parse(&driver)
             .ok_or_else(|| AppError::Invalid(format!("Unknown driver: {driver}")))?;
         let command = command(&self.shared.pool, kind).await?;
@@ -3292,6 +3278,30 @@ impl TerminalsServer {
             s.spawned = true;
         }
         Ok(())
+    }
+
+    /// Waits until the helper reports the hung-up CLI of `id` ended. Each exit is reported once, so every other one this
+    /// takes is recorded too (but `restarting`'s, as in `save_screens`).
+    async fn wait_stopped(&mut self, id: &str, restarting: Option<&str>) -> Result<(), AppError> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(pty::Reply {
+                list: Some(listed), ..
+            }) = self.request(&Request::List).await
+            {
+                self.save_screens(&listed, restarting).await?;
+                for e in &listed.ended {
+                    self.live.remove(&e.id);
+                }
+                if !self.live.contains_key(id) {
+                    return Ok(());
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Err(AppError::Precondition(
+            "The session did not stop in time.".into(),
+        ))
     }
 
     async fn dismiss(&mut self, id: &str) -> Result<(), AppError> {

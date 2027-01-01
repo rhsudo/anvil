@@ -1593,6 +1593,7 @@ async fn a_pr_that_owes_a_fix_holds_the_ones_above() {
 
 /// On Local: an event during the third group waits for its description. The session then fixes the first pull request;
 /// Anvil carries the fix up, leaves the conflict it makes in the second's files, and only then starts the fourth group.
+#[tokio::test]
 async fn a_fix_goes_up_before_the_next_group() {
     let a = setup().await;
     bare_repository(&a);
@@ -1663,6 +1664,7 @@ async fn a_fix_goes_up_before_the_next_group() {
 
 /// On Forgejo, with every group built and the session at rest: a comment on the first pull request wakes it on that
 /// branch. A file it left behind is saved. The fix reaches origin's branches above, and the worktree goes back to the last.
+#[tokio::test]
 async fn a_session_at_rest_wakes_on_the_branch() {
     let a = setup().await;
     printing_cli(&a).await;
@@ -1705,6 +1707,7 @@ async fn a_session_at_rest_wakes_on_the_branch() {
 
 /// A queued goal whose work session ended while its next group waits for it, by the reader or by crashing, waits on the
 /// reader: before a gate, and before a look. Resumed, the session goes on with it.
+#[tokio::test]
 async fn an_ended_session_is_named() {
     let a = setup().await;
     let (_, goal, work) = crate::work_queue::queued_and_built(&a).await;
@@ -1744,16 +1747,6 @@ async fn an_ended_session_is_named() {
         group_state(&a, &goal, 2).await == "running"
     })
     .await;
-}
-
-/// Fact 12.
-#[tokio::test]
-async fn an_earlier_prs_fix_waits_for_the_group_and_is_carried_up() {
-    tokio::join!(
-        a_fix_goes_up_before_the_next_group(),
-        a_session_at_rest_wakes_on_the_branch(),
-        an_ended_session_is_named(),
-    );
 }
 
 /// On Local: the first pull request closed while the second group is built. Nothing above it merges and the third group
