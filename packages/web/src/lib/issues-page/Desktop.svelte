@@ -42,12 +42,12 @@
 	}
 	let menuOpen = $state('');
 	let menuAnchors = $state<Record<string, HTMLElement>>({});
-	const laneItems = (repo: string, l: Group, key: string) => [
-		{ label: 'Rename', onselect: () => issues.edit({ repo, id: l.id, what: 'name', value: l.name }, key) },
-		{ label: 'Goal', onselect: () => issues.edit({ repo, id: l.id, what: 'goal', value: l.goal }, key) },
+	const laneItems = (repo: string, l: Group) => [
+		{ label: 'Rename', onselect: () => issues.edit({ repo, id: l.id, what: 'name', value: l.name }) },
+		{ label: 'Goal', onselect: () => issues.edit({ repo, id: l.id, what: 'goal', value: l.goal }) },
 		...(issues.byMilestone
 			? [
-					{ label: 'Due date', onselect: () => issues.edit({ repo, id: l.id, what: 'due', value: l.due ?? '' }, key) },
+					{ label: 'Due date', onselect: () => issues.edit({ repo, id: l.id, what: 'due', value: l.due ?? '' }) },
 					...(l.due ? [{ label: 'Clear due date', onselect: () => issues.clearDue(l) }] : [])
 				]
 			: [{ separator: true }, { label: 'Archive', hint: l.done < l.total ? `${l.total - l.done} open` : '', onselect: () => issues.archive(l) }])
@@ -219,6 +219,8 @@
 	{#each issues.initiativesOf(repo) as initiative (initiative)}
 		{@const key = issues.key(repo, initiative)}
 		{@const l = issues.laneNamed(repo, initiative)}
+		<!-- Outside the details: a folded one draws nothing but its summary. So is the editor, while it is folded. -->
+		{#if l}<Menu bind:open={() => menuOpen === key, (o) => (menuOpen = o ? key : '')} anchor={menuAnchors[key]} align="end" items={laneItems(repo, l)} />{/if}
 		<details
 			open={issues.isOpen(key)}
 			class="group/initiative scroll-mt-[26px] {issues.view === 'list' ? 'mx-3 mt-2 overflow-hidden rounded-lg border border-border bg-card' : 'border-b border-[var(--ds-line)] last:border-b-0'}"
@@ -271,8 +273,7 @@
 					</span>
 				{/if}
 			</summary>
-			{#if l}<Menu bind:open={() => menuOpen === key, (o) => (menuOpen = o ? key : '')} anchor={menuAnchors[key]} align="end" items={laneItems(repo, l, key)} />{/if}
-			{#if l}{@render editor(repo, l.id)}{/if}
+			{#if l && issues.isOpen(key)}{@render editor(repo, l.id)}{/if}
 			{#if issues.view === 'list'}
 				{@const all = issues.inTab(repo, initiative)}
 				{@const k = `${key}\n${issues.tab}`}
@@ -303,6 +304,7 @@
 			{@render parkedCards(repo, initiative, key)}
 			{/if}
 		</details>
+		{#if l && !issues.isOpen(key)}{@render editor(repo, l.id)}{/if}
 	{/each}
 {/snippet}
 
@@ -389,7 +391,7 @@
 							<span class="min-w-0 truncate font-mono text-[12px] text-muted-foreground" title={repo}>{repo}</span>
 							<span class="ml-auto flex flex-none items-center gap-2">
 								<!-- Orchestrate is switched on the Work queue page. -->
-								<button type="button" class={btn('ghost')} data-testid="new-lane" onclick={() => issues.edit({ repo, what: 'new', value: '' })}>New lane</button>
+								<button type="button" class={btn('ghost')} data-testid="new-lane" onclick={() => issues.edit({ repo, what: 'new', value: '' }, repo)}>New lane</button>
 								{#if issues.orchestrating(repo)}
 									<a class="font-mono text-[12px] text-muted-foreground hover:underline" data-testid="orchestrating" href="{resolve('/work')}#{encodeURIComponent(repo)}">Orchestrating</a>
 								{/if}

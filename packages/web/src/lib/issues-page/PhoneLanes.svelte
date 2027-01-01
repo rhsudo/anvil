@@ -26,7 +26,7 @@
 	};
 	function edit(what: Edit['what'], value = '') {
 		if (!menu) return;
-		issues.edit({ repo: menu.repo, id: menu.id, what, value }, lane && issues.key(menu.repo, lane.name));
+		issues.edit({ repo: menu.repo, id: menu.id, what, value }, what === 'new' ? menu.repo : undefined);
 		menu = undefined;
 	}
 	const close = (open: boolean) => {

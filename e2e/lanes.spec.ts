@@ -111,6 +111,59 @@ test('the reader manages lanes on the board and sees their progress', async ({ p
 	}
 });
 
+test("a folded lane's menu and form open and leave it folded", async ({ page }) => {
+	const dir = repo();
+	try {
+		await api(page, 'LocalService/AddRepo', { path: dir });
+		await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Something to do', body: 'B.' });
+		await api(page, 'IssueService/CreateLane', { cwd: dir, name: 'In the list' });
+		await page.goto('/issues');
+		const swimlane = page.locator(`[id="${dir}"]`);
+		const lane = (name: string) => swimlane.getByTestId('initiative').filter({ has: page.getByTestId('lane-name').getByText(name, { exact: true }) });
+
+		for (const [view, from, to] of [['List', 'In the list', 'On the board'], ['Board', 'On the board', 'Done with']]) {
+			await page.getByRole('button', { name: view, exact: true }).click();
+			await lane(from).getByTestId('lane-progress').click();
+			await expect(lane(from)).not.toHaveAttribute('open');
+			await swimlane.getByRole('button', { name: `Lane actions: ${from}` }).click();
+			await page.getByRole('menuitem', { name: 'Rename' }).click();
+			const name = swimlane.getByLabel('Lane name', { exact: true });
+			await expect(name).toBeVisible();
+			await expect(lane(from)).not.toHaveAttribute('open');
+			// A refused name leaves the fold as it was too.
+			await name.fill(' ');
+			await swimlane.getByRole('button', { name: 'Save' }).click();
+			await expect(page.getByRole('alert')).toBeVisible();
+			await expect(lane(from)).not.toHaveAttribute('open');
+			await name.fill(` ${to} `);
+			await swimlane.getByRole('button', { name: 'Save' }).click();
+			await expect(lane(to)).toBeVisible();
+			await expect(name).toHaveCount(0);
+			await expect(lane(to)).not.toHaveAttribute('open');
+		}
+	} finally {
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+	}
+});
+
+test('New lane on a folded repository opens it', async ({ page }) => {
+	const dir = repo();
+	try {
+		await api(page, 'LocalService/AddRepo', { path: dir });
+		await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Something to do', body: 'B.' });
+		await page.goto('/issues');
+		const swimlane = page.locator(`[id="${dir}"]`);
+		await swimlane.getByText(dir, { exact: true }).click();
+		await expect(swimlane).not.toHaveAttribute('open');
+		await swimlane.getByTestId('new-lane').click();
+		await swimlane.getByLabel('New lane name').fill('Made here');
+		await swimlane.getByRole('button', { name: 'Save' }).click();
+		await expect(swimlane.getByTestId('lane-name').getByText('Made here', { exact: true })).toBeVisible();
+	} finally {
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+	}
+});
+
 test('Issues › Ready for work: what to queue, what needs a goal, and what is queued, never one in progress', async ({ page }) => {
 	const dir = repo();
 	const queued: string[] = [];

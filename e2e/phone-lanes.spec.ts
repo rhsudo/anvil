@@ -79,6 +79,25 @@ test('Move up and Move down reorder a lane and a milestone', async ({ page }) =>
 	await api(page, 'LocalService/RemoveRepo', { path: dir });
 });
 
+test('New lane on a folded repository opens it, and a folded lane stays folded when renamed', async ({ page }) => {
+	const home = basename((await added(page)).dir);
+	await page.goto('/issues');
+	const section = page.getByRole('region', { name: home, exact: true });
+	const repository = section.getByRole('button', { name: home, exact: true });
+	await repository.tap();
+	await expect(repository).toHaveAttribute('aria-expanded', 'false');
+	await page.getByRole('button', { name: `Repository actions: ${home}` }).tap();
+	await row(page, home, 'New lane').tap();
+	await save(page, 'New lane', 'Name', 'Made here');
+	await expect(section.getByTestId('lane-name')).toHaveText(['Made here', 'No lane']);
+
+	await section.getByRole('button', { name: 'Made here, 0 open' }).tap();
+	await page.getByRole('button', { name: 'Lane actions: Made here' }).tap();
+	await row(page, 'Made here', 'Rename').tap();
+	await save(page, 'Rename lane', 'Name', 'Renamed');
+	await expect(section.getByRole('button', { name: 'Renamed, 0 open' })).toHaveAttribute('aria-expanded', 'false');
+});
+
 test('a lane and a milestone from made to restored', async ({ page }) => {
 	const { dir, issue } = await added(page);
 	const home = basename(dir);

@@ -375,6 +375,13 @@ export class IssuesPage {
 	unfold(key: string) {
 		this.#fold(this.#folded.filter((k) => k !== this.#scoped(key)));
 	}
+	/** A renamed lane keeps its folds, every tab's and the board's: they are kept by name. */
+	#renameFolds(from: string, to: string) {
+		const at = (key: string) => (k: string) => k === key || k.endsWith(`\n${key}`);
+		const moved = this.#folded.filter(at(from)).map((k) => k.slice(0, -from.length) + to);
+		// The old name's stay: its row shows until the board is read again.
+		this.#fold([...this.#folded.filter((k) => !at(to)(k)), ...moved]);
+	}
 	foldAll(fold: boolean) {
 		// This view's, and this grouping's: the other one keeps its folds.
 		const mine = (k: string) =>
@@ -413,7 +420,7 @@ export class IssuesPage {
 		await this.#fresh.own();
 		this.busy = false;
 	}
-	/** Opens the editor of a lane or a milestone; it is in its fold, so that unfolds. */
+	/** Opens the editor of a lane or a milestone. With `key`, unfolds that one: a new lane shows inside its repository. */
 	edit(next: Edit, key?: string) {
 		this.#refused = '';
 		this.editing = next;
@@ -423,10 +430,12 @@ export class IssuesPage {
 		const e = this.editing;
 		if (!e) return;
 		const { id, what, value } = e;
-		return this.#call(() => {
-			if (e.repo === MILESTONES) return what === 'new' ? calls.createMilestone({ name: value }) : calls.updateMilestone({ id, change: { case: what, value } });
-			if (what === 'new') return calls.createLane({ cwd: e.repo, name: value });
-			return what === 'name' ? calls.renameLane({ id, name: value }) : calls.setLaneGoal({ id, goal: value });
+		const old = what === 'name' ? this.liveLanes(e.repo).find((l) => l.id === id)?.name : undefined;
+		return this.#call(async () => {
+			if (e.repo === MILESTONES) await (what === 'new' ? calls.createMilestone({ name: value }) : calls.updateMilestone({ id, change: { case: what, value } }));
+			else if (what === 'new') await calls.createLane({ cwd: e.repo, name: value });
+			else await (what === 'name' ? calls.renameLane({ id, name: value }) : calls.setLaneGoal({ id, goal: value }));
+			if (old !== undefined) this.#renameFolds(this.key(e.repo, old), this.key(e.repo, value.trim()));
 		});
 	}
 	/** Puts a lane or a milestone at this place among the shown ones, from 0. */

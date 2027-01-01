@@ -205,6 +205,34 @@ test('the reader makes and edits milestones on the Milestones tab', async ({ pag
 	await expect(mine).toHaveText(['M-renamed', 'M-first']);
 });
 
+test("a folded milestone's menu and form open and leave it folded", async ({ page }) => {
+	await clear(page);
+	await milestone(page, 'F-list');
+	await milestonesTab(page);
+	for (const [view, from, to] of [['List', 'F-list', 'F-board'], ['Board', 'F-board', 'F-done']]) {
+		await page.getByRole('button', { name: view, exact: true }).click();
+		const folded = (name: string) => expect(group(page, name)).not.toHaveAttribute('open');
+		const save = () => page.getByRole('button', { name: 'Save', exact: true }).click();
+		await group(page, from).getByTestId('lane-progress').click();
+		await folded(from);
+		await menu(page, from, 'Rename');
+		await page.getByLabel('Milestone name', { exact: true }).fill(to);
+		await folded(from);
+		await save();
+		await expect(group(page, to)).toBeVisible();
+		await folded(to);
+		await menu(page, to, 'Goal');
+		await page.getByLabel('Milestone goal (markdown)').fill(`Ship ${view}`);
+		await save();
+		await expect(group(page, to).getByTestId('lane-goal')).toHaveText(`Ship ${view}`);
+		await menu(page, to, 'Due date');
+		await page.getByLabel('Due date').fill(view === 'List' ? '2099-01-15' : '2098-01-15');
+		await save();
+		await expect(group(page, to).getByTestId('milestone-due')).toHaveText(view === 'List' ? /2099/ : /2098/);
+		await folded(to);
+	}
+});
+
 test('a milestone header shows done of total, its due date and when it is overdue', async ({ page }) => {
 	await clear(page);
 	const dir = await added(page);
