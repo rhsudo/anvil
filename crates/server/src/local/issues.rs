@@ -214,7 +214,7 @@ impl Issues {
         self.server.send(msg).await.map_err(down)?
     }
 
-    /// Every milestone, in order, with its done of total.
+    /// Every milestone, in order, the completed ones last, with its done of total.
     pub async fn milestones(&self) -> Result<Vec<Milestone>, AppError> {
         self.server
             .send(issue::ListMilestones)
@@ -2293,6 +2293,7 @@ impl Db {
         if let Some(change) = change {
             ledger::record(&mut tx, &Actor::Reader, change).await?;
         }
+        milestones::reopen_of(&mut tx, &Actor::Reader, id).await?;
         self.ledger.commit(tx).await?;
         self.issue(id).await
     }
@@ -2436,7 +2437,7 @@ async fn set_state_in(
         to: after,
     };
     ledger::record(tx, actor, change).await?;
-    Ok(())
+    milestones::reopen_of(tx, actor, id).await
 }
 
 impl Db {
@@ -2638,6 +2639,7 @@ impl Db {
                 to: json!({ "why": format!("{action} by the reader") }),
             };
             ledger::record(&mut tx, &Actor::Reader, change).await?;
+            milestones::reopen_of(&mut tx, &Actor::Reader, id).await?;
         }
         self.ledger.commit(tx).await?;
         self.issue(id).await

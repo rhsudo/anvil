@@ -534,8 +534,12 @@ async fn two_repos(a: &Anvil, dir: &std::path::Path) -> (String, String) {
 
 /// The first dashboard the stream sends for `repo` ("" for all), at UTC.
 async fn stats(a: &Anvil, repo: &str) -> Value {
+    stats_at(&a.base, repo).await
+}
+
+pub async fn stats_at(base: &str, repo: &str) -> Value {
     let mut rx = stream(
-        &a.base,
+        base,
         "OverviewService/WatchStats",
         json!({ "repo": repo, "utcOffsetMinutes": 0 }),
     )

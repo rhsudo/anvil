@@ -22,8 +22,8 @@ import { freshReads, sessionMoves } from './freshReads.ts';
 
 /** By milestone a card's section and lane are the page's and its milestone; `place` says its own. */
 export type Card = BoardCard & { place: string };
-/** A lane, or a milestone in its place: what a lane's row reads, with a due day, and never archived. */
-export type Group = Pick<RepoLane, 'id' | 'name' | 'goal' | 'done' | 'total'> & Partial<Pick<RepoLane, 'archived' | 'ageMs' | 'leadMs'>> & { due?: string };
+/** A lane, or a milestone in its place: what a lane's row reads, with a due day, and completed instead of archived. */
+export type Group = Pick<RepoLane, 'id' | 'name' | 'goal' | 'done' | 'total'> & Partial<Pick<RepoLane, 'archived' | 'ageMs' | 'leadMs'>> & { due?: string; completedMs?: bigint };
 /** The open editor: a new lane in a repository (or a new milestone), or one's name, goal or due day. */
 export type Edit = { repo: string; id?: bigint; what: 'new' | 'name' | 'goal' | 'due'; value: string };
 
@@ -78,6 +78,10 @@ function storedFolds(): string[] {
 	}
 }
 
+/** The Completed section's own fold, beside its milestones' (their ids). */
+const COMPLETED = 'completed';
+/** Every issue of it closed (parked ones aside), not yet marked complete. An empty one isn't. */
+export const finished = (l: Group | undefined) => !!l && !l.completedMs && l.total > 0 && l.done === l.total;
 const unique = (all: string[]) => all.filter((x, i) => all.indexOf(x) === i);
 /** Ready for work: marked ready and not started yet (an issue in progress keeps its mark). */
 const fits = (t: (typeof TABS)[number], c: Card) => !t.ready || (!!c.issue?.ready && c.issue.state === 'open');
@@ -120,6 +124,8 @@ export class IssuesPage {
 	allDone = $state(false);
 	/** Folded projects and initiatives (view state, like the open tabs). A search opens everything it found. */
 	#folded = $state(storedFolds());
+	/** What the reader opened in the Completed section, this visit: it and each milestone in it start folded. */
+	#opened = $state<string[]>([]);
 	/** The lanes whose parked cards the reader opened on the board. */
 	openParked = $state<string[]>([]);
 	/** How many cards a lane shows, by its key, once the reader asked for more. */
@@ -134,13 +140,20 @@ export class IssuesPage {
 	readonly #cards: Card[] = $derived(
 		boardCards().map((c) => (this.byMilestone ? { ...c, repo: MILESTONES, initiative: c.milestone, place: `${folderName(c.repo)} · ${c.initiative}` } : { ...c, place: '' }))
 	);
-	readonly shown = $derived(
+	/** Every card the search and the types let through. */
+	readonly #found = $derived(
 		this.#cards.filter(
 			(c) =>
 				!archivedLane(c) &&
 				(!this.types.length || this.types.includes(c.issue?.type ?? '')) &&
 				matches([c.title, c.issue?.key ?? '', c.key, c.initiative, c.place, c.issue?.type ?? '', c.issue?.state ?? '', c.priority], this.query)
 		)
+	);
+	/** Those of the working list: a completed milestone's are in its own section only. */
+	readonly shown = $derived(this.#found.filter((c) => !this.byMilestone || !board.milestones.some((m) => m.completedMs && m.name === c.initiative)));
+	/** The completed milestones, the latest first; with a search or a type picked, those with a match. */
+	readonly completed: Group[] = $derived(
+		this.byMilestone ? board.milestones.filter((m) => m.completedMs && ((!this.query.trim() && !this.types.length) || this.completedIn(m).length)) : []
 	);
 	/** The archived issues the search and the types let through. */
 	readonly #archived = $derived(
@@ -177,7 +190,7 @@ export class IssuesPage {
 	readonly doneCount = $derived(this.tabItems.find((t) => t.id === 'done')?.count ?? 0);
 	/** Why no section is drawn, once the board is read. The milestones have their own with no issue at all. */
 	readonly empty = $derived.by(() => {
-		if (!this.loaded || this.repos.length || this.toDo) return undefined;
+		if (!this.loaded || this.repos.length || this.completed.length || this.toDo) return undefined;
 		const search = this.query.trim();
 		if (this.types.length)
 			return { title: 'No match', text: `No ${this.pickedNames} ${this.view === 'list' ? `in ${this.tabOf.label}` : 'on the board'}${search ? ` matching “${this.query}”` : ''}.` };
@@ -213,7 +226,8 @@ export class IssuesPage {
 			// The grouping that draws it, and every type for this visit: a remembered pick of either could hide it.
 			this.setBy(m ? 'milestones' : 'initiatives');
 			this.types = [];
-			if (m) this.unfold(this.key(MILESTONES, m.name));
+			if (m?.completedMs) this.#opened = [COMPLETED, String(m.id)];
+			else if (m) this.unfold(this.key(MILESTONES, m.name));
 			void tick().then(() => document.getElementById(id)?.scrollIntoView());
 		});
 		// What moves an issue between Ready for work's groups, and any session's start or stop, reads the board again.
@@ -280,9 +294,20 @@ export class IssuesPage {
 					(lane === 'done' ? 0 : Number(!!b.needs) - Number(!!a.needs) || priorityRank(a.priority) - priorityRank(b.priority)) || b.updated - a.updated
 			);
 	}
-	/** The shown tab's cards of a lane. */
+	/** The shown tab's cards of a lane. Open has a finished milestone's closed ones, so it never opens to nothing. */
 	inTab(repo: string, initiative: string): Card[] {
+		if (this.tab === 'open' && this.finishedIn(repo, initiative).length) return this.finishedIn(repo, initiative);
 		return this.tabOf.lanes.flatMap((l) => this.inLane(l, repo, initiative)).filter((c) => fits(this.tabOf, c));
+	}
+	/** A finished milestone's closed cards, however old, the latest first; none for any other lane. */
+	finishedIn(repo: string, initiative: string): Card[] {
+		if (!this.byMilestone || !finished(this.laneNamed(repo, initiative))) return [];
+		return this.shown.filter((c) => c.lane === 'done' && c.repo === repo && c.initiative === initiative).sort((a, b) => b.updated - a.updated);
+	}
+	/** A completed milestone's cards, however old: its closed ones, the latest first, then its parked ones. */
+	completedIn(m: Group): Card[] {
+		const parked = (c: Card) => Number(c.issue?.state === 'parked');
+		return this.#found.filter((c) => c.initiative === m.name).sort((a, b) => parked(a) - parked(b) || b.updated - a.updated);
 	}
 	/** An initiative's done cards older than 14 days: its own Show all counts only those. */
 	olderDone(repo: string, initiative: string) {
@@ -320,7 +345,7 @@ export class IssuesPage {
 
 	// The lanes.
 	liveLanes(repo: string) {
-		return lanesOf(repo).filter((l) => !l.archived);
+		return lanesOf(repo).filter((l) => !l.archived && !l.completedMs);
 	}
 	archivedIssues(repo: string) {
 		return this.#archived.filter((i) => i.cwd === repo);
@@ -338,11 +363,11 @@ export class IssuesPage {
 			unique([...(this.query.trim() ? [] : lanes), ...this.shown.filter((c) => c.repo === repo).map((c) => c.initiative)])
 				.sort(laneOrder(lanes, this.byMilestone ? NO_MILESTONE : undefined))
 				// A list tab other than Open (Open too, with a type picked) shows only the lanes it has issues in; on Done, older
-				// ones count, so the lane's Show all reaches them. The board, with a type picked: those with more than done ones.
+				// ones count, so the lane's Show all reaches them. The board, with a type picked: those with more than done ones, and finished milestones.
 				.filter((i) =>
 					this.view === 'list'
 						? (this.tab === 'open' && !this.types.length) || this.inTab(repo, i).length > 0 || (this.tab === 'done' && this.olderDone(repo, i) > 0)
-						: !this.types.length || this.shown.some((c) => c.repo === repo && c.initiative === i && c.lane !== 'done')
+						: !this.types.length || this.shown.some((c) => c.repo === repo && c.initiative === i && c.lane !== 'done') || this.finishedIn(repo, i).length > 0
 				)
 		);
 	}
@@ -382,7 +407,17 @@ export class IssuesPage {
 		// The old name's stay: its row shows until the board is read again.
 		this.#fold([...this.#folded.filter((k) => !at(to)(k)), ...moved]);
 	}
+	/** The Completed section, or with `m` a milestone in it: a search opens what it found there too. */
+	completedOpen(m?: Group) {
+		return !!this.query.trim() || this.#opened.includes(m ? String(m.id) : COMPLETED);
+	}
+	flipCompleted(m?: Group) {
+		if (this.query.trim()) return;
+		const k = m ? String(m.id) : COMPLETED;
+		this.#opened = this.#opened.includes(k) ? this.#opened.filter((x) => x !== k) : [...this.#opened, k];
+	}
 	foldAll(fold: boolean) {
+		if (fold && this.byMilestone) this.#opened = [];
 		// This view's, and this grouping's: the other one keeps its folds.
 		const mine = (k: string) =>
 			(k.split('\n').at(-2) === MILESTONES) === this.byMilestone &&
@@ -449,6 +484,14 @@ export class IssuesPage {
 	}
 	restore(l: Group) {
 		return this.#call(() => calls.restoreLane({ id: l.id }));
+	}
+	/** Marks a milestone complete; Anvil refuses while an issue in it is open, naming those. */
+	complete(l: Group) {
+		return this.#call(() => calls.updateMilestone({ id: l.id, change: { case: 'completed', value: true } }));
+	}
+	reopen(l: Group) {
+		this.#opened = this.#opened.filter((k) => k !== String(l.id));
+		return this.#call(() => calls.updateMilestone({ id: l.id, change: { case: 'completed', value: false } }));
 	}
 	cancelEdit() {
 		this.#refused = '';

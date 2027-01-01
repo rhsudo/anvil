@@ -44,7 +44,7 @@ pub enum Subject {
     Repo,
     /// A repository's lane, by its id: made, renamed, its goal, moved, archived, restored.
     Lane,
-    /// A milestone, by its id: made, renamed, its goal, its due day, moved.
+    /// A milestone, by its id: made, renamed, its goal, its due day, moved, completed, reopened.
     Milestone,
     /// A project, by its id: made, a repository linked or unlinked.
     Project,

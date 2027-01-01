@@ -1,6 +1,7 @@
 import { expect, test } from './anvil.ts';
 import type { Page } from '@playwright/test';
-import { basename } from 'node:path';
+import { basename, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { choose, combobox } from './combobox.ts';
 import { api, repo } from './goal.ts';
 
@@ -20,6 +21,15 @@ const issue = async (page: Page, cwd: string, title: string, milestoneId = '0', 
 	return id;
 };
 const close = (page: Page, id: string) => call(page, 'IssueService/SetIssueState', { id, state: 'closed', evidenceKind: 'note', evidence: 'Done.' });
+/** As if the issue last changed a month ago: past the 14 days the Done tab shows. */
+function aged(id: string) {
+	const db = new DatabaseSync(join(process.env.ANVIL_E2E_DATA!, 'anvil.db'), { timeout: 5000 });
+	try {
+		db.prepare('UPDATE issues SET updated_ms = ? WHERE id = ?').run(Date.now() - 30 * 86_400_000, id);
+	} finally {
+		db.close();
+	}
+}
 const added = async (page: Page) => {
 	const dir = repo();
 	await call(page, 'LocalService/AddRepo', { path: dir });
@@ -262,25 +272,124 @@ test('a milestone header shows done of total, its due date and when it is overdu
 	await expect(due).toHaveText(/^due /);
 });
 
-test('a finished milestone is only its header on the board and its issues are under Done', async ({ page }) => {
+test('a finished milestone opens to its finished issues', async ({ page }) => {
 	await clear(page);
 	const dir = await added(page);
 	const id = await milestone(page, 'Finished one');
 	await issue(page, dir, 'Still open');
-	await close(page, await issue(page, dir, 'All done here', id));
+	const old = await issue(page, dir, 'Done long ago', id);
+	await close(page, old);
+	aged(old);
+	for (const n of [1, 2, 3]) await close(page, await issue(page, dir, `All done ${n}`, id));
 	await milestonesTab(page);
-	await page.getByRole('button', { name: 'Board', exact: true }).click();
 	const mine = group(page, 'Finished one');
-	await expect(mine.getByTestId('lane-progress')).toHaveText('1 of 1');
-	await expect(mine.getByTestId('board-card')).toHaveCount(0);
-	await expect(mine.locator('section')).toHaveCount(0);
-	await page.getByRole('button', { name: 'Milestone actions: Finished one' }).click();
-	await expect(page.getByRole('menuitem', { name: 'Rename' })).toBeVisible();
-	await expect(page.getByRole('menuitem', { name: 'Archive' })).toHaveCount(0);
-	await page.keyboard.press('Escape');
+	const own = mine.getByTestId('board-card');
+	// The list's Open tab, then the board: three at first, the oldest last.
+	for (const view of ['List', 'Board']) {
+		await page.getByRole('button', { name: view, exact: true }).click();
+		await expect(mine.getByTestId('lane-progress')).toHaveText('4 of 4');
+		await expect(own).toHaveText([/All done 3/, /All done 2/, /All done 1/]);
+		await mine.getByRole('button', { name: 'Show all (4)' }).click();
+		await expect(own).toHaveCount(4);
+		await expect(own.last()).toContainText('Done long ago');
+		await expect(mine.getByRole('button', { name: 'Mark complete: Finished one' })).toBeVisible();
+	}
+	// Only a finished one has the button; an empty one doesn't.
+	await milestone(page, 'Nothing yet');
+	await page.reload();
+	await expect(group(page, 'Nothing yet')).toBeVisible();
+	await expect(page.getByRole('button', { name: /^Mark complete/ })).toHaveCount(1);
 	await page.getByRole('button', { name: 'List', exact: true }).click();
 	await page.getByRole('tab', { name: /^Done/ }).click();
-	await expect(mine.getByTestId('board-card')).toHaveText([/All done here/]);
+	await expect(own).toHaveCount(3);
+});
+
+test('the reader completes a milestone, opens it and reopens it', async ({ page }) => {
+	await clear(page);
+	const dir = await added(page);
+	const [first, second] = [await milestone(page, 'Ship one'), await milestone(page, 'Ship two')];
+	const left = await issue(page, dir, 'Left to do', first);
+	const old = await issue(page, dir, 'Done long ago', first);
+	await close(page, old);
+	aged(old);
+	const later = await issue(page, dir, 'Not now', first);
+	await call(page, 'IssueService/SetIssueState', { id: later, state: 'parked', reason: 'Later.' });
+	await close(page, await issue(page, dir, 'In the second', second));
+	const loose = await issue(page, dir, 'In none');
+	await milestonesTab(page);
+
+	// Refused while one is open, naming it; nothing moves.
+	await menu(page, 'Ship one', 'Mark complete 1 open');
+	await expect(page.getByRole('alert')).toHaveText('Ship one has 1 open issue: “Left to do”. Close or park it first.');
+	const section = page.getByTestId('completed-milestones');
+	await expect(section).toHaveCount(0);
+	await close(page, left);
+	await page.reload();
+	// Every issue is closed, and it is still the reader's to complete.
+	await expect(group(page, 'Ship one').getByTestId('lane-progress')).toHaveText('2 of 2');
+	await expect(section).toHaveCount(0);
+	await menu(page, 'Ship one', 'Mark complete');
+	await expect(group(page, 'Ship one')).toHaveCount(0);
+	await page.getByRole('button', { name: 'Mark complete: Ship two' }).click();
+	await expect(group(page, 'Ship two')).toHaveCount(0);
+
+	const done = (name: string) => page.getByTestId('completed-milestone').filter({ has: page.getByText(name, { exact: true }) });
+	const today = new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+	const sectionName = section.locator('summary').first();
+	for (const view of ['List', 'Board']) {
+		await page.getByRole('button', { name: view, exact: true }).click();
+		await page.reload();
+		if (view === 'Board') await expect(page.getByRole('heading', { name: /^Building/ })).toBeVisible();
+		await expect(sectionName).toHaveText('Completed 2');
+		// Folded, and so is each milestone in it.
+		await expect(page.getByTestId('completed-milestone')).toHaveCount(0);
+		await sectionName.click();
+		await expect(page.getByTestId('completed-name')).toHaveText(['Ship two', 'Ship one']);
+		await expect(done('Ship one').getByTestId('completed-on')).toHaveText(`completed ${today}`);
+		await expect(done('Ship one').getByTestId('board-card')).toHaveCount(0);
+		await done('Ship one').getByTestId('completed-name').click();
+		// The closed ones, the latest first, the old one too, then the parked one.
+		await expect(done('Ship one').getByTestId('board-card')).toHaveText([/Left to do/, /Done long ago/, /Not now/]);
+		await expect(names(page).filter({ hasText: /^Ship/ })).toHaveCount(0);
+	}
+	expect((await call(page, 'IssueService/GetIssue', { id: later })).issue).toMatchObject({ state: 'parked', milestone: 'Ship one' });
+
+	// In no tab a second time; a search opens the section and the milestone.
+	await page.getByRole('button', { name: 'List', exact: true }).click();
+	await page.getByRole('tab', { name: /^Done/ }).click();
+	await page.reload();
+	await page.getByRole('tab', { name: /^Done/ }).click();
+	await expect(sectionName).toBeVisible();
+	await expect(cards(page)).toHaveCount(0);
+	await page.getByLabel('Search issues').fill('long ago');
+	await expect(page.getByTestId('completed-name')).toHaveText(['Ship one']);
+	await expect(cards(page)).toHaveText([/Done long ago/]);
+	await page.getByLabel('Search issues').fill('');
+	await expect(cards(page)).toHaveCount(0);
+
+	// A link to it opens the section at it.
+	await page.goto('/overview');
+	await page.goto(`/issues#milestone-${first}`);
+	await expect(done('Ship one').getByTestId('board-card')).toHaveCount(3);
+	await expect(done('Ship one').getByTestId('completed-name')).toBeInViewport();
+
+	// Not offered for another issue; its own still shows it.
+	await page.goto(`/local/issue?id=${loose}`);
+	await combobox(page, 'Milestone').click();
+	await expect(page.getByRole('option', { name: 'No milestone' })).toBeVisible();
+	await expect(page.getByRole('option', { name: /^Ship/ })).toHaveCount(0);
+	await page.goto(`/local/issue?id=${left}`);
+	await expect(combobox(page, 'Milestone')).toHaveText(/Ship one/);
+
+	// Reopened, at the end of the working list.
+	await page.goto(`/issues#milestone-${first}`);
+	await done('Ship one').getByRole('button', { name: 'Reopen: Ship one' }).click();
+	await expect(names(page).nth(-2)).toHaveText('Ship one');
+	await expect(names(page).last()).toHaveText('No milestone');
+	await expect(page.getByTestId('completed-name')).toHaveText(['Ship two']);
+	await done('Ship two').getByRole('button', { name: 'Reopen: Ship two' }).click();
+	await expect(section).toHaveCount(0);
+	await expect(names(page).nth(-2)).toHaveText('Ship two');
 });
 
 test('a link opens the Issues page at its milestone', async ({ page }) => {

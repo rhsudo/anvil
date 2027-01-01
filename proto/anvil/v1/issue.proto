@@ -35,13 +35,15 @@ service IssueService {
   // One lane's page: the lane, its state and start, its issues with their PRs, the repository's open issues in no
   // lane (to add), and the activity of the lane and its issues, newest first.
   rpc GetLane(GetLaneRequest) returns (GetLaneResponse);
-  // Every milestone, in order. They are Anvil's, no repository's.
+  // Every milestone: those not completed in order, then the completed ones, the latest first. They are Anvil's, no
+  // repository's.
   rpc ListMilestones(ListMilestonesRequest) returns (ListMilestonesResponse);
   // A new milestone at the end; an empty name, one taken already (any case) or "No milestone" is refused.
   rpc CreateMilestone(CreateMilestoneRequest) returns (CreateMilestoneResponse);
-  // One change to a milestone; a name is refused as CreateMilestone refuses it.
+  // One change to a milestone; a name is refused as CreateMilestone refuses it. Completing is refused while an issue in it
+  // is open or in progress, naming those; a completed one takes no other change until it is reopened.
   rpc UpdateMilestone(UpdateMilestoneRequest) returns (UpdateMilestoneResponse);
-  // An issue's milestone. It never marks the issue ready.
+  // An issue's milestone. It never marks the issue ready. A completed milestone is refused.
   rpc SetIssueMilestone(SetIssueMilestoneRequest) returns (SetIssueMilestoneResponse);
   // The ledger (goals/workflow-in-app): a saved issue's state. A close needs evidence, a park a reason; a refusal is
   // the reader's message.
@@ -460,7 +462,7 @@ message SetIssueLaneResponse {
 message Milestone {
   int64 id = 1;
   string name = 2;
-  // Its place among the milestones, from 0.
+  // Its place among the milestones not completed, from 0; a completed one has none (0).
   int32 position = 3;
   // Its goal statement, markdown.
   string goal = 4;
@@ -469,12 +471,14 @@ message Milestone {
   // Its closed issues, of `total`: its saved issues not archived or parked.
   int32 done = 6;
   int32 total = 7;
+  // When the reader marked it complete; 0 while it isn't.
+  int64 completed_ms = 8;
 }
 
 message ListMilestonesRequest {}
 
 message ListMilestonesResponse {
-  // In order. "No milestone" is never one of them.
+  // In ListMilestones' order. "No milestone" is never one of them.
   repeated Milestone milestones = 1;
 }
 
@@ -496,11 +500,13 @@ message UpdateMilestoneRequest {
     string due = 4;
     // Its new place among the milestones, from 0; past the end is the end.
     int32 position = 5;
+    // True marks it complete, false reopens it at the end of the order; nothing when it is so already.
+    bool completed = 6;
   }
 }
 
 message UpdateMilestoneResponse {
-  // Every milestone after the change, in order.
+  // Every milestone after the change, in ListMilestones' order.
   repeated Milestone milestones = 1;
 }
 

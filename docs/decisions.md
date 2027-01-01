@@ -646,10 +646,17 @@ A lane says what part of the product an issue is about, and lasts. A milestone s
   filled with old closed issues would seem to finish at once. With none closed in them it says no pace yet.
 - **The due day is optional**, and a calendar day (`YYYY-MM-DD`), not a moment: it is the same day in every time zone.
   An always-on "Maintenance" is a milestone with no due day, not a special case.
-- **No archive and no delete.** A finished milestone stays, with its closed issues.
+- **The reader completes a milestone, and there is no delete.** It is never completed by itself, even with every issue
+  closed: the reader marks it, and can reopen it, at the end of the order. Agents have no tool for either. It waits in a
+  folded Completed section with the day (`milestones.completed_ms`), and its issues stay in it, unchanged.
+- **A completed milestone never holds an open or in-progress issue**, so no open work hides in that section. The issues
+  actor keeps the rule inside each write: completing is refused while one is left, naming them (parked and archived ones
+  don't count); it takes no issue, from the reader or an agent; and an issue that becomes open (reopened, unparked, taken
+  out of the archive, or approved and then saved) reopens it, recorded under whoever changed the issue. Until it is
+  reopened it can't be renamed, moved or given a goal or due day, and the Overview leaves it out.
 - **Setting one never marks an issue ready.** The reader's lane with a priority does (`IssueGrooming`); a milestone has
   its own message (`SetIssueMilestone`), so it adds no second way in. Agents set one by name
-  (`issue_set_milestone`), and only the reader makes them.
+  (`issue_set_milestone`), and only the reader makes, completes and reopens them.
 
 ## Issues live in Anvil only (decided 2026-12-24; ANVIL-307)
 

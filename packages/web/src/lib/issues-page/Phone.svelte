@@ -1,7 +1,7 @@
 <!--
 	The Issues page on a phone: a list with its tabs, or the board with one column a screen, swiped sideways. Search is in the
 	top bar; list or board, the grouping, the types and folding are in one sheet, and what is done with a lane in another
-	(PhoneLanes.svelte). Its behaviour is state.svelte.ts's.
+	(PhoneLanes.svelte). A finished milestone and the completed ones have no column: the board shows them under each. Its behaviour is state.svelte.ts's.
 -->
 <script lang="ts" module>
 	/** What the reader opened with Show more, until the page is loaded again: Back returns to the same place, not to a shorter list. */
@@ -13,7 +13,7 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { EmptyState, Icon, PhonePager, PhoneRow, PhoneSelect, PhoneSheet, PhoneSwitch, phone, type PhonePageData, press } from '@anvil/design-system';
-	import { dueDate, laneLine, overdue, type Lane, type ReadyGroup } from '#lib/board.ts';
+	import { dayOf, dueDate, laneLine, overdue, type Lane, type ReadyGroup } from '#lib/board.ts';
 	import { compact, short } from '#lib/duration.ts';
 	import { assistant } from '#lib/mode.svelte.ts';
 	import { localPr, prHref, prLabel } from '#lib/prLinks.ts';
@@ -21,7 +21,7 @@
 	import { folderName } from '#lib/terminals.svelte.ts';
 	import Title from '#lib/Title.svelte';
 	import PhoneLanes from './PhoneLanes.svelte';
-	import { COLUMNS, FIRST, GROUPINGS, MILESTONES, READY, TYPES, type Card, type IssuesPage } from './state.svelte.ts';
+	import { COLUMNS, FIRST, GROUPINGS, MILESTONES, READY, TYPES, finished, type Card, type IssuesPage } from './state.svelte.ts';
 
 	let { issues }: { issues: IssuesPage } = $props();
 
@@ -184,6 +184,9 @@
 			</button>
 			{#if l}<button type="button" class={phone.iconBtn} aria-haspopup="dialog" aria-label="{issues.noun} actions: {name}" onclick={() => (menu = { repo, id: l.id })}><Icon name="more" size={22} /></button>{/if}
 		</div>
+		{#if l && issues.byMilestone && finished(l)}
+			<div class="px-4 pb-3"><button type="button" class={phone.btn('default', true)} aria-label="Mark complete: {name}" disabled={issues.busy} onclick={press(() => issues.complete(l))}>Mark complete</button></div>
+		{/if}
 		{#if open}
 			{@render cards(list, `${key}\n${scope}`, `${label} · ${folderName(repo)} · ${name}`)}
 			{#if older}<div class="px-4 pb-3"><button type="button" class={phone.btn('default', true)} onclick={() => (issues.allDone = !issues.allDone)}>{issues.allDone ? 'Last 14 days' : `Show all (${older} older)`}</button></div>{/if}
@@ -194,7 +197,7 @@
 {#snippet repositories(at?: Lane)}
 	<!-- Each repository's lanes; in a column of the board, only those with something there. -->
 	{#each issues.repos as repo (repo)}
-		{@const names = issues.initiativesOf(repo).filter((name) => !at || issues.inLane(at, repo, name).length)}
+		{@const names = issues.initiativesOf(repo).filter((name) => !at || issues.inLane(at, repo, name).length || issues.finishedIn(repo, name).length)}
 		{#if names.length || !at}
 			{@const open = issues.byMilestone || issues.isOpen(repo)}
 			<section data-testid="swimlane" aria-label={folderName(repo)} id={at ? undefined : repo}>
@@ -210,7 +213,10 @@
 				{/if}
 				{#if open}
 					{#each names as name (name)}
-						{#if at}
+						{@const done = issues.finishedIn(repo, name)}
+						{#if at && done.length}
+							{@render lane(repo, name, done, 'Done', 'done')}
+						{:else if at}
 							{@render lane(repo, name, issues.inLane(at, repo, name), COLUMNS.find((c) => c.lane === at)?.title ?? '', at)}
 						{:else}
 							{@render lane(repo, name, issues.inTab(repo, name), issues.tabOf.label, issues.tab)}
@@ -227,6 +233,41 @@
 			</section>
 		{/if}
 	{/each}
+	{#if issues.completed.length}{@render completedMilestones(!at)}{/if}
+{/snippet}
+
+{#snippet completedMilestones(linked: boolean)}
+	<!-- `linked`: the list draws each once, so a link finds it there. -->
+	{@const open = issues.completedOpen()}
+	<section data-testid="completed-milestones" aria-label="Completed">
+		<div class="flex border-b border-border bg-sidebar">
+			<button type="button" class={fold} aria-expanded={open} onclick={() => issues.flipCompleted()}>
+				<Icon name={open ? 'chevron-down' : 'chevron-right'} size={16} class="flex-none text-muted-foreground" />
+				<span class="text-[13px] font-[650]">Completed {issues.completed.length}</span>
+			</button>
+		</div>
+		{#if open}
+			{#each issues.completed as m (m.id)}
+				{@const all = issues.completedIn(m)}
+				<section class="border-b border-border" data-testid="completed-milestone" aria-label={m.name} id={linked ? `milestone-${m.id}` : undefined}>
+					<div class="flex items-center gap-2 pr-4">
+						<button type="button" class={fold} aria-expanded={issues.completedOpen(m)} onclick={() => issues.flipCompleted(m)}>
+							<Icon name={issues.completedOpen(m) ? 'chevron-down' : 'chevron-right'} size={16} class="flex-none text-muted-foreground" />
+							<span class="min-w-0 flex-1">
+								<span class="block text-[15px] font-[550] leading-[1.35] [overflow-wrap:anywhere]" data-testid="completed-name">{m.name}</span>
+								<span class="block text-[13px] text-muted-foreground"><span data-testid="completed-on">completed {dayOf(Number(m.completedMs))}</span> · {m.done} of {m.total}</span>
+							</span>
+						</button>
+						<button type="button" class={phone.btn('default', true)} aria-label="Reopen: {m.name}" disabled={issues.busy} onclick={press(() => issues.reopen(m))}>Reopen</button>
+					</div>
+					{#if issues.completedOpen(m)}
+						{@render cards(all, `completed\n${m.id}`, `Completed · ${m.name}`)}
+						{#if !all.length}<p class={quiet}>No issue to show.</p>{/if}
+					{/if}
+				</section>
+			{/each}
+		{/if}
+	</section>
 {/snippet}
 
 <svelte:window onpagehide={keep} />
@@ -281,7 +322,8 @@
 			<PhonePager label="Columns" {pages} bind:current={column} {tops} onscrolled={scrolled}>
 				{#snippet children(p: PhonePageData)}
 					{@const at = p.id as Lane}
-					{#if p.count}{@render repositories(at)}{:else}<p class={quiet}>Nothing in {p.label}.</p>{/if}
+					{#if !p.count}<p class={quiet}>Nothing in {p.label}.</p>{/if}
+					{@render repositories(at)}
 				{/snippet}
 			</PhonePager>
 		</div>

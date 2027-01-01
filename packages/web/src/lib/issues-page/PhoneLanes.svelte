@@ -14,7 +14,7 @@
 	const noun = $derived(issues.noun.toLowerCase());
 	const lanes = $derived(menu ? issues.liveLanes(menu.repo) : []);
 	const at = $derived(lanes.findIndex((l) => l.id === menu?.id));
-	/** Undefined for a repository's menu, and once the lane is archived, which closes its menu. */
+	/** Undefined for a repository's menu, and once the lane is archived or the milestone completed, which closes its menu. */
 	const lane = $derived(lanes[at]);
 	const archived = $derived(menu ? issues.archivedOf(menu.repo) : []);
 
@@ -68,6 +68,7 @@
 		{/if}
 		{#if at > 0}<PhoneRow one title="Move up" disabled={issues.busy} onclick={press(() => issues.move(l, at - 1))} />{/if}
 		{#if at < lanes.length - 1}<PhoneRow one title="Move down" disabled={issues.busy} onclick={press(() => issues.move(l, at + 1))} />{/if}
+		{#if issues.byMilestone}<PhoneRow one title="Mark complete" sub={l.done < l.total ? `${l.total - l.done} open` : undefined} disabled={issues.busy} onclick={press(() => issues.complete(l))} />{/if}
 		{#if !issues.byMilestone}<PhoneRow one title="Archive" sub={l.done < l.total ? `${l.total - l.done} open` : undefined} tone="danger" disabled={issues.busy} onclick={press(() => issues.archive(l))} />{/if}
 	{/if}
 </PhoneSheet>

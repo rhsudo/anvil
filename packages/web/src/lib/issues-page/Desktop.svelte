@@ -15,7 +15,9 @@
 	a correction's own card and a goal without its issue show only with none picked.
 	Two tabs across the top, the pick remembered: Initiatives is all of the above; Milestones draws the same cards with the
 	milestones as the lanes, in one section for every repository, each card naming its repository and lane. A milestone's
-	row shows its due day, and when it is overdue; its menu sets that instead of archiving.
+	row shows its due day, and when it is overdue; its menu sets that, and marks it complete instead of archiving. One whose
+	issues are all closed opens to them and has Mark complete on its row. The completed ones wait in a folded Completed
+	section below, the latest first, each with its day, its issues and Reopen; a search opens what it found there.
 	The Ready for work tab is the reader's to-do list, not lanes: what they can queue now (its count), what needs a goal
 	first, and what is queued already, in the queue's order. Quiet mode, which hides goals, lists it by lane.
 	Its behaviour is state.svelte.ts's.
@@ -24,21 +26,21 @@
 	import Title from '#lib/Title.svelte';
 	import { resolve } from '$app/paths';
 	import { Banner, EmptyState, Icon, Menu, press, PRTabs, ProgressBar, SearchField, SegmentedControl, Toolbar, btn, input, paneTitle, pill, textarea, toneText } from '@anvil/design-system';
-	import { dueDate, laneLine, overdue, type ReadyGroup } from '#lib/board.ts';
+	import { dayOf, dueDate, laneLine, overdue, type ReadyGroup } from '#lib/board.ts';
 	import { folderName } from '#lib/terminals.svelte.ts';
 	import { compact, short } from '#lib/duration.ts';
 	import { localPr, prHref, prLabel } from '#lib/prLinks.ts';
 	import { assistant } from '#lib/mode.svelte.ts';
-	import { COLUMNS, FIRST, GROUPINGS, READY, STATE, TYPES, TYPE_TONES, type Card, type Group, type IssuesPage } from './state.svelte.ts';
+	import { COLUMNS, FIRST, GROUPINGS, READY, STATE, TYPES, TYPE_TONES, finished, type Card, type Group, type IssuesPage } from './state.svelte.ts';
 
 	let { issues }: { issues: IssuesPage } = $props();
 
 	// The summary's click sets the fold itself (the browser's own toggle is cancelled), so the state is the one source.
 	// A link in it still goes; a button in it doesn't fold.
-	function flip(e: MouseEvent, key: string) {
+	function flip(e: MouseEvent, fold: () => void) {
 		if ((e.target as Element).closest('a')) return;
 		e.preventDefault();
-		if (!(e.target as Element).closest('button')) issues.flip(key);
+		if (!(e.target as Element).closest('button')) fold();
 	}
 	let menuOpen = $state('');
 	let menuAnchors = $state<Record<string, HTMLElement>>({});
@@ -48,7 +50,9 @@
 		...(issues.byMilestone
 			? [
 					{ label: 'Due date', onselect: () => issues.edit({ repo, id: l.id, what: 'due', value: l.due ?? '' }) },
-					...(l.due ? [{ label: 'Clear due date', onselect: () => issues.clearDue(l) }] : [])
+					...(l.due ? [{ label: 'Clear due date', onselect: () => issues.clearDue(l) }] : []),
+					{ separator: true },
+					{ label: 'Mark complete', hint: l.done < l.total ? `${l.total - l.done} open` : '', onselect: () => issues.complete(l) }
 				]
 			: [{ separator: true }, { label: 'Archive', hint: l.done < l.total ? `${l.total - l.done} open` : '', onselect: () => issues.archive(l) }])
 	];
@@ -228,7 +232,7 @@
 			id={l && issues.byMilestone ? `milestone-${l.id}` : undefined}
 		>
 			<summary
-				onclick={(e) => flip(e, key)}
+				onclick={(e) => flip(e, () => issues.flip(key))}
 				onkeydown={(e) => l && laneKey(e, repo, l)}
 				draggable={!!l}
 				ondragstart={() => (dragging = l)}
@@ -257,6 +261,7 @@
 				{#if l}
 					{#if laneLine(l.goal)}<span class="min-w-0 truncate font-sans text-[12px] text-muted-foreground" data-testid="lane-goal" title={l.goal}>{laneLine(l.goal)}</span>{/if}
 					<span class="ml-auto flex flex-none items-center gap-2 font-mono text-[11px] text-[var(--ds-meta)]">
+						{#if issues.byMilestone && finished(l)}<button type="button" class={btn('ghost')} aria-label="Mark complete: {initiative}" disabled={issues.busy} onclick={press(() => issues.complete(l))}>Mark complete</button>{/if}
 						<span data-testid="lane-progress">{l.done} of {l.total}</span>
 						<span class="w-20"><ProgressBar value={l.total ? (100 * l.done) / l.total : 0} label="{initiative}: {l.done} of {l.total} done" /></span>
 						{#if l.due}<span class={l.done < l.total && overdue(l.due) ? toneText('danger') : ''} data-testid="milestone-due">{l.done < l.total && overdue(l.due) ? 'overdue, ' : ''}due {dueDate(l.due)}</span>{/if}
@@ -278,7 +283,7 @@
 				{@const all = issues.inTab(repo, initiative)}
 				{@const k = `${key}\n${issues.tab}`}
 				{#if all.length}
-					<ul class="m-0 list-none pl-0" aria-label="{issues.tabOf.label} · {folderName(repo)} · {initiative}">
+					<ul class="m-0 list-none pl-0" aria-label="{issues.byMilestone && finished(l) ? 'Done' : issues.tabOf.label} · {folderName(repo)} · {initiative}">
 						{#each all.slice(0, issues.limitOf(k)) as c (c.key)}{@render row(c)}{/each}
 					</ul>
 					{@render more(k, all.length)}
@@ -300,6 +305,8 @@
 					</section>
 				{/each}
 			</div>
+			{:else if issues.finishedIn(repo, initiative).length}
+				{@render wideCards(issues.finishedIn(repo, initiative), `${key}\ndone`, `Done · ${folderName(repo)} · ${initiative}`)}
 			{/if}
 			{@render parkedCards(repo, initiative, key)}
 			{/if}
@@ -311,14 +318,51 @@
 {#snippet parkedCards(repo: string, initiative: string, key: string)}
 	<!-- A lane's parked cards, opened from its header's "n parked": three at first, like every lane. -->
 	{@const list = issues.inLane('parked', repo, initiative)}
-	{#if issues.openParked.includes(key) && list.length}
-		<div class="border-t border-[var(--ds-line)]">
-			<ul class="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-2 p-3" aria-label="Parked · {folderName(repo)} · {initiative}">
-				{#each list.slice(0, issues.limitOf(`${key}\nparked`)) as c (c.key)}{@render card(c)}{/each}
-			</ul>
-			{@render more(`${key}\nparked`, list.length)}
-		</div>
-	{/if}
+	{#if issues.openParked.includes(key) && list.length}{@render wideCards(list, `${key}\nparked`, `Parked · ${folderName(repo)} · ${initiative}`)}{/if}
+{/snippet}
+
+{#snippet wideCards(list: Card[], k: string, label: string)}
+	<!-- Cards with no column of their own, across the board. -->
+	<div class="border-t border-[var(--ds-line)]">
+		<ul class="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-2 p-3" aria-label={label}>
+			{#each list.slice(0, issues.limitOf(k)) as c (c.key)}{@render card(c)}{/each}
+		</ul>
+		{@render more(k, list.length)}
+	</div>
+{/snippet}
+
+{#snippet completedMilestones()}
+	<!-- Rows in the list and on the board: what is finished has no column. -->
+	<details open={issues.completedOpen()} class="sticky left-0 w-[100cqw] border-t border-[var(--ds-line)] {issues.view === 'list' ? 'mt-2' : ''}" data-testid="completed-milestones">
+		<summary onclick={(e) => flip(e, () => issues.flipCompleted())} class="{paneTitle} cursor-pointer border-b-0">Completed <span class="text-[var(--ds-meta)]">{issues.completed.length}</span></summary>
+		{#if issues.completedOpen()}
+			{#each issues.completed as m (m.id)}
+				{@const all = issues.completedIn(m)}
+				{@const k = `completed\n${m.id}`}
+				<details open={issues.completedOpen(m)} id="milestone-{m.id}" class="group/completed mx-3 mb-2 scroll-mt-[26px] overflow-hidden rounded-lg border border-border bg-card" data-testid="completed-milestone">
+					<summary onclick={(e) => flip(e, () => issues.flipCompleted(m))} class="flex h-10 cursor-pointer list-none items-center gap-2 px-3 hover:bg-muted [&::-webkit-details-marker]:hidden">
+						<Icon name="chevron-down" size={12} class="flex-none text-muted-foreground transition-transform group-[:not([open])]/completed:-rotate-90" />
+						<span class="min-w-0 truncate font-sans text-[12px] font-medium text-foreground" data-testid="completed-name">{m.name}</span>
+						<span class="ml-auto flex flex-none items-center gap-2 font-mono text-[11px] text-[var(--ds-meta)]">
+							<span data-testid="completed-on">completed {dayOf(Number(m.completedMs))}</span>
+							<span>{m.done} of {m.total}</span>
+							<button type="button" class={btn('ghost')} aria-label="Reopen: {m.name}" disabled={issues.busy} onclick={press(() => issues.reopen(m))}>Reopen</button>
+						</span>
+					</summary>
+					{#if issues.completedOpen(m)}
+						{#if all.length}
+							<ul class="m-0 list-none border-t border-[var(--ds-line)] pl-0" aria-label="Completed · {m.name}">
+								{#each all.slice(0, issues.limitOf(k)) as c (c.key)}{@render row(c)}{/each}
+							</ul>
+							{@render more(k, all.length)}
+						{:else}
+							<p class="m-0 border-t border-[var(--ds-line)] px-4 py-2.5 text-[13px] text-muted-foreground">No issue to show.</p>
+						{/if}
+					{/if}
+				</details>
+			{/each}
+		{/if}
+	</details>
 {/snippet}
 
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_minmax(0,1fr)]">
@@ -376,6 +420,7 @@
 							{@render groups(repo)}
 						</div>
 					{/each}
+					{#if issues.completed.length}{@render completedMilestones()}{/if}
 				{:else}
 				{#each issues.repos as repo (repo)}
 					<!-- The raw path: the router decodes a link's #fragment before it looks the id up. -->
@@ -386,7 +431,7 @@
 						data-testid="swimlane"
 					>
 						<!-- As wide as the visible board and held at its left, so the chevron stays in view when the board scrolls sideways. -->
-						<summary onclick={(e) => flip(e, repo)} class="sticky left-0 flex h-8 w-[100cqw] cursor-pointer list-none items-center gap-2.5 border-b border-[var(--ds-line)] bg-[var(--ds-panel)] px-3 hover:bg-muted [&::-webkit-details-marker]:hidden">
+						<summary onclick={(e) => flip(e, () => issues.flip(repo))} class="sticky left-0 flex h-8 w-[100cqw] cursor-pointer list-none items-center gap-2.5 border-b border-[var(--ds-line)] bg-[var(--ds-panel)] px-3 hover:bg-muted [&::-webkit-details-marker]:hidden">
 							<span class="font-sans text-[13px] font-medium text-foreground">{folderName(repo)}</span>
 							<span class="min-w-0 truncate font-mono text-[12px] text-muted-foreground" title={repo}>{repo}</span>
 							<span class="ml-auto flex flex-none items-center gap-2">

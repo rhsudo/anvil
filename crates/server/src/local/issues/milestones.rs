@@ -16,8 +16,12 @@ pub enum MilestoneEdit {
     Goal(String),
     /// The day it is due; `None` clears it.
     Due(Option<NaiveDate>),
-    /// To this place among the milestones, from 0.
+    /// To this place among the milestones not completed, from 0.
     Move(i32),
+    /// Marked complete; refused while an issue in it is open or in progress.
+    Complete,
+    /// Back at the end of the order.
+    Reopen,
 }
 
 /// A due day as text comes in (the wire): empty for none, else YYYY-MM-DD.
@@ -39,17 +43,96 @@ pub fn same_name(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
+/// The open and in-progress issues of milestone `id`, by key (its title without one), oldest first. Archived ones and
+/// those not saved yet don't count, as in its total.
+async fn open_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    id: i64,
+) -> Result<Vec<String>, AppError> {
+    Ok(sqlx::query_scalar(
+        "SELECT COALESCE(p.prefix || '-' || i.key_n, '“' || i.title || '”') FROM issue_planning pl \
+         JOIN issues i ON i.id = pl.issue_id LEFT JOIN projects p ON p.id = i.project_id \
+         WHERE pl.milestone_id = ? AND i.progress IN ('saved', 'filed') AND i.archived_ms IS NULL \
+         AND i.state IN (?, ?) ORDER BY i.created_ms, i.key_n",
+    )
+    .bind(id)
+    .bind(State::Open.as_str())
+    .bind(State::InProgress.as_str())
+    .fetch_all(&mut **tx)
+    .await?)
+}
+
+/// Why milestone `name` can't be completed: the first five of `left`, then how many more.
+fn still_open(name: &str, left: &[String]) -> String {
+    let one = left.len() == 1;
+    let more = match left.len().saturating_sub(5) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    format!(
+        "{name} has {} open issue{}: {}{more}. Close or park {} first.",
+        left.len(),
+        if one { "" } else { "s" },
+        left[..left.len().min(5)].join(", "),
+        if one { "it" } else { "them" },
+    )
+}
+
+/// Milestone `id` back at the end of the order, with its event, inside `tx`.
+async fn reopen(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    actor: &Actor,
+    id: i64,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "UPDATE milestones SET completed_ms = NULL, \
+         position = (SELECT COALESCE(MAX(position) + 1, 0) FROM milestones WHERE completed_ms IS NULL) WHERE id = ?",
+    )
+    .bind(id)
+    .execute(&mut **tx)
+    .await?;
+    let change = Change {
+        subject: Subject::Milestone,
+        id: &id.to_string(),
+        action: "reopened",
+        from: Value::Null,
+        to: Value::Null,
+    };
+    ledger::record(tx, actor, change).await
+}
+
+/// After a write that can make `issue` open: its milestone, when completed, reopens with it, so a completed one never
+/// holds open work.
+pub(super) async fn reopen_of(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    actor: &Actor,
+    issue: &str,
+) -> Result<(), AppError> {
+    let completed: Option<i64> = sqlx::query_scalar(
+        "SELECT m.id FROM issue_planning p JOIN milestones m ON m.id = p.milestone_id WHERE p.issue_id = ? \
+         AND m.completed_ms IS NOT NULL",
+    )
+    .bind(issue)
+    .fetch_optional(&mut **tx)
+    .await?;
+    match completed {
+        Some(m) if !open_in(tx, m).await?.is_empty() => reopen(tx, actor, m).await,
+        _ => Ok(()),
+    }
+}
+
 impl Db {
-    /// Every milestone, in order, with its done of total: its saved issues, not archived or parked, as a lane's.
+    /// Every milestone, in order, then the completed ones, the latest first; each with its done of total: its saved
+    /// issues, not archived or parked, as a lane's.
     pub(super) async fn milestones(&self) -> Result<Vec<Milestone>, AppError> {
-        type Row = (i64, String, i64, String, Option<String>, i64, i64);
+        type Row = (i64, String, i64, String, Option<String>, i64, i64, i64);
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT m.id, m.name, m.position, m.goal, m.due, \
-                    COUNT(CASE WHEN i.state = ? THEN 1 END), COUNT(i.id) \
+                    COUNT(CASE WHEN i.state = ? THEN 1 END), COUNT(i.id), COALESCE(m.completed_ms, 0) \
              FROM milestones m LEFT JOIN issue_planning p ON p.milestone_id = m.id \
              LEFT JOIN issues i ON i.id = p.issue_id AND i.progress IN ('saved', 'filed') \
                   AND i.archived_ms IS NULL AND COALESCE(i.state, '') != ? \
-             GROUP BY m.id ORDER BY m.position, m.id",
+             GROUP BY m.id ORDER BY m.completed_ms IS NOT NULL, m.completed_ms DESC, m.position, m.id",
         )
         .bind(State::Closed.as_str())
         .bind(State::Parked.as_str())
@@ -57,16 +140,19 @@ impl Db {
         .await?;
         Ok(rows
             .into_iter()
-            .map(|(id, name, position, goal, due, done, total)| Milestone {
-                id,
-                name,
-                position: position as i32,
-                goal,
-                due: due.unwrap_or_default(),
-                done: done as i32,
-                total: total as i32,
-                ..Default::default()
-            })
+            .map(
+                |(id, name, position, goal, due, done, total, completed_ms)| Milestone {
+                    id,
+                    name,
+                    position: position as i32,
+                    goal,
+                    due: due.unwrap_or_default(),
+                    done: done as i32,
+                    total: total as i32,
+                    completed_ms,
+                    ..Default::default()
+                },
+            )
             .collect())
     }
 
@@ -111,7 +197,7 @@ impl Db {
         let mut tx = crate::begin(&self.pool).await?;
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO milestones (name, position, created_ms) \
-             VALUES (?, (SELECT COALESCE(MAX(position) + 1, 0) FROM milestones), ?) RETURNING id",
+             VALUES (?, (SELECT COALESCE(MAX(position) + 1, 0) FROM milestones WHERE completed_ms IS NULL), ?) RETURNING id",
         )
         .bind(&name)
         .bind(now_ms())
@@ -137,7 +223,25 @@ impl Db {
         edit: &MilestoneEdit,
     ) -> Result<Vec<Milestone>, AppError> {
         let was = self.milestone_or_refuse(id).await?;
-        let mut ids: Vec<i64> = self.milestones().await?.iter().map(|m| m.id).collect();
+        let completed = was.completed_ms != 0;
+        match edit {
+            MilestoneEdit::Complete if completed => return self.milestones().await,
+            MilestoneEdit::Reopen if !completed => return self.milestones().await,
+            MilestoneEdit::Reopen => {}
+            _ if completed => {
+                return Err(AppError::Precondition(format!(
+                    "{} is completed: reopen it first.",
+                    was.name
+                )));
+            }
+            _ => {}
+        }
+        let all = self.milestones().await?;
+        let mut ids: Vec<i64> = all
+            .iter()
+            .filter(|m| m.completed_ms == 0)
+            .map(|m| m.id)
+            .collect();
         let name = match edit {
             MilestoneEdit::Rename(name) => self.milestone_name(name, id).await?,
             _ => String::new(),
@@ -184,6 +288,30 @@ impl Db {
                 }
                 ("moved", json!(from), json!(to))
             }
+            MilestoneEdit::Complete => {
+                let left = open_in(&mut tx, id).await?;
+                if !left.is_empty() {
+                    return Err(AppError::Precondition(still_open(&was.name, &left)));
+                }
+                sqlx::query("UPDATE milestones SET completed_ms = ?, position = 0 WHERE id = ?")
+                    .bind(now_ms())
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                // No gap in the order of the rest.
+                sqlx::query(
+                    "UPDATE milestones SET position = position - 1 WHERE completed_ms IS NULL AND position > ?",
+                )
+                .bind(was.position)
+                .execute(&mut *tx)
+                .await?;
+                ("completed", Value::Null, Value::Null)
+            }
+            MilestoneEdit::Reopen => {
+                reopen(&mut tx, actor, id).await?;
+                self.ledger.commit(tx).await?;
+                return self.milestones().await;
+            }
         };
         let change = Change {
             subject: Subject::Milestone,
@@ -198,7 +326,7 @@ impl Db {
     }
 
     /// Puts an issue of any repository in milestone `milestone` (0: none), with a line in its history; nothing when it
-    /// is there already. It never grooms the issue: only its lane and priority do.
+    /// is there already. A completed one is refused. It never grooms the issue: only its lane and priority do.
     pub(super) async fn set_milestone(
         &self,
         actor: &Actor,
@@ -211,7 +339,16 @@ impl Db {
         }
         let name = match milestone {
             0 => String::new(),
-            m => self.milestone_or_refuse(m).await?.name,
+            m => {
+                let to = self.milestone_or_refuse(m).await?;
+                if to.completed_ms != 0 {
+                    return Err(AppError::Precondition(format!(
+                        "{} is completed: it takes no issue until the reader reopens it.",
+                        to.name
+                    )));
+                }
+                to.name
+            }
         };
         let mut tx = crate::begin(&self.pool).await?;
         sqlx::query(

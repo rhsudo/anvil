@@ -155,9 +155,11 @@ impl IssueService for IssueSvc {
             Some(Change::Goal(goal)) => MilestoneEdit::Goal(goal),
             Some(Change::Due(day)) => MilestoneEdit::Due(due_day(&day).map_err(app_error)?),
             Some(Change::Position(to)) => MilestoneEdit::Move(to),
+            Some(Change::Completed(true)) => MilestoneEdit::Complete,
+            Some(Change::Completed(false)) => MilestoneEdit::Reopen,
             None => {
                 return Err(app_error(AppError::Invalid(
-                    "Say what to change: its name, goal, due day or place.".into(),
+                    "Say what to change: its name, goal, due day, place, or whether it is completed.".into(),
                 )));
             }
         };

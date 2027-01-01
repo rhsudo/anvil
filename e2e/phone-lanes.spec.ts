@@ -190,6 +190,68 @@ test('a lane and a milestone from made to restored', async ({ page }) => {
 	await api(page, 'LocalService/RemoveRepo', { path: dir });
 });
 
+test('a milestone is completed, opened and reopened on the phone', async ({ page }) => {
+	const { dir, issue } = await added(page);
+	const { milestone } = await ok(page, 'IssueService/CreateMilestone', { name: 'Shipped' });
+	await ok(page, 'IssueService/SetIssueMilestone', { id: issue, milestoneId: milestone.id });
+	await page.goto('/issues');
+	await groupBy(page, 'Milestones');
+	const working = page.getByTestId('initiative').filter({ has: page.getByTestId('lane-name').getByText('Shipped', { exact: true }) });
+	const button = page.getByRole('button', { name: 'Mark complete: Shipped' });
+	const actions = () => page.getByRole('button', { name: 'Milestone actions: Shipped' }).tap();
+
+	// Refused in its sheet while an issue is open.
+	await expect(working).toBeVisible();
+	await expect(button).toHaveCount(0);
+	await actions();
+	await row(page, 'Shipped', /^Mark complete/).tap();
+	await expect(sheet(page, 'Shipped').getByRole('alert')).toHaveText('Shipped has 1 open issue: “Sort the notes”. Close or park it first.');
+	await fits(page, 'a refused milestone');
+	await shut(page, 'Shipped');
+
+	// Finished, it opens to its issue, with the button on it; completed from its menu, its sheet closes with it.
+	await ok(page, 'IssueService/SetIssueState', { id: issue, state: 'closed', evidenceKind: 'note', evidence: 'Done.' });
+	await page.reload();
+	await expect(working.getByTestId('board-card')).toContainText('Sort the notes');
+	await expect(button).toBeVisible();
+	await fits(page, 'a finished milestone');
+	await actions();
+	await row(page, 'Shipped', /^Mark complete/).tap();
+	await expect(page.getByRole('dialog')).toHaveCount(0);
+	await expect(working).toHaveCount(0);
+
+	const section = page.getByRole('region', { name: 'Completed', exact: true });
+	const done = section.getByRole('region', { name: 'Shipped', exact: true });
+	await section.getByRole('button', { name: /^Completed \d/ }).tap();
+	await expect(done.getByTestId('completed-on')).toHaveText(/^completed .*\d{4}$/);
+	await expect(done.getByTestId('board-card')).toHaveCount(0);
+	await done.getByRole('button', { name: /^Shipped/ }).tap();
+	await expect(done.getByTestId('board-card')).toContainText('Sort the notes');
+	await fits(page, 'an open completed milestone');
+	await done.getByRole('button', { name: 'Reopen: Shipped' }).tap();
+	await expect(section).toHaveCount(0);
+
+	// The board has it under each column, finished or completed.
+	const view = async (label: 'List' | 'Board') => {
+		await page.getByRole('button', { name: 'View and filters' }).tap();
+		await sheet(page, 'View and filters').getByLabel('Show as').selectOption({ label });
+		await sheet(page, 'View and filters').getByRole('button', { name: 'Done' }).tap();
+	};
+	await view('Board');
+	await expect(working.first().getByTestId('board-card')).toContainText('Sort the notes');
+	await button.first().tap();
+	await expect(working).toHaveCount(0);
+	// The section is still open, as it was left; the milestone is folded again.
+	await done.first().getByRole('button', { name: /^Shipped/ }).tap();
+	await expect(done.first().getByTestId('board-card')).toContainText('Sort the notes');
+	await fits(page, 'a completed milestone on the board');
+	await done.first().getByRole('button', { name: 'Reopen: Shipped' }).tap();
+	await expect(working.first()).toBeVisible();
+	await view('List');
+	await groupBy(page, 'Initiatives');
+	await api(page, 'LocalService/RemoveRepo', { path: dir });
+});
+
 const section = (page: Page, name: string) => page.getByRole('navigation', { name: 'Lane sections' }).getByRole('link', { name: new RegExp(`^${name}`) });
 /** A lane of `dir` with these issues in it: its id and theirs. */
 async function laneWith(page: Page, dir: string, name: string, titles: string[]) {

@@ -805,13 +805,23 @@ pub fn build(data: &Data, repo: &str, offset_minutes: i32, now: i64) -> pb::Watc
         })
         .collect();
     let breakdown_lane = breakdown(&issues, |i| &i.lane);
-    let names: HashMap<i64, &str> = data
-        .issues
-        .milestones
+    let all_milestones = &data.issues.milestones;
+    let names: HashMap<i64, &str> = all_milestones
         .iter()
         .map(|m| (m.id, m.name.as_str()))
         .collect();
-    let breakdown_milestone = breakdown(&issues, |i| {
+    // A completed one holds parked issues at most: they are left out with it, never counted as in none.
+    let completed: HashSet<i64> = all_milestones
+        .iter()
+        .filter(|m| m.completed_ms != 0)
+        .map(|m| m.id)
+        .collect();
+    let working: Vec<_> = issues
+        .iter()
+        .copied()
+        .filter(|i| !completed.contains(&i.milestone))
+        .collect();
+    let breakdown_milestone = breakdown(&working, |i| {
         names.get(&i.milestone).copied().unwrap_or_default()
     });
 
@@ -898,10 +908,9 @@ pub fn build(data: &Data, repo: &str, offset_minutes: i32, now: i64) -> pb::Watc
     activity.sort_by_key(|a| -a.at_ms);
     activity.truncate(ACTIVITY);
 
-    let mut unfinished: Vec<pb::DashboardMilestone> = data
-        .issues
-        .milestones
+    let mut unfinished: Vec<pb::DashboardMilestone> = all_milestones
         .iter()
+        .filter(|m| m.completed_ms == 0)
         .filter_map(|m| {
             let all: Vec<&issues_board::Item> = issues
                 .iter()

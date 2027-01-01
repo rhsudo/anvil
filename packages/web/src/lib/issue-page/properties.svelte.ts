@@ -32,7 +32,7 @@ export class IssueProperties {
 			...this.#lanes.map((l) => ({ value: String(l.id), label: l.name }))
 		];
 	});
-	/** The issue's own first when the list hasn't come: the picker never shows it as none. */
+	/** The issue's own first when the list lacks it (not come yet, or completed): the picker never shows it as none. */
 	readonly milestones = $derived.by(() => {
 		const { milestoneId, milestone } = this.#issue();
 		return [
@@ -55,7 +55,7 @@ export class IssueProperties {
 				.catch(() => (this.#lanes = []));
 		});
 		void issues.listMilestones({}).then(
-			(r) => (this.#milestones = r.milestones),
+			(r) => (this.#milestones = r.milestones.filter((m) => !m.completedMs)),
 			() => {}
 		);
 	}

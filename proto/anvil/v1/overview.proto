@@ -48,12 +48,12 @@ message WatchStatsResponse {
   repeated BurnupDay burnup = 13;
   // The same counts per day for the last 28 days, oldest first, today last.
   repeated DashboardDay throughput_days = 14;
-  // The unfinished milestones, soonest due first, those with no due day after, in the reader's order. With a repository
+  // The unfinished milestones (never a completed one), soonest due first, those with no due day after, in the reader's order. With a repository
   // asked, only its issues count, and a milestone with none of them is left out.
   repeated DashboardMilestone milestones = 15;
   // Issues open or in progress in no milestone.
   uint32 no_milestone = 16;
-  // Open issues by milestone ("" for none).
+  // Open issues by milestone ("" for none); a completed milestone's parked ones are left out.
   repeated DashboardSlice breakdown_milestone = 17;
   DashboardHeldUp held_up = 18;
 }

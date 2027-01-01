@@ -1165,8 +1165,9 @@ fn ledger_tools() -> Vec<Tool> {
         ),
         tool(
             "issue_set_milestone",
-            "Set an Anvil issue's milestone (one of Anvil's milestones, by name; only the reader makes them). An \
-             empty milestone (or \"No milestone\") clears it.",
+            "Set an Anvil issue's milestone (one of Anvil's milestones, by name; only the reader makes, \
+             completes and reopens them, and a completed one takes no issue). An empty milestone (or \"No milestone\") \
+             clears it.",
             json!({
                 "type": "object",
                 "properties": {
@@ -2462,7 +2463,7 @@ impl Mcp {
     }
 
     /// A milestone's id by its name, case aside; 0 for empty or "No milestone". An unknown name is refused with the
-    /// milestones there are.
+    /// milestones an issue can be put in: a completed one is found, and never offered.
     async fn milestone_named(&self, name: &str) -> Result<i64, AppError> {
         let name = name.trim();
         if name.is_empty() || same_name(name, NO_MILESTONE) {
@@ -2472,11 +2473,13 @@ impl Mcp {
         if let Some(m) = all.iter().find(|m| same_name(&m.name, name)) {
             return Ok(m.id);
         }
-        let names: Vec<&str> = all.iter().map(|m| m.name.as_str()).collect();
+        let working = all.iter().filter(|m| m.completed_ms == 0);
+        let names: Vec<&str> = working.map(|m| m.name.as_str()).collect();
         Err(AppError::Invalid(format!(
             "No milestone {name:?}: {}.",
             match names.is_empty() {
-                true => "there are none yet".to_owned(),
+                true if all.is_empty() => "there are none yet".to_owned(),
+                true => "every one is completed".to_owned(),
                 false => names.join("; "),
             }
         )))

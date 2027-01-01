@@ -141,7 +141,7 @@ export type WatchStatsResponse = Message<"anvil.v1.WatchStatsResponse"> & {
   throughputDays: DashboardDay[];
 
   /**
-   * The unfinished milestones, soonest due first, those with no due day after, in the reader's order. With a repository
+   * The unfinished milestones (never a completed one), soonest due first, those with no due day after, in the reader's order. With a repository
    * asked, only its issues count, and a milestone with none of them is left out.
    *
    * @generated from field: repeated anvil.v1.DashboardMilestone milestones = 15;
@@ -156,7 +156,7 @@ export type WatchStatsResponse = Message<"anvil.v1.WatchStatsResponse"> & {
   noMilestone: number;
 
   /**
-   * Open issues by milestone ("" for none).
+   * Open issues by milestone ("" for none); a completed milestone's parked ones are left out.
    *
    * @generated from field: repeated anvil.v1.DashboardSlice breakdown_milestone = 17;
    */

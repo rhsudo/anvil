@@ -19,7 +19,9 @@ const two = (n: number) => String(n).padStart(2, '0');
 /** Past its due day (YYYY-MM-DD; empty for none) where the reader is: the due day itself is still in time. */
 export const overdue = (due: string, now = new Date()) => !!due && due < `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
 /** A due day as the reader writes dates: the same day in every time zone. */
-export const dueDate = (due: string) => new Date(`${due}T00:00`).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+export const dueDate = (due: string) => dayOf(`${due}T00:00`);
+/** The day of a moment, where the reader is. */
+export const dayOf = (at: string | number) => new Date(at).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 
 /** Lanes in their repository's order (`order`: its lanes' names, from ListLanes; the reader's, never a number in a
  * name), names it lacks after them by name, and `none` last. */
