@@ -1,10 +1,9 @@
 import { access, expect, test } from './anvil.ts';
 import type { Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { command, installTheme, inWebKit, openWorkbench, repo, review, THEME, uninstallExtension } from './workbench.ts';
+import { command, goalWorktree, installTheme, inWebKit, openWorkbench, repo, review, THEME, uninstallExtension } from './workbench.ts';
 import { scratch } from './scratch.ts';
 
 // Goal port-chase, group 2: the Workbench sub-tab of a Local changes tab, VS Code's workbench on the tab's folder.
@@ -212,13 +211,6 @@ function namePrograms(dir: string) {
 	git(nested, 'config', 'core.fsmonitor', `touch '${ran.nested}'; false`);
 	writeFileSync(join(nested, 'file.txt'), 'changed\n');
 	return ran;
-}
-
-/** A repository where Anvil makes a goal's worktrees (crates/server/src/local/goals/group.rs, `worktree_path`). */
-function goalWorktree(): string {
-	const dir = join(realpathSync(process.env.ANVIL_E2E_DATA ?? ''), 'worktrees', randomUUID(), '1', 'repo');
-	mkdirSync(dir, { recursive: true });
-	return repo(dir);
 }
 
 /** Runs `body` with the reader's own setting that lets tasks run on open: it is off by default, and a folder can't set it. */

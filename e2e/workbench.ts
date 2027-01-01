@@ -1,7 +1,8 @@
 // What the workbench specs share: a repository, the workbench opened on it, and extensions installed on its server.
 import { expect, webkit, type FrameLocator, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createServer, request, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { crc32, deflateSync } from 'node:zlib';
@@ -21,6 +22,13 @@ export function repo(dir = scratch('workbench-')): string {
 	git('add', '.');
 	git('commit', '-qm', 'base');
 	return dir;
+}
+
+/** A repository where Anvil makes a goal's worktrees (crates/server/src/local/goals/group.rs, `worktree_path`). */
+export function goalWorktree(): string {
+	const dir = join(realpathSync(process.env.ANVIL_E2E_DATA ?? ''), 'worktrees', randomUUID(), '1', 'repo');
+	mkdirSync(dir, { recursive: true });
+	return repo(dir);
 }
 
 // The Workbench tab by default here: Changes is the page's own default (the first test).

@@ -6,7 +6,6 @@ import { setupWorkers } from './workers.ts';
 import { buildServiceOverrides, initUserConfiguration } from '../platform/monaco/index.ts';
 import { hideUnsupportedCustomEditors } from '../platform/monaco/custom-editors.ts';
 import { registerAnvilTools, type AnvilTools } from '../platform/monaco/anvil-tools.ts';
-import { explainMissingDebugger } from '../platform/monaco/debug.ts';
 import { logMissingServices } from '../platform/monaco/missing-services.ts';
 import { popupWhileThereIsAModel } from '../platform/monaco/popup.ts';
 import { showReferencesInAgentMode } from '../platform/monaco/references.ts';
@@ -44,7 +43,6 @@ export type WorkbenchOptions = {
 export async function startWorkbench(container: HTMLElement, { folder, trusted, relay, userData, resources, webviewOrigin, ai, vsCodeModels: theirs, tools }: WorkbenchOptions): Promise<void> {
 	setupWorkers();
 	logMissingServices();
-	explainMissingDebugger();
 	await registerUserData(userData);
 	// Written only when there is no settings file yet: after that, the reader's own.
 	await initUserConfiguration(

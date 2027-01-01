@@ -1,5 +1,5 @@
 // Ported from Chase's packages/workbench/src/platform/monaco/index.ts (MIT, Pascal Seeber; THIRD_PARTY_NOTICES.md).
-// Cut to the services of the explorer, editor, search, source control, settings, terminal, tasks, tests and comment
+// Cut to the services of the explorer, editor, search, source control, settings, terminal, tasks, debugger, tests and comment
 // threads; Chase's Tauri file systems, dialogs, clipboard, request and terminal backends are gone: files, search, git
 // and the terminal run in the server, and the rest uses the browser's.
 import type { IEditorOverrideServices } from '@codingame/monaco-vscode-api';
@@ -56,6 +56,7 @@ export async function buildServiceOverrides(webviewOrigin: string, ai: boolean):
 		import('@codingame/monaco-vscode-output-service-override').then((m) => m.default()),
 		import('@codingame/monaco-vscode-terminal-service-override').then((m) => m.default()),
 		import('@codingame/monaco-vscode-task-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-debug-service-override').then((m) => m.default()),
 		import('@codingame/monaco-vscode-comments-service-override').then((m) => m.default()),
 		import('@codingame/monaco-vscode-testing-service-override').then((m) => m.default()),
 		import('@codingame/monaco-vscode-search-service-override').then((m) => m.default()),

@@ -18,6 +18,7 @@
     "@codingame/monaco-vscode-chat-service-override": "40.1.0",
     "@codingame/monaco-vscode-comments-service-override": "40.1.0",
     "@codingame/monaco-vscode-configuration-service-override": "40.1.0",
+    "@codingame/monaco-vscode-debug-service-override": "40.1.0",
     "@codingame/monaco-vscode-dialogs-service-override": "40.1.0",
     "@codingame/monaco-vscode-editor-api": "40.1.0",
     "@codingame/monaco-vscode-environment-service-override": "40.1.0",

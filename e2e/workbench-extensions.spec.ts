@@ -4,8 +4,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { command, installExtension, openWorkbench, repo } from './workbench.ts';
 
-// The parts of VS Code an extension drives in the workbench: tasks, the Test Explorer, the refactor preview and comment
-// threads, each through a small extension on the workbench's server that calls the API a real one (rust-analyzer) does.
+// The parts of VS Code an extension drives in the workbench: tasks, the debugger, the Test Explorer, the refactor preview
+// and comment threads, each through a small extension on the workbench's server that calls the API a real one (rust-analyzer) does.
 
 const EXTENSION = `
 const vscode = require('vscode');
@@ -33,19 +33,35 @@ exports.activate = (context) => {
 		})
 	);
 
-	// As a debug extension does when it starts, and as rust-analyzer's "Debug" lens.
+	// As a debug extension: an adapter for its own type, whose program runs until it is stopped. Each launch it is asked for
+	// adds a line to launches.txt.
+	const root = vscode.workspace.workspaceFolders[0].uri;
+	const debug = (name) => vscode.debug.startDebugging(undefined, { type: 'e2e', name, request: 'launch' });
 	on(
-		vscode.debug.registerDebugConfigurationProvider('e2e', {}),
-		vscode.commands.registerCommand('e2e.debug', () => vscode.debug.startDebugging(undefined, { type: 'e2e', name: 'sample', request: 'launch' })),
-		vscode.commands.registerCommand('e2e.breakpoint', () => {
-			const at = new vscode.Location(vscode.Uri.joinPath(vscode.workspace.workspaceFolders[0].uri, 'sample.txt'), new vscode.Position(0, 0));
-			vscode.debug.addBreakpoints([new vscode.SourceBreakpoint(at)]);
-		})
+		vscode.debug.registerDebugAdapterDescriptorFactory('e2e', {
+			createDebugAdapterDescriptor: () => {
+				const sent = new vscode.EventEmitter();
+				const event = (name) => sent.fire({ type: 'event', seq: 0, event: name });
+				return new vscode.DebugAdapterInlineImplementation({
+					onDidSendMessage: sent.event,
+					handleMessage: ({ seq, command, arguments: args }) => {
+						const body = command === 'threads' ? { threads: [{ id: 1, name: 'main' }] } : {};
+						sent.fire({ type: 'response', seq: 0, request_seq: seq, success: true, command, body });
+						if (command === 'initialize') event('initialized');
+						if (command === 'launch') fs.appendFileSync(vscode.Uri.joinPath(root, 'launches.txt').fsPath, args.name + '\\n');
+						if (command === 'disconnect') event('terminated');
+					},
+					dispose: () => sent.dispose()
+				});
+			}
+		}),
+		vscode.commands.registerCommand('e2e.debug', () => debug('from the lens')),
+		// Settings sync, which Anvil leaves out for good. The call fails; VS Code would say so in a dialog over the page.
+		vscode.commands.registerCommand('e2e.sync', () => vscode.commands.executeCommand('workbench.extensions.action.toggleIgnoreExtension', 'anvil-test.e2e-tools').then(undefined, () => {}))
 	);
 
 	// One test, on the sample's first line; each run adds a line to runs.txt.
 	const tests = vscode.tests.createTestController('e2e', 'E2E');
-	const root = vscode.workspace.workspaceFolders[0].uri;
 	const alpha = tests.createTestItem('alpha', 'alpha works', vscode.Uri.joinPath(root, 'sample.txt'));
 	alpha.range = new vscode.Range(0, 0, 0, 5);
 	tests.items.add(alpha);
@@ -55,6 +71,13 @@ exports.activate = (context) => {
 			const run = tests.createTestRun(request);
 			run.started(alpha);
 			fs.appendFileSync(vscode.Uri.joinPath(root, 'runs.txt').fsPath, 'ran\\n');
+			run.passed(alpha, 1);
+			run.end();
+		}, true),
+		tests.createRunProfile('Debug', vscode.TestRunProfileKind.Debug, async (request) => {
+			const run = tests.createTestRun(request);
+			run.started(alpha);
+			await debug('from the test');
 			run.passed(alpha, 1);
 			run.end();
 		}, true)
@@ -92,7 +115,10 @@ function install(): void {
 			activationEvents: ['onStartupFinished'],
 			contributes: {
 				taskDefinitions: [{ type: 'e2e', properties: { command: { type: 'string' } } }],
-				commands: [{ command: 'e2e.breakpoint', title: 'E2E: Add Breakpoint' }]
+				debuggers: [{ type: 'e2e', label: 'E2E' }],
+				// Settings sync's own setting, which "Sync This Extension" reads before it asks the missing service to sync.
+				configuration: { properties: { 'settingsSync.ignoredExtensions': { type: 'array', default: [] } } },
+				commands: [{ command: 'e2e.sync', title: 'E2E: Sync' }]
 			}
 		}),
 		'extension.js': EXTENSION
@@ -186,23 +212,34 @@ test('comment thread: an extension’s thread shows in the editor and in the Com
 	await expect(wb.locator('.comments-panel .monaco-list-row', { hasText: 'A note on beta' })).toBeVisible({ timeout: 30_000 });
 });
 
-test("debug: a Debug lens says debugging isn't available, and nothing says it before", async ({ page }) => {
+test('debug: a Debug lens and a debugged test start the debugger', async ({ page }) => {
 	test.setTimeout(180_000);
-	const wb = await openSample(page, sampleRepo());
-	const notice = wb.locator('.notifications-toasts').getByText("Debugging isn't available in the workbench yet.");
-	// The extension has started, and registered its debug configurations.
-	await page.waitForTimeout(3_000);
-	await expect(notice).toHaveCount(0);
+	const dir = sampleRepo();
+	const launches = () => (existsSync(join(dir, 'launches.txt')) ? readFileSync(join(dir, 'launches.txt'), 'utf8') : '');
+	const wb = await openSample(page, dir);
+	const running = wb.locator('.debug-toolbar');
+	expect(launches()).toBe('');
+
 	await wb.locator('.codelens-decoration a', { hasText: 'Debug Sample' }).click();
-	await expect(notice).toBeVisible({ timeout: 30_000 });
+	await expect(running).toBeVisible({ timeout: 30_000 });
+	await expect.poll(launches, { timeout: 30_000 }).toBe('from the lens\n');
+	await page.keyboard.press('Shift+F5'); // Stop
+	await expect(running).toBeHidden({ timeout: 30_000 });
+
+	await wb.getByRole('tab', { name: /^Testing/ }).click();
+	const row = wb.locator('.test-explorer .monaco-list-row', { hasText: 'alpha works' });
+	await row.hover({ timeout: 30_000 });
+	await row.getByRole('button', { name: /^Debug Test/ }).click();
+	await expect(running).toBeVisible({ timeout: 30_000 });
+	await expect.poll(launches, { timeout: 30_000 }).toBe('from the lens\nfrom the test\n');
 });
 
 test("missing service: a call to a part of VS Code that isn't here is named in the window log", async ({ page }) => {
 	test.setTimeout(180_000);
 	const wb = await openSample(page, sampleRepo());
-	await command(page, wb, 'E2E: Add Breakpoint');
+	await command(page, wb, 'E2E: Sync');
 	await command(page, wb, 'Developer: Show Window Log');
 	// VS Code's own stack trace follows and scrolls the line away: the panel's filter brings it back.
 	await wb.getByPlaceholder(/^Filter \(e\.g\. text/).fill('The workbench has no');
-	await expect(wb.locator('.output-view .view-lines')).toContainText('The workbench has no DebugService.addBreakpoints', { timeout: 30_000 });
+	await expect(wb.locator('.output-view .view-lines')).toContainText('The workbench has no UserDataAutoSyncService.triggerSync', { timeout: 30_000 });
 });

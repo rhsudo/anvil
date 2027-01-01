@@ -923,8 +923,15 @@ read this repository's issues, goals and code, and change nothing in Anvil.
 - **What extensions can drive** (decided 2026-12-24, ANVIL-176). Tasks (a code lens's "Run Test", `tasks.json`), the
   Test Explorer and comment threads each come from their `monaco-vscode-*-service-override` package. The refactor
   preview comes with the view package. `e2e/workbench-extensions.spec.ts` drives each through a small extension.
-  - **No debugger yet** (ANVIL-341). "Debug" says so in a notification (`platform/monaco/debug.ts`). The lens stays:
-    hiding it would hide a missing feature.
+  - **The debugger is VS Code's own** (decided 2026-12-31, ANVIL-341), from its package too. Anvil adds no code to it.
+    `e2e/workbench-debug.spec.ts` runs it on real programs.
+    - **JavaScript and TypeScript need no install:** VS Code's adapter for them (js-debug) ships in the workbench's
+      server. Node runs JavaScript, so a TypeScript program needs source maps (`tsc --sourceMap`, the compiled file as
+      launch.json's `program`; breakpoints go in the `.ts`) or a loader the project has itself.
+    - **Other languages' adapters are extensions the reader installs:** CodeLLDB, from Open VSX, for Rust.
+    - **A debugged program runs as the reader, outside every sandbox,** as a task or a terminal command does. While it
+      runs, Node listens for the debugger on this computer only. A goal's worktree starts none until the reader trusts
+      it (Restricted Mode, above).
   - **A missing service is logged.** `monaco-vscode-api` stands in for each service without an override with one that
     throws, often where no one sees it. The build makes each announce its name first
     (`packages/web/src/workbench/missing-services.ts`), and the workbench writes it once to the window log
