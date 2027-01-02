@@ -193,7 +193,7 @@ impl CliDirs {
     pub fn terminal_args(&self, kind: Kind) -> Vec<String> {
         let file = |name: &str| self.terminal().join(name).to_string_lossy().into_owned();
         match kind {
-            // Its settings turn Plannotator off and add the inbox's hooks (`write`).
+            // Its settings turn Plannotator off and add the inbox's and the conversation's hooks (`write`).
             Kind::Claude => vec![
                 "--mcp-config".to_owned(),
                 file("claude-mcp.json"),
@@ -288,6 +288,12 @@ impl CliDirs {
                 "type": "command",
                 "command": format!("{} hook inbox {}", quoted(&bin), quoted(&socket)),
             }] }]);
+            // Which conversation it is in (`relay::conversation`); Claude Code doesn't wait for it.
+            let conversation_hook = json!([{ "hooks": [{
+                "type": "command",
+                "command": format!("{} hook conversation {}", quoted(&bin), quoted(&socket)),
+                "async": true,
+            }] }]);
             std::fs::write(
                 self.terminal().join("claude-repo-settings.json"),
                 json!({
@@ -299,6 +305,8 @@ impl CliDirs {
                         }] }],
                         "PostToolUse": inbox_hook,
                         "Stop": inbox_hook,
+                        "SessionStart": conversation_hook,
+                        "UserPromptSubmit": conversation_hook,
                     },
                     "enabledPlugins": { "plannotator@plannotator": false },
                 })

@@ -108,7 +108,8 @@ pub struct Hello {
     pub input: serde_json::Value,
 }
 
-/// The conversation pi is in, as Anvil's extension reports it.
+/// The conversation a CLI is in, as pi's extension (`anvil-inbox.ts`) or Claude Code's hook (`anvil hook conversation`)
+/// reports it.
 #[derive(Deserialize)]
 struct Reported {
     id: String,

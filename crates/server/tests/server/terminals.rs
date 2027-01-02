@@ -2065,13 +2065,11 @@ async fn a_pi_session_resumes_the_conversation_it_was_last_in() {
         "{argv:?}"
     );
 
-    // A sandboxed session can't name a file for its next launch, and Claude Code keeps its id.
-    for (kind, purpose) in [("pi", "issue"), ("claude", "repo")] {
-        let id = begin(kind, purpose).await;
-        report(dir.path(), &id, "conv-2", &file).await;
-        let argv = relaunched(&base, &pool, &id).await;
-        assert_eq!(argv.last(), Some(&id), "{kind} {purpose}: {argv:?}");
-    }
+    // A sandboxed session can't name a file for its next launch.
+    let id = begin("pi", "issue").await;
+    report(dir.path(), &id, "conv-2", &file).await;
+    let argv = relaunched(&base, &pool, &id).await;
+    assert_eq!(argv.last(), Some(&id), "{argv:?}");
 
     // The next Anvil, its helper gone (a restarted app or machine), reopens it too.
     let dir = tempfile::tempdir().unwrap();
@@ -2102,6 +2100,121 @@ async fn a_pi_session_resumes_the_conversation_it_was_last_in() {
         argv.ends_with(&["--session".into(), path.to_owned()]),
         "{argv:?}"
     );
+}
+
+/// `/clear`, `/resume`, `/branch` and a move to the background leave the conversation Anvil started: Claude Code's hooks
+/// report the one it is in, and Resume opens that.
+#[tokio::test]
+async fn a_claude_session_resumes_the_conversation_it_was_last_in() {
+    pty_or_skip!();
+    let (dir, base) = setup().await;
+    let git = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(dir.path())
+        .status();
+    assert!(git.unwrap().success());
+    let pool = anvil_server::open_db(&dir.path().join("anvil.db"))
+        .await
+        .unwrap();
+    let begin = |purpose: &'static str| {
+        let (base, cwd) = (base.clone(), dir.path().to_owned());
+        async move {
+            let (status, r) = call(
+                &base,
+                "TerminalService/StartTerminal",
+                json!({ "kind": "claude", "cwd": cwd, "purpose": purpose, "prompt": "x" }),
+            )
+            .await;
+            assert_eq!(status, 200, "{r}");
+            r["session"]["id"].as_str().unwrap().to_owned()
+        }
+    };
+    let key = std::fs::read_to_string(dir.path().join("cli/mcp-key")).unwrap();
+    let socket = dir.path().join("anvil.sock");
+    let hook = |session: String, id: &'static str, file: std::path::PathBuf| {
+        let (key, socket) = (key.clone(), socket.clone());
+        async move {
+            let input = json!({ "hook_event_name": "SessionStart", "source": "clear",
+                                "session_id": id, "transcript_path": file });
+            let out = support::hook("conversation", &socket, Some(&key), &session, &input).await;
+            // Claude Code would give the agent any other text.
+            assert_eq!(out, json!({}));
+        }
+    };
+    #[track_caller]
+    fn ends(argv: &[String], flag: &str, id: &str) {
+        assert!(argv.ends_with(&[flag.into(), id.into()]), "{argv:?}");
+    }
+    let file = dir.path().join("conv-2.jsonl");
+    let repo = begin("repo").await;
+
+    // Nothing reported: the conversation Anvil started. An id that reads as a flag is refused.
+    ends(&relaunched(&base, &pool, &repo).await, "--resume", &repo);
+    hook(repo.clone(), "--dangerously-skip-permissions", file.clone()).await;
+    ends(&relaunched(&base, &pool, &repo).await, "--resume", &repo);
+
+    // Anvil away: the hook still succeeds, and says nothing (`support::hook` checks its exit).
+    let away = dir.path().join("away.sock");
+    let input = json!({ "session_id": "conv-2", "transcript_path": file });
+    let out = support::hook("conversation", &away, Some(&key), &repo, &input).await;
+    assert_eq!(out, json!({}));
+
+    // Cleared, and no message yet: nothing is saved to `--resume`, so it starts under its id.
+    hook(repo.clone(), "conv-2", file.clone()).await;
+    ends(
+        &relaunched(&base, &pool, &repo).await,
+        "--session-id",
+        "conv-2",
+    );
+
+    // Saved: Resume and the reader's Restart open it.
+    std::fs::write(&file, "{}\n").unwrap();
+    ends(&relaunched(&base, &pool, &repo).await, "--resume", "conv-2");
+    sqlx::query("UPDATE terminals SET argv = '[]' WHERE id = ?")
+        .bind(&repo)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, r) = call(
+        &base,
+        "TerminalService/RestartSession",
+        json!({ "id": repo }),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    ends(&argv_of(&pool, &repo).await, "--resume", "conv-2");
+
+    // An ordinary session's Resume too.
+    let id = begin("").await;
+    hook(id.clone(), "conv-2", file.clone()).await;
+    let (status, r) = call(&base, "TerminalService/StopTerminal", json!({ "id": id })).await;
+    assert_eq!(status, 200, "{r}");
+    session_until(&base, &id, |s| s["endedAt"].is_string()).await;
+    let (status, r) = call(&base, "TerminalService/ResumeTerminal", json!({ "id": id })).await;
+    assert_eq!(status, 200, "{r}");
+    ends(&argv_of(&pool, &id).await, "--resume", "conv-2");
+
+    // A purpose session keeps its own: a `claude` its agent runs inherits its settings, and would report another.
+    let id = begin("issue").await;
+    hook(id.clone(), "conv-2", file.clone()).await;
+    ends(&relaunched(&base, &pool, &id).await, "--resume", &id);
+
+    // Claude Code runs the hook at each start of a conversation and each prompt, without waiting for it.
+    let settings: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join("cli/terminal/claude-repo-settings.json"))
+            .unwrap(),
+    )
+    .unwrap();
+    for event in ["SessionStart", "UserPromptSubmit"] {
+        let hook = &settings["hooks"][event][0]["hooks"][0];
+        assert!(
+            hook["command"]
+                .as_str()
+                .is_some_and(|c| c.contains(" hook conversation "))
+                && hook["async"] == true,
+            "{event}: {settings}"
+        );
+    }
 }
 
 /// An Anvil whose sessions run `FAKE`.

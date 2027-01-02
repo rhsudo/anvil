@@ -281,9 +281,10 @@ type RestartRow = (
     String,
 );
 
-/// Whether an agent CLI's conversation id is safe as an argument.
+/// Whether an agent CLI's conversation id is safe as an argument: never read as a flag.
 fn is_conversation_id(id: &str) -> bool {
     !id.is_empty()
+        && !id.starts_with('-')
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
@@ -313,6 +314,21 @@ fn has_pi_header(path: &Path) -> bool {
             .find_map(|line| serde_json::from_slice::<serde_json::Value>(&line).ok())
             .is_some_and(|entry| entry["type"] == "session" && entry["id"].is_string())
     })
+}
+
+/// The argv that reopens the conversation a session was last in. One Claude Code reported and never saved (`/clear`, then
+/// no message) has nothing to `--resume`: it starts under its id.
+fn reopen_argv(
+    kind: Kind,
+    command: &str,
+    model: &str,
+    conversation: &str,
+    file: &str,
+) -> Result<Vec<String>, String> {
+    if kind == Kind::Claude && !file.is_empty() && !Path::new(file).exists() {
+        return argv(kind, command, model, "", conversation, "");
+    }
+    resume_argv(kind, command, model, conversation, saved(file))
 }
 
 /// A review or plan council waiting its turn, as its start reads it.
@@ -964,8 +980,8 @@ impl Terminals {
             .map_err(down)?
     }
 
-    /// Keeps the conversation a pi session says it is in (`/new`, `/resume` and `/fork` change it), so Resume opens that
-    /// one. Only for a session that runs the reader's own setup: a sandboxed one could name a file its sandbox hides.
+    /// Keeps the conversation a session's CLI says it is in (`/new`, `/clear`, `/resume` and `/fork` change it), so Resume
+    /// opens that one. Only for a session that runs the reader's own setup: a sandboxed one could name a file its sandbox hides.
     pub async fn set_conversation(
         &self,
         id: &str,
@@ -1070,7 +1086,7 @@ pub struct Wake {
     pub id: String,
     pub line: String,
 }
-/// The conversation a pi session is in now: its id and the file it is saved in.
+/// The conversation an agent session is in now: its id and the file it is saved in.
 pub struct SetConversation {
     pub id: String,
     pub conversation: String,
@@ -1399,12 +1415,11 @@ impl HandleCall<SetConversation> for TerminalsServer {
         }
         let set = sqlx::query(
             "UPDATE terminals SET agent_session_id = ?, agent_session_file = ? \
-             WHERE id = ? AND kind = ? AND purpose IN (?, ?)",
+             WHERE id = ? AND purpose IN (?, ?)",
         )
         .bind(&m.conversation)
         .bind(&m.file)
         .bind(&m.id)
-        .bind(Kind::Pi.as_str())
         .bind(Purpose::Ordinary.as_str())
         .bind(Purpose::Repo.as_str())
         .execute(&self.shared.pool)
@@ -3098,8 +3113,7 @@ impl TerminalsServer {
             purpose,
             driver,
             Path::new(&cwd),
-            resume_argv(kind, &command, &model, &agent, saved(&file))
-                .map_err(AppError::Precondition)?,
+            reopen_argv(kind, &command, &model, &agent, &file).map_err(AppError::Precondition)?,
         );
         let env = self.env(kind, purpose, driver, Path::new(&cwd), id)?;
         let size = self.stored_size(id).await.unwrap_or_default();
@@ -3260,7 +3274,7 @@ impl TerminalsServer {
             purpose,
             driver,
             Path::new(&cwd),
-            resume_argv(kind, &command, &model, &agent_session, saved(&file))
+            reopen_argv(kind, &command, &model, &agent_session, &file)
                 .map_err(AppError::Precondition)?,
         );
         let env = self.env(kind, purpose, driver, Path::new(&cwd), id)?;

@@ -38,6 +38,9 @@ pub fn subcommand(args: &[String]) -> Option<io::Result<()>> {
         })),
         (Some("hook"), Some("stop")) => Some(path(3, "anvil hook stop <socket>").map(stop)),
         (Some("hook"), Some("inbox")) => Some(path(3, "anvil hook inbox <socket>").map(inbox)),
+        (Some("hook"), Some("conversation")) => {
+            Some(path(3, "anvil hook conversation <socket>").map(conversation))
+        }
         (Some("hook"), Some("plan")) => Some(path(3, "anvil hook plan <socket>").map(plan)),
         // The socket is for symmetry with the other hooks: the guard needs nothing from Anvil.
         (Some("hook"), Some("git")) => Some(path(3, "anvil hook git <socket>").map(|_| git())),
@@ -363,6 +366,19 @@ fn inbox(socket: &Path) {
         .ok()
         .map(|(a, _)| a);
     println!("{}", inbox_hook_output(&input, answer.as_ref()));
+}
+
+/// `hook conversation <socket>`: Claude Code's `SessionStart` or `UserPromptSubmit` hook. Tells Anvil the conversation the
+/// CLI is in now, so Resume opens that one. Anvil away: the next prompt tells it. Always `{}`: any other text would
+/// reach the agent.
+fn conversation(socket: &Path) {
+    let input = io::read_to_string(io::stdin())
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
+    let now = json!({ "id": input["session_id"], "file": input["transcript_path"] });
+    open(socket, &hello("conversation", now)).ok();
+    println!("{{}}");
 }
 
 /// The inbox's text in the words of the Claude Code hook `input` names.
