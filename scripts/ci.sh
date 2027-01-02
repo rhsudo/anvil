@@ -48,6 +48,7 @@ scripts/forge-guard.sh
 bash scripts/forge-guard.test.sh
 # What the workflows run and in which order, and what test-changed.sh plans.
 bash scripts/pr-workflow.test.sh
+bash scripts/commit-credit.test.sh
 # The Mac app's local signing, on stand-ins for macOS's tools.
 bash scripts/sign-app.test.sh
 # The workbench server's fetch: the published build, unchanged, and never an older one, on a stand-in curl.

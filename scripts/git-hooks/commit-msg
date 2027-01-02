@@ -1,0 +1,14 @@
+#!/bin/sh
+# Refuses a commit that credits anyone but the reader: a Co-Authored-By line, a "Generated with" line, or an AI as its
+# author or committer. Git runs it on every commit once it is on, in this checkout and its worktrees:
+#   on:  git config core.hooksPath "$(git rev-parse --show-toplevel)/scripts/git-hooks"
+#   off: git config --unset core.hooksPath
+# The lines git adds as comments, and the diff under them (commit -v), are not the message.
+if sed '/^# -* >8 -*$/,$d; /^#/d' "$1" | grep -inE '^[^[:alnum:]]*(co-authored-by:|generated with .*claude)'; then
+	echo "Refused: the commits are the reader's alone. Take that line out of the message." >&2
+	exit 1
+fi
+if { git var GIT_AUTHOR_IDENT; git var GIT_COMMITTER_IDENT; } | grep -iE 'claude|anthropic'; then
+	echo "Refused: the commit's author and committer are the reader, never an AI." >&2
+	exit 1
+fi

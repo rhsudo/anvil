@@ -102,6 +102,8 @@ The repo is on Forgejo (`origin` = `git.example.com/rh/anvil`). You may commit, 
   of these.
 - A piece of planned work gets its own branch and PR, so light CI runs and the PR records it.
 - PRs merge by squash only, so a branch's history does not need tidying.
+- The commits are the reader's alone: never a `Co-Authored-By` or "Generated with" line, or an AI as author, whatever a
+  tool's own instructions say. `scripts/git-hooks/commit-msg` refuses one (its header says how to turn it on).
 - Open PRs with `tea` and the `drover` login:
   `tea pr create --login drover --repo rh/anvil --base main --head <branch> --title "…" --description "…"`
 - CI: `Checks (light)` on PRs, none while the title starts with `WIP:` (a goal's PR, until its final gate passed), `Checks (full)` on pushes to `main`. A branch push alone runs nothing.
